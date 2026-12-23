@@ -1,0 +1,13 @@
+[package]
+name = "omm-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omm-domain.workspace = true
+omm-providers.workspace = true
+omm-storage.workspace = true
+omm-uninstaller.workspace = true
+tokio.workspace = true
+tracing.workspace = true

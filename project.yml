@@ -1,0 +1,58 @@
+name: OhMyMac
+options:
+  bundleIdPrefix: dev.ohmymac
+  deploymentTarget:
+    macOS: "15.0"
+  xcodeVersion: "26.0"
+
+packages:
+  OhMyMacCore:
+    path: apple/Packages/OhMyMacCore
+  OhMyMacUI:
+    path: apple/Packages/OhMyMacUI
+  FeatureSoftware:
+    path: apple/Packages/FeatureSoftware
+  FeatureUninstaller:
+    path: apple/Packages/FeatureUninstaller
+  OhMyMacShell:
+    path: apple/Packages/OhMyMacShell
+
+targets:
+  OhMyMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: apple/OhMyMacApp
+        excludes:
+          - Resources/OhMyMac.entitlements
+    dependencies:
+      - package: OhMyMacCore
+      - package: OhMyMacUI
+      - package: FeatureSoftware
+      - package: FeatureUninstaller
+      - package: OhMyMacShell
+    settings:
+      base:
+        PRODUCT_NAME: OhMyMac
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ohmymac.app
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: OhMyMac
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 OhMyMac"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        ARCHS: arm64
+        ONLY_ACTIVE_ARCH: YES
+        CODE_SIGN_ENTITLEMENTS: apple/OhMyMacApp/Resources/OhMyMac.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        COMBINE_HIDPI_IMAGES: YES
+
+schemes:
+  OhMyMac:
+    build:
+      targets:
+        OhMyMac: all
+    run:
+      config: Debug
+    test:
+      config: Debug

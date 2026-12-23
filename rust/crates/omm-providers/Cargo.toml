@@ -1,0 +1,12 @@
+[package]
+name = "omm-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+omm-domain.workspace = true
+omm-scanner.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/omm-domain",
+    "crates/omm-scanner",
+    "crates/omm-providers",
+    "crates/omm-uninstaller",
+    "crates/omm-storage",
+    "crates/omm-engine",
+    "crates/omm-ffi",
+    "crates/omm-cli",
+    "tools/uniffi-bindgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+async-trait = "0.1.92"
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.22"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "process"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+uniffi = { version = "0.33.0", features = ["tokio"] }
+
+omm-domain = { path = "crates/omm-domain" }
+omm-scanner = { path = "crates/omm-scanner" }
+omm-providers = { path = "crates/omm-providers" }
+omm-uninstaller = { path = "crates/omm-uninstaller" }
+omm-storage = { path = "crates/omm-storage" }
+omm-engine = { path = "crates/omm-engine" }

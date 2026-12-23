@@ -1,0 +1,23 @@
+# macOS & Xcode
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+.build/
+.swiftpm/
+
+# Generated FFI binaries & bindings (rebuilt via `just build-core`)
+apple/Packages/OhMyMacCore/Generated/
+apple/Packages/OhMyMacCore/Frameworks/
+
+# Rust
+rust/target/
+**/*.rs.bk
+
+# Local artifacts & logs
+*.log
+*.dmg
+*.pkg
+.env
