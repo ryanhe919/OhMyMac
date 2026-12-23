@@ -41,7 +41,13 @@ public final class SoftwareStore {
     public var searchText = ""
     public var selectedFilter: SoftwareFilter = .all
     public var sortOrder: SoftwareSortOrder = .nameAscending
-    public var selectedItemID: SoftwareItem.ID?
+    // Keep keyboard focus on the originating row when the inspector closes.
+    public private(set) var focusedItemID: SoftwareItem.ID?
+    public var selectedItemID: SoftwareItem.ID? {
+        didSet {
+            if let selectedItemID { focusedItemID = selectedItemID }
+        }
+    }
 
     private let engine: any OhMyMacEngineProtocol
     public let autoRefreshOnAppear: Bool
@@ -55,7 +61,8 @@ public final class SoftwareStore {
         initialError: String? = nil,
         initialSearch: String = "",
         initialFilter: SoftwareFilter = .all,
-        initialSelection: SoftwareItem.ID? = nil
+        initialSelection: SoftwareItem.ID? = nil,
+        initialSort: SoftwareSortOrder = .nameAscending
     ) {
         self.engine = engine
         self.autoRefreshOnAppear = autoRefreshOnAppear
@@ -64,11 +71,14 @@ public final class SoftwareStore {
         self.progress = initialProgress
         self.lastError = initialError
         self.searchText = initialSearch
+        self.sortOrder = initialSort
         self.selectedFilter = initialFilter
         self.selectedItemID = initialSelection
+        self.focusedItemID = initialSelection
     }
 
     public var filteredItems: [SoftwareItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = items.filter { item in
             let matchesFilter: Bool = switch selectedFilter {
             case .all:
@@ -84,7 +94,6 @@ public final class SoftwareStore {
             }
 
             guard matchesFilter else { return false }
-            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             if query.isEmpty { return true }
             return item.name.localizedCaseInsensitiveContains(query)
                 || item.installPath.localizedCaseInsensitiveContains(query)
@@ -104,9 +113,12 @@ public final class SoftwareStore {
             }
         case .sizeDescending:
             return filtered.sorted {
-                let lhs = $0.diskBytes ?? 0
-                let rhs = $1.diskBytes ?? 0
-                if lhs != rhs { return lhs > rhs }
+                switch ($0.diskBytes, $1.diskBytes) {
+                case let (lhs?, rhs?) where lhs != rhs: return lhs > rhs
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
                 return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }
         }
@@ -115,6 +127,32 @@ public final class SoftwareStore {
     public var selectedItem: SoftwareItem? {
         guard let selectedItemID else { return nil }
         return items.first(where: { $0.id == selectedItemID })
+    }
+
+    public func count(for filter: SoftwareFilter) -> Int {
+        switch filter {
+        case .all: items.count
+        case .apps: appCount
+        case .appStore: appStoreCount
+        case .brewFormula: formulaCount
+        case .brewCask: caskCount
+        }
+    }
+
+    public func reconcileSelection() {
+        if let id = selectedItemID, !filteredItems.contains(where: { $0.id == id }) {
+            selectedItemID = nil
+        }
+    }
+
+    @discardableResult
+    public func moveSelection(by delta: Int) -> SoftwareItem.ID? {
+        let visible = filteredItems
+        guard !visible.isEmpty else { return nil }
+        let index = visible.firstIndex { $0.id == (selectedItemID ?? focusedItemID) } ?? (delta > 0 ? -1 : visible.count)
+        let next = min(max(index + delta, 0), visible.count - 1)
+        selectedItemID = visible[next].id
+        return selectedItemID
     }
 
     public var appCount: Int {
@@ -160,9 +198,7 @@ public final class SoftwareStore {
             }
             self.items = scanned
             self.refreshCount += 1
-            if let currentID = selectedItemID, !scanned.contains(where: { $0.id == currentID }) {
-                self.selectedItemID = nil
-            }
+            reconcileSelection()
         } catch {
             self.lastError = error.localizedDescription
         }

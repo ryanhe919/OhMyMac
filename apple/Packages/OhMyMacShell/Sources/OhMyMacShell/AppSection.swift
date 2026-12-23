@@ -20,7 +20,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     public var systemImage: String {
         switch self {
         case .software: "square.grid.2x2"
-        case .uninstaller: "trash.slash"
+        case .uninstaller: "checkmark.shield"
         case .diagnostics: "cpu"
         }
     }

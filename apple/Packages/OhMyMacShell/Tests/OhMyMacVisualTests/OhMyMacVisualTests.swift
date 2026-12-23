@@ -59,7 +59,7 @@ private final class GatedRefreshEngine: OhMyMacEngineProtocol, @unchecked Sendab
 @MainActor
 @Suite("OhMyMac Visual & Stability Verification", .serialized)
 struct OhMyMacVisualTests {
-    private static var outputDirectory: URL {
+    static var outputDirectory: URL {
         if let env = ProcessInfo.processInfo.environment["OHMYMAC_VISUAL_OUT"], !env.isEmpty {
             return URL(fileURLWithPath: env, isDirectory: true)
         }
@@ -266,7 +266,7 @@ struct OhMyMacVisualTests {
             in: outDir
         )
 
-        // 8. Software Dashboard — Error State Banner in Fixed Status Pill
+        // 8. Software Dashboard — Recoverable error with cached results
         try capture(
             RootSplitView(
                 engine: MockOhMyMacEngine(scenario: .error("扫描 /opt/homebrew 失败：权限不足")),
@@ -593,7 +593,7 @@ struct OhMyMacVisualTests {
         #expect(screen.contains(leftPlacement.frame))
     }
 
-    private func coachCompositePreview(
+    func coachCompositePreview(
         status: FullDiskAccessStatus,
         step: FDACoachStep,
         dark: Bool
@@ -815,7 +815,7 @@ struct OhMyMacVisualTests {
 
     // MARK: - Window-Backed Rendering Helper
 
-    private func makeWindow<V: View>(
+    func makeWindow<V: View>(
         rootView: V,
         size: CGSize,
         dark: Bool
@@ -827,6 +827,8 @@ struct OhMyMacVisualTests {
                 .frame(width: size.width, height: size.height)
         )
         let hostingView = NSHostingView(rootView: styledRoot)
+        // The fixture already supplies full content coordinates, including the titlebar.
+        hostingView.safeAreaRegions = []
         hostingView.sizingOptions = []
         hostingView.frame = CGRect(origin: .zero, size: size)
         hostingView.appearance = appearance
@@ -852,7 +854,7 @@ struct OhMyMacVisualTests {
         return (window, hostingView)
     }
 
-    private func capture<V: View>(
+    func capture<V: View>(
         _ view: V,
         filename: String,
         size: CGSize,
@@ -862,6 +864,8 @@ struct OhMyMacVisualTests {
         let (window, hostingView) = makeWindow(rootView: view, size: size, dark: dark)
         defer { window.close() }
 
+        // This offscreen pass verifies content and layout. Liquid Glass is composited
+        // by WindowServer, so review its appearance separately in a key app window.
         // Force full SwiftUI layout + display pass at 2x Retina scale.
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         window.layoutIfNeeded()

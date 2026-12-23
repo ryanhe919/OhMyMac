@@ -1,9 +1,11 @@
 import Foundation
+import Synchronization
 internal import OhMyMacCoreBindings
 
 /// Production implementation of `OhMyMacEngineProtocol` backed by the Rust core via UniFFI.
 public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     private let handle: OhMyMacCoreHandle
+    private let displaySnapshot = Mutex<[SoftwareItem]?>(nil)
 
     public init() {
         self.handle = OhMyMacCoreHandle()
@@ -21,7 +23,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
 
     public func cachedSoftware() -> [SoftwareItem] {
-        handle.cachedSoftware().map(Self.mapItem)
+        displaySnapshot.withLock { $0 } ?? handle.cachedSoftware().map(Self.mapItem)
     }
 
     public func scanSoftware(
@@ -30,7 +32,10 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
         let listener: ScanProgressListener? = onProgress.map { CallbackBridge(handler: $0) }
         do {
             let rawItems = try await handle.scanSoftware(listener: listener)
-            return rawItems.map(Self.mapItem)
+            // This nonisolated async method runs off the main actor. Keep cached reads synchronous.
+            let items = rawItems.map { Self.mapItem($0).withIndexedApplicationInfo() }
+            displaySnapshot.withLock { $0 = items }
+            return items
         } catch let error as FfiError {
             throw Self.mapError(error)
         }

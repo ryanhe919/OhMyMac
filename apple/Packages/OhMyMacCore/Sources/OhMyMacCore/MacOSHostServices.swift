@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import UniformTypeIdentifiers
 
 /// Detailed Full Disk Access status & context used by the onboarding tutorial.
 public struct FullDiskAccessStatus: Equatable, Sendable {
@@ -317,6 +318,10 @@ public final class AppIconCache {
         let key = path as NSString
         if let existing = cache.object(forKey: key) {
             return existing
+        }
+        if path.lowercased().hasSuffix(".app"), !FileManager.default.fileExists(atPath: path) {
+            // Do not cache the fallback. The bundle may become available on the next refresh.
+            return NSWorkspace.shared.icon(for: .applicationBundle)
         }
         let icon = NSWorkspace.shared.icon(forFile: path)
         cache.setObject(icon, forKey: key)
