@@ -385,6 +385,7 @@ public final class FullDiskAccessCoachController {
     private var spotlightPanel: NSPanel?
     private var trackingTask: Task<Void, Never>?
     private var onStatusChanged: ((FullDiskAccessStatus) -> Void)?
+    private var canRelaunch: () -> Bool = { true }
     private var userDraggedCoachPanel = false
     private var lastAppliedCoachOrigin: CGPoint?
 
@@ -394,7 +395,11 @@ public final class FullDiskAccessCoachController {
         coachPanel != nil
     }
 
-    public func start(onStatusChanged: ((FullDiskAccessStatus) -> Void)? = nil) {
+    public func start(
+        canRelaunch: @escaping () -> Bool = { true },
+        onStatusChanged: ((FullDiskAccessStatus) -> Void)? = nil
+    ) {
+        self.canRelaunch = canRelaunch
         self.onStatusChanged = onStatusChanged
 
         // Always jump System Settings directly to Privacy & Security -> Full Disk Access.
@@ -499,7 +504,8 @@ public final class FullDiskAccessCoachController {
                     current.isCheckingStatus = false
                 }
             },
-            onRelaunch: {
+            onRelaunch: { [weak self] in
+                guard self?.canRelaunch() ?? true else { return }
                 MacOSHostServices.relaunchCurrentApp()
             },
             onClose: { [weak self] in

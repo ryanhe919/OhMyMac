@@ -10,6 +10,7 @@ public struct FullDiskAccessGuideView: View {
     @State private var hasOpenedSettings: Bool
     @State private var isChecking = false
     @State private var lastChecked: Date?
+    private let hasActiveOperations: Bool
     private let onRefreshStatus: () -> FullDiskAccessStatus
     private let onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
@@ -17,11 +18,13 @@ public struct FullDiskAccessGuideView: View {
     public init(
         initialStatus: FullDiskAccessStatus? = nil,
         initialHasOpenedSettings: Bool = false,
+        hasActiveOperations: Bool = false,
         onRefreshStatus: @escaping () -> FullDiskAccessStatus = { MacOSHostServices.fullDiskAccessStatus() },
         onClose: (() -> Void)? = nil
     ) {
         _status = State(initialValue: initialStatus ?? onRefreshStatus())
         _hasOpenedSettings = State(initialValue: initialHasOpenedSettings)
+        self.hasActiveOperations = hasActiveOperations
         self.onRefreshStatus = onRefreshStatus
         self.onClose = onClose
     }
@@ -102,8 +105,10 @@ public struct FullDiskAccessGuideView: View {
                     if hasOpenedSettings && !status.isGranted {
                         Button("重新打开") { MacOSHostServices.relaunchCurrentApp() }
                             .buttonStyle(MacButtonStyle())
-                            .disabled(status.appBundleURL.pathExtension != "app")
-                            .help("已选择“稍后”时，可重新启动 OhMyMac 使权限生效")
+                            .disabled(status.appBundleURL.pathExtension != "app" || hasActiveOperations)
+                            .help(hasActiveOperations
+                                  ? "当前有升级或清理任务正在运行，请等待完成后再重启 OhMyMac"
+                                  : "已选择“稍后”时，可重新启动 OhMyMac 使权限生效")
                     }
                 }
             }

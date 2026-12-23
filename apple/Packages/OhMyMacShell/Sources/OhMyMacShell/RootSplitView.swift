@@ -39,12 +39,19 @@ public struct RootSplitView: View {
     public var body: some View {
         GeometryReader { proxy in
             let layout = MacLayout(size: proxy.size)
-            let drawer = layout.floatingInspector && selectedSection == .software ? softwareStore.selectedItem : nil
+            let drawer = (layout.floatingInspector
+                && selectedSection == .software
+                && softwareStore.mode == .allApps
+                && softwareStore.inspectingFilesItem == nil)
+                ? softwareStore.selectedItem
+                : nil
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
-                    MacSidebar(selected: $selectedSection) { health = engine.health() }
-                        .frame(width: layout.sidebar)
-                        .padding([.leading, .vertical], 8)
+                    MacSidebar(selected: $selectedSection, updateBadgeCount: softwareStore.outdatedCount) {
+                        health = engine.health()
+                    }
+                    .frame(width: layout.sidebar)
+                    .padding([.leading, .vertical], 8)
 
                     detailContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -56,7 +63,9 @@ public struct RootSplitView: View {
                 .disabled(drawer != nil)
                 .accessibilityHidden(drawer != nil)
                 if let drawer {
-                    FloatingSoftwareInspector(item: drawer) { softwareStore.selectedItemID = nil }
+                    FloatingSoftwareInspector(item: drawer, store: softwareStore) {
+                        softwareStore.selectedItemID = nil
+                    }
                 }
             }
             .environment(\.macLayout, layout)
@@ -72,6 +81,68 @@ public struct RootSplitView: View {
         .sheet(isPresented: $previewRemoval) {
             RemovalPreviewView()
         }
+        // Audit P0 fix: host blocking sudo, trash, high-risk confirmation, and Manifest sheets at window level
+        // so switching sidebar sections can never unmount or deadlock an in-flight prompt.
+        .sheet(
+            item: $softwareStore.pendingSudoPrompt,
+            onDismiss: {
+                if softwareStore.pendingSudoPrompt != nil {
+                    softwareStore.cancelSudoPrompt(openInTerminal: false)
+                }
+            }
+        ) { prompt in
+            SudoPasswordSheet(
+                prompt: prompt,
+                onSubmit: { password, remember in
+                    await softwareStore.submitSudoPassword(password, rememberForQueue: remember)
+                },
+                onCancel: {
+                    softwareStore.cancelSudoPrompt(openInTerminal: false)
+                },
+                onOpenInTerminal: {
+                    softwareStore.cancelSudoPrompt(openInTerminal: true)
+                }
+            )
+        }
+        .sheet(item: $softwareStore.pendingTrashRequest) { request in
+            TrashConfirmationSheet(
+                request: request,
+                isExecuting: softwareStore.isMovingToTrash,
+                onConfirm: { artifacts, appsToQuit in
+                    Task {
+                        await softwareStore.executeTrash(
+                            artifacts: artifacts,
+                            quitRunningApps: appsToQuit,
+                            isDestructiveReset: request.isDestructiveReset
+                        )
+                    }
+                },
+                onCancel: {
+                    softwareStore.pendingTrashRequest = nil
+                }
+            )
+        }
+        .sheet(item: $softwareStore.pendingHighRiskAction) { action in
+            HighRiskConfirmationSheet(
+                action: action,
+                isExecuting: softwareStore.isExecutingGovernanceAction,
+                onConfirm: {
+                    softwareStore.confirmPendingHighRiskAction()
+                },
+                onCancel: {
+                    softwareStore.cancelPendingHighRiskAction()
+                }
+            )
+        }
+        .sheet(isPresented: $softwareStore.isManifestSheetPresented) {
+            ManifestSheet(
+                store: softwareStore,
+                initialTab: softwareStore.manifestInitialTab,
+                onClose: {
+                    softwareStore.isManifestSheetPresented = false
+                }
+            )
+        }
     }
 
     @ViewBuilder
@@ -85,6 +156,7 @@ public struct RootSplitView: View {
                 initialProbePath: uninstallerProbePath,
                 initialProbeResult: uninstallerProbeResult,
                 initialHasFDA: uninstallerHasFDA,
+                hasActiveOperations: softwareStore.hasActiveOperations,
                 onGuidePresentationChange: { presentingGuide = $0 }
             )
         case .diagnostics:
@@ -95,6 +167,7 @@ public struct RootSplitView: View {
 
 private struct MacSidebar: View {
     @Binding var selected: AppSection
+    let updateBadgeCount: Int
     let refreshHealth: () -> Void
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var scheme
@@ -129,7 +202,13 @@ private struct MacSidebar: View {
                                 }
                             }
                         } label: {
-                            row(section.title, section.systemImage, active: active, hover: hovered == section)
+                            row(
+                                section.title,
+                                section.systemImage,
+                                active: active,
+                                hover: hovered == section,
+                                badge: section == .software && updateBadgeCount > 0 ? updateBadgeCount : nil
+                            )
                         }
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .onHover { hovered = $0 ? section : (hovered == section ? nil : hovered) }
@@ -182,13 +261,22 @@ private struct MacSidebar: View {
     }
 
     @ViewBuilder
-    private func row(_ title: String, _ symbol: String, active: Bool, hover: Bool) -> some View {
+    private func row(_ title: String, _ symbol: String, active: Bool, hover: Bool, badge: Int? = nil) -> some View {
         let content = HStack(spacing: 11) {
             Image(systemName: symbol).font(.system(size: 16, weight: .medium))
                 .foregroundStyle(active ? Theme.accentBlue : Theme.detail)
                 .frame(width: 18).accessibilityHidden(true)
             Text(title).font(.system(size: 14, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? Theme.sidebarLabel : Theme.ink)
+            if let badge {
+                Spacer(minLength: 4)
+                Text("\(badge)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 6.5)
+                    .frame(height: 18)
+                    .background(Theme.primaryButton, in: Capsule())
+            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)

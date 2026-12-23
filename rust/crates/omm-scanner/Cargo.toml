@@ -5,4 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+omm-domain.workspace = true
+plist.workspace = true
+rayon.workspace = true
 tracing.workspace = true

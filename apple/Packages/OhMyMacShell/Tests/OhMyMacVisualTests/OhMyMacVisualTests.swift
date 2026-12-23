@@ -54,6 +54,32 @@ private final class GatedRefreshEngine: OhMyMacEngineProtocol, @unchecked Sendab
     func validateRemovablePath(_ path: String) throws -> Bool {
         true
     }
+
+    func inspectAppStorage(appID: String) async throws -> AppStorageBreakdown {
+        AppStorageBreakdown(appID: appID, binaryBytes: 0, cacheBytes: 0, userDataBytes: 0, otherBytes: 0, artifacts: [])
+    }
+
+    func scanGlobalSpace() async throws -> GlobalSpaceReport {
+        GlobalSpaceReport(totalCacheBytes: 0, totalOrphanBytes: 0, totalQuickCleanBytes: 0, appCacheSummaries: [], orphanGroups: [], quickCleanItems: [])
+    }
+
+    func checkBrewOutdated(greedy: Bool) async throws -> [BrewOutdatedEntry] {
+        []
+    }
+
+    func runBrewUpgrade(
+        operationID: String,
+        tokens: [String],
+        isCask: Bool,
+        onLog: (@Sendable (OperationLogEvent) -> Void)?,
+        onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+    ) async throws -> Bool {
+        true
+    }
+
+    func cancelOperation(operationID: String) -> Bool {
+        true
+    }
 }
 
 @MainActor

@@ -11,7 +11,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .software: "软件总览"
+        case .software: "应用管理"
         case .uninstaller: "安全卸载"
         case .diagnostics: "内核诊断"
         }

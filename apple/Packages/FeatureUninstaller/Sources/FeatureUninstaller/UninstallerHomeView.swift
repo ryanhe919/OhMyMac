@@ -17,6 +17,7 @@ public struct UninstallerHomeView: View {
     }
 
     private let engine: any OhMyMacEngineProtocol
+    private let hasActiveOperations: Bool
     @State private var probePath: String
     @State private var probeResult: ProbeResult?
     @State private var fdaStatus: FullDiskAccessStatus
@@ -32,9 +33,11 @@ public struct UninstallerHomeView: View {
         initialProbePath: String = "/System/Applications/Safari.app",
         initialProbeResult: ProbeResult? = nil,
         initialHasFDA: Bool? = nil,
+        hasActiveOperations: Bool = false,
         onGuidePresentationChange: @escaping (Bool) -> Void = { _ in }
     ) {
         self.engine = engine
+        self.hasActiveOperations = hasActiveOperations
         self.onGuidePresentationChange = onGuidePresentationChange
         _probePath = State(initialValue: initialProbePath)
         _probeResult = State(initialValue: initialProbeResult)
@@ -74,7 +77,7 @@ public struct UninstallerHomeView: View {
                         .font(.system(size: 12)).foregroundStyle(Theme.detail)
                         .padding(.horizontal, 4).padding(.top, 10)
                     sectionHeader("移除规则") {
-                        Text("关联文件扫描尚未开放").font(.system(size: 12)).foregroundStyle(Theme.detail)
+                        Text("所有高危移除均经 Rust SafetyGuard 校验与二次确认").font(.system(size: 12)).foregroundStyle(Theme.detail)
                     }
                     MacGroup {
                         rule("trash", "废纸篓优先", "确认后移入，可从废纸篓恢复。")
@@ -97,6 +100,7 @@ public struct UninstallerHomeView: View {
         }) {
             FullDiskAccessGuideView(
                 initialStatus: fdaStatus,
+                hasActiveOperations: hasActiveOperations,
                 onRefreshStatus: {
                     let current = MacOSHostServices.fullDiskAccessStatus()
                     fdaStatus = current
@@ -129,7 +133,9 @@ public struct UninstallerHomeView: View {
                     .buttonStyle(MacButtonStyle(.secondary))
                     if !granted {
                         Button("分步引导") {
-                            FullDiskAccessCoachController.shared.start { fdaStatus = $0 }
+                            FullDiskAccessCoachController.shared.start(
+                                canRelaunch: { !hasActiveOperations }
+                            ) { fdaStatus = $0 }
                         }
                         .buttonStyle(MacButtonStyle(.primary))
                         .help("打开系统设置，并在旁边显示分步指引")

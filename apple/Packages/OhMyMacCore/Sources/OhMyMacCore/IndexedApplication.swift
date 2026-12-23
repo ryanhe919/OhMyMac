@@ -1,17 +1,18 @@
 import CoreServices
 import Foundation
 
-/// Fill missing presentation fields from the local Spotlight index. Never walk user
-/// directories or treat a Homebrew directory's entry count as its disk usage.
+/// Fill missing presentation fields (and `kMDItemLastUsedDate`) from the local Spotlight index.
+/// Never walk user directories or treat a Homebrew directory's entry count as its disk usage.
 extension SoftwareItem {
     func withIndexedApplicationInfo() -> SoftwareItem {
-        guard source == .appBundle || source == .appStore || source == .system,
-              version == nil || bundleID == nil || diskBytes == nil || architecture == .unknown,
+        guard source == .appBundle || source == .appStore || source == .system || source == .homebrewCask,
+              installPath.hasSuffix(".app"),
               let item = MDItemCreate(kCFAllocatorDefault, installPath as CFString)
         else { return self }
         let fields = [
             "kMDItemVersion", "kMDItemCFBundleIdentifier",
             "kMDItemExecutableArchitectures", "kMDItemPhysicalSize",
+            "kMDItemLastUsedDate",
         ]
         guard let attributes = MDItemCopyAttributes(item, fields as CFArray) as? [String: Any]
         else { return self }
@@ -30,13 +31,32 @@ extension SoftwareItem {
         }
         let physicalSize = (attributes["kMDItemPhysicalSize"] as? NSNumber)
             .flatMap { UInt64(exactly: $0.int64Value) }
+        let indexedLastUsed: UInt64? = (attributes["kMDItemLastUsedDate"] as? Date)
+            .flatMap { $0.timeIntervalSince1970 > 0 ? UInt64($0.timeIntervalSince1970) : nil }
+
         return SoftwareItem(
-            id: id, name: name,
+            id: id,
+            name: name,
             bundleID: bundleID ?? (attributes["kMDItemCFBundleIdentifier"] as? String),
             version: version ?? (attributes["kMDItemVersion"] as? String),
-            source: source, installPath: installPath,
+            bundleVersion: bundleVersion,
+            source: source,
+            installPath: installPath,
+            resolvedPath: resolvedPath,
             architecture: architecture == .unknown ? indexedArchitecture : architecture,
-            diskBytes: diskBytes ?? physicalSize, isProtected: isProtected
+            diskBytes: diskBytes ?? physicalSize,
+            isProtected: isProtected,
+            brewToken: brewToken,
+            brewTap: brewTap,
+            installedOnRequest: installedOnRequest,
+            isPinned: isPinned,
+            masAppID: masAppID,
+            sparkleFeedURL: sparkleFeedURL,
+            sparklePublicEDKey: sparklePublicEDKey,
+            caskZapPaths: caskZapPaths,
+            lastUsedEpoch: indexedLastUsed ?? lastUsedEpoch,
+            appGroupIDs: appGroupIDs,
+            requiresAdminUpgrade: requiresAdminUpgrade
         )
     }
 }
