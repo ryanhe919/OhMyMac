@@ -776,6 +776,7 @@
 "cleanup.action.dockerContainer" = "移除 Docker 容器（不可撤销）";
 "cleanup.action.dockerBuildCache" = "清理 Docker 构建缓存（不可撤销）";
 "cleanup.action.ollamaModel" = "移除 Ollama 模型（不可撤销）";
+"cleanup.action.xcodeUnavailableSimulators" = "清理不可用 Xcode 模拟器（不可撤销）";
 "cleanup.action.advisory" = "仅提示";
 
 "cleanup.risk.safe" = "安全";
@@ -808,6 +809,7 @@
 
 "cleanup.banner.completed" = "清理完成：成功 %lld 项，释放约 %@";
 "cleanup.banner.completedFailedSuffix" = "，失败 %lld 项";
+"cleanup.banner.warningsTitle" = "扫描提示（%lld）";
 
 "cleanup.card.total" = "可释放空间";
 "cleanup.card.pendingScan" = "待扫描";

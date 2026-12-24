@@ -1,8 +1,11 @@
 //! 活跃进程、常驻服务与容器挂载路径的保护状态采集与匹配。
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use omm_scanner::read_app_bundle_plist_info;
 
 const EXCLUDED_SYSTEM_ROOTS: &[&str] = &[
     // 排除匹配过宽的系统根目录路径
@@ -22,6 +25,13 @@ const EXCLUDED_SYSTEM_PREFIXES: &[&str] = &[
     "/Library/Apple/",
 ];
 
+const GENERIC_APP_TOKENS: &[&str] = &[
+    // 避免过宽匹配的通用进程名与短标识符集合
+    "app", "agent", "bin", "cache", "caches", "client", "com", "core", "daemon", "data", "desktop",
+    "gpu", "helper", "launcher", "mac", "macos", "main", "net", "org", "plugin", "renderer",
+    "service", "shell", "system", "updater", "utility", "worker",
+];
+
 /// 描述被活跃进程、系统服务、定时任务或容器引用的路径信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivePathReference {
@@ -34,6 +44,8 @@ pub struct ActivePathReference {
 #[derive(Debug, Default, Clone)]
 pub struct ActiveUsageSnapshot {
     references: Vec<ActivePathReference>,
+    running_bundle_ids: HashMap<String, String>,
+    running_app_names: HashMap<String, String>,
 }
 
 impl ActiveUsageSnapshot {
@@ -42,6 +54,7 @@ impl ActiveUsageSnapshot {
         let mut refs = Vec::new();
         collect_running_processes(&mut refs);
         collect_lsof_cwd_and_txt(&mut refs);
+        let (running_bundle_ids, running_app_names) = extract_running_app_identities(&refs);
         collect_launchd_services(&mut refs);
         collect_crontab_paths(&mut refs);
 
@@ -53,7 +66,11 @@ impl ActiveUsageSnapshot {
             );
         }
 
-        Self { references: refs }
+        Self {
+            references: refs,
+            running_bundle_ids,
+            running_app_names,
+        }
     }
 
     /// 根据显式路径引用列表构建确定性的活跃占用快照。
@@ -62,7 +79,75 @@ impl ActiveUsageSnapshot {
         for (path, desc) in entries {
             push_reference(&mut refs, path, desc);
         }
-        Self { references: refs }
+        let (running_bundle_ids, running_app_names) = extract_running_app_identities(&refs);
+        Self {
+            references: refs,
+            running_bundle_ids,
+            running_app_names,
+        }
+    }
+
+    /// 附加已知运行中应用的标识与名称，便于缓存保护测试与运行时判定。
+    pub fn with_running_apps(mut self, apps: Vec<(Option<String>, String)>) -> Self {
+        for (bundle_id, app_name) in apps {
+            record_running_app_identity(
+                bundle_id.as_deref(),
+                &app_name,
+                &mut self.running_bundle_ids,
+                &mut self.running_app_names,
+            );
+        }
+        self
+    }
+
+    /// 检查指定缓存或应用目录是否关联到当前运行中的应用程序或进程。
+    pub fn match_running_app_for_entry(&self, entry_name: &str, path: &Path) -> Option<String> {
+        if let Some(in_use) = self.is_path_in_use(path) {
+            return Some(in_use);
+        }
+        let lower = entry_name.to_lowercase();
+        let trimmed = lower.strip_suffix(".savedstate").unwrap_or(&lower);
+        if let Some(app_name) = self.match_running_bundle_id(trimmed) {
+            return Some(format!("应用「{app_name}」正在运行"));
+        }
+        if let Some(app_name) = self.match_running_app_name(trimmed) {
+            return Some(format!("应用「{app_name}」正在运行"));
+        }
+        None
+    }
+
+    /// 按 Bundle ID 精确或命名空间前缀匹配当前运行中的应用。
+    fn match_running_bundle_id(&self, entry_lower: &str) -> Option<&str> {
+        if let Some(app_name) = self.running_bundle_ids.get(entry_lower) {
+            return Some(app_name.as_str());
+        }
+        for (bid, app_name) in &self.running_bundle_ids {
+            if entry_lower.starts_with(&format!("{bid}."))
+                || bid.starts_with(&format!("{entry_lower}."))
+            {
+                return Some(app_name.as_str());
+            }
+        }
+        None
+    }
+
+    /// 按归一化应用名称或标识符末段匹配当前运行中的应用。
+    fn match_running_app_name(&self, entry_lower: &str) -> Option<&str> {
+        let norm = normalize_identity_token(entry_lower);
+        if is_distinctive_token(&norm)
+            && let Some(app_name) = self.running_app_names.get(&norm)
+        {
+            return Some(app_name.as_str());
+        }
+        if let Some(last) = entry_lower.rsplit('.').next() {
+            let last_norm = normalize_identity_token(last);
+            if is_distinctive_token(&last_norm)
+                && let Some(app_name) = self.running_app_names.get(&last_norm)
+            {
+                return Some(app_name.as_str());
+            }
+        }
+        None
     }
 
     /// 检查目标产物路径或其所属项目根目录是否受活跃占用保护。
@@ -352,6 +437,96 @@ fn extract_paths_from_token(token: &str) -> Vec<PathBuf> {
         results.push(PathBuf::from(rhs));
     }
     results
+}
+
+/// 从活跃进程引用的应用包路径中提取运行中应用的标识符与归一化名称映射。
+fn extract_running_app_identities(
+    refs: &[ActivePathReference],
+) -> (HashMap<String, String>, HashMap<String, String>) {
+    let mut bundle_ids = HashMap::new();
+    let mut app_names = HashMap::new();
+    let mut seen_bundles = HashSet::new();
+
+    for entry in refs {
+        let Some(bundle) = find_enclosing_app_bundle(&entry.path) else {
+            continue;
+        };
+        if !seen_bundles.insert(bundle.clone()) {
+            continue;
+        }
+        let stem = bundle
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("App")
+            .to_string();
+        let plist_info = read_app_bundle_plist_info(&bundle);
+        let display_name = plist_info
+            .as_ref()
+            .and_then(|i| i.display_name.clone())
+            .unwrap_or_else(|| stem.clone());
+        let bid = plist_info.as_ref().and_then(|i| i.bundle_id.as_deref());
+        record_running_app_identity(bid, &display_name, &mut bundle_ids, &mut app_names);
+        record_running_app_identity(None, &stem, &mut bundle_ids, &mut app_names);
+    }
+
+    (bundle_ids, app_names)
+}
+
+/// 将单个运行中应用的标识符与名称写入匹配索引表。
+fn record_running_app_identity(
+    bundle_id: Option<&str>,
+    app_name: &str,
+    bundle_ids: &mut HashMap<String, String>,
+    app_names: &mut HashMap<String, String>,
+) {
+    let label = app_name.trim().to_string();
+    if label.is_empty() {
+        return;
+    }
+    if let Some(bid) = bundle_id {
+        let bid_lower = bid.trim().to_lowercase();
+        if !bid_lower.is_empty() {
+            bundle_ids.insert(bid_lower.clone(), label.clone());
+            if let Some(last) = bid_lower.rsplit('.').next() {
+                let last_norm = normalize_identity_token(last);
+                if is_distinctive_token(&last_norm) {
+                    app_names.entry(last_norm).or_insert_with(|| label.clone());
+                }
+            }
+        }
+    }
+    let norm = normalize_identity_token(&label);
+    if is_distinctive_token(&norm) {
+        app_names.entry(norm).or_insert(label);
+    }
+}
+
+/// 沿路径祖先链定位所属的最外层 macOS 应用程序包目录。
+fn find_enclosing_app_bundle(path: &Path) -> Option<PathBuf> {
+    let mut outer: Option<PathBuf> = None;
+    for ancestor in path.ancestors() {
+        if ancestor
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+        {
+            outer = Some(ancestor.to_path_buf());
+        }
+    }
+    outer
+}
+
+/// 将应用或目录名称规整为仅保留小写字母和数字的比对标识。
+fn normalize_identity_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// 判断归一化后的标识词是否具有足够区分度以用于运行中应用匹配。
+fn is_distinctive_token(token: &str) -> bool {
+    token.len() >= 3 && !GENERIC_APP_TOKENS.contains(&token)
 }
 
 #[cfg(test)]

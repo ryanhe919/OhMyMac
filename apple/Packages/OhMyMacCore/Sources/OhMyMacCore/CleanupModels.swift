@@ -70,6 +70,7 @@ public enum CleanupActionKind: String, Sendable, Hashable {
   case dockerContainerRemove = "docker_container_remove"
   case dockerBuildCachePrune = "docker_build_cache_prune"
   case ollamaModelRemove = "ollama_model_remove"
+  case xcodeUnavailableSimulatorsPrune = "xcode_unavailable_simulators_prune"
   case advisoryOnly = "advisory_only"
 
   public var isIrreversibleCLI: Bool {
@@ -78,7 +79,8 @@ public enum CleanupActionKind: String, Sendable, Hashable {
       .dockerVolumeRemove,
       .dockerContainerRemove,
       .dockerBuildCachePrune,
-      .ollamaModelRemove:
+      .ollamaModelRemove,
+      .xcodeUnavailableSimulatorsPrune:
       return true
     case .moveToTrash, .advisoryOnly:
       return false
@@ -93,6 +95,7 @@ public enum CleanupActionKind: String, Sendable, Hashable {
     case .dockerContainerRemove: L10n.tr("cleanup.action.dockerContainer")
     case .dockerBuildCachePrune: L10n.tr("cleanup.action.dockerBuildCache")
     case .ollamaModelRemove: L10n.tr("cleanup.action.ollamaModel")
+    case .xcodeUnavailableSimulatorsPrune: L10n.tr("cleanup.action.xcodeUnavailableSimulators")
     case .advisoryOnly: L10n.tr("cleanup.action.advisory")
     }
   }

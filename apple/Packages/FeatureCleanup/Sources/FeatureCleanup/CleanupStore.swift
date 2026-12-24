@@ -18,6 +18,7 @@ public final class CleanupStore {
   public private(set) var executionStatusText: String?
   public private(set) var lastExecutionSummary: CleanupExecutionSummary?
   public private(set) var selectionGuardNotice: String?
+  public private(set) var warningsDismissed = false
 
   public var selectedFilter: CleanupFilter = .all
   public var sortOrder: CleanupSortOrder = .sizeDescending
@@ -140,6 +141,10 @@ public final class CleanupStore {
     report?.totalReclaimableBytes ?? 0
   }
 
+  public var visibleWarnings: [String] {
+    warningsDismissed ? [] : (report?.warnings ?? [])
+  }
+
   /// 查询指定清理分类对应的汇总统计信息。
   public func summary(for category: CleanupCategory) -> CategorySummary? {
     report?.categorySummaries.first(where: { $0.category == category })
@@ -233,6 +238,11 @@ public final class CleanupStore {
     selectionGuardNotice = nil
   }
 
+  /// 关闭当前扫描报告中的权限或环境提示横幅。
+  public func dismissWarnings() {
+    warningsDismissed = true
+  }
+
   /// 触发深度清理异步扫描并实时更新进度与结果报告。
   public func scan() async {
     guard !isScanning && !isExecutingCleanup else { return }
@@ -254,6 +264,7 @@ public final class CleanupStore {
         }
       }
       self.report = nextReport
+      self.warningsDismissed = false
       self.selectedIDs = Self.defaultSelection(for: nextReport.items)
       if let currentID = selectedItemID,
         !nextReport.items.contains(where: { $0.id == currentID })
@@ -285,7 +296,10 @@ public final class CleanupStore {
 
   /// 将指定条目加入永久忽略名单并从当前报告中移除。
   public func ignoreItem(_ item: CleanupItem) {
-    let key = item.isFilesystemPath ? item.targetPath : item.resourceID
+    let key =
+      (item.action == .advisoryOnly || !item.isFilesystemPath)
+      ? item.resourceID
+      : item.targetPath
     do {
       let updated = try engine.addCleanupIgnoredPath(key)
       self.config = updated
@@ -325,7 +339,7 @@ public final class CleanupStore {
         let outcome = await executeCLIItem(item)
         if outcome.succeeded {
           succeededIDs.insert(item.id)
-          freedBytes += item.sizeBytes
+          freedBytes += outcome.reclaimedBytes
         }
         outcomes.append(outcome)
       }
@@ -409,7 +423,7 @@ public final class CleanupStore {
     return CleanupActionOutcome(
       itemID: item.id,
       succeeded: true,
-      reclaimedBytes: item.sizeBytes,
+      reclaimedBytes: max(outcome.reclaimedBytes, item.sizeBytes),
       message: outcome.message
     )
   }

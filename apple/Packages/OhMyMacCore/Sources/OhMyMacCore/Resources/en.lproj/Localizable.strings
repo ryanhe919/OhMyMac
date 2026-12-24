@@ -776,6 +776,7 @@
 "cleanup.action.dockerContainer" = "Remove Docker Container (Irreversible)";
 "cleanup.action.dockerBuildCache" = "Prune Docker Build Cache (Irreversible)";
 "cleanup.action.ollamaModel" = "Remove Ollama Model (Irreversible)";
+"cleanup.action.xcodeUnavailableSimulators" = "Prune Unavailable Xcode Simulators (Irreversible)";
 "cleanup.action.advisory" = "Advisory Only";
 
 "cleanup.risk.safe" = "Safe";
@@ -808,6 +809,7 @@
 
 "cleanup.banner.completed" = "Cleaned %lld items, freed about %@";
 "cleanup.banner.completedFailedSuffix" = ", %lld failed";
+"cleanup.banner.warningsTitle" = "Scan Notices (%lld)";
 
 "cleanup.card.total" = "Reclaimable";
 "cleanup.card.pendingScan" = "Not Scanned";

@@ -2,19 +2,26 @@
 
 use std::error::Error;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use omm_cleanup::DeepCleanupService;
 use omm_cleanup::active_guard::ActiveUsageSnapshot;
+use omm_cleanup::broken_launch_items::scan_broken_launch_items_in;
+use omm_cleanup::broken_prefs::scan_broken_preferences_in;
 use omm_cleanup::duplicates::scan_duplicate_files;
 use omm_cleanup::installers::scan_old_installers;
+use omm_cleanup::ios_backups::scan_ios_backups_and_firmware_in;
+use omm_cleanup::media_versions::scan_media_and_versions_in;
 use omm_cleanup::stale_projects::scan_stale_projects_with_threshold;
+use omm_cleanup::system_app_caches::{
+    SystemCacheThresholds, scan_system_and_app_caches_with_context,
+};
 use omm_domain::{
-    CleanupActionKind, CleanupActionRequest, CleanupCategory, CleanupConfig, DomainError,
-    MacOsSafetyGuard, SafetyGuard,
+    CleanupActionKind, CleanupActionRequest, CleanupCategory, CleanupConfig, CleanupRiskLevel,
+    DomainError, MacOsSafetyGuard, SafetyGuard,
 };
 use omm_scanner::now_epoch_secs;
 
@@ -382,5 +389,176 @@ async fn advisory_only_and_protected_paths_are_safely_blocked() -> TestResult {
             .all(|item| !Path::new(&item.target_path).starts_with(&protected_zone)),
         "protected zone items must be stripped by safety guard"
     );
+    Ok(())
+}
+
+/// 在合成沙盒中写入苹果核心偏好、系统缓存、照片原片与符号链接逃逸安全测试样本。
+fn populate_system_junk_security_fixtures(home: &Path, sys_lib: &Path) -> TestResult {
+    let prefs = home.join("Library/Preferences");
+    let caches = home.join("Library/Caches");
+    let user_agents = home.join("Library/LaunchAgents");
+    let sys_daemons = sys_lib.join("LaunchDaemons");
+    let photos_lib = home.join("Pictures/Photos Library.photoslibrary");
+    for dir in [
+        prefs.clone(),
+        caches.join("com.apple.Safari"),
+        caches.join("CloudKit"),
+        caches.join("dev.ohmymac.app"),
+        user_agents.clone(),
+        sys_daemons.clone(),
+        photos_lib.join("originals"),
+        photos_lib.join("masters"),
+        photos_lib.join("database"),
+        photos_lib.join("resources"),
+    ] {
+        fs::create_dir_all(dir)?;
+    }
+    for name in [
+        "com.apple.finder.plist",
+        ".GlobalPreferences.plist",
+        "loginwindow.plist",
+        "pbs.plist",
+        "dev.ohmymac.prefs.plist",
+    ] {
+        let p = prefs.join(name);
+        fs::write(&p, b"corrupted-not-plist")?;
+        backdate_file(&p, 2)?;
+    }
+    symlink(Path::new("/etc/hosts"), prefs.join("com.evil.escape.plist"))?;
+    fs::write(caches.join("com.apple.Safari/a.bin"), vec![1u8; 4096])?;
+    fs::write(caches.join("CloudKit/b.bin"), vec![1u8; 4096])?;
+    fs::write(caches.join("dev.ohmymac.app/c.bin"), vec![1u8; 4096])?;
+    symlink(Path::new("/etc"), caches.join("com.evil.etc"))?;
+    fs::write(photos_lib.join("originals/photo.heic"), vec![2u8; 8192])?;
+    fs::write(photos_lib.join("masters/raw.dng"), vec![2u8; 8192])?;
+    fs::write(photos_lib.join("database/Photos.sqlite"), vec![2u8; 8192])?;
+    symlink(
+        photos_lib.join("originals"),
+        photos_lib.join("resources/caches"),
+    )?;
+    write_launch_fixture(
+        &user_agents.join("com.apple.core.helper.plist"),
+        "com.apple.core.helper",
+        "/Applications/Nonexistent.app/Contents/MacOS/X",
+    )?;
+    write_launch_fixture(
+        &sys_daemons.join("com.vendor.rootdaemon.plist"),
+        "com.vendor.rootdaemon",
+        "/Applications/RemovedVendor.app/Contents/MacOS/Daemon",
+    )
+}
+
+/// 写入包含单个标签与程序路径的最小启动项 XML Plist 文件。
+fn write_launch_fixture(path: &Path, label: &str, program: &str) -> TestResult {
+    let mut dict = plist::Dictionary::new();
+    dict.insert("Label".to_string(), plist::Value::String(label.to_string()));
+    dict.insert(
+        "Program".to_string(),
+        plist::Value::String(program.to_string()),
+    );
+    plist::Value::Dictionary(dict).to_file_xml(path)?;
+    Ok(())
+}
+
+/// 验证系统垃圾全量扫描绝不误报苹果核心偏好、SIP 目录、照片原片与符号链接逃逸。
+#[tokio::test]
+async fn system_junk_protects_apple_plists_photos_originals_symlinks_and_simctl_injection()
+-> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let home = root.join("home");
+    let sys_lib = root.join("SystemLib");
+    populate_system_junk_security_fixtures(&home, &sys_lib)?;
+
+    let cfg = CleanupConfig::default_macos();
+    assert!(scan_broken_preferences_in(&home, &cfg, now_epoch_secs()).is_empty());
+    assert!(
+        scan_system_and_app_caches_with_context(
+            &home,
+            None,
+            &cfg,
+            &ActiveUsageSnapshot::default(),
+            SystemCacheThresholds::uniform(1),
+        )
+        .is_empty()
+    );
+    assert!(
+        scan_media_and_versions_in(&home, &[], &cfg, 1, 1)
+            .items
+            .is_empty()
+    );
+
+    let launch_items = scan_broken_launch_items_in(&home, Some(&sys_lib), &cfg);
+    assert!(
+        launch_items
+            .iter()
+            .all(|i| i.action == CleanupActionKind::AdvisoryOnly
+                && i.risk == CleanupRiskLevel::Protected)
+    );
+
+    let canary = root.join("simctl_injection_canary");
+    let canary_semicolon = format!("xcode:simctl_unavailable; touch {}", canary.display());
+    let canary_subshell = format!("$(touch {})", canary.display());
+    let mut payloads: Vec<&str> = MALICIOUS_RESOURCE_IDS.to_vec();
+    payloads.push(&canary_semicolon);
+    payloads.push(&canary_subshell);
+    let service = DeepCleanupService::new(Arc::new(MacOsSafetyGuard), cfg);
+    for (idx, payload) in payloads.iter().enumerate() {
+        let req = build_action_request(
+            &format!("simctl-sec-{idx}"),
+            CleanupActionKind::XcodeUnavailableSimulatorsPrune,
+            payload,
+            "/private/tmp/simctl",
+        );
+        let outcome = service.execute_cli_action(&req).await;
+        assert!(!outcome.succeeded);
+        assert!(!canary.exists());
+    }
+    Ok(())
+}
+
+/// 验证无完全磁盘访问权限时扫描 iOS 备份、照片图库与不可读偏好能够安全降级且不误删。
+#[test]
+fn system_junk_degrades_gracefully_on_permission_denied() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let backup_dir = home.join("Library/Application Support/MobileSync/Backup");
+    let photos_lib = home.join("Pictures/Photos Library.photoslibrary");
+    let prefs_dir = home.join("Library/Preferences");
+    fs::create_dir_all(&backup_dir)?;
+    fs::create_dir_all(&photos_lib)?;
+    fs::create_dir_all(&prefs_dir)?;
+
+    let locked_valid_plist = prefs_dir.join("com.vendor.locked.plist");
+    let mut dict = plist::Dictionary::new();
+    dict.insert("Key".to_string(), plist::Value::String("Val".to_string()));
+    plist::Value::Dictionary(dict).to_file_xml(&locked_valid_plist)?;
+    backdate_file(&locked_valid_plist, 2)?;
+
+    fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(&photos_lib, fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(&locked_valid_plist, fs::Permissions::from_mode(0o000))?;
+
+    let cfg = CleanupConfig::default_macos();
+    let ios_out = scan_ios_backups_and_firmware_in(&home, &cfg);
+    let media_out = scan_media_and_versions_in(&home, &[], &cfg, 1, 1);
+    let pref_items = scan_broken_preferences_in(&home, &cfg, now_epoch_secs());
+
+    fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&photos_lib, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&locked_valid_plist, fs::Permissions::from_mode(0o644))?;
+
+    assert!(pref_items.is_empty());
+    assert!(!ios_out.warnings.is_empty());
+    assert_eq!(ios_out.items.len(), 1);
+    assert_eq!(ios_out.items[0].risk, CleanupRiskLevel::Protected);
+    assert_eq!(ios_out.items[0].action, CleanupActionKind::AdvisoryOnly);
+    assert!(!ios_out.items[0].recommended_selected);
+
+    assert!(!media_out.warnings.is_empty());
+    assert_eq!(media_out.items.len(), 1);
+    assert_eq!(media_out.items[0].risk, CleanupRiskLevel::Protected);
+    assert_eq!(media_out.items[0].action, CleanupActionKind::AdvisoryOnly);
+    assert!(!media_out.items[0].recommended_selected);
     Ok(())
 }

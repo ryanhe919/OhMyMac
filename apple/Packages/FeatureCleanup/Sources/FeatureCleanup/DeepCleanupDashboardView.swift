@@ -9,6 +9,7 @@ public struct DeepCleanupDashboardView: View {
   @Bindable private var store: CleanupStore
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.macLayout) private var layout
+  @Environment(\.fullDiskAccessActions) private var fdaActions
   @State private var isShowingSettings = false
   @State private var isShowingConfirmSheet = false
 
@@ -270,6 +271,10 @@ public struct DeepCleanupDashboardView: View {
           }
         }
 
+        if !store.visibleWarnings.isEmpty {
+          warningsBanner(store.visibleWarnings)
+        }
+
         if store.report != nil {
           filterAndBatchToolbar(compact: useCompactSegments)
         }
@@ -396,6 +401,58 @@ public struct DeepCleanupDashboardView: View {
   private var categoryEmptyHint: String? {
     guard case .category(let cat) = store.selectedFilter else { return nil }
     return store.summary(for: cat)?.statusNote
+  }
+
+  /// 渲染带关闭按钮与可选完全磁盘访问权限引导入口的扫描告警横幅。
+  private func warningsBanner(_ warnings: [String]) -> some View {
+    let needsFDA = warnings.contains {
+      $0.contains("完全磁盘访问") || $0.localizedCaseInsensitiveContains("Full Disk Access")
+    }
+    return GlassSurfaceCard(padding: 10, cornerRadius: 12, tint: OhMyMacTheme.brewAmber) {
+      HStack(alignment: .top, spacing: 8) {
+        Image(systemName: needsFDA ? "lock.shield.fill" : "info.circle.fill")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(OhMyMacTheme.brewAmber)
+          .padding(.top, 1)
+
+        VStack(alignment: .leading, spacing: 3) {
+          Text(L10n.tr("cleanup.banner.warningsTitle", warnings.count))
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.primary)
+          ForEach(Array(warnings.enumerated()), id: \.offset) { _, warning in
+            TruncatedTooltipText(
+              warning,
+              font: .system(size: 11.5),
+              color: .secondary
+            )
+          }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+        if needsFDA {
+          Button(L10n.tr("fda.openPermissionGuide")) {
+            if let fdaActions {
+              fdaActions.startCoach()
+            } else {
+              MacOSHostServices.openFullDiskAccessSettings()
+            }
+          }
+          .buttonStyle(.plain)
+          .font(.system(size: 11.5, weight: .semibold))
+          .foregroundStyle(OhMyMacTheme.accentBlue)
+          .help(L10n.tr("fda.openPermissionGuideTooltip"))
+        }
+
+        Button {
+          store.dismissWarnings()
+        } label: {
+          Image(systemName: "xmark")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+    }
   }
 
   /// 渲染带关闭按钮的页内状态提示横幅。

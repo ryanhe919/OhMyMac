@@ -280,7 +280,7 @@ public struct CleanupConfirmSheet: View {
         .frame(width: 16)
       TruncatedTooltipText(item.title, font: .system(size: 12, weight: .medium))
       Spacer(minLength: 6)
-      Text(formatBytes(item.sizeBytes))
+      Text(item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : item.subcategory)
         .font(.system(size: 11.5, weight: .medium))
         .monospacedDigit()
         .foregroundStyle(.secondary)

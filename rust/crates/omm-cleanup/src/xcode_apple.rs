@@ -2,13 +2,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
 };
 use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs, now_epoch_secs};
 use rayon::prelude::*;
+
+pub use crate::xcode_simctl::execute_unavailable_simulators_prune;
+use crate::xcode_simctl::{build_unavailable_simulators_advisory, build_unused_runtimes_advisory};
 
 const MIN_XCODE_BYTES: u64 = 10 * 1_048_576; // Apple 开发缓存纳入扫描的最小体积阈值
 
@@ -83,8 +85,11 @@ pub fn scan_xcode_apple_dev_in(
     items.extend(scan_device_support(home, config, min_bytes, now));
     items.extend(scan_fixed_xcode_caches(home, config, min_bytes, now));
     items.extend(scan_xcode_archives(home, config, min_bytes, now));
-    if let Some(sim_item) = build_unavailable_simulators_advisory(home) {
+    if let Some(sim_item) = build_unavailable_simulators_advisory(home, config) {
         items.push(sim_item);
+    }
+    if let Some(runtime_item) = build_unused_runtimes_advisory(config) {
+        items.push(runtime_item);
     }
 
     items.sort_by(|a, b| {
@@ -384,44 +389,6 @@ fn scan_xcode_archives(
     items
 }
 
-/// 检测不可用的旧版模拟器数量并构造只读提醒项。
-fn build_unavailable_simulators_advisory(home: &Path) -> Option<CleanupItem> {
-    let unavail_count = count_unavailable_simulators()?;
-    if unavail_count == 0 {
-        return None;
-    }
-
-    Some(CleanupItem {
-        id: "xcode:simctl_unavailable".to_string(),
-        category: CleanupCategory::XcodeAppleDev,
-        subcategory: "CoreSimulator 提示".to_string(),
-        title: format!("检测到 {unavail_count} 个不可用的旧版 iOS 模拟器"),
-        target_path: home
-            .join("Library/Developer/CoreSimulator/Devices")
-            .to_string_lossy()
-            .to_string(),
-        resource_id: "xcode:simctl_unavailable".to_string(),
-        size_bytes: 0,
-        last_modified_epoch_secs: None,
-        inactive_days: None,
-        risk: CleanupRiskLevel::Protected,
-        action: CleanupActionKind::AdvisoryOnly,
-        recommended_selected: false,
-        reason: format!(
-            "当前存在 {unavail_count} 个不可用的旧版模拟器设备，可在终端执行 `xcrun simctl delete unavailable` 安全回收"
-        ),
-        rebuild_hint: Some("推荐命令：`xcrun simctl delete unavailable`".to_string()),
-        group_id: None,
-        group_title: None,
-        is_group_primary: false,
-        project_root: None,
-        protection_reason: Some(
-            "只读提示项，建议使用 Apple 官方 `xcrun simctl` 命令执行".to_string(),
-        ),
-        metadata_notes: vec![format!("不可用模拟器数：{unavail_count}")],
-    })
-}
-
 /// 去除 DerivedData 目录名称末尾的随机工程哈希后缀。
 fn strip_xcode_hash(name: &str) -> String {
     if let Some((prefix, suffix)) = name.rsplit_once('-')
@@ -431,22 +398,4 @@ fn strip_xcode_hash(name: &str) -> String {
         return prefix.to_string();
     }
     name.to_string()
-}
-
-/// 统计当前系统上不可用的旧版模拟器设备总数。
-fn count_unavailable_simulators() -> Option<usize> {
-    let output = Command::new("/usr/bin/xcrun")
-        .args(["simctl", "list", "devices", "unavailable", "-j"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let val: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let devices = val.get("devices")?.as_object()?;
-    let count: usize = devices
-        .values()
-        .filter_map(|arr| arr.as_array().map(|v| v.len()))
-        .sum();
-    Some(count)
 }

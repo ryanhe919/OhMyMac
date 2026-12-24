@@ -1,18 +1,65 @@
 //! 系统与应用安全缓存、大体积日志及空间提醒项扫描。
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
+    MacOsSafetyGuard, SafetyGuard,
 };
 use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs, now_epoch_secs};
 use rayon::prelude::*;
 
+use crate::active_guard::ActiveUsageSnapshot;
+use crate::system_cache_scan::{
+    CacheScanContext, scan_general_user_caches, scan_system_caches, scan_system_logs,
+    scan_user_logs,
+};
+
 const MIN_APP_CACHE_BYTES: u64 = 15 * 1_048_576; // 安全应用缓存纳入扫描的最小体积阈值
-const MIN_USER_LOG_BYTES: u64 = 30 * 1_048_576; // 用户应用日志纳入扫描的最小体积阈值
+const MIN_GENERAL_CACHE_BYTES: u64 = 10 * 1_048_576; // 通用用户与系统缓存纳入扫描的最小体积阈值
+const MIN_LARGE_LOG_BYTES: u64 = 10 * 1_048_576; // 近期大体积日志纳入扫描的最小体积阈值
+const MIN_AGED_LOG_BYTES: u64 = 1_048_576; // 过期历史日志纳入扫描的最小体积阈值
+const MIN_AGED_LOG_DAYS: u32 = 30; // 历史日志判定为过期可清理的不活跃天数阈值
 const MIN_TRASH_ADVISORY_BYTES: u64 = 100 * 1_048_576; // 废纸篓空间提醒触发的最小体积阈值
+
+/// 封装系统与应用缓存及日志扫描的可配置阈值参数。
+#[derive(Debug, Clone, Copy)]
+pub struct SystemCacheThresholds {
+    pub app_cache_min_bytes: u64,
+    pub general_cache_min_bytes: u64,
+    pub large_log_min_bytes: u64,
+    pub aged_log_min_bytes: u64,
+    pub aged_log_min_days: u32,
+}
+
+impl Default for SystemCacheThresholds {
+    /// 返回生产环境默认的缓存与日志扫描体积及过期天数阈值。
+    fn default() -> Self {
+        Self {
+            app_cache_min_bytes: MIN_APP_CACHE_BYTES,
+            general_cache_min_bytes: MIN_GENERAL_CACHE_BYTES,
+            large_log_min_bytes: MIN_LARGE_LOG_BYTES,
+            aged_log_min_bytes: MIN_AGED_LOG_BYTES,
+            aged_log_min_days: MIN_AGED_LOG_DAYS,
+        }
+    }
+}
+
+impl SystemCacheThresholds {
+    /// 使用统一的最小字节阈值构造便于测试的缓存与日志扫描参数。
+    pub fn uniform(min_bytes: u64) -> Self {
+        Self {
+            app_cache_min_bytes: min_bytes,
+            general_cache_min_bytes: min_bytes,
+            large_log_min_bytes: min_bytes.max(1),
+            aged_log_min_bytes: min_bytes.max(1),
+            aged_log_min_days: MIN_AGED_LOG_DAYS,
+        }
+    }
+}
 
 /// 描述单个可安全重建的应用缓存目录规则。
 struct SafeAppCacheRule {
@@ -104,12 +151,21 @@ const SAFE_APP_CACHE_RULES: &[SafeAppCacheRule] = &[
     },
 ];
 
-/// 扫描当前用户主目录下的系统与应用缓存以及空间提醒项。
-pub fn scan_system_and_app_caches(config: &CleanupConfig) -> Vec<CleanupItem> {
+/// 扫描当前用户主目录及系统资源库下的缓存、日志与空间提醒项。
+pub fn scan_system_and_app_caches(
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+) -> Vec<CleanupItem> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
     };
-    scan_system_and_app_caches_in(&home, config, MIN_APP_CACHE_BYTES)
+    scan_system_and_app_caches_with_context(
+        &home,
+        Some(Path::new("/Library")),
+        config,
+        active_guard,
+        SystemCacheThresholds::default(),
+    )
 }
 
 /// 在指定主目录与体积阈值下扫描系统与应用缓存及提醒项。
@@ -118,9 +174,39 @@ pub fn scan_system_and_app_caches_in(
     config: &CleanupConfig,
     min_bytes: u64,
 ) -> Vec<CleanupItem> {
-    let now = now_epoch_secs();
-    let mut items = scan_safe_app_caches(home, config, min_bytes, now);
-    items.extend(scan_large_user_logs(home, config, now));
+    scan_system_and_app_caches_with_context(
+        home,
+        None,
+        config,
+        &ActiveUsageSnapshot::default(),
+        SystemCacheThresholds::uniform(min_bytes),
+    )
+}
+
+/// 在显式指定主目录、可选系统资源库与活跃快照下扫描全部缓存和日志条目。
+pub fn scan_system_and_app_caches_with_context(
+    home: &Path,
+    system_library: Option<&Path>,
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+    thresholds: SystemCacheThresholds,
+) -> Vec<CleanupItem> {
+    let ctx = CacheScanContext {
+        config,
+        active_guard,
+        thresholds,
+        current_uid: fs::metadata(home).ok().map(|m| m.uid()),
+        now: now_epoch_secs(),
+    };
+    let mut items = scan_safe_app_caches(home, &ctx);
+    items.extend(scan_general_user_caches(home, &ctx));
+    if let Some(sys_lib) = system_library {
+        items.extend(scan_system_caches(sys_lib, &ctx));
+    }
+    items.extend(scan_large_user_logs(home, &ctx));
+    if let Some(sys_lib) = system_library {
+        items.extend(scan_system_logs(sys_lib, &ctx));
+    }
     if let Some(trash_item) = build_trash_advisory(home) {
         items.push(trash_item);
     }
@@ -137,15 +223,10 @@ pub fn scan_system_and_app_caches_in(
 }
 
 /// 扫描预定义规则表中的安全应用缓存目录。
-fn scan_safe_app_caches(
-    home: &Path,
-    config: &CleanupConfig,
-    min_bytes: u64,
-    now: i64,
-) -> Vec<CleanupItem> {
+fn scan_safe_app_caches(home: &Path, ctx: &CacheScanContext<'_>) -> Vec<CleanupItem> {
     SAFE_APP_CACHE_RULES
         .par_iter()
-        .filter_map(|rule| build_safe_app_cache_item(home, rule, config, min_bytes, now))
+        .filter_map(|rule| build_safe_app_cache_item(home, rule, ctx))
         .collect()
 }
 
@@ -153,23 +234,48 @@ fn scan_safe_app_caches(
 fn build_safe_app_cache_item(
     home: &Path,
     rule: &SafeAppCacheRule,
-    config: &CleanupConfig,
-    min_bytes: u64,
-    now: i64,
+    ctx: &CacheScanContext<'_>,
 ) -> Option<CleanupItem> {
     let path = home.join(rule.rel_path);
-    if !path.is_dir() {
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
         return None;
     }
     let path_str = path.to_string_lossy().to_string();
-    if config.is_ignored(&path_str) {
+    if ctx.config.is_ignored(&path_str) || MacOsSafetyGuard.validate_removable(&path).is_err() {
         return None;
     }
     let size_bytes = calculate_path_size_bytes(&path);
-    if size_bytes < min_bytes {
+    if size_bytes < ctx.thresholds.app_cache_min_bytes {
         return None;
     }
     let mtime = mtime_epoch_secs(&path);
+    let leaf = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(rule.app);
+    let active_hit = ctx
+        .active_guard
+        .match_running_app_for_entry(leaf, &path)
+        .or_else(|| {
+            ctx.active_guard
+                .match_running_app_for_entry(rule.app, &path)
+        });
+    let (risk, action, selected, protection_reason) = if let Some(hit) = active_hit {
+        (
+            CleanupRiskLevel::Protected,
+            CleanupActionKind::AdvisoryOnly,
+            false,
+            Some(format!("关联应用正在运行（{hit}），暂不清理其缓存")),
+        )
+    } else {
+        (
+            CleanupRiskLevel::Safe,
+            CleanupActionKind::MoveToTrash,
+            true,
+            None,
+        )
+    };
 
     Some(CleanupItem {
         id: format!("syscache:{}", rule.id),
@@ -180,73 +286,24 @@ fn build_safe_app_cache_item(
         resource_id: path_str,
         size_bytes,
         last_modified_epoch_secs: mtime,
-        inactive_days: mtime.map(|ts| days_since(ts, now)),
-        risk: CleanupRiskLevel::Safe,
-        action: CleanupActionKind::MoveToTrash,
-        recommended_selected: true,
+        inactive_days: mtime.map(|ts| days_since(ts, ctx.now)),
+        risk,
+        action,
+        recommended_selected: selected,
         reason: rule.reason.to_string(),
         rebuild_hint: Some("可安全重建的缓存或历史诊断日志；移入废纸篓可撤销".to_string()),
         group_id: None,
         group_title: None,
         is_group_primary: false,
         project_root: None,
-        protection_reason: None,
+        protection_reason,
         metadata_notes: vec![format!("应用/来源：{}", rule.app)],
     })
 }
 
-/// 扫描用户日志目录中超出体积阈值的历史应用日志条目。
-fn scan_large_user_logs(home: &Path, config: &CleanupConfig, now: i64) -> Vec<CleanupItem> {
-    let logs_root = home.join("Library/Logs");
-    if !logs_root.is_dir() {
-        return Vec::new();
-    }
-    let Ok(entries) = fs::read_dir(&logs_root) else {
-        return Vec::new();
-    };
-
-    let mut items = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if name == "DiagnosticReports" || name.starts_with('.') {
-            continue;
-        }
-        let path_str = path.to_string_lossy().to_string();
-        if config.is_ignored(&path_str) {
-            continue;
-        }
-        let size_bytes = calculate_path_size_bytes(&path);
-        if size_bytes < MIN_USER_LOG_BYTES {
-            continue;
-        }
-        let mtime = mtime_epoch_secs(&path);
-        items.push(CleanupItem {
-            id: format!("syscache:log:{name}"),
-            category: CleanupCategory::SystemAndAppCaches,
-            subcategory: "应用日志".to_string(),
-            title: format!("日志 · {name}"),
-            target_path: path_str.clone(),
-            resource_id: path_str,
-            size_bytes,
-            last_modified_epoch_secs: mtime,
-            inactive_days: mtime.map(|ts| days_since(ts, now)),
-            risk: CleanupRiskLevel::ReviewRequired,
-            action: CleanupActionKind::MoveToTrash,
-            recommended_selected: false,
-            reason: "体积超过 30 MB 的历史应用日志，确认无需排障后可清理".to_string(),
-            rebuild_hint: Some("移入废纸篓可还原；应用继续运行时会自动创建新日志文件".to_string()),
-            group_id: None,
-            group_title: None,
-            is_group_primary: false,
-            project_root: None,
-            protection_reason: None,
-            metadata_notes: vec!["位置：~/Library/Logs".to_string()],
-        });
-    }
-    items
+/// 扫描用户日志目录中超出体积或过期阈值的历史应用日志条目。
+fn scan_large_user_logs(home: &Path, ctx: &CacheScanContext<'_>) -> Vec<CleanupItem> {
+    scan_user_logs(home, ctx)
 }
 
 /// 检测用户废纸篓占用空间并在超阈值时构造只读提醒项。
@@ -342,3 +399,7 @@ fn list_local_timemachine_snapshots() -> Option<Vec<String>> {
         .collect();
     Some(snapshots)
 }
+
+#[cfg(test)]
+#[path = "system_app_caches_tests.rs"]
+mod tests;
