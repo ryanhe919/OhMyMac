@@ -8,9 +8,10 @@ use omm_domain::{
 };
 use omm_engine::{BrewAdoptCaskRequest, BrewInstallRequest, LaunchItemToggleRequest};
 use omm_ffi::{
-    FfiBrewAdoptCaskRequest, FfiBrewInstallRequest, FfiCleanupActionKind, FfiCleanupActionRequest,
-    FfiCleanupCategory, FfiCleanupConfig, FfiError, FfiLaunchItemScope, FfiLaunchItemToggleRequest,
-    OhMyMacCoreHandle,
+    FfiActivityModule, FfiActivityStatus, FfiBrewAdoptCaskRequest, FfiBrewInstallRequest,
+    FfiCleanupActionKind, FfiCleanupActionRequest, FfiCleanupCategory, FfiCleanupConfig, FfiError,
+    FfiIgnoreMatchKind, FfiIgnoreScope, FfiLaunchItemScope, FfiLaunchItemToggleRequest,
+    FfiNewActivityEvent, FfiNewIgnoreRule, FfiSmartCarePreferences, OhMyMacCoreHandle,
 };
 
 /// 验证核心引擎句柄健康检查返回完整的版本、目标平台与提供方元信息。
@@ -331,4 +332,60 @@ fn ffi_error_maps_all_domain_error_variants() {
         }
         other => panic!("expected FfiError::OperationFailed for IO error, got {other:?}"),
     }
+}
+
+/// 验证隔离内存核心句柄的持久化活动历史、全局忽略清单与智能养护偏好完整往返契约。
+#[test]
+fn handle_in_memory_persistence_apis_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
+
+    let recorded = handle.record_activity(FfiNewActivityEvent {
+        module: FfiActivityModule::Cleanup,
+        action: "deep_cleanup".to_string(),
+        title: "FFI 单元测试清理".to_string(),
+        detail: Some("测试释放 1 MB".to_string()),
+        reclaimed_bytes: 1_048_576,
+        item_count: 2,
+        status: FfiActivityStatus::Succeeded,
+    })?;
+    assert_eq!(recorded.reclaimed_bytes, 1_048_576);
+
+    let events = handle.list_activities(20, Some(FfiActivityModule::Cleanup))?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].id, recorded.id);
+
+    let summary = handle.activity_summary()?;
+    assert_eq!(summary.total_events, 1);
+    assert_eq!(summary.total_reclaimed_bytes, 1_048_576);
+
+    let rule = handle.add_ignore_rule(FfiNewIgnoreRule {
+        scope: FfiIgnoreScope::Global,
+        match_kind: FfiIgnoreMatchKind::PathPrefix,
+        target: "/Users/demo/KeepDir/".to_string(),
+        note: Some("重要目录".to_string()),
+    })?;
+    assert_eq!(rule.target, "/Users/demo/KeepDir");
+    assert_eq!(
+        handle
+            .list_ignore_rules(Some(FfiIgnoreScope::Global))?
+            .len(),
+        1
+    );
+    assert!(handle.remove_ignore_rule(rule.id)?);
+    assert!(handle.list_ignore_rules(None)?.is_empty());
+
+    let prefs = FfiSmartCarePreferences {
+        include_cleanup: true,
+        include_protection: false,
+        include_performance: true,
+        include_updates: true,
+        include_clutter: false,
+        deep_scan_enabled: true,
+    };
+    let saved = handle.save_smart_care_preferences(prefs.clone())?;
+    assert_eq!(saved, prefs);
+    assert_eq!(handle.smart_care_preferences()?, prefs);
+    assert!(handle.load_persisted_software_snapshot()?.is_empty());
+    assert!(handle.load_persisted_cleanup_report()?.is_none());
+    Ok(())
 }

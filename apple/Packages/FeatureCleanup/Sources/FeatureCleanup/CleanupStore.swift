@@ -341,10 +341,39 @@ public final class CleanupStore {
       freedBytes: freedBytes,
       outcomes: outcomes
     )
+    recordCleanupActivity(summary: summary)
     self.lastExecutionSummary = summary
     self.executionStatusText = nil
     self.isExecutingCleanup = false
     return summary
+  }
+
+  /// 将本次深度清理执行结果写入持久化活动历史。
+  private func recordCleanupActivity(summary: CleanupExecutionSummary) {
+    let status: ActivityStatus
+    if summary.failedCount == 0 {
+      status = .succeeded
+    } else if summary.succeededCount > 0 {
+      status = .partial
+    } else {
+      status = .failed
+    }
+    let detail = L10n.tr(
+      "cleanup.confirm.resultCounts",
+      summary.succeededCount,
+      summary.failedCount
+    )
+    _ = try? engine.recordActivity(
+      NewActivityEvent(
+        module: .cleanup,
+        action: "deep_cleanup",
+        title: L10n.tr("cleanup.title"),
+        detail: detail,
+        reclaimedBytes: summary.freedBytes,
+        itemCount: UInt32(summary.succeededCount),
+        status: status
+      )
+    )
   }
 
   /// 将单个文件系统清理条目移入废纸篓并返回执行结果。

@@ -15,6 +15,10 @@ use crate::models_software::{
     FfiLaunchItemToggleRequest, FfiMasOutdatedEntry, FfiSoftwareItem, OperationLogListener,
     ScanProgressListener, SudoAskpassProvider,
 };
+use crate::models_storage::{
+    FfiActivityEvent, FfiActivityModule, FfiActivitySummary, FfiIgnoreRule, FfiIgnoreScope,
+    FfiNewActivityEvent, FfiNewIgnoreRule, FfiSmartCarePreferences,
+};
 
 /// 供 Swift 宿主长期持有的核心引擎桥接句柄。
 #[derive(uniffi::Object)]
@@ -65,6 +69,15 @@ impl OhMyMacCoreHandle {
         Arc::new(Self {
             engine: Arc::new(OhMyMacEngine::new_default()),
         })
+    }
+
+    /// 创建搭载隔离内存持久化数据库的核心引擎桥接句柄实例。
+    #[uniffi::constructor]
+    pub fn new_in_memory() -> Result<Arc<Self>, FfiError> {
+        let engine = OhMyMacEngine::new_in_memory()?;
+        Ok(Arc::new(Self {
+            engine: Arc::new(engine),
+        }))
     }
 
     /// 获取核心引擎当前健康状态与运行时元信息。
@@ -381,5 +394,86 @@ impl OhMyMacCoreHandle {
     /// 取消正在执行中的指定任务。
     pub fn cancel_operation(&self, operation_id: String) -> bool {
         self.engine.cancel_operation(&operation_id)
+    }
+
+    /// 持久化记录一条用户操作历史事件。
+    pub fn record_activity(
+        &self,
+        event: FfiNewActivityEvent,
+    ) -> Result<FfiActivityEvent, FfiError> {
+        let saved = self.engine.record_activity(event.into())?;
+        Ok(saved.into())
+    }
+
+    /// 按时间倒序分页读取操作历史记录。
+    pub fn list_activities(
+        &self,
+        limit: u32,
+        module: Option<FfiActivityModule>,
+    ) -> Result<Vec<FfiActivityEvent>, FfiError> {
+        let events = self.engine.list_activities(limit, module.map(Into::into))?;
+        Ok(events.into_iter().map(Into::into).collect())
+    }
+
+    /// 获取全部历史活动的累计释放空间与分模块汇总统计。
+    pub fn activity_summary(&self) -> Result<FfiActivitySummary, FfiError> {
+        let summary = self.engine.activity_summary()?;
+        Ok(summary.into())
+    }
+
+    /// 清空全部持久化历史活动记录并返回移除数量。
+    pub fn clear_activities(&self) -> Result<u64, FfiError> {
+        Ok(self.engine.clear_activities()?)
+    }
+
+    /// 查询全部或指定作用域的全局忽略规则列表。
+    pub fn list_ignore_rules(
+        &self,
+        scope: Option<FfiIgnoreScope>,
+    ) -> Result<Vec<FfiIgnoreRule>, FfiError> {
+        let rules = self.engine.list_ignore_rules(scope.map(Into::into))?;
+        Ok(rules.into_iter().map(Into::into).collect())
+    }
+
+    /// 新增或更新一条跨模块全局忽略规则。
+    pub fn add_ignore_rule(&self, rule: FfiNewIgnoreRule) -> Result<FfiIgnoreRule, FfiError> {
+        let saved = self.engine.add_ignore_rule(rule.into())?;
+        Ok(saved.into())
+    }
+
+    /// 按唯一标识移除一条全局忽略规则。
+    pub fn remove_ignore_rule(&self, id: String) -> Result<bool, FfiError> {
+        Ok(self.engine.remove_ignore_rule(&id)?)
+    }
+
+    /// 读取当前持久化的智能养护扫描偏好配置。
+    pub fn smart_care_preferences(&self) -> Result<FfiSmartCarePreferences, FfiError> {
+        Ok(self.engine.smart_care_preferences()?.into())
+    }
+
+    /// 保存更新后的智能养护扫描偏好配置。
+    pub fn save_smart_care_preferences(
+        &self,
+        preferences: FfiSmartCarePreferences,
+    ) -> Result<FfiSmartCarePreferences, FfiError> {
+        let saved = self
+            .engine
+            .save_smart_care_preferences(preferences.into())?;
+        Ok(saved.into())
+    }
+
+    /// 从本地持久化快照加载最近一次已安装软件扫描结果。
+    pub fn load_persisted_software_snapshot(&self) -> Result<Vec<FfiSoftwareItem>, FfiError> {
+        let items = self
+            .engine
+            .load_persisted_software_snapshot()?
+            .unwrap_or_default();
+        Ok(items.into_iter().map(Into::into).collect())
+    }
+
+    /// 从本地持久化快照加载最近一次深度清理扫描报告。
+    pub fn load_persisted_cleanup_report(&self) -> Result<Option<FfiCleanupScanReport>, FfiError> {
+        let report = self.engine.load_persisted_cleanup_report()?;
+        Ok(report.map(Into::into))
     }
 }

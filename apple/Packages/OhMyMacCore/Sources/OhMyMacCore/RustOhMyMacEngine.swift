@@ -5,12 +5,25 @@ import Synchronization
 
 /// 基于 Rust 核心库实现的生产级引擎实例
 public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
-  private let handle: OhMyMacCoreHandle
+  let handle: OhMyMacCoreHandle
   private let displaySnapshot = Mutex<[SoftwareItem]?>(nil)
 
   /// 初始化底层 Rust 核心引擎句柄
   public init() {
     self.handle = OhMyMacCoreHandle()
+  }
+
+  /// 使用独立内存持久化数据库初始化隔离引擎实例（适用于测试场景）
+  public init(inMemory: Bool) throws {
+    if inMemory {
+      do {
+        self.handle = try OhMyMacCoreHandle.newInMemory()
+      } catch let error as FfiError {
+        throw Self.mapError(error)
+      }
+    } else {
+      self.handle = OhMyMacCoreHandle()
+    }
   }
 
   /// 获取底层引擎的健康状态与运行时元数据

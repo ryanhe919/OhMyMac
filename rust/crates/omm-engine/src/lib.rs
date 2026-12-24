@@ -7,6 +7,7 @@ mod brew_upgrade;
 mod cancellation;
 mod launchctl;
 mod mas;
+mod persistence;
 mod process_exec;
 #[cfg(test)]
 mod tests;
@@ -28,7 +29,7 @@ use omm_domain::{
     LaunchItemRecord, ScanProgressEvent, SoftwareItem, SoftwareProvider,
 };
 use omm_providers::{AppBundleProvider, HomebrewProvider, merge_software_items};
-use omm_storage::InMemorySoftwareStore;
+use omm_storage::{InMemorySoftwareStore, SqliteStorage};
 use omm_uninstaller::UninstallerService;
 
 /// 统筹软件源扫描、卸载分析、深度清理与包管理任务的核心引擎门面。
@@ -37,6 +38,7 @@ pub struct OhMyMacEngine {
     uninstaller: UninstallerService,
     cleanup: DeepCleanupService,
     storage: InMemorySoftwareStore,
+    persistent_store: Arc<SqliteStorage>,
     started_at: Instant,
     cancellations: Mutex<HashMap<String, Arc<CancellationSignal>>>,
 }
@@ -49,23 +51,49 @@ impl OhMyMacEngine {
             Arc::new(HomebrewProvider::default_apple_silicon()),
         ];
 
-        Self {
+        let engine = Self {
             providers,
             uninstaller: UninstallerService::default(),
             cleanup: DeepCleanupService::default(),
             storage: InMemorySoftwareStore::default(),
+            persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
-        }
+        };
+        engine.migrate_legacy_cleanup_ignores();
+        engine
+    }
+
+    /// 创建搭载默认软件源与隔离内存持久化数据库的引擎实例。
+    pub fn new_in_memory() -> Result<Self, DomainError> {
+        let providers: Vec<Arc<dyn SoftwareProvider>> = vec![
+            Arc::new(AppBundleProvider::default_macos()),
+            Arc::new(HomebrewProvider::default_apple_silicon()),
+        ];
+        let persistent_store = Arc::new(SqliteStorage::open_in_memory()?);
+        Ok(Self::with_storage(providers, persistent_store))
     }
 
     /// 使用自定义软件提供者列表创建引擎实例。
     pub fn with_providers(providers: Vec<Arc<dyn SoftwareProvider>>) -> Self {
+        let persistent_store = match SqliteStorage::open_in_memory() {
+            Ok(store) => Arc::new(store),
+            Err(_) => Arc::new(SqliteStorage::open_default_or_memory()),
+        };
+        Self::with_storage(providers, persistent_store)
+    }
+
+    /// 使用自定义软件提供者列表与持久化存储实例创建引擎。
+    pub fn with_storage(
+        providers: Vec<Arc<dyn SoftwareProvider>>,
+        persistent_store: Arc<SqliteStorage>,
+    ) -> Self {
         Self {
             providers,
             uninstaller: UninstallerService::default(),
             cleanup: DeepCleanupService::default(),
             storage: InMemorySoftwareStore::default(),
+            persistent_store,
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
         }
@@ -151,6 +179,7 @@ impl OhMyMacEngine {
         enrich_mas_app_ids(&mut merged).await;
         merged.sort_by_key(|a| a.name.to_lowercase());
         self.storage.replace_all(merged.clone());
+        self.persist_software_snapshot(&merged);
 
         on_progress(ScanProgressEvent {
             stage: "completed".to_string(),
@@ -239,12 +268,19 @@ impl OhMyMacEngine {
 
     /// 获取当前生效的深度清理配置。
     pub fn cleanup_config(&self) -> CleanupConfig {
-        self.cleanup.config()
+        let mut config = self.cleanup.config();
+        self.merge_persistent_ignores_into_cleanup(&mut config);
+        config
     }
 
     /// 更新并持久化保存深度清理配置。
     pub fn save_cleanup_config(&self, config: CleanupConfig) -> Result<CleanupConfig, DomainError> {
-        self.cleanup.update_config(config, true)
+        let previous = self.cleanup_config().ignored_paths;
+        let saved = self.cleanup.update_config(config, true)?;
+        self.sync_cleanup_ignores_to_storage(&previous, &saved.ignored_paths);
+        let mut merged = saved;
+        self.merge_persistent_ignores_into_cleanup(&mut merged);
+        Ok(merged)
     }
 
     /// 将指定路径或标识加入深度清理忽略名单并持久化。
@@ -252,7 +288,14 @@ impl OhMyMacEngine {
         &self,
         path_or_id: String,
     ) -> Result<CleanupConfig, DomainError> {
-        self.cleanup.add_ignored_path(path_or_id, true)
+        let trimmed = path_or_id.trim().to_string();
+        let saved = self.cleanup.add_ignored_path(trimmed.clone(), true)?;
+        if !trimmed.is_empty() {
+            self.persist_single_cleanup_ignore(&trimmed);
+        }
+        let mut merged = saved;
+        self.merge_persistent_ignores_into_cleanup(&mut merged);
+        Ok(merged)
     }
 
     /// 获取最近一次缓存的深度清理扫描报告。
@@ -269,7 +312,11 @@ impl OhMyMacEngine {
     where
         F: Fn(ScanProgressEvent) + Send + Sync,
     {
-        self.cleanup.scan(override_config, on_progress).await
+        let mut effective = override_config.unwrap_or_else(|| self.cleanup.config());
+        self.merge_persistent_ignores_into_cleanup(&mut effective);
+        let report = self.cleanup.scan(Some(effective), on_progress).await?;
+        self.persist_cleanup_snapshot(&report);
+        Ok(report)
     }
 
     /// 执行指定的深度清理动作并返回清理结果。

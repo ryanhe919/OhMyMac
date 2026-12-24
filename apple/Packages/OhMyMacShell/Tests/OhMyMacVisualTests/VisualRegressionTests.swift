@@ -517,7 +517,7 @@ struct VisualRegressionTests {
       appBundleURL: URL(fileURLWithPath: "/Applications/OhMyMac.app"),
       isInApplicationsFolder: true
     )
-    return MacSettingsView(health: engine.health(), initialFDAStatus: fdaStatus)
+    return MacSettingsView(engine: engine, health: engine.health(), initialFDAStatus: fdaStatus)
   }
 
   /// 生成纯色不透明合成图像用于校验分析器基础统计精度。

@@ -239,4 +239,48 @@ struct OhMyMacCoreTests {
       #expect(!breakdown.artifacts.isEmpty)
     }
   }
+
+  /// 验证模拟引擎持久化操作历史、跨模块忽略清单与模型展示名称的契约一致性。
+  @Test("Mock engine persistence APIs and localized model labels behave consistently")
+  func mockEnginePersistenceContracts() throws {
+    let mock = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    #expect(!ActivityModule.allCases.contains { $0.displayName.isEmpty })
+    #expect(!ActivityStatus.allCases.contains { $0.displayName.isEmpty })
+    #expect(!IgnoreScope.allCases.contains { $0.displayName.isEmpty })
+    #expect(!IgnoreMatchKind.allCases.contains { $0.displayName.isEmpty })
+
+    let initialSummary = try mock.activitySummary()
+    #expect(initialSummary.totalEvents == UInt32(MockOhMyMacEngine.sampleActivityEvents.count))
+
+    let addedEvent = try mock.recordActivity(
+      NewActivityEvent(
+        module: .smartCare,
+        action: "smart_care_run",
+        title: "一键智能养护",
+        reclaimedBytes: 1_000_000,
+        itemCount: 5,
+        status: .succeeded
+      )
+    )
+    #expect(try mock.listActivities(limit: 1, module: .smartCare).first?.id == addedEvent.id)
+
+    let addedRule = try mock.addIgnoreRule(
+      NewIgnoreRule(
+        scope: .protection,
+        matchKind: .exactId,
+        target: "com.example.trusted.helper",
+        note: "白名单测试"
+      )
+    )
+    let dedupRule = try mock.addIgnoreRule(
+      NewIgnoreRule(
+        scope: .protection,
+        matchKind: .exactId,
+        target: "com.example.trusted.helper"
+      )
+    )
+    #expect(dedupRule.id == addedRule.id)
+    #expect(try mock.removeIgnoreRule(id: addedRule.id))
+    #expect(!(try mock.removeIgnoreRule(id: addedRule.id)))
+  }
 }

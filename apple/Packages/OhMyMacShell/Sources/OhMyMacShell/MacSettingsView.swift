@@ -17,12 +17,14 @@ public struct MacSettingsView: View {
   @State private var isRefreshingFDA = false
   @State private var isShowingFDAGuide = false
   @State private var localization: LocalizationStore
+  private let engine: (any OhMyMacEngineProtocol)?
   private let health: CoreHealthInfo?
   private let hasActiveOperations: @MainActor () -> Bool
   private let onOpenUpdateSheet: (() -> Void)?
 
   /// 初始化应用偏好设置视图。
   public init(
+    engine: (any OhMyMacEngineProtocol)? = nil,
     updateManager: AppUpdateManager? = nil,
     health: CoreHealthInfo? = nil,
     initialFDAStatus: FullDiskAccessStatus? = nil,
@@ -30,10 +32,11 @@ public struct MacSettingsView: View {
     localization: LocalizationStore = .shared,
     onOpenUpdateSheet: (() -> Void)? = nil
   ) {
+    self.engine = engine
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
     _localization = State(initialValue: localization)
-    self.health = health
+    self.health = health ?? engine?.health()
     self.hasActiveOperations = hasActiveOperations
     self.onOpenUpdateSheet = onOpenUpdateSheet
   }
@@ -78,6 +81,9 @@ public struct MacSettingsView: View {
           generalSection
           updateSection
           permissionSection
+          if let engine {
+            SettingsIgnoreListSection(engine: engine)
+          }
           aboutSection
         }
         .padding(.bottom, 18)

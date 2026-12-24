@@ -56,6 +56,13 @@ pub enum Command {
         #[command(subcommand)]
         action: CleanupCommand,
     },
+    /// View persisted activity history and cumulative space reclaimed statistics
+    History(HistoryArgs),
+    /// Manage cross-module global ignore list rules
+    Ignore {
+        #[command(subcommand)]
+        action: IgnoreCommand,
+    },
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -103,4 +110,52 @@ pub struct CleanupScanArgs {
     /// Maximum items printed in table mode
     #[arg(long, default_value_t = 40)]
     pub limit: usize,
+}
+
+/// 操作历史查询子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    /// Maximum number of activity records to return
+    #[arg(long, default_value_t = 50)]
+    pub limit: u32,
+    /// Filter records by module ID (e.g. cleanup, applications, smart_care)
+    #[arg(long)]
+    pub module: Option<String>,
+    /// Show aggregated cumulative summary instead of individual events
+    #[arg(long)]
+    pub summary: bool,
+}
+
+/// 全局忽略清单管理子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum IgnoreCommand {
+    /// List persisted ignore rules
+    List {
+        /// Optional scope filter (global, cleanup, applications, clutter, protection, performance)
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Add a path or identifier to the global ignore list
+    Add(IgnoreAddArgs),
+    /// Remove an ignore rule by its ID
+    Remove {
+        /// Unique rule ID (e.g. ign:...)
+        id: String,
+    },
+}
+
+/// 新增全局忽略规则子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct IgnoreAddArgs {
+    /// Path prefix or exact resource identifier to ignore
+    pub target: String,
+    /// Target scope (global, cleanup, applications, clutter, protection, performance)
+    #[arg(long, default_value = "global")]
+    pub scope: String,
+    /// Optional match kind override (path_prefix or exact_id)
+    #[arg(long)]
+    pub match_kind: Option<String>,
+    /// Optional note describing why the rule was added
+    #[arg(long)]
+    pub note: Option<String>,
 }

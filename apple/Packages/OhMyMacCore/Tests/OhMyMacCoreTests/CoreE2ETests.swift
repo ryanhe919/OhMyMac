@@ -310,6 +310,62 @@ struct CoreE2ETests {
     #expect(cleanHostPlan.manualOnly.count == 5)
   }
 
+  /// 验证 Swift 经由 UniFFI 调用隔离 Rust SQLite 存储完成历史记录、忽略规则与养护偏好全链路闭环。
+  @Test(
+    "UniFFI persistence round-trip: activities, global ignore rules, and Smart Care preferences")
+  func uniffiPersistenceRoundTrip() throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
+
+    let event = try engine.recordActivity(
+      NewActivityEvent(
+        module: .cleanup,
+        action: "deep_cleanup",
+        title: "E2E 清理验证",
+        detail: "释放 2 MB",
+        reclaimedBytes: 2_097_152,
+        itemCount: 3,
+        status: .succeeded
+      )
+    )
+    #expect(event.module == .cleanup)
+    #expect(event.reclaimedBytes == 2_097_152)
+
+    let listed = try engine.listActivities(limit: 10, module: .cleanup)
+    #expect(listed.count == 1)
+    #expect(listed.first?.id == event.id)
+
+    let summary = try engine.activitySummary()
+    #expect(summary.totalEvents == 1)
+    #expect(summary.totalReclaimedBytes == 2_097_152)
+    #expect(summary.totalItemsProcessed == 3)
+
+    let rule = try engine.addIgnoreRule(
+      NewIgnoreRule(
+        scope: .global,
+        matchKind: .pathPrefix,
+        target: "/Users/e2e/ProtectedRepo/",
+        note: "E2E 保留目录"
+      )
+    )
+    #expect(rule.target == "/Users/e2e/ProtectedRepo")
+    #expect(try engine.listIgnoreRules(scope: .global).count == 1)
+    #expect(try engine.removeIgnoreRule(id: rule.id))
+    #expect(try engine.listIgnoreRules(scope: nil).isEmpty)
+
+    let customPrefs = SmartCarePreferences(
+      includeCleanup: true,
+      includeProtection: false,
+      includePerformance: true,
+      includeUpdates: true,
+      includeClutter: false,
+      deepScanEnabled: true
+    )
+    let savedPrefs = try engine.saveSmartCarePreferences(customPrefs)
+    #expect(savedPrefs == customPrefs)
+    #expect(try engine.smartCarePreferences() == customPrefs)
+    #expect(try engine.clearActivities() == 1)
+  }
+
   /// 构造覆盖全软件安装来源与边界条件的端到端清单测试条目。
   private static func makeManifestFixtureItems() -> [SoftwareItem] {
     [

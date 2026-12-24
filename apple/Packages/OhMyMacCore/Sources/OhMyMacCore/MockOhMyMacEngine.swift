@@ -15,6 +15,9 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   private let mockHealth: CoreHealthInfo
   private var mockCleanupConfig: CleanupConfig
   private var mockCleanupReport: CleanupScanReport?
+  var mockActivityEvents: [ActivityEvent]
+  var mockIgnoreRules: [IgnoreRule]
+  var mockSmartCarePreferences: SmartCarePreferences
   private let scanError: String?
   private let simulatedDelayMs: UInt64
   private let mockOutdated: [BrewOutdatedEntry]
@@ -39,6 +42,9 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     self.mockHealth = health
     self.mockCleanupConfig = cleanupConfig
     self.mockCleanupReport = cleanupReport
+    self.mockActivityEvents = Self.sampleActivityEvents
+    self.mockIgnoreRules = Self.sampleIgnoreRules
+    self.mockSmartCarePreferences = SmartCarePreferences()
     self.scanError = scanError
     self.simulatedDelayMs = simulatedDelayMs
     self.mockOutdated = outdated

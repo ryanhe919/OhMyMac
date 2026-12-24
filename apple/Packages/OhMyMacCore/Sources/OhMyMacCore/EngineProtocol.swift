@@ -107,6 +107,28 @@ public protocol OhMyMacEngineProtocol: Sendable {
   ) async throws -> CleanupScanReport
   /// 执行单项命令行清理动作并返回结果
   func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome
+  /// 持久化记录一条用户操作历史事件
+  func recordActivity(_ event: NewActivityEvent) throws -> ActivityEvent
+  /// 按时间倒序分页读取持久化操作历史记录
+  func listActivities(limit: UInt32, module: ActivityModule?) throws -> [ActivityEvent]
+  /// 获取全部操作历史的累计释放空间与分模块汇总统计
+  func activitySummary() throws -> ActivitySummary
+  /// 清空全部持久化操作历史记录并返回移除数量
+  func clearActivities() throws -> UInt64
+  /// 查询全部或指定作用域的全局忽略规则列表
+  func listIgnoreRules(scope: IgnoreScope?) throws -> [IgnoreRule]
+  /// 新增或更新一条跨模块全局忽略规则
+  func addIgnoreRule(_ rule: NewIgnoreRule) throws -> IgnoreRule
+  /// 按唯一标识移除一条全局忽略规则
+  func removeIgnoreRule(id: String) throws -> Bool
+  /// 读取持久化的智能养护扫描偏好配置
+  func smartCarePreferences() throws -> SmartCarePreferences
+  /// 保存更新后的智能养护扫描偏好配置
+  func saveSmartCarePreferences(_ preferences: SmartCarePreferences) throws -> SmartCarePreferences
+  /// 从持久化快照缓存读取最近一次已安装软件扫描结果
+  func loadPersistedSoftwareSnapshot() throws -> [SoftwareItem]
+  /// 从持久化快照缓存读取最近一次深度清理扫描报告
+  func loadPersistedCleanupReport() throws -> CleanupScanReport?
 }
 
 extension OhMyMacEngineProtocol {
@@ -261,4 +283,64 @@ extension OhMyMacEngineProtocol {
   ) async throws -> Bool {
     throw OhMyMacEngineError.operationFailed(L10n.tr("engine.error.pkgUnsupported"))
   }
+
+  /// 默认构造并返回内存态活动历史事件占位记录
+  public func recordActivity(_ event: NewActivityEvent) throws -> ActivityEvent {
+    ActivityEvent(
+      id: "act:\(UUID().uuidString.prefix(8))",
+      module: event.module,
+      action: event.action,
+      title: event.title,
+      detail: event.detail,
+      reclaimedBytes: event.reclaimedBytes,
+      itemCount: event.itemCount,
+      status: event.status,
+      createdAtEpochSecs: Int64(Date().timeIntervalSince1970)
+    )
+  }
+
+  /// 默认返回空的操作历史记录列表
+  public func listActivities(limit: UInt32, module: ActivityModule?) throws -> [ActivityEvent] {
+    []
+  }
+
+  /// 默认返回空的活动汇总统计对象
+  public func activitySummary() throws -> ActivitySummary { ActivitySummary() }
+
+  /// 默认返回零条已清理历史记录
+  public func clearActivities() throws -> UInt64 { 0 }
+
+  /// 默认返回空的全局忽略规则列表
+  public func listIgnoreRules(scope: IgnoreScope?) throws -> [IgnoreRule] { [] }
+
+  /// 默认构造并返回单条内存态忽略规则占位记录
+  public func addIgnoreRule(_ rule: NewIgnoreRule) throws -> IgnoreRule {
+    IgnoreRule(
+      id: "ign:\(UUID().uuidString.prefix(8))",
+      scope: rule.scope,
+      matchKind: rule.matchKind,
+      target: rule.target,
+      note: rule.note,
+      createdAtEpochSecs: Int64(Date().timeIntervalSince1970)
+    )
+  }
+
+  /// 默认返回未移除任何忽略规则
+  public func removeIgnoreRule(id: String) throws -> Bool { false }
+
+  /// 默认返回基础全开启的智能养护偏好配置
+  public func smartCarePreferences() throws -> SmartCarePreferences { SmartCarePreferences() }
+
+  /// 默认直接回传传入的智能养护偏好配置
+  public func saveSmartCarePreferences(
+    _ preferences: SmartCarePreferences
+  ) throws -> SmartCarePreferences {
+    preferences
+  }
+
+  /// 默认返回空的持久化软件快照列表
+  public func loadPersistedSoftwareSnapshot() throws -> [SoftwareItem] { [] }
+
+  /// 默认返回空的持久化深度清理快照报告
+  public func loadPersistedCleanupReport() throws -> CleanupScanReport? { nil }
 }

@@ -4,6 +4,7 @@ mod cleanup;
 mod error;
 mod safety;
 mod software;
+mod storage;
 mod version;
 
 pub use cleanup::{
@@ -17,5 +18,10 @@ pub use software::{
     BrewOutdatedEntry, ConfidenceLevel, CoreHealthInfo, GlobalSpaceReport, InstallSource,
     LaunchItemRecord, LaunchItemScope, MasOutdatedEntry, OperationLogEvent, OrphanLeftoverGroup,
     ScanProgressEvent, SoftwareItem, SoftwareProvider, SudoPromptRequest,
+};
+pub use storage::{
+    ActivityEvent, ActivityModule, ActivityStatus, ActivitySummary, IgnoreMatchKind, IgnoreRule,
+    IgnoreScope, ModuleActivityTotal, NewActivityEvent, NewIgnoreRule, ScanSnapshotRecord,
+    SmartCarePreferences, infer_ignore_match_kind, normalize_ignore_target, validate_new_activity,
 };
 pub use version::compare_versions;

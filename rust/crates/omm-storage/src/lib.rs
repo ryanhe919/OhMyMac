@@ -1,8 +1,26 @@
-//! 提供已发现软件条目的本地内存存储与查询能力。
+//! 提供内存态软件快照仓库以及基于 SQLite 的操作历史、忽略清单与扫描缓存持久化存储。
 
-use std::sync::RwLock;
+mod activity;
+mod ignore_list;
+mod schema;
+mod snapshots;
 
-use omm_domain::SoftwareItem;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use omm_domain::{
+    ActivityEvent, ActivityModule, ActivitySummary, DomainError, IgnoreRule, IgnoreScope,
+    NewActivityEvent, NewIgnoreRule, ScanSnapshotRecord, SmartCarePreferences, SoftwareItem,
+};
+use rusqlite::Connection;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+pub use schema::default_db_path;
+
+static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1); // 进程内单调递增记录编号计数器
 
 /// 管理本地已发现软件条目快照的内存存储仓库。
 #[derive(Debug, Default)]
@@ -25,4 +43,228 @@ impl InMemorySoftwareStore {
             .map(|guard| guard.clone())
             .unwrap_or_default()
     }
+}
+
+/// 封装线程安全的本地 SQLite 持久化数据库实例。
+pub struct SqliteStorage {
+    conn: Option<Mutex<Connection>>,
+    db_path: Option<PathBuf>,
+}
+
+impl SqliteStorage {
+    /// 在指定路径打开或初始化持久化 SQLite 数据库并执行迁移与权限加固。
+    pub fn open(path: &Path) -> Result<Self, DomainError> {
+        schema::prepare_db_directory(path)?;
+        let mut conn = Connection::open(path).map_err(schema::map_sqlite_err)?;
+        schema::configure_and_migrate(&mut conn, true)?;
+        schema::harden_db_file_permissions(path);
+        Ok(Self {
+            conn: Some(Mutex::new(conn)),
+            db_path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// 打开默认的 macOS 应用支持目录数据库，失败时记录告警并回退至内存数据库。
+    pub fn open_default_or_memory() -> Self {
+        if let Some(path) = default_db_path() {
+            match Self::open(&path) {
+                Ok(store) => return store,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "failed to open persistent SQLite database; falling back to in-memory storage"
+                    );
+                }
+            }
+        }
+        match Self::open_in_memory() {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "failed to open fallback in-memory SQLite storage"
+                );
+                Self {
+                    conn: None,
+                    db_path: None,
+                }
+            }
+        }
+    }
+
+    /// 打开仅供单进程隔离使用的内存态 SQLite 数据库并初始化表结构。
+    pub fn open_in_memory() -> Result<Self, DomainError> {
+        let mut conn = Connection::open_in_memory().map_err(schema::map_sqlite_err)?;
+        schema::configure_and_migrate(&mut conn, false)?;
+        Ok(Self {
+            conn: Some(Mutex::new(conn)),
+            db_path: None,
+        })
+    }
+
+    /// 返回当前数据库文件路径，内存数据库返回空值。
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
+    }
+
+    /// 写入一条新的用户操作历史记录。
+    pub fn record_activity(&self, input: NewActivityEvent) -> Result<ActivityEvent, DomainError> {
+        self.with_conn(|conn| activity::record_activity(conn, input))
+    }
+
+    /// 按时间倒序分页读取历史活动记录。
+    pub fn list_activities(
+        &self,
+        limit: u32,
+        module: Option<ActivityModule>,
+    ) -> Result<Vec<ActivityEvent>, DomainError> {
+        self.with_conn(|conn| activity::list_activities(conn, limit, module))
+    }
+
+    /// 聚合统计全部历史活动次数与累计释放空间。
+    pub fn activity_summary(&self) -> Result<ActivitySummary, DomainError> {
+        self.with_conn(activity::activity_summary)
+    }
+
+    /// 清空全部持久化操作历史记录并返回移除条数。
+    pub fn clear_activities(&self) -> Result<u64, DomainError> {
+        self.with_conn(activity::clear_activities)
+    }
+
+    /// 查询全部或指定作用域的全局忽略规则。
+    pub fn list_ignore_rules(
+        &self,
+        scope: Option<IgnoreScope>,
+    ) -> Result<Vec<IgnoreRule>, DomainError> {
+        self.with_conn(|conn| ignore_list::list_ignore_rules(conn, scope))
+    }
+
+    /// 幂等新增或更新一条跨模块忽略规则。
+    pub fn add_ignore_rule(&self, input: NewIgnoreRule) -> Result<IgnoreRule, DomainError> {
+        self.with_conn(|conn| ignore_list::add_ignore_rule(conn, input))
+    }
+
+    /// 按唯一标识移除一条忽略规则。
+    pub fn remove_ignore_rule(&self, id: &str) -> Result<bool, DomainError> {
+        self.with_conn(|conn| ignore_list::remove_ignore_rule(conn, id))
+    }
+
+    /// 按作用域和规范化目标移除匹配的忽略规则。
+    pub fn remove_ignore_rule_by_target(
+        &self,
+        scope: IgnoreScope,
+        raw_target: &str,
+    ) -> Result<bool, DomainError> {
+        self.with_conn(|conn| ignore_list::remove_ignore_rule_by_target(conn, scope, raw_target))
+    }
+
+    /// 判断候选路径或标识在指定作用域下是否命中忽略规则。
+    pub fn is_ignored(&self, scope: IgnoreScope, candidate: &str) -> Result<bool, DomainError> {
+        self.with_conn(|conn| ignore_list::is_ignored(conn, scope, candidate))
+    }
+
+    /// 将旧版深度清理配置中的忽略路径幂等迁移至数据库。
+    pub fn migrate_legacy_cleanup_ignored_paths(
+        &self,
+        legacy_paths: &[String],
+    ) -> Result<u32, DomainError> {
+        self.with_conn(|conn| ignore_list::migrate_legacy_cleanup_ignored_paths(conn, legacy_paths))
+    }
+
+    /// 保存原始字符串形式的扫描快照缓存。
+    pub fn save_scan_snapshot(
+        &self,
+        key: &str,
+        payload_json: &str,
+    ) -> Result<ScanSnapshotRecord, DomainError> {
+        self.with_conn(|conn| snapshots::save_scan_snapshot(conn, key, payload_json))
+    }
+
+    /// 读取原始字符串形式的扫描快照缓存。
+    pub fn load_scan_snapshot(&self, key: &str) -> Result<Option<ScanSnapshotRecord>, DomainError> {
+        self.with_conn(|conn| snapshots::load_scan_snapshot(conn, key))
+    }
+
+    /// 删除指定键名对应的扫描快照缓存。
+    pub fn delete_scan_snapshot(&self, key: &str) -> Result<bool, DomainError> {
+        self.with_conn(|conn| snapshots::delete_scan_snapshot(conn, key))
+    }
+
+    /// 将任意可序列化结构保存为扫描快照缓存。
+    pub fn save_snapshot_value<T: Serialize>(
+        &self,
+        key: &str,
+        value: &T,
+    ) -> Result<ScanSnapshotRecord, DomainError> {
+        let payload = serde_json::to_string(value)
+            .map_err(|err| DomainError::InvalidArgument(err.to_string()))?;
+        self.save_scan_snapshot(key, &payload)
+    }
+
+    /// 读取并反序列化指定键名对应的扫描快照结构。
+    pub fn load_snapshot_value<T: DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> Result<Option<T>, DomainError> {
+        let Some(record) = self.load_scan_snapshot(key)? else {
+            return Ok(None);
+        };
+        let parsed = serde_json::from_str::<T>(&record.payload_json).map_err(|err| {
+            DomainError::ProviderFailure {
+                provider: "storage".to_string(),
+                message: format!("failed to decode snapshot '{key}': {err}"),
+            }
+        })?;
+        Ok(Some(parsed))
+    }
+
+    /// 读取持久化的智能养护偏好配置。
+    pub fn load_smart_care_preferences(&self) -> Result<SmartCarePreferences, DomainError> {
+        self.with_conn(snapshots::load_smart_care_preferences)
+    }
+
+    /// 保存智能养护偏好配置。
+    pub fn save_smart_care_preferences(
+        &self,
+        prefs: SmartCarePreferences,
+    ) -> Result<SmartCarePreferences, DomainError> {
+        self.with_conn(|conn| snapshots::save_smart_care_preferences(conn, prefs))
+    }
+
+    /// 获取底层数据库连接锁并执行闭包操作。
+    fn with_conn<T, F>(&self, op: F) -> Result<T, DomainError>
+    where
+        F: FnOnce(&Connection) -> Result<T, DomainError>,
+    {
+        let Some(ref mutex) = self.conn else {
+            return Err(DomainError::ProviderFailure {
+                provider: "storage".to_string(),
+                message: "sqlite storage backend is unavailable".to_string(),
+            });
+        };
+        let guard = mutex.lock().map_err(|_| DomainError::ProviderFailure {
+            provider: "storage".to_string(),
+            message: "storage mutex poisoned".to_string(),
+        })?;
+        op(&guard)
+    }
+}
+
+/// 获取当前系统 Unix 秒级时间戳。
+pub(crate) fn now_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// 生成带前缀且进程内单调唯一的记录标识符。
+pub(crate) fn next_unique_id(prefix: &str) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let seq = ID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}:{millis:016x}:{seq:06x}")
 }
