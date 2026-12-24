@@ -2,6 +2,7 @@
 
 mod args;
 mod commands_cleanup;
+mod commands_clutter;
 mod commands_extensions;
 mod commands_launch_items;
 mod commands_perf;
@@ -18,6 +19,7 @@ use omm_engine::OhMyMacEngine;
 
 use crate::args::{Cli, Command};
 use crate::commands_cleanup::run_cleanup;
+use crate::commands_clutter::run_clutter;
 use crate::commands_extensions::run_extensions;
 use crate::commands_launch_items::{run_launch_items, run_processes};
 use crate::commands_perf::run_perf;
@@ -47,6 +49,7 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::AdoptCask(args) => run_adopt_cask(engine, args).await,
         Command::CheckSafety { path } => run_check_safety(engine, &path, cli.json),
         Command::Cleanup { action } => run_cleanup(engine, action, cli.json).await,
+        Command::Clutter(args) => run_clutter(engine, args, cli.json).await,
         Command::History(args) => run_history(engine, args, cli.json),
         Command::Ignore { action } => run_ignore(engine, action, cli.json),
         Command::SmartCare(args) => run_smart_care(engine, args, cli.json).await,

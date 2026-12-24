@@ -1,6 +1,7 @@
 //! 深度清理核心服务编排、配置管理与命令行清理执行入口。
 
 pub mod active_guard;
+pub mod ai_agent_caches;
 pub mod ai_caches;
 pub mod binary_slimming;
 mod binary_slimming_backup;
@@ -14,7 +15,9 @@ pub mod broken_prefs;
 pub mod config;
 pub mod dev_caches;
 pub mod docker;
+pub mod downloads_clutter;
 pub mod duplicates;
+pub mod external_volumes;
 pub mod installers;
 pub mod ios_backups;
 pub mod large_old_files;

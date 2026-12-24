@@ -37,7 +37,8 @@ public enum SmartCareDimension: String, CaseIterable, Identifiable, Sendable, Ha
   /// 返回智能养护维度查看详情时跳转的目标工作区路由标识。
   public var targetSection: String {
     switch self {
-    case .clean, .declutter: return "deep_cleanup"
+    case .clean: return "deep_cleanup"
+    case .declutter: return "clutter"
     case .speedUp: return "performance"
     case .update: return "software"
     case .protect: return "smart_care"

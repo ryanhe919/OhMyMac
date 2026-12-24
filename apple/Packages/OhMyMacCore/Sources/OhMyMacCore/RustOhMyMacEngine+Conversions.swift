@@ -326,7 +326,7 @@ extension RustOhMyMacEngine {
   }
 
   /// 将 FFI 清理候选项映射为领域清理候选项模型
-  private static func mapCleanupItem(_ raw: FfiCleanupItem) -> CleanupItem {
+  static func mapCleanupItem(_ raw: FfiCleanupItem) -> CleanupItem {
     CleanupItem(
       id: raw.id,
       category: mapCleanupCategory(raw.category),

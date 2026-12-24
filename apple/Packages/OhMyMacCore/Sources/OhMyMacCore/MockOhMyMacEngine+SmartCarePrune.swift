@@ -125,7 +125,7 @@ extension MockOhMyMacEngine {
       safeReclaimableBytes: safeBytes,
       issueCount: UInt32(items.count),
       safeItemCount: UInt32(safeItems.count),
-      targetSection: "deep_cleanup"
+      targetSection: SmartCareDimension.declutter.targetSection
     )
   }
 
@@ -152,7 +152,7 @@ extension MockOhMyMacEngine {
       safeReclaimableBytes: safeBytes,
       issueCount: UInt32(items.count),
       safeItemCount: UInt32(safeItems.count),
-      targetSection: "deep_cleanup"
+      targetSection: SmartCareDimension.declutter.targetSection
     )
   }
 
@@ -256,8 +256,8 @@ extension MockOhMyMacEngine {
           id: "rec:declutter_files",
           priority: .medium,
           title: "发现 \(declutterIssues) 项重复文件与旧安装包",
-          detail: "前往深度清理按分组复核重复副本与旧安装包，每组自动保留主副本。",
-          targetSection: "deep_cleanup"
+          detail: "前往杂乱整理按分组复核重复副本与旧安装包，每组自动保留唯一主副本。",
+          targetSection: SmartCareDimension.declutter.targetSection
         )
       )
     }

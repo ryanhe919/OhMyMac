@@ -13,6 +13,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
 
   let stateLock = NSLock()
   public let spaceLensMock = MockSpaceLensState()
+  public let clutterMock = MockClutterState()
   private let mockItems: [SoftwareItem]
   private let mockHealth: CoreHealthInfo
   private var mockCleanupConfig: CleanupConfig
@@ -110,6 +111,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
       self.mockExtensionInventory = ExtensionInventory()
       self.mockStartupInventory = Self.emptyStartupInventory
       self.mockProcessSnapshot = Self.emptyProcessSnapshot
+      self.clutterMock.configureEmpty()
     case .longNames:
       self.init(
         items: Self.longNameItems,

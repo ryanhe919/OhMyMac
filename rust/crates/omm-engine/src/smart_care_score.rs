@@ -418,9 +418,10 @@ fn append_declutter_recommendation(
             "发现 {} 项重复文件与陈旧安装包",
             signals.declutter_issue_count
         ),
-        detail: "前往深度清理按分组复核重复副本、旧安装包与长期未动项目依赖，每组自动保留主副本。"
-            .to_string(),
-        target_section: "deep_cleanup".to_string(),
+        detail:
+            "前往杂乱整理按分组复核下载来源、重复副本、大旧文件与 AI 缓存，每组自动保留唯一主副本。"
+                .to_string(),
+        target_section: "clutter".to_string(),
     });
 }
 
