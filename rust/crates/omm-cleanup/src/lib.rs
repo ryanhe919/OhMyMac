@@ -3,6 +3,7 @@
 pub mod active_guard;
 pub mod ai_caches;
 pub mod binary_slimming;
+mod binary_slimming_backup;
 pub mod binary_slimming_exec;
 mod binary_slimming_guard;
 mod binary_slimming_lang;
@@ -277,8 +278,7 @@ impl DeepCleanupService {
             }
             CleanupActionKind::RemoveAppLanguages => {
                 let preserved = self.config().preserved_languages;
-                binary_slimming_exec::execute_remove_app_languages_for_config(request, &preserved)
-                    .await
+                binary_slimming_exec::execute_remove_app_languages(request, &preserved).await
             }
             CleanupActionKind::ThinUniversalBinary => {
                 binary_slimming_exec::execute_thin_universal_binary(request).await

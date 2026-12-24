@@ -40,3 +40,20 @@ func cleanupCategoryTint(_ category: CleanupCategory) -> Color {
   case .systemAndAppCaches: OhMyMacTheme.safeEmerald
   }
 }
+
+/// 判断受保护应用瘦身条目的锁定原因是否属于代码签名或系统签名保护（而非运行中或权限受限）。
+func isCodeSignProtectionItem(_ item: CleanupItem) -> Bool {
+  guard item.id.hasPrefix("slimming:"), let reason = item.protectionReason else {
+    return false
+  }
+  let lower = reason.lowercased()
+  let isRunningOrPermission =
+    reason.contains("正在运行")
+    || lower.contains("running")
+    || reason.contains("不可写")
+    || reason.contains("无权")
+    || lower.contains("root")
+    || lower.contains("read-only")
+    || lower.contains("not writable")
+  return !isRunningOrPermission
+}

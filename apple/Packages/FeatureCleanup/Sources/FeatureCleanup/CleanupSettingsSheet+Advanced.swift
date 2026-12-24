@@ -1,5 +1,6 @@
 // 提供深度清理设置弹窗中的应用语言包与通用二进制架构瘦身高级选项卡片。
 
+import Foundation
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI

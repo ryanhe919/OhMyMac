@@ -141,7 +141,7 @@ public final class CleanupStore {
     selectedItems.contains { $0.action.isBinarySlimmingAction }
   }
 
-  public var hasSelectedNonSlimmingDestructiveSystemActions: Bool {
+  public var hasSelectedTrashOrSnapshotActions: Bool {
     selectedItems.contains {
       $0.action == .emptyTrashVolume || $0.action == .timeMachineThinSnapshots
     }
@@ -318,10 +318,14 @@ public final class CleanupStore {
 
   /// 将指定条目加入永久忽略名单并从当前报告中移除。
   public func ignoreItem(_ item: CleanupItem) {
-    let key =
-      (item.action == .advisoryOnly || !item.isFilesystemPath)
-      ? item.resourceID
-      : item.targetPath
+    let key: String =
+      if item.id.hasPrefix("slimming:") || item.action.isBinarySlimmingAction {
+        item.id
+      } else if item.action == .advisoryOnly || !item.isFilesystemPath {
+        item.resourceID
+      } else {
+        item.targetPath
+      }
     do {
       let updated = try engine.addCleanupIgnoredPath(key)
       self.config = updated

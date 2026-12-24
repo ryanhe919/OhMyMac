@@ -27,11 +27,12 @@ const FAT_MAGIC: u32 = 0xCAFE_BABE; // 32位通用二进制头部魔数
 const CPU_TYPE_X86_64: u32 = 0x0100_0007; // x86_64 架构类型常量
 const CPU_TYPE_ARM64: u32 = 0x0100_000C; // arm64 架构类型常量
 
-/// 记录命令调用历史并可按命令参数注入失败的模拟运行器。
+/// 记录命令调用历史、模拟 codesign 重写可执行文件并可注入故障的模拟运行器。
 struct MockSlimmingRunner {
     fail_lipo: bool,
     fail_codesign_sign: bool,
     fail_codesign_verify: bool,
+    mutate_executable_on_sign: bool,
     thinned_payload_len: usize,
     calls: Mutex<Vec<(PathBuf, Vec<String>)>>,
 }
@@ -43,6 +44,7 @@ impl MockSlimmingRunner {
             fail_lipo: false,
             fail_codesign_sign: false,
             fail_codesign_verify: false,
+            mutate_executable_on_sign: false,
             thinned_payload_len,
             calls: Mutex::new(Vec::new()),
         }
@@ -54,6 +56,19 @@ impl MockSlimmingRunner {
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
+    }
+}
+
+/// 构造模拟命令执行结果以精简测试桩实现。
+fn mock_cmd_result(success: bool, err: &str) -> SlimmingCommandOutput {
+    SlimmingCommandOutput {
+        success,
+        stdout: String::new(),
+        stderr: if success {
+            String::new()
+        } else {
+            err.to_string()
+        },
     }
 }
 
@@ -69,19 +84,18 @@ impl SlimmingCommandRunner for MockSlimmingRunner {
         }
         let program_str = program.to_string_lossy().to_string();
         let args_owned = args.to_vec();
-        let fail_lipo = self.fail_lipo;
-        let fail_sign = self.fail_codesign_sign;
-        let fail_verify = self.fail_codesign_verify;
-        let thinned_len = self.thinned_payload_len;
+        let (fail_lipo, fail_sign, fail_verify, mutate_exec, thinned_len) = (
+            self.fail_lipo,
+            self.fail_codesign_sign,
+            self.fail_codesign_verify,
+            self.mutate_executable_on_sign,
+            self.thinned_payload_len,
+        );
 
         Box::pin(async move {
             if program_str.ends_with("/lipo") {
                 if fail_lipo {
-                    return Ok(SlimmingCommandOutput {
-                        success: false,
-                        stdout: String::new(),
-                        stderr: "mock lipo failure".to_string(),
-                    });
+                    return Ok(mock_cmd_result(false, "mock lipo failure"));
                 }
                 if let Some(pos) = args_owned.iter().position(|a| a == "-output")
                     && let Some(out_path) = args_owned.get(pos + 1)
@@ -89,47 +103,33 @@ impl SlimmingCommandRunner for MockSlimmingRunner {
                     fs::write(out_path, vec![0xCFu8; thinned_len])
                         .map_err(|err| format!("mock write thin output failed: {err}"))?;
                 }
-                return Ok(SlimmingCommandOutput {
-                    success: true,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                });
+                return Ok(mock_cmd_result(true, ""));
             }
 
             if args_owned.iter().any(|a| a == "--sign") {
                 if let Some(app_arg) = args_owned.last() {
-                    let sig_dir = Path::new(app_arg).join("Contents/_CodeSignature");
+                    let app_path = Path::new(app_arg);
+                    let sig_dir = app_path.join("Contents/_CodeSignature");
                     let _ = fs::create_dir_all(&sig_dir);
                     let _ = fs::write(sig_dir.join("CodeResources"), b"new-resigned-seal");
+                    if mutate_exec {
+                        mutate_macos_executables_for_test(app_path);
+                    }
                 }
-                return Ok(SlimmingCommandOutput {
-                    success: !fail_sign,
-                    stdout: String::new(),
-                    stderr: if fail_sign {
-                        "mock codesign sign failure".to_string()
-                    } else {
-                        String::new()
-                    },
-                });
+                return Ok(mock_cmd_result(!fail_sign, "mock codesign sign failure"));
             }
 
             if args_owned.iter().any(|a| a == "--verify") {
-                return Ok(SlimmingCommandOutput {
-                    success: !fail_verify,
-                    stdout: String::new(),
-                    stderr: if fail_verify {
-                        "mock codesign verify failure".to_string()
-                    } else {
-                        String::new()
-                    },
-                });
+                return Ok(mock_cmd_result(
+                    !fail_verify,
+                    "mock codesign verify failure",
+                ));
             }
 
-            Ok(SlimmingCommandOutput {
-                success: false,
-                stdout: String::new(),
-                stderr: format!("unexpected command: {program_str}"),
-            })
+            Ok(mock_cmd_result(
+                false,
+                &format!("unexpected command: {program_str}"),
+            ))
         })
     }
 }
@@ -254,6 +254,7 @@ fn lproj_scan_preserves_base_en_zh_system_and_custom_languages() -> TestResult {
             "Base.lproj",
             "en.lproj",
             "en_US.lproj",
+            "zh.lproj",
             "zh-Hans.lproj",
             "zh_CN.lproj",
             "ja.lproj",
@@ -408,6 +409,29 @@ fn assert_resignable_and_locked_items(
     Ok(())
 }
 
+/// 返回用于执行单元测试的普通 ad-hoc 可重签分级结果。
+fn adhoc_inspector(_: &Path) -> CodeSignPosture {
+    CodeSignPosture::Resignable {
+        kind: ResignableKind::AdHoc,
+        summary: "adhoc".to_string(),
+    }
+}
+
+/// 构造指向普通 ad-hoc 检签器与指定模拟运行器的测试执行上下文。
+fn build_exec_ctx<'a>(
+    active: &'a ActiveUsageSnapshot,
+    runner: &'a dyn SlimmingCommandRunner,
+    inspector: &'a dyn crate::binary_slimming_exec::SlimmingCodesignInspector,
+) -> SlimmingExecContext<'a> {
+    SlimmingExecContext {
+        active_guard: active,
+        host_arch: "arm64",
+        system_preferred_languages: &[],
+        runner,
+        codesign_inspector: inspector,
+    }
+}
+
 /// 验证语言包清理成功执行时移除冗余目录、调用重签验证、精确回报回收字节且不残留备份。
 #[tokio::test]
 async fn execute_remove_app_languages_succeeds_and_cleans_backup() -> TestResult {
@@ -423,17 +447,7 @@ async fn execute_remove_app_languages_succeeds_and_cleans_backup() -> TestResult
 
     let runner = MockSlimmingRunner::succeeding(4096);
     let active = ActiveUsageSnapshot::default();
-    let inspector = |_: &Path| CodeSignPosture::Resignable {
-        kind: ResignableKind::AdHoc,
-        summary: "adhoc".to_string(),
-    };
-    let ctx = SlimmingExecContext {
-        active_guard: &active,
-        host_arch: "arm64",
-        system_preferred_languages: &[],
-        runner: &runner,
-        codesign_inspector: &inspector,
-    };
+    let ctx = build_exec_ctx(&active, &runner, &adhoc_inspector);
     let req = CleanupActionRequest {
         item_id: "slimming:lproj:test".to_string(),
         action: CleanupActionKind::RemoveAppLanguages,
@@ -459,7 +473,7 @@ async fn execute_remove_app_languages_succeeds_and_cleans_backup() -> TestResult
     Ok(())
 }
 
-/// 验证语言包清理后重签完整性校验失败时能从同卷备份完整回滚语言包与原始签名目录。
+/// 验证语言包清理后重签完整性校验失败时能完整回滚可执行文件字节、语言包、符号链接与原始签名。
 #[tokio::test]
 async fn execute_remove_app_languages_rolls_back_on_verify_failure() -> TestResult {
     let tmp = tempfile::tempdir()?;
@@ -469,26 +483,23 @@ async fn execute_remove_app_languages_rolls_back_on_verify_failure() -> TestResu
         "RollbackLang",
         "com.example.rollbacklang",
         &["Base.lproj", "fr.lproj"],
-        None,
+        Some((12_288, 8192)),
     )?;
+    let exec_path = app.join("Contents/MacOS/RollbackLang");
+    let original_exec = fs::read(&exec_path)?;
+    let frameworks = app.join("Contents/Frameworks/Sample.framework");
+    fs::create_dir_all(frameworks.join("Versions/A"))?;
+    fs::write(frameworks.join("Versions/A/Sample"), b"framework-bin")?;
+    std::os::unix::fs::symlink("A", frameworks.join("Versions/Current"))?;
     let sig_dir = app.join("Contents/_CodeSignature");
     fs::create_dir_all(&sig_dir)?;
     fs::write(sig_dir.join("CodeResources"), b"original-seal")?;
 
     let mut runner = MockSlimmingRunner::succeeding(4096);
     runner.fail_codesign_verify = true;
+    runner.mutate_executable_on_sign = true;
     let active = ActiveUsageSnapshot::default();
-    let inspector = |_: &Path| CodeSignPosture::Resignable {
-        kind: ResignableKind::AdHoc,
-        summary: "adhoc".to_string(),
-    };
-    let ctx = SlimmingExecContext {
-        active_guard: &active,
-        host_arch: "arm64",
-        system_preferred_languages: &[],
-        runner: &runner,
-        codesign_inspector: &inspector,
-    };
+    let ctx = build_exec_ctx(&active, &runner, &adhoc_inspector);
     let req = CleanupActionRequest {
         item_id: "slimming:lproj:rollback".to_string(),
         action: CleanupActionKind::RemoveAppLanguages,
@@ -499,9 +510,14 @@ async fn execute_remove_app_languages_rolls_back_on_verify_failure() -> TestResu
     let outcome = execute_remove_app_languages_with(&req, &ctx).await;
     assert!(!outcome.succeeded);
     assert_eq!(outcome.reclaimed_bytes, 0);
+    assert_eq!(fs::read(&exec_path)?, original_exec);
     assert!(
         app.join("Contents/Resources/fr.lproj/Localizable.strings")
             .is_file()
+    );
+    assert_eq!(
+        fs::read_link(frameworks.join("Versions/Current"))?,
+        PathBuf::from("A")
     );
     assert_eq!(fs::read(sig_dir.join("CodeResources"))?, b"original-seal");
     assert_no_leftover_backups(&root)?;
@@ -525,10 +541,6 @@ async fn execute_thin_universal_binary_succeeds_and_rolls_back_on_failures() -> 
     let orig_len = orig_bytes.len() as u64;
 
     let active = ActiveUsageSnapshot::default();
-    let inspector = |_: &Path| CodeSignPosture::Resignable {
-        kind: ResignableKind::AdHoc,
-        summary: "adhoc".to_string(),
-    };
     let req = CleanupActionRequest {
         item_id: "slimming:bin:test".to_string(),
         action: CleanupActionKind::ThinUniversalBinary,
@@ -538,13 +550,7 @@ async fn execute_thin_universal_binary_succeeds_and_rolls_back_on_failures() -> 
 
     let mut verify_fail_runner = MockSlimmingRunner::succeeding(12_288);
     verify_fail_runner.fail_codesign_verify = true;
-    let fail_ctx = SlimmingExecContext {
-        active_guard: &active,
-        host_arch: "arm64",
-        system_preferred_languages: &[],
-        runner: &verify_fail_runner,
-        codesign_inspector: &inspector,
-    };
+    let fail_ctx = build_exec_ctx(&active, &verify_fail_runner, &adhoc_inspector);
     let failed = execute_thin_universal_binary_with(&req, &fail_ctx).await;
     assert!(!failed.succeeded);
     assert_eq!(failed.reclaimed_bytes, 0);
@@ -553,13 +559,7 @@ async fn execute_thin_universal_binary_succeeds_and_rolls_back_on_failures() -> 
     assert_no_leftover_backups(&root)?;
 
     let ok_runner = MockSlimmingRunner::succeeding(12_288);
-    let ok_ctx = SlimmingExecContext {
-        active_guard: &active,
-        host_arch: "arm64",
-        system_preferred_languages: &[],
-        runner: &ok_runner,
-        codesign_inspector: &inspector,
-    };
+    let ok_ctx = build_exec_ctx(&active, &ok_runner, &adhoc_inspector);
     let succeeded = execute_thin_universal_binary_with(&req, &ok_ctx).await;
     assert!(
         succeeded.succeeded,
@@ -570,6 +570,20 @@ async fn execute_thin_universal_binary_succeeds_and_rolls_back_on_failures() -> 
     assert_eq!(fs::metadata(&bin_path)?.len(), 12_288);
     assert_no_leftover_backups(&root)?;
     Ok(())
+}
+
+/// 模拟 codesign --force --deep 重写应用 Contents/MacOS 下可执行文件的嵌入式签名载荷。
+fn mutate_macos_executables_for_test(app_path: &Path) {
+    let macos_dir = app_path.join("Contents/MacOS");
+    let Ok(entries) = fs::read_dir(macos_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let _ = fs::write(&path, b"MUTATED_LC_CODE_SIGNATURE_PAYLOAD");
+        }
+    }
 }
 
 /// 断言测试父目录中不存在任何未清理的临时备份目录。

@@ -44,6 +44,39 @@ impl Drop for DirStream {
     }
 }
 
+/// 持有已通过内核规范路径核验的只读目录文件描述符，防止目录调包竞态。
+pub(crate) struct PinnedDirectory {
+    fd: OwnedFd,
+}
+
+impl PinnedDirectory {
+    /// 相对于已固定父目录句柄核验指定子项为非符号链接的真实目录。
+    pub(crate) fn fstatat_is_real_dir(&self, name: &str) -> Result<bool, String> {
+        let c_name = CString::new(name.as_bytes())
+            .map_err(|_| "安全护栏拦截：目录子项名包含非法空字节".to_string())?;
+        let stat = fstatat_nofollow(self.fd.raw(), &c_name)
+            .map_err(|err| format!("安全护栏拦截：无法读取固定目录子项 {name} 元数据（{err}）"))?;
+        Ok((stat.st_mode & libc::S_IFMT) == libc::S_IFDIR)
+    }
+
+    /// 相对于已固定父目录句柄核验指定子项为非符号链接的常规文件。
+    pub(crate) fn fstatat_is_real_file(&self, name: &str) -> Result<bool, String> {
+        let c_name = CString::new(name.as_bytes())
+            .map_err(|_| "安全护栏拦截：文件名包含非法空字节".to_string())?;
+        let stat = fstatat_nofollow(self.fd.raw(), &c_name)
+            .map_err(|err| format!("安全护栏拦截：无法读取固定目录子项 {name} 元数据（{err}）"))?;
+        Ok((stat.st_mode & libc::S_IFMT) == libc::S_IFREG)
+    }
+}
+
+/// 以禁止符号链接跟随标志打开目标目录并核验内核真实规范路径一致。
+pub(crate) fn pin_verified_dir(expected_canon: &Path) -> Result<PinnedDirectory, String> {
+    let fd = open_dir_nofollow(expected_canon)
+        .map_err(|err| format!("安全护栏拦截：无法以 O_NOFOLLOW 固定打开目录（{err}）"))?;
+    verify_fd_matches_canonical(&fd, expected_canon)?;
+    Ok(PinnedDirectory { fd })
+}
+
 /// 表示深度优先清倒过程中的单个已固定父目录栈帧。
 struct PinnedDirFrame {
     fd: OwnedFd,

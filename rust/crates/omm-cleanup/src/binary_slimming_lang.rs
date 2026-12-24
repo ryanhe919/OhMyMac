@@ -89,6 +89,11 @@ pub fn is_language_preserved(lproj_dirname: &str, preserved_set: &HashSet<String
     if preserved_set.contains(&canonical) {
         return true;
     }
+    if canonical == "zh" {
+        return preserved_set.contains("zh")
+            || preserved_set.contains("zh-hans")
+            || preserved_set.contains("zh-hant");
+    }
     if canonical == "zh-hans" || canonical == "zh-hant" {
         return preserved_set.contains("zh");
     }

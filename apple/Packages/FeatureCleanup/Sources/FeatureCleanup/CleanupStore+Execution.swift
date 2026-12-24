@@ -136,9 +136,7 @@ extension CleanupStore {
     if targets.allSatisfy({ $0.action == .timeMachineThinSnapshots }) {
       return ("timemachine_thin", L10n.tr("cleanup.activity.timemachine"))
     }
-    if targets.allSatisfy({
-      $0.action == .removeAppLanguages || $0.action == .thinUniversalBinary
-    }) {
+    if targets.allSatisfy({ $0.action.isBinarySlimmingAction }) {
       return ("app_binary_slimming", L10n.tr("cleanup.activity.binarySlimming"))
     }
     if targets.allSatisfy({ $0.id.hasPrefix("mail:") }) {

@@ -1,15 +1,11 @@
-//! 提供 macOS 应用包代码签名、受保护边界与可重签安全分级检测能力。
+//! 提供 macOS 应用包与内嵌组件的代码签名、Entitlements 校验及可重签安全分级能力。
 
-use std::ffi::CString;
-use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
 
-use omm_domain::{MacOsSafetyGuard, SafetyGuard};
-
+pub use crate::codesign_bundle::check_bundle_filesystem_protection;
+use crate::codesign_bundle::{check_component_writable, collect_nested_code_components};
 use crate::process_runner::{run_command_output_async, run_command_output_sync};
 
 const CODESIGN_BIN: &str = "/usr/bin/codesign"; // macOS 代码签名工具绝对路径
@@ -18,13 +14,6 @@ const CS_FLAG_ADHOC: u32 = 0x0000_0002; // Ad-hoc 临时签名标志位
 const CS_FLAG_RESTRICT: u32 = 0x0000_0800; // 代码签名受限进程标志位
 const CS_FLAG_LIBRARY_VALIDATION: u32 = 0x0000_2000; // 代码签名库验证标志位
 const CS_FLAG_HARDENED_RUNTIME: u32 = 0x0001_0000; // 代码签名 Hardened Runtime 标志位
-
-const PROTECTED_SYSTEM_PREFIXES: &[&str] = &[
-    // 禁止任何修改的系统应用目录前缀列表
-    "/system/",
-    "/library/apple/",
-    "/usr/",
-];
 
 const APPLE_AUTHORITY_MARKERS: &[&str] = &[
     // 标识 Apple 官方代码签名机构的关键特征列表
@@ -36,17 +25,13 @@ const APPLE_AUTHORITY_MARKERS: &[&str] = &[
     "mac app store",
 ];
 
-const RESTRICTED_ENTITLEMENT_PREFIXES: &[&str] = &[
-    // 禁止经由 ad-hoc 重签破坏的高敏权限键名前缀列表
-    "com.apple.security.app-sandbox",
-    "com.apple.security.application-groups",
-    "com.apple.security.cs.",
-    "com.apple.security.smartcard",
-    "com.apple.security.personal-information.",
-    "com.apple.developer.",
-    "com.apple.private.",
-    "keychain-access-groups",
-    "com.apple.application-identifier",
+const ENTITLEMENTS_STDERR_FAIL_MARKERS: &[&str] = &[
+    // 指示 codesign 无法正常解析权限配置且必须失败封闭的错误特征列表
+    "invalid entitlements",
+    "warning:",
+    "error",
+    "corrupt",
+    "failed",
 ];
 
 /// 描述允许安全 ad-hoc 重签的第三方应用原始签名类型。
@@ -93,9 +78,9 @@ impl CodeSignPosture {
 /// 保存从 codesign -dvv 输出解析出的结构化签名元信息。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedCodesignInfo {
-    /// 目标应用包是否完全未签名。
+    /// 目标对象是否完全未签名。
     pub is_unsigned: bool,
-    /// 目标应用包是否使用 ad-hoc 签名。
+    /// 目标对象是否使用 ad-hoc 签名。
     pub is_adhoc: bool,
     /// 从 CodeDirectory 解析出的 flags 掩码值。
     pub flags: u32,
@@ -117,178 +102,68 @@ pub struct ParsedCodesignInfo {
     pub has_restrict_flag: bool,
 }
 
-/// 同步检测指定应用程序包的文件系统边界、所有权可写性与代码签名分级。
+/// 表示单个签名对象完成初检后的后续动作决策。
+enum SingleTargetStep {
+    Done(CodeSignPosture),
+    CheckEntitlements(ParsedCodesignInfo),
+}
+
+/// 同步检测应用包及全部内嵌代码组件的文件系统边界、所有权与代码签名分级。
 pub fn inspect_app_codesign_posture(app_path: &Path) -> CodeSignPosture {
     if let Some(reason) = check_bundle_filesystem_protection(app_path) {
         return CodeSignPosture::Protected { reason };
     }
-    let Some(path_arg) = app_path.to_str() else {
-        return CodeSignPosture::Protected {
-            reason: "应用路径包含非 UTF-8 字符，按安全策略拒绝修改".to_string(),
-        };
-    };
-    let dvv_output = match run_command_output_sync(
-        Path::new(CODESIGN_BIN),
-        &["-dvv", path_arg],
-        CODESIGN_INSPECT_TIMEOUT,
-    ) {
-        Ok(out) => out,
-        Err(err) => {
-            return CodeSignPosture::Protected {
-                reason: format!("无法验证应用代码签名状态，按安全策略拒绝修改（{err}）"),
-            };
-        }
-    };
-    let combined = combine_output_text(&dvv_output);
-    let parsed = match parse_codesign_dvv_output(&combined, dvv_output.status.success()) {
-        Ok(info) => info,
+    let top_posture = inspect_single_target_sync(app_path);
+    if !top_posture.is_resignable() {
+        return top_posture;
+    }
+    let components = match collect_nested_code_components(app_path) {
+        Ok(list) => list,
         Err(reason) => return CodeSignPosture::Protected { reason },
     };
-
-    let entitlements_xml = if !parsed.is_unsigned && is_candidate_resignable(&parsed) {
-        match run_command_output_sync(
-            Path::new(CODESIGN_BIN),
-            &["-d", "--entitlements", "-", "--xml", path_arg],
-            CODESIGN_INSPECT_TIMEOUT,
-        ) {
-            Ok(out) if out.status.success() => Some(combine_output_text(&out)),
-            _ => {
-                return CodeSignPosture::Protected {
-                    reason: "无法校验应用 Entitlements 权限声明，按安全策略拒绝修改".to_string(),
-                };
-            }
+    for comp in components {
+        if let Some(reason) = check_component_writable(&comp) {
+            return nested_protected(app_path, &comp, &reason);
         }
-    } else {
-        None
-    };
-
-    evaluate_codesign_posture(&parsed, entitlements_xml.as_deref())
+        let comp_posture = inspect_single_target_sync(&comp);
+        if let Some(reason) = comp_posture.protection_reason() {
+            return nested_protected(app_path, &comp, reason);
+        }
+    }
+    top_posture
 }
 
-/// 异步检测指定应用程序包的文件系统边界、所有权可写性与代码签名分级。
+/// 异步检测应用包及全部内嵌代码组件的文件系统边界、所有权与代码签名分级。
 pub async fn inspect_app_codesign_posture_async(app_path: &Path) -> CodeSignPosture {
     if let Some(reason) = check_bundle_filesystem_protection(app_path) {
         return CodeSignPosture::Protected { reason };
     }
-    let Some(path_arg) = app_path.to_str() else {
-        return CodeSignPosture::Protected {
-            reason: "应用路径包含非 UTF-8 字符，按安全策略拒绝修改".to_string(),
-        };
-    };
-    let dvv_output = match run_command_output_async(
-        Path::new(CODESIGN_BIN),
-        &["-dvv", path_arg],
-        CODESIGN_INSPECT_TIMEOUT,
-    )
-    .await
-    {
-        Ok(out) => out,
-        Err(err) => {
-            return CodeSignPosture::Protected {
-                reason: format!("无法验证应用代码签名状态，按安全策略拒绝修改（{err}）"),
-            };
-        }
-    };
-    let combined = combine_output_text(&dvv_output);
-    let parsed = match parse_codesign_dvv_output(&combined, dvv_output.status.success()) {
-        Ok(info) => info,
-        Err(reason) => return CodeSignPosture::Protected { reason },
-    };
-
-    let entitlements_xml = if !parsed.is_unsigned && is_candidate_resignable(&parsed) {
-        match run_command_output_async(
-            Path::new(CODESIGN_BIN),
-            &["-d", "--entitlements", "-", "--xml", path_arg],
-            CODESIGN_INSPECT_TIMEOUT,
-        )
-        .await
+    let top_posture = inspect_single_target_async(app_path).await;
+    if !top_posture.is_resignable() {
+        return top_posture;
+    }
+    let app_owned = app_path.to_path_buf();
+    let components =
+        match tokio::task::spawn_blocking(move || collect_nested_code_components(&app_owned)).await
         {
-            Ok(out) if out.status.success() => Some(combine_output_text(&out)),
-            _ => {
+            Ok(Ok(list)) => list,
+            Ok(Err(reason)) => return CodeSignPosture::Protected { reason },
+            Err(err) => {
                 return CodeSignPosture::Protected {
-                    reason: "无法校验应用 Entitlements 权限声明，按安全策略拒绝修改".to_string(),
+                    reason: format!("扫描应用内嵌组件失败，按安全策略拒绝修改（{err}）"),
                 };
             }
+        };
+    for comp in components {
+        if let Some(reason) = check_component_writable(&comp) {
+            return nested_protected(app_path, &comp, &reason);
         }
-    } else {
-        None
-    };
-
-    evaluate_codesign_posture(&parsed, entitlements_xml.as_deref())
-}
-
-/// 检查应用包路径的系统边界、App Store 收据与当前用户可写所有权前置条件。
-pub fn check_bundle_filesystem_protection(app_path: &Path) -> Option<String> {
-    let raw_lower = app_path.to_string_lossy().to_ascii_lowercase();
-    if PROTECTED_SYSTEM_PREFIXES
-        .iter()
-        .any(|prefix| raw_lower.starts_with(prefix))
-    {
-        return Some("系统内置应用（/System/），受 SIP 与系统卷保护禁止修改".to_string());
-    }
-
-    if let Err(err) = MacOsSafetyGuard.validate_removable(app_path) {
-        return Some(format!("命中系统与自身安全护栏，禁止修改（{err}）"));
-    }
-
-    if let Ok(canon) = fs::canonicalize(app_path) {
-        let canon_lower = canon.to_string_lossy().to_ascii_lowercase();
-        if PROTECTED_SYSTEM_PREFIXES
-            .iter()
-            .any(|prefix| canon_lower.starts_with(prefix))
-        {
-            return Some("应用指向系统卷内置目录，受 SIP 保护禁止修改".to_string());
-        }
-        if let Err(err) = MacOsSafetyGuard.validate_removable(&canon) {
-            return Some(format!("规范路径命中安全护栏，禁止修改（{err}）"));
+        let comp_posture = inspect_single_target_async(&comp).await;
+        if let Some(reason) = comp_posture.protection_reason() {
+            return nested_protected(app_path, &comp, reason);
         }
     }
-
-    if app_path.join("Contents/_MASReceipt/receipt").exists() {
-        return Some(
-            "Mac App Store 应用（含 _MASReceipt 收据），修改会破坏商店签名校验".to_string(),
-        );
-    }
-
-    check_bundle_writable_ownership(app_path)
-}
-
-/// 校验应用包及其 Contents 目录非 root 拥有且当前用户具备写权限。
-fn check_bundle_writable_ownership(app_path: &Path) -> Option<String> {
-    let meta = match fs::metadata(app_path) {
-        Ok(m) => m,
-        Err(_) => {
-            return Some("无法读取应用包元数据或路径不存在，禁止修改".to_string());
-        }
-    };
-    let current_uid = unsafe { libc::geteuid() };
-    if meta.uid() == 0 && current_uid != 0 {
-        return Some("应用由 root 管理员拥有，当前用户无权直接修改包内容".to_string());
-    }
-    if !is_path_writable(app_path) {
-        return Some("应用包对当前用户不可写，禁止执行瘦身裁剪".to_string());
-    }
-    let contents = app_path.join("Contents");
-    if contents.exists() {
-        if let Ok(cmeta) = fs::metadata(&contents)
-            && cmeta.uid() == 0
-            && current_uid != 0
-        {
-            return Some("应用 Contents 目录由 root 拥有，禁止直接修改".to_string());
-        }
-        if !is_path_writable(&contents) {
-            return Some("应用 Contents 目录对当前用户不可写，禁止执行瘦身裁剪".to_string());
-        }
-    }
-    None
-}
-
-/// 调用 POSIX access 检查路径对当前进程有效用户是否可写。
-fn is_path_writable(path: &Path) -> bool {
-    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    unsafe { libc::access(c_path.as_ptr(), libc::W_OK) == 0 }
+    top_posture
 }
 
 /// 将 codesign -dvv 文本输出解析为结构化代码签名信息。
@@ -311,32 +186,11 @@ pub fn parse_codesign_dvv_output(
     let mut seen_code_directory = false;
     for raw_line in output_text.lines() {
         let line = raw_line.trim();
-        if let Some(auth) = line.strip_prefix("Authority=") {
-            let trimmed = auth.trim();
-            if !trimmed.is_empty() {
-                info.authorities.push(trimmed.to_string());
-            }
-        } else if let Some(sig) = line.strip_prefix("Signature=") {
-            if sig.trim().eq_ignore_ascii_case("adhoc") {
-                info.is_adhoc = true;
-            }
-        } else if let Some(team) = line.strip_prefix("TeamIdentifier=") {
-            let trimmed = team.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("not set") {
-                info.team_identifier = Some(trimmed.to_string());
-            }
-        } else if let Some(ident) = line.strip_prefix("Identifier=") {
-            let trimmed = ident.trim();
-            if !trimmed.is_empty() {
-                info.identifier = Some(trimmed.to_string());
-            }
-        } else if line.starts_with("Platform identifier=") {
-            info.has_platform_id = true;
-        } else if line.starts_with("Notarization Ticket=") {
-            info.is_notarized = true;
-        } else if line.starts_with("CodeDirectory ") {
+        if line.starts_with("CodeDirectory ") {
             seen_code_directory = true;
             parse_code_directory_flags(line, &mut info);
+        } else {
+            apply_codesign_key_value(line, &mut info);
         }
     }
 
@@ -344,6 +198,185 @@ pub fn parse_codesign_dvv_output(
         return Err("未能从 codesign 输出识别有效的代码签名结构，按安全策略拒绝修改".to_string());
     }
     Ok(info)
+}
+
+/// 解析 codesign -d --entitlements - 的文本与 XML 输出，异常或含任意权限键时一律失败封闭。
+pub fn has_any_entitlements(stdout: &str, stderr: &str) -> bool {
+    if stderr_indicates_entitlement_error(stderr) {
+        return true;
+    }
+    let filtered_stdout: String = stdout
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty() && !trimmed.starts_with("Executable=")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let trimmed = filtered_stdout.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(start) = trimmed.find("<?xml").or_else(|| trimmed.find("<plist")) {
+        return parse_xml_entitlements_non_empty(&trimmed[start..]);
+    }
+    if trimmed.contains("[Dict]") || trimmed.contains("[Key]") {
+        return trimmed.lines().any(|line| line.trim().starts_with("[Key]"));
+    }
+    true
+}
+
+/// 兼容旧测试入口，根据单段文本判断是否声明了任意 Entitlements 权限。
+pub fn has_restricted_entitlements(text: &str) -> bool {
+    has_any_entitlements(text, "")
+}
+
+/// 根据解析后的代码签名信息与可选权限校验结果给出严格安全分级结论。
+pub fn evaluate_codesign_posture(
+    parsed: &ParsedCodesignInfo,
+    has_entitlements: bool,
+) -> CodeSignPosture {
+    if parsed.is_unsigned {
+        return CodeSignPosture::Resignable {
+            kind: ResignableKind::Unsigned,
+            summary: "未签名第三方应用（支持安全 ad-hoc 重签）".to_string(),
+        };
+    }
+    if let Some(reason) = protected_signature_reason(parsed) {
+        return CodeSignPosture::Protected {
+            reason: reason.to_string(),
+        };
+    }
+    if has_entitlements {
+        return CodeSignPosture::Protected {
+            reason:
+                "应用声明了签名 Entitlements 权限或权限校验异常，重签名会导致权限丢失，禁止修改"
+                    .to_string(),
+        };
+    }
+    CodeSignPosture::Resignable {
+        kind: ResignableKind::AdHoc,
+        summary: "普通 Ad-hoc 签名第三方应用（无 Hardened Runtime 与权限声明，支持安全重签）"
+            .to_string(),
+    }
+}
+
+/// 同步校验单个应用包或内嵌代码组件的签名及 Entitlements 状态。
+fn inspect_single_target_sync(target_path: &Path) -> CodeSignPosture {
+    let Some(path_arg) = target_path.to_str() else {
+        return CodeSignPosture::Protected {
+            reason: "应用路径包含非 UTF-8 字符，按安全策略拒绝修改".to_string(),
+        };
+    };
+    let dvv_res = run_command_output_sync(
+        Path::new(CODESIGN_BIN),
+        &["-dvv", path_arg],
+        CODESIGN_INSPECT_TIMEOUT,
+    );
+    let parsed = match decide_after_dvv(dvv_res) {
+        SingleTargetStep::Done(posture) => return posture,
+        SingleTargetStep::CheckEntitlements(info) => info,
+    };
+    let ent_res = run_command_output_sync(
+        Path::new(CODESIGN_BIN),
+        &["-d", "--entitlements", "-", path_arg],
+        CODESIGN_INSPECT_TIMEOUT,
+    );
+    finalize_after_entitlements(&parsed, ent_res)
+}
+
+/// 异步校验单个应用包或内嵌代码组件的签名及 Entitlements 状态。
+async fn inspect_single_target_async(target_path: &Path) -> CodeSignPosture {
+    let Some(path_arg) = target_path.to_str() else {
+        return CodeSignPosture::Protected {
+            reason: "应用路径包含非 UTF-8 字符，按安全策略拒绝修改".to_string(),
+        };
+    };
+    let dvv_res = run_command_output_async(
+        Path::new(CODESIGN_BIN),
+        &["-dvv", path_arg],
+        CODESIGN_INSPECT_TIMEOUT,
+    )
+    .await;
+    let parsed = match decide_after_dvv(dvv_res) {
+        SingleTargetStep::Done(posture) => return posture,
+        SingleTargetStep::CheckEntitlements(info) => info,
+    };
+    let ent_res = run_command_output_async(
+        Path::new(CODESIGN_BIN),
+        &["-d", "--entitlements", "-", path_arg],
+        CODESIGN_INSPECT_TIMEOUT,
+    )
+    .await;
+    finalize_after_entitlements(&parsed, ent_res)
+}
+
+/// 根据 codesign -dvv 执行结果决定立即结束还是继续读取 Entitlements。
+fn decide_after_dvv(dvv_res: Result<Output, String>) -> SingleTargetStep {
+    let output = match dvv_res {
+        Ok(out) => out,
+        Err(err) => {
+            return SingleTargetStep::Done(CodeSignPosture::Protected {
+                reason: format!("无法验证应用代码签名状态，按安全策略拒绝修改（{err}）"),
+            });
+        }
+    };
+    let combined = combine_output_text(&output);
+    let parsed = match parse_codesign_dvv_output(&combined, output.status.success()) {
+        Ok(info) => info,
+        Err(reason) => return SingleTargetStep::Done(CodeSignPosture::Protected { reason }),
+    };
+    if parsed.is_unsigned || protected_signature_reason(&parsed).is_some() {
+        return SingleTargetStep::Done(evaluate_codesign_posture(&parsed, false));
+    }
+    SingleTargetStep::CheckEntitlements(parsed)
+}
+
+/// 根据 codesign -d --entitlements - 输出最终判定单个代码对象的安全分级。
+fn finalize_after_entitlements(
+    parsed: &ParsedCodesignInfo,
+    ent_res: Result<Output, String>,
+) -> CodeSignPosture {
+    let output = match ent_res {
+        Ok(out) if out.status.success() => out,
+        _ => {
+            return CodeSignPosture::Protected {
+                reason: "无法校验应用 Entitlements 权限声明，按安全策略拒绝修改".to_string(),
+            };
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    evaluate_codesign_posture(parsed, has_any_entitlements(&stdout, &stderr))
+}
+
+/// 解析单行 codesign -dvv 键值字段并写入结构体。
+fn apply_codesign_key_value(line: &str, info: &mut ParsedCodesignInfo) {
+    if let Some(auth) = line.strip_prefix("Authority=") {
+        let trimmed = auth.trim();
+        if !trimmed.is_empty() {
+            info.authorities.push(trimmed.to_string());
+        }
+    } else if let Some(sig) = line.strip_prefix("Signature=") {
+        if sig.trim().eq_ignore_ascii_case("adhoc") {
+            info.is_adhoc = true;
+        }
+    } else if let Some(team) = line.strip_prefix("TeamIdentifier=") {
+        let trimmed = team.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("not set") {
+            info.team_identifier = Some(trimmed.to_string());
+        }
+    } else if let Some(ident) = line.strip_prefix("Identifier=") {
+        let trimmed = ident.trim();
+        if !trimmed.is_empty() {
+            info.identifier = Some(trimmed.to_string());
+        }
+    } else if line.starts_with("Platform identifier=") {
+        info.has_platform_id = true;
+    } else if line.starts_with("Notarization Ticket=") {
+        info.is_notarized = true;
+    }
 }
 
 /// 解析 CodeDirectory 行中的十六进制标志位与括号文本标记。
@@ -366,115 +399,61 @@ fn parse_code_directory_flags(line: &str, info: &mut ParsedCodesignInfo) {
         info.has_restrict_flag |= (flags & CS_FLAG_RESTRICT) != 0;
     }
     let token_lower = token.to_ascii_lowercase();
-    if token_lower.contains("adhoc") {
-        info.is_adhoc = true;
-    }
-    if token_lower.contains("runtime") {
-        info.has_hardened_runtime = true;
-    }
-    if token_lower.contains("library-validation") {
-        info.has_library_validation = true;
-    }
-    if token_lower.contains("restrict") {
-        info.has_restrict_flag = true;
-    }
+    info.is_adhoc |= token_lower.contains("adhoc");
+    info.has_hardened_runtime |= token_lower.contains("runtime");
+    info.has_library_validation |= token_lower.contains("library-validation");
+    info.has_restrict_flag |= token_lower.contains("restrict");
 }
 
-/// 判断 codesign 导出的 Entitlements XML 是否包含非空或受限权限声明。
-pub fn has_restricted_entitlements(xml_text: &str) -> bool {
-    let Some(start) = xml_text.find("<?xml").or_else(|| xml_text.find("<plist")) else {
-        return false;
-    };
-    let xml_slice = &xml_text[start..];
+/// 检查 codesign --entitlements 的标准错误流是否包含权限解析失败警告。
+fn stderr_indicates_entitlement_error(stderr: &str) -> bool {
+    stderr.lines().any(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with("Executable=") {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        ENTITLEMENTS_STDERR_FAIL_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
+    })
+}
+
+/// 解析 XML 格式 Entitlements 属性列表并在解析失败或非空字典时返回真。
+fn parse_xml_entitlements_non_empty(xml_slice: &str) -> bool {
     let Ok(val) = plist::Value::from_reader_xml(xml_slice.as_bytes()) else {
         return true;
     };
     let Some(dict) = val.as_dictionary() else {
         return true;
     };
-    let has_known_restricted = dict.keys().any(|key| {
-        let lower = key.to_ascii_lowercase();
-        RESTRICTED_ENTITLEMENT_PREFIXES
-            .iter()
-            .any(|prefix| lower.starts_with(prefix))
-    });
-    has_known_restricted || !dict.is_empty()
+    !dict.is_empty()
 }
 
-/// 根据解析后的代码签名信息与可选权限描述给出严格安全分级结论。
-pub fn evaluate_codesign_posture(
-    parsed: &ParsedCodesignInfo,
-    entitlements_xml: Option<&str>,
-) -> CodeSignPosture {
-    if parsed.is_unsigned {
-        return CodeSignPosture::Resignable {
-            kind: ResignableKind::Unsigned,
-            summary: "未签名第三方应用（支持安全 ad-hoc 重签）".to_string(),
-        };
-    }
-
+/// 检查已签名元数据是否命中任何禁止自动重签的强签名或安全标志条件。
+fn protected_signature_reason(parsed: &ParsedCodesignInfo) -> Option<&'static str> {
     if is_apple_signed(parsed) {
-        return CodeSignPosture::Protected {
-            reason: "Apple 官方签名应用，修改包内容会破坏系统签名校验".to_string(),
-        };
+        return Some("Apple 官方签名应用，修改包内容会破坏系统签名校验");
     }
     if parsed.is_notarized {
-        return CodeSignPosture::Protected {
-            reason: "已通过 Apple 公证（Notarized）的应用，裁剪会破坏公证票据与 Gatekeeper 验证"
-                .to_string(),
-        };
+        return Some("已通过 Apple 公证（Notarized）的应用，裁剪会破坏公证票据与 Gatekeeper 验证");
     }
     if parsed.has_hardened_runtime {
-        return CodeSignPosture::Protected {
-            reason: "已启用 Hardened Runtime（0x10000），修改包内容会导致启动校验失败".to_string(),
-        };
+        return Some("已启用 Hardened Runtime（0x10000），修改包内容会导致启动校验失败");
     }
     if parsed.has_library_validation {
-        return CodeSignPosture::Protected {
-            reason: "已启用 Library Validation（0x2000），修改二进制或资源会破坏动态库验签"
-                .to_string(),
-        };
+        return Some("已启用 Library Validation（0x2000），修改二进制或资源会破坏动态库验签");
     }
     if parsed.has_restrict_flag {
-        return CodeSignPosture::Protected {
-            reason: "已启用受限签名标志（0x800），禁止修改应用包内容".to_string(),
-        };
+        return Some("已启用受限签名标志（0x800），禁止修改应用包内容");
     }
     if !parsed.authorities.is_empty() || parsed.team_identifier.is_some() {
-        return CodeSignPosture::Protected {
-            reason: "使用开发者证书签名（Developer ID / CA），裁剪并重签会破坏原有证书信任链"
-                .to_string(),
-        };
+        return Some("使用开发者证书签名（Developer ID / CA），裁剪并重签会破坏原有证书信任链");
     }
     if !parsed.is_adhoc {
-        return CodeSignPosture::Protected {
-            reason: "非未签名或普通 ad-hoc 签名应用，按安全策略禁止修改".to_string(),
-        };
+        return Some("非未签名或普通 ad-hoc 签名应用，按安全策略禁止修改");
     }
-    if entitlements_xml.is_some_and(has_restricted_entitlements) {
-        return CodeSignPosture::Protected {
-            reason: "应用声明了签名 Entitlements 权限，重签名会导致权限配置丢失，禁止修改"
-                .to_string(),
-        };
-    }
-
-    CodeSignPosture::Resignable {
-        kind: ResignableKind::AdHoc,
-        summary: "普通 Ad-hoc 签名第三方应用（无 Hardened Runtime 与受限权限，支持安全重签）"
-            .to_string(),
-    }
-}
-
-/// 在发起权限二次检查前快速判断签名元信息是否具备可重签候选资格。
-fn is_candidate_resignable(parsed: &ParsedCodesignInfo) -> bool {
-    parsed.is_adhoc
-        && !is_apple_signed(parsed)
-        && !parsed.is_notarized
-        && !parsed.has_hardened_runtime
-        && !parsed.has_library_validation
-        && !parsed.has_restrict_flag
-        && parsed.authorities.is_empty()
-        && parsed.team_identifier.is_none()
+    None
 }
 
 /// 判断签名元数据是否归属于 Apple 官方或系统平台签名。
@@ -495,6 +474,17 @@ fn is_apple_signed(parsed: &ParsedCodesignInfo) -> bool {
             .iter()
             .any(|marker| lower.contains(marker))
     })
+}
+
+/// 构造因内嵌代码组件受保护而锁定整个应用包的受保护结论。
+fn nested_protected(app_path: &Path, comp: &Path, reason: &str) -> CodeSignPosture {
+    let rel = comp
+        .strip_prefix(app_path)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| comp.display().to_string());
+    CodeSignPosture::Protected {
+        reason: format!("应用内嵌组件（{rel}）受签名或权限保护，禁止整体重签：{reason}"),
+    }
 }
 
 /// 合并子进程标准输出与标准错误流为 UTF-8 诊断文本。

@@ -1,5 +1,6 @@
 //! 提供 macOS 可执行文件、通用二进制切片体积与应用包的处理器架构解析能力。
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -54,18 +55,23 @@ pub struct FatBinaryInspection {
     pub file_size: u64,
     /// 解析出的全部架构切片明细列表。
     pub slices: Vec<FatArchSlice>,
-    /// 与目标宿主机架构匹配切片的总字节数。
+    /// 与目标宿主机架构完全匹配切片的总字节数。
     pub host_slice_bytes: u64,
-    /// 非宿主机架构切片的精确总字节数。
+    /// 非宿主机架构切片的精确总字节数（Apple Silicon 上不计入 arm64e）。
     pub foreign_slice_bytes: u64,
-    /// 非宿主机架构名称列表。
+    /// 可移除的非宿主机架构名称列表。
     pub foreign_arches: Vec<String>,
+    /// 是否包含需一并保留的伴生本机变体架构（如 arm64 宿主机上的 arm64e）。
+    pub has_preserved_companion_arch: bool,
 }
 
 impl FatBinaryInspection {
-    /// 判断该通用二进制是否同时包含宿主机架构与可裁剪的外来架构切片。
+    /// 判断该通用二进制是否可安全使用 lipo -thin 裁剪为单一宿主机架构。
     pub fn is_thinnable_for_host(&self) -> bool {
-        self.host_slice_bytes > 0 && self.foreign_slice_bytes > 0 && !self.foreign_arches.is_empty()
+        self.host_slice_bytes > 0
+            && self.foreign_slice_bytes > 0
+            && !self.foreign_arches.is_empty()
+            && !self.has_preserved_companion_arch
     }
 }
 
@@ -83,6 +89,39 @@ pub fn current_host_macho_arch() -> &'static str {
     {
         "unknown"
     }
+}
+
+/// 快速读取文件前 4 字节判断其是否具有合法单架构或通用 Mach-O 魔数。
+pub fn is_macho_file_header(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut magic_bytes = [0u8; 4];
+    if file.read_exact(&mut magic_bytes).is_err() {
+        return false;
+    }
+    let magic_be = u32::from_be_bytes(magic_bytes);
+    let magic_le = u32::from_le_bytes(magic_bytes);
+    if matches!(magic_le, MH_MAGIC | MH_MAGIC_64 | MH_CIGAM | MH_CIGAM_64)
+        || matches!(magic_be, MH_MAGIC | MH_MAGIC_64 | MH_CIGAM | MH_CIGAM_64)
+    {
+        return true;
+    }
+    if detect_fat_format(magic_be).is_some() {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        let mut header_buf = [0u8; MACHO_HEADER_BUFFER_BYTES];
+        let Ok(mut reopen) = File::open(path) else {
+            return false;
+        };
+        let Ok(n) = reopen.read(&mut header_buf) else {
+            return false;
+        };
+        return parse_fat_binary_header(&header_buf[..n], meta.len(), current_host_macho_arch())
+            .is_some();
+    }
+    false
 }
 
 /// 识别单个可执行文件或脚本的处理器架构类型。
@@ -170,7 +209,7 @@ pub fn inspect_fat_binary(binary_path: &Path, host_arch: &str) -> Option<FatBina
     parse_fat_binary_header(&buf[..n], file_size, host_arch)
 }
 
-/// 解析通用二进制文件头字节缓冲区并计算宿主机与非宿主机架构切片字节数。
+/// 解析通用二进制文件头字节缓冲区，校验边界、对齐、重叠与重复项并估算可裁剪体积。
 pub fn parse_fat_binary_header(
     buf: &[u8],
     file_size: u64,
@@ -192,7 +231,7 @@ pub fn parse_fat_binary_header(
         FAT32_ARCH_STRIDE
     };
     let header_end = FAT_ARCH_TABLE_OFFSET.checked_add(count.checked_mul(stride)?)?;
-    if buf.len() < header_end {
+    if buf.len() < header_end || file_size < header_end as u64 {
         return None;
     }
 
@@ -207,10 +246,13 @@ pub fn parse_fat_binary_header(
     let mut host_slice_bytes = 0u64;
     let mut foreign_slice_bytes = 0u64;
     let mut foreign_arches = Vec::new();
+    let mut has_preserved_companion_arch = false;
 
     for slice in &slices {
         if slice.arch_name == host_arch {
             host_slice_bytes = host_slice_bytes.saturating_add(slice.size);
+        } else if is_preserved_companion_arch(&slice.arch_name, host_arch) {
+            has_preserved_companion_arch = true;
         } else {
             foreign_slice_bytes = foreign_slice_bytes.saturating_add(slice.size);
             if !foreign_arches.contains(&slice.arch_name) {
@@ -226,10 +268,11 @@ pub fn parse_fat_binary_header(
         host_slice_bytes,
         foreign_slice_bytes,
         foreign_arches,
+        has_preserved_companion_arch,
     })
 }
 
-/// 逐项解码并校验通用二进制架构表中的全部切片元数据。
+/// 逐项解码并严格校验通用二进制切片边界、对齐、唯一性与无重叠约束。
 fn decode_fat_slices(
     buf: &[u8],
     count: usize,
@@ -244,30 +287,22 @@ fn decode_fat_slices(
         FAT32_ARCH_STRIDE
     };
     let mut slices = Vec::with_capacity(count);
+    let mut seen_cpus = HashSet::with_capacity(count);
+    let mut ranges = Vec::with_capacity(count);
+
     for i in 0..count {
         let base = FAT_ARCH_TABLE_OFFSET + i * stride;
         let cpu_type = read_u32(&buf[base..base + 4], big_endian);
         let cpu_subtype = read_u32(&buf[base + 4..base + 8], big_endian);
-        let (offset, size, align) = if is_fat64 {
-            (
-                read_u64(&buf[base + 8..base + 16], big_endian),
-                read_u64(&buf[base + 16..base + 24], big_endian),
-                read_u32(&buf[base + 24..base + 28], big_endian),
-            )
-        } else {
-            (
-                u64::from(read_u32(&buf[base + 8..base + 12], big_endian)),
-                u64::from(read_u32(&buf[base + 12..base + 16], big_endian)),
-                read_u32(&buf[base + 16..base + 20], big_endian),
-            )
-        };
-        if size == 0 || offset < header_end || align > MAX_FAT_SLICE_ALIGN {
+        let (offset, size, align) = decode_slice_bounds(&buf[base..], is_fat64, big_endian);
+        if !is_valid_slice_geometry(offset, size, align, header_end, file_size) {
+            return None;
+        }
+        if !seen_cpus.insert((cpu_type, cpu_subtype & CPU_SUBTYPE_MASK)) {
             return None;
         }
         let end = offset.checked_add(size)?;
-        if file_size > 0 && end > file_size {
-            return None;
-        }
+        ranges.push((offset, end));
         slices.push(FatArchSlice {
             cpu_type,
             cpu_subtype,
@@ -276,7 +311,56 @@ fn decode_fat_slices(
             size,
         });
     }
+
+    if has_overlapping_ranges(&mut ranges) {
+        return None;
+    }
     Some(slices)
+}
+
+/// 按 32 位或 64 位架构表项格式读取切片偏移、长度与对齐幂次。
+fn decode_slice_bounds(entry: &[u8], is_fat64: bool, big_endian: bool) -> (u64, u64, u32) {
+    if is_fat64 {
+        (
+            read_u64(&entry[8..16], big_endian),
+            read_u64(&entry[16..24], big_endian),
+            read_u32(&entry[24..28], big_endian),
+        )
+    } else {
+        (
+            u64::from(read_u32(&entry[8..12], big_endian)),
+            u64::from(read_u32(&entry[12..16], big_endian)),
+            read_u32(&entry[16..20], big_endian),
+        )
+    }
+}
+
+/// 校验单个架构切片的尺寸、文件上界与 2^align 字节对齐约束。
+fn is_valid_slice_geometry(
+    offset: u64,
+    size: u64,
+    align: u32,
+    header_end: u64,
+    file_size: u64,
+) -> bool {
+    if size == 0 || offset < header_end || align > MAX_FAT_SLICE_ALIGN {
+        return false;
+    }
+    if align > 0 && !offset.is_multiple_of(1u64 << align) {
+        return false;
+    }
+    offset.checked_add(size).is_some_and(|end| end <= file_size)
+}
+
+/// 按起始偏移排序并检测是否存在任何相互重叠的架构切片区间。
+fn has_overlapping_ranges(ranges: &mut [(u64, u64)]) -> bool {
+    ranges.sort_by_key(|&(start, _)| start);
+    ranges.windows(2).any(|pair| pair[0].1 > pair[1].0)
+}
+
+/// 判断给定切片架构是否属于 Apple Silicon 宿主机必须保留的 arm64e 伴生变体。
+fn is_preserved_companion_arch(slice_arch: &str, host_arch: &str) -> bool {
+    host_arch == "arm64" && slice_arch == "arm64e"
 }
 
 /// 根据头部魔数识别通用二进制是否为 64 位格式以及字节序方向。
@@ -369,188 +453,5 @@ fn classify_cpu_flags(has_arm64: bool, has_intel: bool) -> BinaryArchitecture {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    /// 构造用于测试的 32 位通用二进制头部字节流。
-    fn build_fat32_header(big_endian: bool, entries: &[(u32, u32, u32, u32, u32)]) -> Vec<u8> {
-        let mut buf = Vec::new();
-        let magic = if big_endian { FAT_MAGIC } else { FAT_CIGAM };
-        buf.extend_from_slice(&magic.to_be_bytes());
-        push_u32(&mut buf, entries.len() as u32, big_endian);
-        for &(cpu, sub, off, size, align) in entries {
-            push_u32(&mut buf, cpu, big_endian);
-            push_u32(&mut buf, sub, big_endian);
-            push_u32(&mut buf, off, big_endian);
-            push_u32(&mut buf, size, big_endian);
-            push_u32(&mut buf, align, big_endian);
-        }
-        buf
-    }
-
-    /// 构造用于测试的 64 位通用二进制头部字节流。
-    fn build_fat64_header(big_endian: bool, entries: &[(u32, u32, u64, u64, u32)]) -> Vec<u8> {
-        let mut buf = Vec::new();
-        let magic = if big_endian {
-            FAT_MAGIC_64
-        } else {
-            FAT_CIGAM_64
-        };
-        buf.extend_from_slice(&magic.to_be_bytes());
-        push_u32(&mut buf, entries.len() as u32, big_endian);
-        for &(cpu, sub, off, size, align) in entries {
-            push_u32(&mut buf, cpu, big_endian);
-            push_u32(&mut buf, sub, big_endian);
-            push_u64(&mut buf, off, big_endian);
-            push_u64(&mut buf, size, big_endian);
-            push_u32(&mut buf, align, big_endian);
-            push_u32(&mut buf, 0, big_endian);
-        }
-        buf
-    }
-
-    /// 按指定字节序向测试缓冲区追加 32 位整数。
-    fn push_u32(buf: &mut Vec<u8>, value: u32, big_endian: bool) {
-        if big_endian {
-            buf.extend_from_slice(&value.to_be_bytes());
-        } else {
-            buf.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-
-    /// 按指定字节序向测试缓冲区追加 64 位整数。
-    fn push_u64(buf: &mut Vec<u8>, value: u64, big_endian: bool) {
-        if big_endian {
-            buf.extend_from_slice(&value.to_be_bytes());
-        } else {
-            buf.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-
-    /// 验证当前测试可执行文件的处理器架构能够被正确识别。
-    #[test]
-    fn macho_detector_handles_current_binary_and_scripts() {
-        if let Ok(exe) = std::env::current_exe() {
-            let arch = detect_macho_architecture(&exe);
-            assert!(
-                matches!(
-                    arch,
-                    BinaryArchitecture::AppleSilicon
-                        | BinaryArchitecture::Intel
-                        | BinaryArchitecture::Universal
-                ),
-                "unexpected arch: {arch:?}"
-            );
-        }
-    }
-
-    /// 验证 32 位大端与小端通用二进制头部解析能精确计算非宿主机架构字节数。
-    #[test]
-    fn fat32_magic_and_cigam_compute_exact_foreign_slice_bytes() -> TestResult {
-        let entries = [
-            (CPU_TYPE_X86_64, 3, 4096, 120_000, 12),
-            (CPU_TYPE_ARM64, 0, 126_976, 95_000, 14),
-        ];
-        for big_endian in [true, false] {
-            let buf = build_fat32_header(big_endian, &entries);
-            let total = 221_976u64;
-            let arm_info = parse_fat_binary_header(&buf, total, "arm64")
-                .ok_or("expected Fat32 inspection for arm64")?;
-            assert!(!arm_info.is_fat64);
-            assert!(arm_info.is_thinnable_for_host());
-            assert_eq!(arm_info.host_slice_bytes, 95_000);
-            assert_eq!(arm_info.foreign_slice_bytes, 120_000);
-            assert_eq!(arm_info.foreign_arches, vec!["x86_64".to_string()]);
-
-            let x64_info = parse_fat_binary_header(&buf, total, "x86_64")
-                .ok_or("expected Fat32 inspection for x86_64")?;
-            assert!(x64_info.is_thinnable_for_host());
-            assert_eq!(x64_info.host_slice_bytes, 120_000);
-            assert_eq!(x64_info.foreign_slice_bytes, 95_000);
-            assert_eq!(x64_info.foreign_arches, vec!["arm64".to_string()]);
-        }
-        Ok(())
-    }
-
-    /// 验证 64 位大端与小端通用二进制头部解析支持大偏移与精确非宿主机体积统计。
-    #[test]
-    fn fat64_magic_and_cigam_compute_exact_foreign_slice_bytes() -> TestResult {
-        let entries = [
-            (CPU_TYPE_X86_64, 3, 16_384u64, 3_000_000_000u64, 14),
-            (CPU_TYPE_ARM64, 0, 3_016_384_000u64, 2_500_000_000u64, 14),
-        ];
-        for big_endian in [true, false] {
-            let buf = build_fat64_header(big_endian, &entries);
-            let total = 5_600_000_000u64;
-            let info =
-                parse_fat_binary_header(&buf, total, "arm64").ok_or("expected Fat64 inspection")?;
-            assert!(info.is_fat64);
-            assert!(info.is_thinnable_for_host());
-            assert_eq!(info.host_slice_bytes, 2_500_000_000);
-            assert_eq!(info.foreign_slice_bytes, 3_000_000_000);
-            assert_eq!(info.foreign_arches, vec!["x86_64".to_string()]);
-        }
-        Ok(())
-    }
-
-    /// 验证 Java 字节码魔数、缺少宿主机切片与 arm64e-only 通用文件不会被误判为可瘦身。
-    #[test]
-    fn fat_parser_rejects_java_class_and_missing_host_arch() -> TestResult {
-        let mut java_class = vec![0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x3D];
-        java_class.resize(128, 0);
-        assert!(parse_fat_binary_header(&java_class, 128, "arm64").is_none());
-
-        let intel_only = build_fat32_header(
-            true,
-            &[
-                (CPU_TYPE_X86, 3, 4096, 8192, 12),
-                (CPU_TYPE_X86_64, 3, 16_384, 16_384, 12),
-            ],
-        );
-        let inspected =
-            parse_fat_binary_header(&intel_only, 40_000, "arm64").ok_or("expected parsed fat")?;
-        assert!(!inspected.is_thinnable_for_host());
-        assert_eq!(inspected.host_slice_bytes, 0);
-
-        let arm64e_only = build_fat32_header(
-            true,
-            &[
-                (CPU_TYPE_X86_64, 3, 4096, 8192, 12),
-                (CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E, 16_384, 16_384, 14),
-            ],
-        );
-        let arm64e_info = parse_fat_binary_header(&arm64e_only, 40_000, "arm64")
-            .ok_or("expected parsed arm64e fat")?;
-        assert!(!arm64e_info.is_thinnable_for_host());
-        Ok(())
-    }
-
-    /// 验证磁盘通用二进制文件读取能准确识别切片并拒绝符号链接文件。
-    #[test]
-    fn inspect_fat_binary_reads_disk_file_and_skips_symlinks() -> TestResult {
-        let tmp = tempfile::tempdir()?;
-        let root = fs::canonicalize(tmp.path())?;
-        let bin_path = root.join("universal_tool");
-        let mut data = build_fat32_header(
-            true,
-            &[
-                (CPU_TYPE_X86_64, 3, 4096, 8192, 12),
-                (CPU_TYPE_ARM64, 0, 12_288, 6144, 12),
-            ],
-        );
-        data.resize(18_432, 0x90);
-        fs::write(&bin_path, &data)?;
-
-        let info = inspect_fat_binary(&bin_path, "arm64").ok_or("expected disk fat binary")?;
-        assert!(info.is_thinnable_for_host());
-        assert_eq!(info.foreign_slice_bytes, 8192);
-        assert_eq!(info.host_slice_bytes, 6144);
-
-        let link_path = root.join("symlink_tool");
-        std::os::unix::fs::symlink(&bin_path, &link_path)?;
-        assert!(inspect_fat_binary(&link_path, "arm64").is_none());
-        Ok(())
-    }
-}
+#[path = "macho_tests.rs"]
+mod tests;

@@ -35,81 +35,123 @@ extension CoreSecurityTests {
     #expect(!CleanupActionKind.advisoryOnly.isExecutable)
   }
 
-  /// 验证跨 UniFFI 执行语言包裁剪与通用二进制瘦身时严格拒绝系统应用、路径穿越、符号链接与命令注入。
-  @Test("UniFFI binary slimming actions strictly reject protected apps, traversal, and injection")
+  /// 验证跨 UniFFI 对非 MAS 可重签测试应用注入路径穿越、基础语言删除与 Shell 元字符均被拦截。
+  @Test(
+    "UniFFI binary slimming actions reject traversal, base languages, and injection on non-MAS apps"
+  )
   func uniffiBinarySlimmingRejectsUnsafePayloads() async throws {
     let engine = try RustOhMyMacEngine(inMemory: true)
     let fm = FileManager.default
     let sandbox = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
       .appendingPathComponent("omm-sec-slim-\(UUID().uuidString)", isDirectory: true)
-    let masApp = sandbox.appendingPathComponent("StoreDemo.app", isDirectory: true)
-    let masReceipt = masApp.appendingPathComponent("Contents/_MASReceipt", isDirectory: true)
-    let frDir = masApp.appendingPathComponent("Contents/Resources/fr.lproj", isDirectory: true)
-    try fm.createDirectory(at: masReceipt, withIntermediateDirectories: true)
-    try fm.createDirectory(at: frDir, withIntermediateDirectories: true)
-    try Data("receipt".utf8).write(to: masReceipt.appendingPathComponent("receipt"))
-    try Data("bonjour".utf8).write(to: frDir.appendingPathComponent("Main.strings"))
+    let resignableApp = try createUnsignedFixtureApp(in: sandbox, name: "UnsignedDemo")
+    let masApp = try createUnsignedFixtureApp(in: sandbox, name: "StoreDemo")
+    let masReceiptDir = masApp.appendingPathComponent("Contents/_MASReceipt", isDirectory: true)
+    try fm.createDirectory(at: masReceiptDir, withIntermediateDirectories: true)
+    try Data("receipt".utf8).write(to: masReceiptDir.appendingPathComponent("receipt"))
     defer { try? fm.removeItem(at: sandbox) }
 
-    let blockedRequests: [CleanupActionRequest] = [
+    let protectedRequests: [CleanupActionRequest] = [
       CleanupActionRequest(
-        itemID: "sec-slim-1",
+        itemID: "sec-slim-sys",
         action: .removeAppLanguages,
         resourceID: "lproj:fr.lproj",
         targetPath: "/System/Applications/Safari.app"
       ),
       CleanupActionRequest(
-        itemID: "sec-slim-2",
+        itemID: "sec-slim-mas",
         action: .removeAppLanguages,
         resourceID: "lproj:fr.lproj",
         targetPath: masApp.path
       ),
+    ]
+    for request in protectedRequests {
+      let outcome = await engine.executeCleanupAction(request)
+      #expect(!outcome.succeeded, "Expected protected refusal for \(request.itemID)")
+      #expect(outcome.reclaimedBytes == 0)
+    }
+
+    let parserGuardRequests: [CleanupActionRequest] = [
       CleanupActionRequest(
-        itemID: "sec-slim-3",
+        itemID: "sec-slim-traversal-lproj",
         action: .removeAppLanguages,
         resourceID: "lproj:../../etc",
-        targetPath: masApp.path
+        targetPath: resignableApp.path
       ),
       CleanupActionRequest(
-        itemID: "sec-slim-4",
+        itemID: "sec-slim-base-lproj",
         action: .removeAppLanguages,
         resourceID: "lproj:Base.lproj",
-        targetPath: masApp.path
+        targetPath: resignableApp.path
       ),
       CleanupActionRequest(
-        itemID: "sec-slim-5",
+        itemID: "sec-slim-zh-lproj",
+        action: .removeAppLanguages,
+        resourceID: "lproj:zh.lproj",
+        targetPath: resignableApp.path
+      ),
+      CleanupActionRequest(
+        itemID: "sec-slim-shell-lproj",
         action: .removeAppLanguages,
         resourceID: "lproj:fr.lproj; touch \(sandbox.path)/canary",
-        targetPath: masApp.path
+        targetPath: resignableApp.path
       ),
       CleanupActionRequest(
-        itemID: "sec-slim-6",
+        itemID: "sec-slim-traversal-thin",
         action: .thinUniversalBinary,
         resourceID: "thin:arm64:../../etc/passwd",
-        targetPath: masApp.path
+        targetPath: resignableApp.path
       ),
       CleanupActionRequest(
-        itemID: "sec-slim-7",
+        itemID: "sec-slim-shell-thin",
         action: .thinUniversalBinary,
-        resourceID: "thin:arm64:Contents/MacOS/App; touch \(sandbox.path)/canary",
-        targetPath: masApp.path
-      ),
-      CleanupActionRequest(
-        itemID: "sec-slim-8",
-        action: .thinUniversalBinary,
-        resourceID: "thin:x86_64:Contents/MacOS/Safari",
-        targetPath: "/System/Applications/Safari.app"
+        resourceID: "thin:arm64:Contents/MacOS/UnsignedDemo; touch \(sandbox.path)/canary",
+        targetPath: resignableApp.path
       ),
     ]
 
-    for request in blockedRequests {
+    for request in parserGuardRequests {
       let outcome = await engine.executeCleanupAction(request)
       #expect(!outcome.succeeded, "Expected rejection for \(request.itemID)")
       #expect(outcome.reclaimedBytes == 0)
+      #expect(!outcome.message.contains("_MASReceipt"))
       #expect(!outcome.message.isEmpty)
     }
 
-    #expect(fm.fileExists(atPath: frDir.appendingPathComponent("Main.strings").path))
+    #expect(
+      fm.fileExists(
+        atPath: resignableApp.appendingPathComponent("Contents/Resources/fr.lproj/Main.strings")
+          .path
+      )
+    )
     #expect(!fm.fileExists(atPath: sandbox.appendingPathComponent("canary").path))
+  }
+
+  /// 在隔离临时目录中创建不含 App Store 收据的未签名测试应用包。
+  private func createUnsignedFixtureApp(in sandbox: URL, name: String) throws -> URL {
+    let fm = FileManager.default
+    let app = sandbox.appendingPathComponent("\(name).app", isDirectory: true)
+    let macos = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+    let baseDir = app.appendingPathComponent("Contents/Resources/Base.lproj", isDirectory: true)
+    let zhDir = app.appendingPathComponent("Contents/Resources/zh.lproj", isDirectory: true)
+    let frDir = app.appendingPathComponent("Contents/Resources/fr.lproj", isDirectory: true)
+    try fm.createDirectory(at: macos, withIntermediateDirectories: true)
+    try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: zhDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: frDir, withIntermediateDirectories: true)
+    let plist = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>com.example.\(name.lowercased())</string>
+        <key>CFBundleName</key><string>\(name)</string>
+        <key>CFBundleExecutable</key><string>\(name)</string>
+      </dict></plist>
+      """
+    try Data(plist.utf8).write(to: app.appendingPathComponent("Contents/Info.plist"))
+    try Data("#!/bin/sh\nexit 0\n".utf8).write(to: macos.appendingPathComponent(name))
+    try Data("base".utf8).write(to: baseDir.appendingPathComponent("Main.strings"))
+    try Data("zh".utf8).write(to: zhDir.appendingPathComponent("Main.strings"))
+    try Data("bonjour".utf8).write(to: frDir.appendingPathComponent("Main.strings"))
+    return app
   }
 }

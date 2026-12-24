@@ -260,7 +260,7 @@ struct CleanupInspectorCard: View {
       protection.contains("完全磁盘访问")
       || protection.localizedCaseInsensitiveContains("Full Disk Access")
     let titleKey =
-      item.id.hasPrefix("slimming:")
+      isCodeSignProtectionItem(item)
       ? "cleanup.inspector.codeSignProtectedTitle"
       : "cleanup.inspector.protectedTitle"
     return VStack(alignment: .leading, spacing: 6) {
