@@ -78,7 +78,7 @@ extension CleanupStoreUnitTests {
     store.dismissWarnings()
     #expect(store.visibleWarnings.isEmpty)
 
-    let summary = await store.executeSelectedCleanup()
+    let summary = await store.executeSelectedCleanup(confirmedIrreversible: true)
     #expect(summary.succeededCount == 1)
     #expect(summary.failedCount == 0)
     #expect(summary.freedBytes == simPruneItem.sizeBytes)

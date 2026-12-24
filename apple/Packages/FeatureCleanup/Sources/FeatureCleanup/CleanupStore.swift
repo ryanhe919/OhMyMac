@@ -14,10 +14,10 @@ public final class CleanupStore {
   public private(set) var isScanning = false
   public private(set) var progress: ScanProgressEvent?
   public private(set) var lastError: String?
-  public private(set) var isExecutingCleanup = false
-  public private(set) var executionStatusText: String?
-  public private(set) var lastExecutionSummary: CleanupExecutionSummary?
-  public private(set) var selectionGuardNotice: String?
+  public internal(set) var isExecutingCleanup = false
+  public internal(set) var executionStatusText: String?
+  public internal(set) var lastExecutionSummary: CleanupExecutionSummary?
+  public internal(set) var selectionGuardNotice: String?
   public private(set) var warningsDismissed = false
 
   public var selectedFilter: CleanupFilter = .all
@@ -26,7 +26,7 @@ public final class CleanupStore {
   public var showProtectedAndAdvisory = true
   public var selectedItemID: CleanupItem.ID?
 
-  private let engine: any OhMyMacEngineProtocol
+  let engine: any OhMyMacEngineProtocol
 
   /// 使用引擎实例与可选初始状态构建深度清理状态管理器。
   public init(
@@ -126,7 +126,15 @@ public final class CleanupStore {
   }
 
   public var selectedIrreversibleCLIItems: [CleanupItem] {
-    selectedItems.filter { $0.action.isIrreversibleCLI }
+    selectedItems.filter { $0.action.requiresIrreversibleConfirmation }
+  }
+
+  public var requiresIrreversibleConfirmation: Bool {
+    !selectedIrreversibleCLIItems.isEmpty
+  }
+
+  public var hasSelectedDestructiveSystemActions: Bool {
+    selectedItems.contains { $0.action.isDestructiveSystemAction }
   }
 
   public var selectedCount: Int {
@@ -206,7 +214,11 @@ public final class CleanupStore {
   /// 勾选当前筛选结果中所有可安全清理且非主保留项的条目。
   public func selectAllSafeInCurrentFilter() {
     selectionGuardNotice = nil
-    for item in filteredItems where item.risk == .safe && !item.isGroupPrimary && item.isSelectable
+    for item in filteredItems
+    where item.risk == .safe
+      && !item.isGroupPrimary
+      && item.isSelectable
+      && !item.action.isDestructiveSystemAction
     {
       if canSelect(item) {
         selectedIDs.insert(item.id)
@@ -312,124 +324,8 @@ public final class CleanupStore {
     }
   }
 
-  /// 依次执行全部已勾选条目的清理操作并返回执行汇总结果。
-  public func executeSelectedCleanup() async -> CleanupExecutionSummary {
-    let targets = selectedItems
-    guard !targets.isEmpty, !isExecutingCleanup else {
-      return CleanupExecutionSummary(succeededCount: 0, failedCount: 0, freedBytes: 0, outcomes: [])
-    }
-
-    isExecutingCleanup = true
-    executionStatusText = L10n.tr("cleanup.exec.preparing", targets.count)
-    var outcomes: [CleanupActionOutcome] = []
-    var succeededIDs: Set<String> = []
-    var freedBytes: UInt64 = 0
-
-    for (idx, item) in targets.enumerated() {
-      executionStatusText = L10n.tr("cleanup.exec.item", idx + 1, targets.count, item.title)
-
-      if item.action == .moveToTrash {
-        let outcome = executeTrashItem(item)
-        if outcome.succeeded {
-          succeededIDs.insert(item.id)
-          freedBytes += item.sizeBytes
-        }
-        outcomes.append(outcome)
-      } else if item.action.isIrreversibleCLI {
-        let outcome = await executeCLIItem(item)
-        if outcome.succeeded {
-          succeededIDs.insert(item.id)
-          freedBytes += outcome.reclaimedBytes
-        }
-        outcomes.append(outcome)
-      }
-    }
-
-    if !succeededIDs.isEmpty {
-      removeItemsFromLocalReport(ids: succeededIDs)
-    }
-
-    let summary = CleanupExecutionSummary(
-      succeededCount: succeededIDs.count,
-      failedCount: outcomes.count - succeededIDs.count,
-      freedBytes: freedBytes,
-      outcomes: outcomes
-    )
-    recordCleanupActivity(summary: summary)
-    self.lastExecutionSummary = summary
-    self.executionStatusText = nil
-    self.isExecutingCleanup = false
-    return summary
-  }
-
-  /// 将本次深度清理执行结果写入持久化活动历史。
-  private func recordCleanupActivity(summary: CleanupExecutionSummary) {
-    let status: ActivityStatus
-    if summary.failedCount == 0 {
-      status = .succeeded
-    } else if summary.succeededCount > 0 {
-      status = .partial
-    } else {
-      status = .failed
-    }
-    let detail = L10n.tr(
-      "cleanup.confirm.resultCounts",
-      summary.succeededCount,
-      summary.failedCount
-    )
-    _ = try? engine.recordActivity(
-      NewActivityEvent(
-        module: .cleanup,
-        action: "deep_cleanup",
-        title: L10n.tr("cleanup.title"),
-        detail: detail,
-        reclaimedBytes: summary.freedBytes,
-        itemCount: UInt32(summary.succeededCount),
-        status: status
-      )
-    )
-  }
-
-  /// 将单个文件系统清理条目移入废纸篓并返回执行结果。
-  private func executeTrashItem(_ item: CleanupItem) -> CleanupActionOutcome {
-    do {
-      _ = try MacOSHostServices.moveToTrash(path: item.targetPath, validatedBy: engine)
-      return CleanupActionOutcome(
-        itemID: item.id,
-        succeeded: true,
-        reclaimedBytes: item.sizeBytes,
-        message: L10n.tr("cleanup.exec.trashed", item.title)
-      )
-    } catch {
-      return CleanupActionOutcome(
-        itemID: item.id,
-        succeeded: false,
-        reclaimedBytes: 0,
-        message: L10n.tr("cleanup.exec.trashFailed", item.title, error.localizedDescription)
-      )
-    }
-  }
-
-  /// 通过引擎执行单个命令行清理动作并返回归一化结果。
-  private func executeCLIItem(_ item: CleanupItem) async -> CleanupActionOutcome {
-    let req = CleanupActionRequest(
-      itemID: item.id,
-      action: item.action,
-      resourceID: item.resourceID,
-      targetPath: item.targetPath
-    )
-    let outcome = await engine.executeCleanupAction(req)
-    guard outcome.succeeded else { return outcome }
-    return CleanupActionOutcome(
-      itemID: item.id,
-      succeeded: true,
-      reclaimedBytes: max(outcome.reclaimedBytes, item.sizeBytes),
-      message: outcome.message
-    )
-  }
-
   /// 从本地报告中剔除已处理条目并重新聚合分类统计。
-  private func removeItemsFromLocalReport(ids: Set<String>) {
+  func removeItemsFromLocalReport(ids: Set<String>) {
     selectedIDs.subtract(ids)
     if let currentID = selectedItemID, ids.contains(currentID) {
       selectedItemID = nil
@@ -521,7 +417,12 @@ public final class CleanupStore {
   private static func defaultSelection(for items: [CleanupItem]) -> Set<String> {
     Set(
       items
-        .filter { $0.recommendedSelected && $0.isSelectable && !$0.isGroupPrimary }
+        .filter {
+          $0.recommendedSelected
+            && $0.isSelectable
+            && !$0.isGroupPrimary
+            && !$0.action.isDestructiveSystemAction
+        }
         .map(\.id)
     )
   }

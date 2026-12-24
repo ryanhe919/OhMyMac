@@ -60,6 +60,8 @@ impl From<CleanupActionKind> for FfiCleanupActionKind {
             CleanupActionKind::XcodeUnavailableSimulatorsPrune => {
                 Self::XcodeUnavailableSimulatorsPrune
             }
+            CleanupActionKind::EmptyTrashVolume => Self::EmptyTrashVolume,
+            CleanupActionKind::TimeMachineThinSnapshots => Self::TimeMachineThinSnapshots,
             CleanupActionKind::AdvisoryOnly => Self::AdvisoryOnly,
         }
     }
@@ -78,6 +80,8 @@ impl From<FfiCleanupActionKind> for CleanupActionKind {
             FfiCleanupActionKind::XcodeUnavailableSimulatorsPrune => {
                 Self::XcodeUnavailableSimulatorsPrune
             }
+            FfiCleanupActionKind::EmptyTrashVolume => Self::EmptyTrashVolume,
+            FfiCleanupActionKind::TimeMachineThinSnapshots => Self::TimeMachineThinSnapshots,
             FfiCleanupActionKind::AdvisoryOnly => Self::AdvisoryOnly,
         }
     }

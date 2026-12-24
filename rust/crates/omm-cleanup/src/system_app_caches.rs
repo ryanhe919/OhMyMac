@@ -3,7 +3,6 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
@@ -17,13 +16,24 @@ use crate::system_cache_scan::{
     CacheScanContext, scan_general_user_caches, scan_system_caches, scan_system_logs,
     scan_user_logs,
 };
+use crate::{mail_attachments, timemachine, trash_bins};
 
 const MIN_APP_CACHE_BYTES: u64 = 15 * 1_048_576; // 安全应用缓存纳入扫描的最小体积阈值
 const MIN_GENERAL_CACHE_BYTES: u64 = 10 * 1_048_576; // 通用用户与系统缓存纳入扫描的最小体积阈值
 const MIN_LARGE_LOG_BYTES: u64 = 10 * 1_048_576; // 近期大体积日志纳入扫描的最小体积阈值
 const MIN_AGED_LOG_BYTES: u64 = 1_048_576; // 过期历史日志纳入扫描的最小体积阈值
 const MIN_AGED_LOG_DAYS: u32 = 30; // 历史日志判定为过期可清理的不活跃天数阈值
-const MIN_TRASH_ADVISORY_BYTES: u64 = 100 * 1_048_576; // 废纸篓空间提醒触发的最小体积阈值
+
+/// 封装系统与应用缓存分类扫描结果、分类状态说明与非致命告警列表。
+#[derive(Debug, Default)]
+pub struct SystemAppCacheScanOutput {
+    /// 发现的全部系统缓存、邮件附件、废纸篓与快照清理条目。
+    pub items: Vec<CleanupItem>,
+    /// 分类级别权限或运行状态提示。
+    pub status_note: Option<String>,
+    /// 扫描期间采集的权限受限等非致命告警信息。
+    pub warnings: Vec<String>,
+}
 
 /// 封装系统与应用缓存及日志扫描的可配置阈值参数。
 #[derive(Debug, Clone, Copy)]
@@ -151,15 +161,23 @@ const SAFE_APP_CACHE_RULES: &[SafeAppCacheRule] = &[
     },
 ];
 
-/// 扫描当前用户主目录及系统资源库下的缓存、日志与空间提醒项。
+/// 扫描当前用户主目录及系统资源库下的缓存、日志、邮件附件、废纸篓与快照项。
 pub fn scan_system_and_app_caches(
     config: &CleanupConfig,
     active_guard: &ActiveUsageSnapshot,
 ) -> Vec<CleanupItem> {
+    scan_system_and_app_caches_with_diagnostics(config, active_guard).items
+}
+
+/// 扫描当前用户主目录及系统资源库下的全部缓存、日志、邮件附件、废纸篓与快照并附带诊断信息。
+pub fn scan_system_and_app_caches_with_diagnostics(
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+) -> SystemAppCacheScanOutput {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
+        return SystemAppCacheScanOutput::default();
     };
-    scan_system_and_app_caches_with_context(
+    scan_system_and_app_caches_with_context_diagnostics(
         &home,
         Some(Path::new("/Library")),
         config,
@@ -191,6 +209,24 @@ pub fn scan_system_and_app_caches_with_context(
     active_guard: &ActiveUsageSnapshot,
     thresholds: SystemCacheThresholds,
 ) -> Vec<CleanupItem> {
+    scan_system_and_app_caches_with_context_diagnostics(
+        home,
+        system_library,
+        config,
+        active_guard,
+        thresholds,
+    )
+    .items
+}
+
+/// 在显式指定主目录、可选系统资源库与活跃快照下扫描全部系统缓存、附件、废纸篓与快照并返回诊断信息。
+pub fn scan_system_and_app_caches_with_context_diagnostics(
+    home: &Path,
+    system_library: Option<&Path>,
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+    thresholds: SystemCacheThresholds,
+) -> SystemAppCacheScanOutput {
     let ctx = CacheScanContext {
         config,
         active_guard,
@@ -207,19 +243,38 @@ pub fn scan_system_and_app_caches_with_context(
     if let Some(sys_lib) = system_library {
         items.extend(scan_system_logs(sys_lib, &ctx));
     }
-    if let Some(trash_item) = build_trash_advisory(home) {
-        items.push(trash_item);
-    }
-    if let Some(tm_item) = build_timemachine_advisory() {
-        items.push(tm_item);
-    }
+
+    let mail_min_bytes = thresholds
+        .app_cache_min_bytes
+        .min(mail_attachments::MIN_MAIL_ATTACHMENT_BYTES);
+    let mail_result = mail_attachments::scan_mail_attachments_in(home, config, mail_min_bytes);
+    let trash_result = trash_bins::scan_trash_bins_for_home(home, config);
+    let tm_items = timemachine::scan_local_timemachine_snapshots(config);
+
+    items.extend(mail_result.items);
+    items.extend(trash_result.items);
+    items.extend(tm_items);
 
     items.sort_by(|a, b| {
         b.size_bytes
             .cmp(&a.size_bytes)
             .then_with(|| a.title.cmp(&b.title))
     });
-    items
+
+    let mut warnings = mail_result.warnings;
+    warnings.extend(trash_result.warnings);
+    let restricted_total = mail_result
+        .restricted_dirs
+        .saturating_add(trash_result.restricted_dirs);
+    let status_note = (restricted_total > 0).then(|| {
+        format!("部分目录受隐私权限限制（{restricted_total} 处），授予完全磁盘访问权限后可完整扫描")
+    });
+
+    SystemAppCacheScanOutput {
+        items,
+        status_note,
+        warnings,
+    }
 }
 
 /// 扫描预定义规则表中的安全应用缓存目录。
@@ -304,100 +359,6 @@ fn build_safe_app_cache_item(
 /// 扫描用户日志目录中超出体积或过期阈值的历史应用日志条目。
 fn scan_large_user_logs(home: &Path, ctx: &CacheScanContext<'_>) -> Vec<CleanupItem> {
     scan_user_logs(home, ctx)
-}
-
-/// 检测用户废纸篓占用空间并在超阈值时构造只读提醒项。
-fn build_trash_advisory(home: &Path) -> Option<CleanupItem> {
-    let trash_dir = home.join(".Trash");
-    if !trash_dir.is_dir() {
-        return None;
-    }
-    let trash_bytes = calculate_path_size_bytes(&trash_dir);
-    if trash_bytes < MIN_TRASH_ADVISORY_BYTES {
-        return None;
-    }
-
-    Some(CleanupItem {
-        id: "advisory:trash".to_string(),
-        category: CleanupCategory::SystemAndAppCaches,
-        subcategory: "废纸篓占用提醒".to_string(),
-        title: "macOS 废纸篓当前已占用空间".to_string(),
-        target_path: trash_dir.to_string_lossy().to_string(),
-        resource_id: "advisory:trash".to_string(),
-        size_bytes: trash_bytes,
-        last_modified_epoch_secs: None,
-        inactive_days: None,
-        risk: CleanupRiskLevel::Protected,
-        action: CleanupActionKind::AdvisoryOnly,
-        recommended_selected: false,
-        reason: "废纸篓中仍保留待清空的历史文件，可在 Finder 中确认无误后手动清倒废纸篓以真正释放磁盘空间".to_string(),
-        rebuild_hint: Some(
-            "OhMyMac 默认只做可撤销移入废纸篓，不在后台自动清空废纸篓".to_string(),
-        ),
-        group_id: None,
-        group_title: None,
-        is_group_primary: false,
-        project_root: None,
-        protection_reason: Some("只读空间提醒，请在 Finder 中手动清倒废纸篓".to_string()),
-        metadata_notes: vec!["类型：只读空间提醒".to_string()],
-    })
-}
-
-/// 检测本地时间机器快照数量并构造只读空间提醒项。
-fn build_timemachine_advisory() -> Option<CleanupItem> {
-    let snapshots = list_local_timemachine_snapshots()?;
-    if snapshots.is_empty() {
-        return None;
-    }
-    let count = snapshots.len();
-    let preview = snapshots
-        .iter()
-        .take(3)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("、");
-
-    Some(CleanupItem {
-        id: "advisory:tm_snapshots".to_string(),
-        category: CleanupCategory::SystemAndAppCaches,
-        subcategory: "Time Machine 本地快照".to_string(),
-        title: format!("检测到 {count} 个本地 Time Machine APFS 快照"),
-        target_path: "/".to_string(),
-        resource_id: "advisory:tm_snapshots".to_string(),
-        size_bytes: 0,
-        last_modified_epoch_secs: None,
-        inactive_days: None,
-        risk: CleanupRiskLevel::Protected,
-        action: CleanupActionKind::AdvisoryOnly,
-        recommended_selected: false,
-        reason: "本地快照会占用 macOS「可清除空间」，磁盘紧张时系统通常自动回收；如需立即释放可用 `tmutil deletelocalsnapshots` 按需清理".to_string(),
-        rebuild_hint: Some("只读检测，不会擅自删除你的 Time Machine 备份快照".to_string()),
-        group_id: None,
-        group_title: None,
-        is_group_primary: false,
-        project_root: None,
-        protection_reason: Some("系统快照只读提醒，需由用户在终端或时间机器中按需管理".to_string()),
-        metadata_notes: vec![format!("快照数量：{count}"), format!("示例：{preview}")],
-    })
-}
-
-/// 查询根目录上的本地时间机器快照名称列表。
-fn list_local_timemachine_snapshots() -> Option<Vec<String>> {
-    let output = Command::new("/usr/bin/tmutil")
-        .args(["listlocalsnapshots", "/"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let snapshots: Vec<String> = stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("com.apple.TimeMachine."))
-        .map(|s| s.to_string())
-        .collect();
-    Some(snapshots)
 }
 
 #[cfg(test)]

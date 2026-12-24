@@ -116,14 +116,14 @@ struct CleanupItemRowView: View {
 
       HStack(spacing: 8) {
         if item.sizeBytes > 0 {
-          Text(formatBytes(item.sizeBytes))
+          Text(formattedItemSize(item, zeroByteFallbackKey: "cleanup.row.advisory"))
             .font(.system(size: 12, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(item.isGroupPrimary || !item.isSelectable ? .secondary : .primary)
             .lineLimit(1)
             .fixedSize()
         } else {
-          Text(L10n.tr("cleanup.row.advisory"))
+          Text(formattedItemSize(item, zeroByteFallbackKey: "cleanup.row.advisory"))
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.secondary)
             .fixedSize()

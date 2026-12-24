@@ -11,11 +11,21 @@ pub mod duplicates;
 pub mod installers;
 pub mod ios_backups;
 pub mod large_old_files;
+pub mod mail_attachments;
+#[cfg(test)]
+mod mail_attachments_tests;
 pub mod media_versions;
 pub mod orphaned_leftovers;
 pub mod stale_projects;
 pub mod system_app_caches;
 mod system_cache_scan;
+pub mod timemachine;
+#[cfg(test)]
+mod timemachine_tests;
+pub mod trash_bins;
+#[cfg(test)]
+mod trash_bins_tests;
+mod trash_fd;
 pub mod xcode_apple;
 mod xcode_simctl;
 
@@ -51,10 +61,11 @@ struct CategoryScanContext<'a> {
     docker_items: &'a [CleanupItem],
 }
 
-/// 封装单个分类扫描任务返回的候选项与非致命告警集合。
+/// 封装单个分类扫描任务返回的候选项、可选状态提示与非致命告警集合。
 #[derive(Default)]
 struct CategoryScanOutput {
     items: Vec<CleanupItem>,
+    status_note: Option<String>,
     warnings: Vec<String>,
 }
 
@@ -63,6 +74,7 @@ impl CategoryScanOutput {
     fn from_items(items: Vec<CleanupItem>) -> Self {
         Self {
             items,
+            status_note: None,
             warnings: Vec::new(),
         }
     }
@@ -192,6 +204,9 @@ impl DeepCleanupService {
 
             let mut outcome = run_category_scanner(*category, &scan_ctx).await;
             self.filter_removable_items(&mut outcome.items);
+            if let Some(note) = outcome.status_note {
+                category_notes.entry(*category).or_insert(note);
+            }
             if !outcome.warnings.is_empty() {
                 category_notes
                     .entry(*category)
@@ -247,6 +262,12 @@ impl DeepCleanupService {
             CleanupActionKind::OllamaModelRemove => ai_caches::execute_ollama_remove(request).await,
             CleanupActionKind::XcodeUnavailableSimulatorsPrune => {
                 xcode_apple::execute_unavailable_simulators_prune(request).await
+            }
+            CleanupActionKind::EmptyTrashVolume => {
+                trash_bins::execute_empty_trash_volume(request).await
+            }
+            CleanupActionKind::TimeMachineThinSnapshots => {
+                timemachine::execute_timemachine_action(request).await
             }
             CleanupActionKind::MoveToTrash => CleanupActionOutcome {
                 item_id: request.item_id.clone(),
@@ -423,16 +444,17 @@ async fn run_category_scanner(
     }
 }
 
-/// 聚合系统与应用缓存、日志、损坏偏好、损坏启动项、iOS 备份与媒体缓存全量扫描。
+/// 聚合系统与应用缓存、日志、邮件附件、废纸篓、快照、损坏偏好、启动项、iOS 备份与媒体缓存全量扫描。
 fn scan_all_system_junk(
     cfg: &CleanupConfig,
     active_guard: &ActiveUsageSnapshot,
 ) -> CategoryScanOutput {
-    let mut items = system_app_caches::scan_system_and_app_caches(cfg, active_guard);
+    let sys_out = system_app_caches::scan_system_and_app_caches_with_diagnostics(cfg, active_guard);
+    let mut items = sys_out.items;
+    let mut warnings = sys_out.warnings;
     items.extend(broken_prefs::scan_broken_preferences(cfg));
     items.extend(broken_launch_items::scan_broken_launch_items(cfg));
 
-    let mut warnings = Vec::new();
     let ios_out = ios_backups::scan_ios_backups_and_firmware(cfg);
     items.extend(ios_out.items);
     warnings.extend(ios_out.warnings);
@@ -446,7 +468,11 @@ fn scan_all_system_junk(
             .cmp(&a.size_bytes)
             .then_with(|| a.title.cmp(&b.title))
     });
-    CategoryScanOutput { items, warnings }
+    CategoryScanOutput {
+        items,
+        status_note: sys_out.status_note,
+        warnings,
+    }
 }
 
 /// 按分类汇总全部扫描结果并统计可回收与安全可回收空间总量。
@@ -509,7 +535,6 @@ fn build_report(input: ReportBuildInput) -> CleanupScanReport {
         duration_ms: input.duration_ms,
     }
 }
-
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

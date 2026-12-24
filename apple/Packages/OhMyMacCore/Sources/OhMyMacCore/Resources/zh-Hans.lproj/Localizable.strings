@@ -777,6 +777,8 @@
 "cleanup.action.dockerBuildCache" = "清理 Docker 构建缓存（不可撤销）";
 "cleanup.action.ollamaModel" = "移除 Ollama 模型（不可撤销）";
 "cleanup.action.xcodeUnavailableSimulators" = "清理不可用 Xcode 模拟器（不可撤销）";
+"cleanup.action.emptyTrash" = "清倒废纸篓（不可撤销）";
+"cleanup.action.timemachineThin" = "瘦身 Time Machine 快照（不可撤销）";
 "cleanup.action.advisory" = "仅提示";
 
 "cleanup.risk.safe" = "安全";
@@ -856,6 +858,7 @@
 "cleanup.row.cliIrreversible" = "不可撤销";
 "cleanup.row.inactiveDays" = "%lld 天未动";
 "cleanup.row.advisory" = "提示";
+"cleanup.row.purgeable" = "可清除空间";
 "cleanup.row.check" = "勾选待清理";
 "cleanup.row.uncheck" = "取消勾选";
 "cleanup.row.copyId" = "复制路径 / 标识";
@@ -890,6 +893,7 @@
 "cleanup.inspector.ignoreTooltip" = "加入忽略名单，后续扫描不再提示";
 
 "cleanup.guard.keepOne" = "重复文件组需至少保留 1 份副本，请先取消勾选其他副本。";
+"cleanup.guard.confirmationRequired" = "包含不可撤销的清倒废纸篓或系统清理项，必须先完成二次确认才可执行。";
 "cleanup.progress.init" = "正在检测运行中服务与环境…";
 "cleanup.error.saveConfig" = "保存设置失败：%@";
 "cleanup.error.ignore" = "添加忽略项失败：%@";
@@ -940,7 +944,11 @@
 "cleanup.confirm.trashMore" = "… 另有 %lld 项";
 "cleanup.confirm.cliHeader" = "不可撤销清理";
 "cleanup.confirm.cliHint" = "以下资源将通过 CLI 直接移除，无法从废纸篓恢复，请核对数据卷。";
+"cleanup.confirm.destructiveDetail" = "包含永久清倒废纸篓或删除 Time Machine 本地快照操作，数据一旦清除将无法恢复，请再次核对清单。";
 "cleanup.confirm.cliAck" = "我已核对以上内容，确认清理";
+"cleanup.activity.emptyTrash" = "全卷废纸篓清倒";
+"cleanup.activity.timemachine" = "Time Machine 快照瘦身";
+"cleanup.activity.mailAttachments" = "Apple Mail 附件清理";
 "cleanup.confirm.resultFreed" = "已释放约 %@";
 "cleanup.confirm.resultCounts" = "成功 %lld 项 · 失败 %lld 项";
 "cleanup.confirm.executing" = "清理中…";

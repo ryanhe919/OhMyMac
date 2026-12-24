@@ -777,6 +777,8 @@
 "cleanup.action.dockerBuildCache" = "Prune Docker Build Cache (Irreversible)";
 "cleanup.action.ollamaModel" = "Remove Ollama Model (Irreversible)";
 "cleanup.action.xcodeUnavailableSimulators" = "Prune Unavailable Xcode Simulators (Irreversible)";
+"cleanup.action.emptyTrash" = "Empty Trash (Irreversible)";
+"cleanup.action.timemachineThin" = "Thin Time Machine Snapshots (Irreversible)";
 "cleanup.action.advisory" = "Advisory Only";
 
 "cleanup.risk.safe" = "Safe";
@@ -856,6 +858,7 @@
 "cleanup.row.cliIrreversible" = "Irreversible";
 "cleanup.row.inactiveDays" = "%lldd idle";
 "cleanup.row.advisory" = "Info";
+"cleanup.row.purgeable" = "Purgeable";
 "cleanup.row.check" = "Select for Cleanup";
 "cleanup.row.uncheck" = "Deselect";
 "cleanup.row.copyId" = "Copy Path / ID";
@@ -890,6 +893,7 @@
 "cleanup.inspector.ignoreTooltip" = "Add to ignore list for future scans";
 
 "cleanup.guard.keepOne" = "At least one copy must remain unselected in each duplicate group.";
+"cleanup.guard.confirmationRequired" = "Irreversible Trash empty or system cleanup items require explicit confirmation before execution.";
 "cleanup.progress.init" = "Checking active services and environment…";
 "cleanup.error.saveConfig" = "Failed to save settings: %@";
 "cleanup.error.ignore" = "Failed to ignore item: %@";
@@ -940,7 +944,11 @@
 "cleanup.confirm.trashMore" = "… and %lld more";
 "cleanup.confirm.cliHeader" = "Irreversible Cleanup";
 "cleanup.confirm.cliHint" = "Removed directly via CLI and cannot be restored from Trash. Check volumes carefully.";
+"cleanup.confirm.destructiveDetail" = "Includes permanently emptying Trash or removing Time Machine local snapshots. Cleared data cannot be recovered.";
 "cleanup.confirm.cliAck" = "I have reviewed these items and confirm cleanup";
+"cleanup.activity.emptyTrash" = "Empty Trash Volumes";
+"cleanup.activity.timemachine" = "Time Machine Snapshot Thinning";
+"cleanup.activity.mailAttachments" = "Apple Mail Attachments Cleanup";
 "cleanup.confirm.resultFreed" = "Freed about %@";
 "cleanup.confirm.resultCounts" = "%lld succeeded · %lld failed";
 "cleanup.confirm.executing" = "Cleaning…";

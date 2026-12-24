@@ -71,6 +71,8 @@ public enum CleanupActionKind: String, Sendable, Hashable {
   case dockerBuildCachePrune = "docker_build_cache_prune"
   case ollamaModelRemove = "ollama_model_remove"
   case xcodeUnavailableSimulatorsPrune = "xcode_unavailable_simulators_prune"
+  case emptyTrashVolume = "empty_trash_volume"
+  case timeMachineThinSnapshots = "time_machine_thin_snapshots"
   case advisoryOnly = "advisory_only"
 
   public var isIrreversibleCLI: Bool {
@@ -80,11 +82,21 @@ public enum CleanupActionKind: String, Sendable, Hashable {
       .dockerContainerRemove,
       .dockerBuildCachePrune,
       .ollamaModelRemove,
-      .xcodeUnavailableSimulatorsPrune:
+      .xcodeUnavailableSimulatorsPrune,
+      .emptyTrashVolume,
+      .timeMachineThinSnapshots:
       return true
     case .moveToTrash, .advisoryOnly:
       return false
     }
+  }
+
+  public var requiresIrreversibleConfirmation: Bool {
+    isIrreversibleCLI
+  }
+
+  public var isDestructiveSystemAction: Bool {
+    self == .emptyTrashVolume || self == .timeMachineThinSnapshots
   }
 
   public var displayName: String {
@@ -96,6 +108,8 @@ public enum CleanupActionKind: String, Sendable, Hashable {
     case .dockerBuildCachePrune: L10n.tr("cleanup.action.dockerBuildCache")
     case .ollamaModelRemove: L10n.tr("cleanup.action.ollamaModel")
     case .xcodeUnavailableSimulatorsPrune: L10n.tr("cleanup.action.xcodeUnavailableSimulators")
+    case .emptyTrashVolume: L10n.tr("cleanup.action.emptyTrash")
+    case .timeMachineThinSnapshots: L10n.tr("cleanup.action.timemachineThin")
     case .advisoryOnly: L10n.tr("cleanup.action.advisory")
     }
   }
