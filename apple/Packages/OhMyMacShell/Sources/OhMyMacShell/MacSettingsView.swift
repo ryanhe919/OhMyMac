@@ -82,6 +82,7 @@ public struct MacSettingsView: View {
           updateSection
           permissionSection
           if let engine {
+            SettingsSmartCareSection(engine: engine)
             SettingsIgnoreListSection(engine: engine)
           }
           aboutSection

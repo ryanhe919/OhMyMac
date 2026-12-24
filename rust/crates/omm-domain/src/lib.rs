@@ -3,6 +3,7 @@
 mod cleanup;
 mod error;
 mod safety;
+mod smart_care;
 mod software;
 mod storage;
 mod version;
@@ -13,6 +14,11 @@ pub use cleanup::{
 };
 pub use error::DomainError;
 pub use safety::{MacOsSafetyGuard, SafetyGuard};
+pub use smart_care::{
+    HealthGrade, HealthScoreFactor, MacHealthScore, RecommendationPriority, SmartCareCard,
+    SmartCareDimension, SmartCareDimensionStatus, SmartCareRecommendation, SmartCareReport,
+    clean_dimension_categories, declutter_dimension_categories, is_declutter_category,
+};
 pub use software::{
     AppCacheSummary, AppStorageBreakdown, ArtifactCategory, AssociatedArtifact, BinaryArchitecture,
     BrewOutdatedEntry, ConfidenceLevel, CoreHealthInfo, GlobalSpaceReport, InstallSource,

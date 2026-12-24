@@ -32,9 +32,15 @@
 "menu.checkForUpdates" = "检查更新…";
 
 /* MARK: - Sidebar */
+"sidebar.group.coreCare" = "核心养护";
+"sidebar.group.tools" = "系统工具";
+"sidebar.smartCare" = "智能养护";
+"sidebar.myActivity" = "我的活动";
 "sidebar.software" = "应用管理";
 "sidebar.deepCleanup" = "深度清理";
 "sidebar.diagnostics" = "内核诊断";
+"sidebar.notificationsTooltip" = "通知中心";
+"sidebar.assistantTooltip" = "智能助手";
 "sidebar.newVersion" = "新版本";
 "sidebar.newVersionTooltip" = "发现 OhMyMac %@，点击查看更新";
 "sidebar.coreHealthy" = "内核正常";
@@ -1094,3 +1100,111 @@
 "settings.ignoreLoadFailed" = "读取忽略清单失败：%@";
 "settings.ignoreAddFailed" = "添加忽略规则失败：%@";
 "settings.ignoreRemoveFailed" = "移除忽略规则失败：%@";
+
+/* MARK: - Smart Care, My Activity, Assistant & Notifications */
+"smartCare.dimension.clean" = "系统清理";
+"smartCare.dimension.protect" = "安全保护";
+"smartCare.dimension.speedUp" = "性能优化";
+"smartCare.dimension.update" = "软件更新";
+"smartCare.dimension.declutter" = "杂乱整理";
+
+"smartCare.status.clean" = "已就绪";
+"smartCare.status.actionable" = "待处理";
+"smartCare.status.plannedSlot" = "预留槽位";
+"smartCare.status.skipped" = "已跳过";
+"smartCare.status.unavailable" = "暂不可用";
+
+"smartCare.grade.excellent" = "极佳";
+"smartCare.grade.good" = "良好";
+"smartCare.grade.fair" = "一般";
+"smartCare.grade.needsAttention" = "需关注";
+
+"smartCare.priority.high" = "高优";
+"smartCare.priority.medium" = "建议";
+"smartCare.priority.low" = "提示";
+
+"smartCare.title" = "智能养护";
+"smartCare.hero.title" = "一键五维体检与养护";
+"smartCare.hero.subtitle" = "统一编排系统清理、安全保护、性能优化、软件更新与杂乱整理，仅自动执行安全可逆项。";
+"smartCare.action.scan" = "智能扫描";
+"smartCare.action.rescan" = "重新扫描";
+"smartCare.action.cancel" = "取消扫描";
+"smartCare.action.runSafe" = "安全一键清理 (%lld)";
+"smartCare.action.running" = "正在清理…";
+"smartCare.action.review" = "查看详情";
+"smartCare.action.openAssistant" = "查看建议";
+"smartCare.score.label" = "健康评分";
+"smartCare.score.unit" = "/ 100";
+"smartCare.metric.reclaimable" = "总可释放";
+"smartCare.metric.safeReclaimable" = "安全一键可释";
+"smartCare.metric.issues" = "待处理项";
+"smartCare.cards.sectionTitle" = "五维体检总览";
+"smartCare.card.safeHint" = "含 %lld 项可一键移入废纸篓（%@）";
+"smartCare.card.issuesCount" = "%lld 项待处理";
+"smartCare.card.noIssues" = "状态良好";
+"smartCare.factors.sectionTitle" = "健康评分因子";
+"smartCare.factors.viewActivity" = "查看活动趋势";
+"smartCare.status.idle" = "就绪 · 5 大维度";
+"smartCare.status.scanning" = "正在五维扫描…";
+"smartCare.status.scanned" = "健康 %lld 分 · 可释 %@";
+"smartCare.exec.preparing" = "正在安全移入废纸篓（%lld 项）…";
+"smartCare.exec.bannerTitle" = "安全清理已完成：成功 %lld 项，释放约 %@";
+"smartCare.exec.bannerFailedSuffix" = "，失败 %lld 项";
+"smartCare.exec.activityTitle" = "智能养护一键安全清理";
+"smartCare.exec.activityDetail" = "安全移入废纸篓 %lld 项，失败 %lld 项";
+"smartCare.exec.skippedUnsafe" = "已跳过非安全或不可逆条目";
+"smartCare.prescan.hint" = "点击「智能扫描」获取实时五维状态与可执行安全清理队列。";
+
+"myActivity.title" = "我的活动";
+"myActivity.metric.totalReclaimed" = "累计释放空间";
+"myActivity.metric.totalRuns" = "累计养护次数";
+"myActivity.metric.healthScore" = "当前健康评分";
+"myActivity.metric.processedItems" = "累计处理 %lld 项";
+"myActivity.chart.title" = "释放空间趋势";
+"myActivity.chart.subtitle" = "按日期汇总历史清理与养护释放容量";
+"myActivity.chart.axisDate" = "日期";
+"myActivity.chart.axisSpace" = "释放空间";
+"myActivity.chart.emptyTitle" = "暂无释放空间记录";
+"myActivity.chart.emptySubtitle" = "运行智能养护或深度清理后，趋势图将自动展示释放成果。";
+"myActivity.timeline.title" = "操作历史时间线";
+"myActivity.timeline.filterAll" = "全部";
+"myActivity.timeline.clear" = "清空记录";
+"myActivity.timeline.emptyTitle" = "暂无操作记录";
+"myActivity.timeline.emptySubtitle" = "当前筛选条件下尚无持久化活动记录。";
+"myActivity.timeline.itemsProcessed" = "%lld 项";
+
+"assistant.title" = "智能助手";
+"assistant.subtitle" = "基于实时扫描结果与健康评分生成的行动建议";
+"assistant.action.go" = "前往处理";
+"assistant.action.rescan" = "刷新建议";
+"assistant.empty.title" = "暂无待处理建议";
+"assistant.empty.subtitle" = "运行智能扫描后，助手将自动汇总空间释放与软件更新建议。";
+
+"notifications.title" = "通知中心";
+"notifications.unreadCount" = "%lld 条未读";
+"notifications.markAllRead" = "全部已读";
+"notifications.clear" = "清空";
+"notifications.empty.title" = "暂无通知";
+"notifications.empty.subtitle" = "智能扫描、清理结果与软件更新提醒将在此集中显示。";
+"notifications.scanDone.title" = "智能养护扫描完成";
+"notifications.scanDone.detail" = "健康评分 %lld 分，发现 %lld 项待处理（可释放 %@）。";
+"notifications.cleanDone.title" = "安全一键清理完成";
+"notifications.cleanDone.detail" = "已移入废纸篓 %lld 项，释放约 %@。";
+"notifications.updatesFound.title" = "发现 %lld 项可用更新";
+"notifications.updatesFound.detail" = "前往应用管理查看可升级软件与更新渠道。";
+
+"settings.smartCare.section" = "智能养护范围";
+"settings.smartCare.activeCount" = "已启用 %lld/5 维度";
+"settings.smartCare.cleanup" = "系统与开发清理";
+"settings.smartCare.cleanupHint" = "扫描系统缓存、开发工具缓存、Xcode、AI 缓存与应用残留";
+"settings.smartCare.protection" = "安全与隐私保护槽位";
+"settings.smartCare.protectionHint" = "展示 M6 安全保护预留槽位状态";
+"settings.smartCare.performance" = "性能优化与维护槽位";
+"settings.smartCare.performanceHint" = "展示 M4 性能优化预留槽位状态";
+"settings.smartCare.updates" = "应用与软件包更新";
+"settings.smartCare.updatesHint" = "检测已安装软件清单及 Homebrew / App Store 可用更新";
+"settings.smartCare.clutter" = "个人杂乱文件整理";
+"settings.smartCare.clutterHint" = "扫描重复文件、旧安装包、陈旧大文件与休眠项目依赖";
+"settings.smartCare.deepScan" = "启用深度扫描阈值";
+"settings.smartCare.deepScanHint" = "缩短休眠项目与大文件不活跃天数阈值以发现更多可释放空间";
+"settings.smartCare.saveFailed" = "保存智能养护偏好失败：%@";

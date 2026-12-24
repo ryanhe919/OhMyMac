@@ -311,7 +311,7 @@ jobs:
           swift test --filter "CoreStressTests"
 
   swift-style-ui-features:
-    name: Swift Style, UI & Feature Tests (Software & Cleanup)
+    name: Swift Style, UI & Feature Tests (Software, Cleanup & SmartCare)
     needs: [select-macos-runner, rust-macos-tests-and-ffi]
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
@@ -370,6 +370,10 @@ jobs:
 
       - name: Run FeatureCleanup unit & stress tests
         working-directory: apple/Packages/FeatureCleanup
+        run: swift test --enable-code-coverage
+
+      - name: Run FeatureSmartCare unit & stress tests
+        working-directory: apple/Packages/FeatureSmartCare
         run: swift test --enable-code-coverage
 
   swift-visual-regression:

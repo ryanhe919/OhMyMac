@@ -30,7 +30,7 @@ extension OhMyMacVisualTests {
     for dark in [false, true] {
       let suffix = dark ? "dark.png" : "light.png"
       try capture(
-        RootSplitView(engine: engine, softwareStore: store),
+        RootSplitView(engine: engine, initialSection: .software, softwareStore: store),
         filename: "21_inventory_" + suffix, size: window, dark: dark, in: out)
       try capture(
         RootSplitView(engine: engine, initialSection: .diagnostics),
@@ -62,11 +62,11 @@ extension OhMyMacVisualTests {
       initialSelection: longName.id, initialSort: .sizeDescending
     )
     try capture(
-      RootSplitView(engine: engine, softwareStore: compact),
+      RootSplitView(engine: engine, initialSection: .software, softwareStore: compact),
       filename: "28_drawer_dark.png", size: .init(width: 920, height: 600), dark: true, in: out)
     let empty = SoftwareStore(engine: engine, autoRefreshOnAppear: false, initialItems: [])
     try capture(
-      RootSplitView(engine: engine, softwareStore: empty),
+      RootSplitView(engine: engine, initialSection: .software, softwareStore: empty),
       filename: "29_first_run_light.png", size: window, dark: false, in: out)
   }
 
@@ -260,10 +260,10 @@ extension OhMyMacVisualTests {
       initialBreakdowns: breakdowns
     )
     try capture(
-      RootSplitView(engine: engine, softwareStore: overviewStore),
+      RootSplitView(engine: engine, initialSection: .software, softwareStore: overviewStore),
       filename: "31_appmgr_overview_light.png", size: window, dark: false, in: out)
     try capture(
-      RootSplitView(engine: engine, softwareStore: overviewStore),
+      RootSplitView(engine: engine, initialSection: .software, softwareStore: overviewStore),
       filename: "32_appmgr_overview_dark.png", size: window, dark: true, in: out)
 
     let dockerBreakdown = try #require(breakdowns["Docker"])
@@ -289,7 +289,7 @@ extension OhMyMacVisualTests {
       initialInspectingFilesForAppID: "Docker"
     )
     try capture(
-      RootSplitView(engine: engine, softwareStore: cleanerStore),
+      RootSplitView(engine: engine, initialSection: .software, softwareStore: cleanerStore),
       filename: "33_appmgr_files_cleaner_light.png", size: window, dark: false, in: out)
   }
 
@@ -337,10 +337,10 @@ extension OhMyMacVisualTests {
     updaterStore.focusedUpdateAppID = "Docker"
     updaterStore.selectedUpdateAppIDs = ["Docker", "ripgrep"]
     try capture(
-      RootSplitView(engine: engine, softwareStore: updaterStore),
+      RootSplitView(engine: engine, initialSection: .software, softwareStore: updaterStore),
       filename: "34_appmgr_updater_stream_light.png", size: window, dark: false, in: out)
     try capture(
-      RootSplitView(engine: engine, softwareStore: updaterStore),
+      RootSplitView(engine: engine, initialSection: .software, softwareStore: updaterStore),
       filename: "36_appmgr_updater_queue_dark.png", size: window, dark: true, in: out)
 
     let spaceStore = SoftwareStore(
@@ -353,7 +353,7 @@ extension OhMyMacVisualTests {
       initialSpaceReport: spaceReport
     )
     try capture(
-      RootSplitView(engine: engine, softwareStore: spaceStore),
+      RootSplitView(engine: engine, initialSection: .software, softwareStore: spaceStore),
       filename: "35_appmgr_space_leftovers_light.png", size: window, dark: false, in: out)
   }
 

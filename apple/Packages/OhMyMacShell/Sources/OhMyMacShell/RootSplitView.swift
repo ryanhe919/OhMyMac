@@ -1,7 +1,8 @@
-// 主窗口分栏导航容器与侧边栏视图，协调核心工作区与全局模态面板。
+// 主窗口分栏导航容器，协调智能养护、深度清理、应用管理、我的活动与全局抽屉和弹窗。
 
 import AppKit
 import FeatureCleanup
+import FeatureSmartCare
 import FeatureSoftware
 import OhMyMacCore
 import OhMyMacUI
@@ -9,7 +10,7 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// 应用主窗口根视图，承载侧边栏导航、工作区内容与全局模态弹窗。
+/// 应用主窗口根视图，承载分组侧边栏、核心工作区、智能助手抽屉与全局模态弹窗。
 public struct RootSplitView: View {
   public static let checkForUpdatesNotification = Notification.Name(  // 触发检查应用更新的通知名称
     "dev.ohmymac.checkForUpdatesRequested"
@@ -20,6 +21,7 @@ public struct RootSplitView: View {
 
   private let engine: any OhMyMacEngineProtocol
   @State private var selectedSection: AppSection
+  @State private var smartCareStore: SmartCareStore
   @State private var softwareStore: SoftwareStore
   @State private var cleanupStore: CleanupStore
   @State private var updateManager: AppUpdateManager
@@ -28,14 +30,17 @@ public struct RootSplitView: View {
   @State private var isShowingFDAGuide = false
   @State private var isShowingUpdateSheet = false
   @State private var localization = LocalizationStore.shared
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var titlebarInset: CGFloat = 0
   private let onActiveOperationsChange: (@MainActor (Bool) -> Void)?
 
-  /// 初始化主窗口分栏容器视图。
+  /// 初始化主窗口分栏容器视图并允许按场景注入工作区状态容器。
   public init(
     engine: any OhMyMacEngineProtocol,
-    initialSection: AppSection = .software,
+    initialSection: AppSection = .smartCare,
+    smartCareStore: SmartCareStore? = nil,
     softwareStore: SoftwareStore? = nil,
     cleanupStore: CleanupStore? = nil,
     updateManager: AppUpdateManager? = nil,
@@ -43,6 +48,7 @@ public struct RootSplitView: View {
   ) {
     self.engine = engine
     _selectedSection = State(initialValue: initialSection)
+    _smartCareStore = State(initialValue: smartCareStore ?? SmartCareStore(engine: engine))
     _softwareStore = State(
       initialValue: softwareStore ?? SoftwareStore(engine: engine, initialSort: .sizeDescending))
     _cleanupStore = State(initialValue: cleanupStore ?? CleanupStore(engine: engine))
@@ -53,7 +59,10 @@ public struct RootSplitView: View {
   }
 
   private var hasActiveOperations: Bool {
-    softwareStore.hasActiveOperations || cleanupStore.isExecutingCleanup
+    smartCareStore.isScanning
+      || smartCareStore.isExecutingSafeCleanup
+      || softwareStore.hasActiveOperations
+      || cleanupStore.isExecutingCleanup
   }
 
   public var body: some View {
@@ -66,10 +75,12 @@ public struct RootSplitView: View {
           && softwareStore.inspectingFilesItem == nil)
         ? softwareStore.selectedItem
         : nil
+      let showingOverlayDrawer = drawer != nil || smartCareStore.isAssistantPresented
       ZStack(alignment: .trailing) {
         HStack(spacing: 0) {
-          MacSidebar(
+          MacSidebarView(
             selected: $selectedSection,
+            smartCareStore: smartCareStore,
             updateBadgeCount: softwareStore.outdatedCount,
             cleanupBadgeText: cleanupStore.totalReclaimableBytes > 0
               ? Self.compactBytesBadge(cleanupStore.totalReclaimableBytes)
@@ -77,12 +88,16 @@ public struct RootSplitView: View {
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
               ? updateManager.availableRelease?.tagName
               : nil,
+            onNavigateTarget: { target in
+              navigate(toTargetSection: target)
+            },
             onOpenAppUpdate: {
               isShowingUpdateSheet = true
+            },
+            refreshHealth: {
+              health = engine.health()
             }
-          ) {
-            health = engine.health()
-          }
+          )
           .frame(width: layout.sidebar)
           .padding([.leading, .vertical], 8)
 
@@ -93,12 +108,17 @@ public struct RootSplitView: View {
             .padding(.bottom, 20)
         }
         .blur(radius: !reduceTransparency && isShowingFDAGuide ? 3 : 0)
-        .disabled(drawer != nil)
-        .accessibilityHidden(drawer != nil)
+        .disabled(showingOverlayDrawer)
+        .accessibilityHidden(showingOverlayDrawer)
+
         if let drawer {
           FloatingSoftwareInspector(item: drawer, store: softwareStore) {
             softwareStore.selectedItemID = nil
           }
+        }
+
+        if smartCareStore.isAssistantPresented {
+          assistantDrawerOverlay
         }
       }
       .environment(\.macLayout, layout)
@@ -231,12 +251,75 @@ public struct RootSplitView: View {
   @ViewBuilder
   private var detailContent: some View {
     switch selectedSection {
-    case .software:
-      SoftwareDashboardView(store: softwareStore)
+    case .smartCare:
+      SmartCareDashboardView(
+        store: smartCareStore,
+        onNavigateSection: { target in
+          navigate(toTargetSection: target)
+        },
+        onOpenAssistant: {
+          setAssistantPresented(true)
+        }
+      )
     case .deepCleanup:
       DeepCleanupDashboardView(store: cleanupStore)
+    case .software:
+      SoftwareDashboardView(store: softwareStore)
+    case .myActivity:
+      MyActivityView(store: smartCareStore)
     case .diagnostics:
       CoreDiagnosticsView(engine: engine, health: $health)
+    }
+  }
+
+  private var assistantDrawerOverlay: some View {
+    ZStack(alignment: .trailing) {
+      Theme.veil.opacity(colorScheme == .dark ? 0.53 : 0.28)
+        .contentShape(Rectangle())
+        .ignoresSafeArea()
+        .onTapGesture {
+          setAssistantPresented(false)
+        }
+
+      AssistantDrawerView(
+        store: smartCareStore,
+        onNavigateSection: { target in
+          navigate(toTargetSection: target)
+        },
+        onClose: {
+          setAssistantPresented(false)
+        }
+      )
+      .padding(12)
+      .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+  }
+
+  /// 将字符串路由标识解析为目标侧边栏工作区并执行切换。
+  private func navigate(toTargetSection target: String) {
+    guard let section = AppSection.fromTargetSectionID(target) else { return }
+    if section == .diagnostics {
+      health = engine.health()
+    } else if section == .myActivity {
+      smartCareStore.refreshActivities()
+    }
+    if reduceMotion {
+      selectedSection = section
+    } else {
+      withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+        selectedSection = section
+      }
+    }
+  }
+
+  /// 按无障碍动效偏好切换智能助手侧边抽屉的显隐状态。
+  private func setAssistantPresented(_ presented: Bool) {
+    if reduceMotion {
+      smartCareStore.isAssistantPresented = presented
+    } else {
+      withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+        smartCareStore.isAssistantPresented = presented
+      }
     }
   }
 
@@ -280,206 +363,5 @@ public struct RootSplitView: View {
       return String(format: "%.0fK", b / 1_000)
     }
     return "\(bytes)B"
-  }
-}
-
-/// 主窗口左侧导航栏视图，展示功能分区、更新提示、核心状态与设置入口。
-private struct MacSidebar: View {
-  @Binding var selected: AppSection
-  let updateBadgeCount: Int
-  let cleanupBadgeText: String?
-  let availableAppUpdateTag: String?
-  let onOpenAppUpdate: () -> Void
-  let refreshHealth: () -> Void
-  @Environment(\.openSettings) private var openSettings
-  @Environment(\.colorScheme) private var scheme
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Namespace private var sidebarNamespace
-  @State private var hovered: AppSection?
-  @State private var settingsHover = false
-  @State private var appUpdateHover = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 10) {
-        MacArtwork.mark.view(36)
-        Text("OhMyMac").font(.system(size: 17, weight: .semibold)).tracking(-0.5)
-      }
-      .padding(.top, 52)
-      .padding(.horizontal, 9)
-      .padding(.bottom, 27)
-
-      MacControlGroup(spacing: 4) {
-        VStack(spacing: 4) {
-          ForEach(AppSection.allCases) { section in
-            let active = selected == section
-            Button {
-              if section == .diagnostics { refreshHealth() }
-              if reduceMotion {
-                selected = section
-              } else {
-                withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
-                  selected = section
-                }
-              }
-            } label: {
-              row(
-                section.title,
-                section.systemImage,
-                active: active,
-                hover: hovered == section,
-                badge: section == .software && updateBadgeCount > 0
-                  ? "\(updateBadgeCount)" : (section == .deepCleanup ? cleanupBadgeText : nil),
-                prominentBadge: section == .software
-              )
-            }
-            .accessibilityAddTraits(active ? .isSelected : [])
-            .onHover { hovered = $0 ? section : (hovered == section ? nil : hovered) }
-          }
-        }
-      }
-      Spacer(minLength: 10)
-      if let availableAppUpdateTag {
-        Button(action: onOpenAppUpdate) {
-          row(
-            L10n.tr("sidebar.newVersion"),
-            "arrow.down.circle.fill",
-            active: false,
-            hover: appUpdateHover,
-            badge: availableAppUpdateTag,
-            prominentBadge: true
-          )
-        }
-        .onHover { appUpdateHover = $0 }
-        .help(L10n.tr("sidebar.newVersionTooltip", availableAppUpdateTag))
-        .padding(.bottom, 4)
-      }
-      Button {
-        refreshHealth()
-        selected = .diagnostics
-      } label: {
-        HStack(spacing: 14) {
-          Circle().fill(Color(red: 0.09, green: 0.72, blue: 0.44))
-            .frame(width: 7, height: 7)
-            .background(Circle().fill(Color.green.opacity(0.10)).padding(-3))
-          Text(L10n.tr("sidebar.coreHealthy")).font(.system(size: 12))
-          Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Theme.detail)
-        }
-        .padding(.leading, 17)
-        .padding(.bottom, 4)
-        .frame(maxWidth: .infinity, minHeight: 39, alignment: .leading)
-        .contentShape(Rectangle())
-      }
-      .help(L10n.tr("sidebar.viewDiagnostics"))
-
-      Button {
-        openSettings()
-      } label: {
-        row(L10n.tr("sidebar.settings"), "gearshape", active: false, hover: settingsHover)
-      }
-      .onHover { settingsHover = $0 }
-      .help(L10n.tr("sidebar.openSettingsTooltip"))
-    }
-    .buttonStyle(.plain)
-    .padding(.horizontal, 11)
-    .padding(.bottom, 12)
-    .background {
-      if #available(macOS 26.0, *) {
-        let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(12)), isUniform: true)
-        shape.fill(Theme.sidebar)
-          .overlay { if !reduceTransparency { refraction.clipShape(shape) } }
-          .overlay(shape.stroke(Theme.edge, lineWidth: 1).clipShape(shape))
-          .shadow(color: .black.opacity(scheme == .dark ? 0.15 : 0.045), radius: 9, y: 4)
-      } else {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        shape.fill(Theme.sidebar)
-          .overlay { if !reduceTransparency { refraction.clipShape(shape) } }
-          .overlay(shape.strokeBorder(Theme.edge, lineWidth: 0.5))
-          .shadow(color: .black.opacity(scheme == .dark ? 0.15 : 0.045), radius: 9, y: 4)
-      }
-    }
-  }
-
-  /// 渲染侧边栏单行导航或操作条目。
-  @ViewBuilder
-  private func row(
-    _ title: String,
-    _ symbol: String,
-    active: Bool,
-    hover: Bool,
-    badge: String? = nil,
-    prominentBadge: Bool = true
-  ) -> some View {
-    let content = HStack(spacing: 11) {
-      Image(systemName: symbol).font(.system(size: 16, weight: .medium))
-        .foregroundStyle(active ? Theme.accentBlue : Theme.detail)
-        .frame(width: 18).accessibilityHidden(true)
-      Text(title).font(.system(size: 14, weight: active ? .semibold : .medium))
-        .foregroundStyle(active ? Theme.sidebarLabel : Theme.ink)
-        .lineLimit(1)
-        .fixedSize()
-      if let badge {
-        Spacer(minLength: 4)
-        Text(badge)
-          .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-          .foregroundStyle(prominentBadge ? Color.white : Theme.detail)
-          .lineLimit(1)
-          .fixedSize()
-          .padding(.horizontal, 6)
-          .frame(height: 18)
-          .background(prominentBadge ? Theme.primaryButton : Theme.line, in: Capsule())
-      }
-    }
-    .padding(.horizontal, 12)
-    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-    .contentShape(Capsule())
-
-    if active {
-      if #available(macOS 26.0, *), !reduceTransparency {
-        content
-          .glassEffect(.regular.interactive(!reduceMotion), in: Capsule())
-          .glassEffectID("sidebar-active", in: sidebarNamespace)
-      } else {
-        content.background(
-          Theme.sidebarSelection.opacity(scheme == .dark ? 0.4 : 0.75),
-          in: Capsule()
-        )
-      }
-    } else {
-      content.background(hover ? Theme.line : .clear, in: Capsule())
-    }
-  }
-
-  private var refraction: some View {
-    GeometryReader { proxy in
-      let dark = scheme == .dark
-      let size = proxy.size
-      ZStack {
-        RadialGradient(
-          colors: [Color.indigo.opacity(dark ? 0.20 : 0.12), .clear],
-          center: UnitPoint(x: 1, y: 0.69), startRadius: 0, endRadius: 250
-        )
-        RadialGradient(
-          colors: [Color.blue.opacity(dark ? 0.33 : 0.24), .clear],
-          center: .bottomLeading, startRadius: 0, endRadius: 310
-        )
-        Circle()
-          .fill(
-            LinearGradient(
-              colors: [.white.opacity(dark ? 0.04 : 0.36), .clear], startPoint: .top,
-              endPoint: .center)
-          )
-          .frame(width: 460, height: 460)
-          .position(x: size.width + 18, y: size.height * 0.67 + 230)
-        Circle()
-          .stroke(Color.white.opacity(dark ? 0.035 : 0.20), lineWidth: 1)
-          .background(Circle().fill(Color.cyan.opacity(0.035)))
-          .frame(width: 456, height: 456)
-          .position(x: size.width - 230, y: size.height * 0.57 + 228)
-      }
-      .frame(width: size.width, height: size.height)
-    }
-    .allowsHitTesting(false)
   }
 }

@@ -18,8 +18,13 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   var mockActivityEvents: [ActivityEvent]
   var mockIgnoreRules: [IgnoreRule]
   var mockSmartCarePreferences: SmartCarePreferences
+  var mockSmartCareReport: SmartCareReport?
+  var mockHealthScore: MacHealthScore
   private let scanError: String?
   private let simulatedDelayMs: UInt64
+
+  var smartCareScanError: String? { scanError }
+  var smartCareSimulatedDelayMs: UInt64 { simulatedDelayMs }
   private let mockOutdated: [BrewOutdatedEntry]
   private let mockMasOutdated: [MasOutdatedEntry]
   private let homebrewAvailable: Bool
@@ -36,7 +41,9 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     outdated: [BrewOutdatedEntry] = MockOhMyMacEngine.sampleBrewOutdated,
     masOutdated: [MasOutdatedEntry] = [],
     homebrewInstalled: Bool = true,
-    masInstalled: Bool = false
+    masInstalled: Bool = false,
+    smartCareReport: SmartCareReport? = MockOhMyMacEngine.sampleSmartCareReport,
+    healthScore: MacHealthScore = MockOhMyMacEngine.sampleHealthScore
   ) {
     self.mockItems = items
     self.mockHealth = health
@@ -45,6 +52,8 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     self.mockActivityEvents = Self.sampleActivityEvents
     self.mockIgnoreRules = Self.sampleIgnoreRules
     self.mockSmartCarePreferences = SmartCarePreferences()
+    self.mockSmartCareReport = smartCareReport
+    self.mockHealthScore = healthScore
     self.scanError = scanError
     self.simulatedDelayMs = simulatedDelayMs
     self.mockOutdated = outdated
@@ -77,8 +86,11 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
         cleanupReport: Self.emptyCleanupReport,
         scanError: nil,
         simulatedDelayMs: simulatedDelayMs,
-        outdated: []
+        outdated: [],
+        smartCareReport: Self.emptySmartCareReport,
+        healthScore: Self.emptyHealthScore
       )
+      self.mockActivityEvents = []
     case .longNames:
       self.init(
         items: Self.longNameItems,

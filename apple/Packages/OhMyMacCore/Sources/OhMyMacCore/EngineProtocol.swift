@@ -129,6 +129,16 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func loadPersistedSoftwareSnapshot() throws -> [SoftwareItem]
   /// 从持久化快照缓存读取最近一次深度清理扫描报告
   func loadPersistedCleanupReport() throws -> CleanupScanReport?
+  /// 执行智能养护五维编排扫描并实时上报统一进度事件
+  func runSmartCareScan(
+    operationID: String?,
+    preferences: SmartCarePreferences?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> SmartCareReport
+  /// 读取最近一次内存缓存或持久化的智能养护扫描报告
+  func lastSmartCareReport() throws -> SmartCareReport?
+  /// 计算并返回当前透明可解释的 Mac 综合健康评分
+  func macHealthScore() throws -> MacHealthScore
 }
 
 extension OhMyMacEngineProtocol {
@@ -343,4 +353,33 @@ extension OhMyMacEngineProtocol {
 
   /// 默认返回空的持久化深度清理快照报告
   public func loadPersistedCleanupReport() throws -> CleanupScanReport? { nil }
+
+  /// 默认返回包含五个标准空状态卡片的智能养护扫描报告
+  public func runSmartCareScan(
+    operationID: String?,
+    preferences: SmartCarePreferences?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> SmartCareReport {
+    SmartCareReport(
+      cards: SmartCareDimension.allCases.map { dimension in
+        let status: SmartCareDimensionStatus =
+          (dimension == .protect || dimension == .speedUp) ? .plannedSlot : .clean
+        return SmartCareCard(
+          dimension: dimension,
+          status: status,
+          headline: status.displayName,
+          detail: ""
+        )
+      },
+      healthScore: MacHealthScore(score: 100, grade: .excellent)
+    )
+  }
+
+  /// 默认返回空的最近一次智能养护报告
+  public func lastSmartCareReport() throws -> SmartCareReport? { nil }
+
+  /// 默认返回满分的占位 Mac 健康评分
+  public func macHealthScore() throws -> MacHealthScore {
+    MacHealthScore(score: 100, grade: .excellent)
+  }
 }

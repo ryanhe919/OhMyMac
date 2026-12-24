@@ -32,9 +32,15 @@
 "menu.checkForUpdates" = "Check for Updates…";
 
 /* MARK: - Sidebar */
+"sidebar.group.coreCare" = "Core Care";
+"sidebar.group.tools" = "Tools";
+"sidebar.smartCare" = "Smart Care";
+"sidebar.myActivity" = "My Activity";
 "sidebar.software" = "Apps";
 "sidebar.deepCleanup" = "Deep Cleanup";
 "sidebar.diagnostics" = "Diagnostics";
+"sidebar.notificationsTooltip" = "Notifications";
+"sidebar.assistantTooltip" = "Assistant";
 "sidebar.newVersion" = "Update";
 "sidebar.newVersionTooltip" = "OhMyMac %@ is available. Click to view update.";
 "sidebar.coreHealthy" = "Core Healthy";
@@ -1094,3 +1100,111 @@
 "settings.ignoreLoadFailed" = "Failed to load ignore list: %@";
 "settings.ignoreAddFailed" = "Failed to add ignore rule: %@";
 "settings.ignoreRemoveFailed" = "Failed to remove ignore rule: %@";
+
+/* MARK: - Smart Care, My Activity, Assistant & Notifications */
+"smartCare.dimension.clean" = "Clean";
+"smartCare.dimension.protect" = "Protect";
+"smartCare.dimension.speedUp" = "Speed Up";
+"smartCare.dimension.update" = "Update";
+"smartCare.dimension.declutter" = "Declutter";
+
+"smartCare.status.clean" = "Clean";
+"smartCare.status.actionable" = "Actionable";
+"smartCare.status.plannedSlot" = "Planned";
+"smartCare.status.skipped" = "Skipped";
+"smartCare.status.unavailable" = "Unavailable";
+
+"smartCare.grade.excellent" = "Excellent";
+"smartCare.grade.good" = "Good";
+"smartCare.grade.fair" = "Fair";
+"smartCare.grade.needsAttention" = "Needs Attention";
+
+"smartCare.priority.high" = "High";
+"smartCare.priority.medium" = "Medium";
+"smartCare.priority.low" = "Low";
+
+"smartCare.title" = "Smart Care";
+"smartCare.hero.title" = "5-in-1 Mac Care & Health Check";
+"smartCare.hero.subtitle" = "Unified scan across Clean, Protect, Speed Up, Update, and Declutter — one-click cleanup runs only safe, reversible items.";
+"smartCare.action.scan" = "Scan";
+"smartCare.action.rescan" = "Rescan";
+"smartCare.action.cancel" = "Cancel";
+"smartCare.action.runSafe" = "Run Safe Clean (%lld)";
+"smartCare.action.running" = "Cleaning…";
+"smartCare.action.review" = "Review";
+"smartCare.action.openAssistant" = "Assistant";
+"smartCare.score.label" = "Health Score";
+"smartCare.score.unit" = "/ 100";
+"smartCare.metric.reclaimable" = "Reclaimable";
+"smartCare.metric.safeReclaimable" = "Safe One-Click";
+"smartCare.metric.issues" = "Actionable";
+"smartCare.cards.sectionTitle" = "5-Dimension Overview";
+"smartCare.card.safeHint" = "%lld safe items ready for Trash (%@)";
+"smartCare.card.issuesCount" = "%lld items";
+"smartCare.card.noIssues" = "All clear";
+"smartCare.factors.sectionTitle" = "Health Score Factors";
+"smartCare.factors.viewActivity" = "View Activity";
+"smartCare.status.idle" = "Ready · 5 Dimensions";
+"smartCare.status.scanning" = "Scanning 5 Dimensions…";
+"smartCare.status.scanned" = "Score %lld · %@ reclaimable";
+"smartCare.exec.preparing" = "Moving %lld safe items to Trash…";
+"smartCare.exec.bannerTitle" = "Safe cleanup finished: %lld items moved, ~%@ freed";
+"smartCare.exec.bannerFailedSuffix" = ", %lld failed";
+"smartCare.exec.activityTitle" = "Smart Care One-Click Safe Clean";
+"smartCare.exec.activityDetail" = "Moved %lld safe items to Trash, %lld failed";
+"smartCare.exec.skippedUnsafe" = "Skipped non-safe or irreversible item";
+"smartCare.prescan.hint" = "Click Scan to evaluate all 5 dimensions and prepare a safe cleanup queue.";
+
+"myActivity.title" = "My Activity";
+"myActivity.metric.totalReclaimed" = "Total Reclaimed";
+"myActivity.metric.totalRuns" = "Total Runs";
+"myActivity.metric.healthScore" = "Mac Health Score";
+"myActivity.metric.processedItems" = "%lld items processed";
+"myActivity.chart.title" = "Space Reclaimed Trend";
+"myActivity.chart.subtitle" = "Daily reclaimed space across cleanup and Smart Care runs";
+"myActivity.chart.axisDate" = "Date";
+"myActivity.chart.axisSpace" = "Space Freed";
+"myActivity.chart.emptyTitle" = "No Reclaimed Space Yet";
+"myActivity.chart.emptySubtitle" = "Run Smart Care or Deep Cleanup to see your reclaimed space trend here.";
+"myActivity.timeline.title" = "Activity History";
+"myActivity.timeline.filterAll" = "All";
+"myActivity.timeline.clear" = "Clear History";
+"myActivity.timeline.emptyTitle" = "No Activity Yet";
+"myActivity.timeline.emptySubtitle" = "No persisted activity records match the current filter.";
+"myActivity.timeline.itemsProcessed" = "%lld items";
+
+"assistant.title" = "Assistant";
+"assistant.subtitle" = "Actionable guidance based on your live scan and health score";
+"assistant.action.go" = "Open";
+"assistant.action.rescan" = "Refresh";
+"assistant.empty.title" = "You're All Set";
+"assistant.empty.subtitle" = "Run a Smart Care scan to generate prioritized cleanup and update tips.";
+
+"notifications.title" = "Notifications";
+"notifications.unreadCount" = "%lld unread";
+"notifications.markAllRead" = "Mark All Read";
+"notifications.clear" = "Clear";
+"notifications.empty.title" = "No Notifications";
+"notifications.empty.subtitle" = "Scan results, cleanup summaries, and update alerts will appear here.";
+"notifications.scanDone.title" = "Smart Care Scan Complete";
+"notifications.scanDone.detail" = "Health score %lld/100 with %lld actionable items (%@ reclaimable).";
+"notifications.cleanDone.title" = "Safe Cleanup Complete";
+"notifications.cleanDone.detail" = "Moved %lld safe items to Trash, freeing ~%@.";
+"notifications.updatesFound.title" = "%lld Software Updates Available";
+"notifications.updatesFound.detail" = "Open Applications to review available app and package updates.";
+
+"settings.smartCare.section" = "Smart Care Scope";
+"settings.smartCare.activeCount" = "%lld/5 enabled";
+"settings.smartCare.cleanup" = "System & Dev Cleanup";
+"settings.smartCare.cleanupHint" = "Scan system caches, dev tool caches, Xcode, AI caches, and leftovers";
+"settings.smartCare.protection" = "Protection Slot";
+"settings.smartCare.protectionHint" = "Display M6 Protection extension slot status";
+"settings.smartCare.performance" = "Performance Slot";
+"settings.smartCare.performanceHint" = "Display M4 Performance extension slot status";
+"settings.smartCare.updates" = "Software Updates";
+"settings.smartCare.updatesHint" = "Check installed inventory and Homebrew / App Store updates";
+"settings.smartCare.clutter" = "My Clutter";
+"settings.smartCare.clutterHint" = "Scan duplicates, old installers, large old files, and stale projects";
+"settings.smartCare.deepScan" = "Deep Scan Mode";
+"settings.smartCare.deepScanHint" = "Use tighter inactivity thresholds to uncover more reclaimable space";
+"settings.smartCare.saveFailed" = "Failed to save Smart Care preferences: %@";

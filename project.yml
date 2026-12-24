@@ -14,6 +14,8 @@ packages:
     path: apple/Packages/FeatureSoftware
   FeatureCleanup:
     path: apple/Packages/FeatureCleanup
+  FeatureSmartCare:
+    path: apple/Packages/FeatureSmartCare
   OhMyMacShell:
     path: apple/Packages/OhMyMacShell
 
@@ -31,6 +33,7 @@ targets:
       - package: OhMyMacUI
       - package: FeatureSoftware
       - package: FeatureCleanup
+      - package: FeatureSmartCare
       - package: OhMyMacShell
     settings:
       base:

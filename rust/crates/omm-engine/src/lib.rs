@@ -9,16 +9,20 @@ mod launchctl;
 mod mas;
 mod persistence;
 mod process_exec;
+mod smart_care;
+mod smart_care_cards;
+mod smart_care_score;
 #[cfg(test)]
 mod tests;
 
 pub use askpass::SudoAskpassCallback;
 pub use brew_upgrade::{BrewAdoptCaskRequest, BrewInstallRequest};
 pub use launchctl::LaunchItemToggleRequest;
+pub use smart_care::SmartCareOrchestrator;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use cancellation::CancellationSignal;
@@ -26,7 +30,7 @@ use omm_cleanup::DeepCleanupService;
 use omm_domain::{
     AppStorageBreakdown, CleanupActionOutcome, CleanupActionRequest, CleanupConfig,
     CleanupScanReport, CoreHealthInfo, DomainError, GlobalSpaceReport, InstallSource,
-    LaunchItemRecord, ScanProgressEvent, SoftwareItem, SoftwareProvider,
+    LaunchItemRecord, ScanProgressEvent, SmartCareReport, SoftwareItem, SoftwareProvider,
 };
 use omm_providers::{AppBundleProvider, HomebrewProvider, merge_software_items};
 use omm_storage::{InMemorySoftwareStore, SqliteStorage};
@@ -39,6 +43,7 @@ pub struct OhMyMacEngine {
     cleanup: DeepCleanupService,
     storage: InMemorySoftwareStore,
     persistent_store: Arc<SqliteStorage>,
+    last_smart_care: RwLock<Option<SmartCareReport>>,
     started_at: Instant,
     cancellations: Mutex<HashMap<String, Arc<CancellationSignal>>>,
 }
@@ -57,6 +62,7 @@ impl OhMyMacEngine {
             cleanup: DeepCleanupService::default(),
             storage: InMemorySoftwareStore::default(),
             persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
+            last_smart_care: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
         };
@@ -94,6 +100,7 @@ impl OhMyMacEngine {
             cleanup: DeepCleanupService::default(),
             storage: InMemorySoftwareStore::default(),
             persistent_store,
+            last_smart_care: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
         }
