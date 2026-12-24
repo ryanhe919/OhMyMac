@@ -6,8 +6,6 @@ import OhMyMacUI
 import SwiftUI
 import Testing
 
-@testable import FeatureUninstaller
-
 extension OhMyMacVisualTests {
   @Test("Stitch screens at native window size, light and dark")
   func designReferenceWindows() throws {
@@ -32,21 +30,15 @@ extension OhMyMacVisualTests {
         RootSplitView(engine: engine, softwareStore: store),
         filename: "21_inventory_" + suffix, size: window, dark: dark, in: out)
       try capture(
-        RootSplitView(engine: engine, initialSection: .uninstaller, uninstallerHasFDA: false),
-        filename: "22_safety_" + suffix, size: window, dark: dark, in: out)
-      try capture(
         RootSplitView(engine: engine, initialSection: .diagnostics),
         filename: "23_diagnostics_" + suffix, size: window, dark: dark, in: out)
       try capture(
         FullDiskAccessGuideView(initialStatus: status, onRefreshStatus: { status }),
         filename: "24_guide_" + suffix, size: .init(width: 660, height: 558), dark: dark, in: out)
       try capture(
-        MacSettingsView(),
-        filename: "25_settings_" + suffix, size: .init(width: 460, height: 352), dark: dark, in: out
+        MacSettingsView(initialFDAStatus: status),
+        filename: "25_settings_" + suffix, size: .init(width: 500, height: 590), dark: dark, in: out
       )
-      try capture(
-        RemovalPreviewView(),
-        filename: "26_review_" + suffix, size: .init(width: 570, height: 484), dark: dark, in: out)
     }
     try capture(
       coachCompositePreview(status: status, step: .addApp, dark: false),
@@ -118,17 +110,6 @@ extension OhMyMacVisualTests {
     #expect(store.filteredItems.map(\.id) == ["2", "1"])
   }
 
-  @Test("Only exact associations are initially checked in the removal preview")
-  func reviewTotals() {
-    var review = RemovalPreviewSelection()
-    #expect(review.selected == [.application, .cache])
-    #expect(review.megabytes == 13_040)
-    review.selected.insert(.uncertain)
-    #expect(review.megabytes == 13_056)
-    review.selected.removeAll()
-    #expect(review.megabytes == 0)
-  }
-
   @Test(
     "Application Management renders all 5 new Liquid Glass screens (light, dark, files cleaner, updater, space cleanup)"
   )
@@ -189,7 +170,16 @@ extension OhMyMacVisualTests {
       RootSplitView(engine: engine, softwareStore: overviewStore),
       filename: "32_appmgr_overview_dark.png", size: window, dark: true, in: out)
 
-    // 13: Associated Files & Cache Cleaner
+    // 13: Associated Files & Cache Cleaner (with contextual FDA shortcut banner)
+    let restrictedDockerBreakdown = AppStorageBreakdown(
+      appID: dockerBreakdown.appID,
+      binaryBytes: dockerBreakdown.binaryBytes,
+      cacheBytes: dockerBreakdown.cacheBytes,
+      userDataBytes: dockerBreakdown.userDataBytes,
+      otherBytes: dockerBreakdown.otherBytes,
+      artifacts: dockerBreakdown.artifacts,
+      restrictedDirCount: 2
+    )
     let cleanerStore = SoftwareStore(
       engine: engine,
       autoRefreshOnAppear: false,
@@ -199,7 +189,7 @@ extension OhMyMacVisualTests {
       initialMode: .allApps,
       initialUpdateStatuses: statuses,
       initialSpaceReport: spaceReport,
-      initialBreakdowns: ["Docker": dockerBreakdown],
+      initialBreakdowns: ["Docker": restrictedDockerBreakdown],
       initialInspectingFilesForAppID: "Docker"
     )
     try capture(

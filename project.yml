@@ -12,8 +12,6 @@ packages:
     path: apple/Packages/OhMyMacUI
   FeatureSoftware:
     path: apple/Packages/FeatureSoftware
-  FeatureUninstaller:
-    path: apple/Packages/FeatureUninstaller
   FeatureCleanup:
     path: apple/Packages/FeatureCleanup
   OhMyMacShell:
@@ -32,7 +30,6 @@ targets:
       - package: OhMyMacCore
       - package: OhMyMacUI
       - package: FeatureSoftware
-      - package: FeatureUninstaller
       - package: FeatureCleanup
       - package: OhMyMacShell
     settings:

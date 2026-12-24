@@ -6,33 +6,38 @@ import SwiftUI
 struct OhMyMacApp: App {
   private let engine: any OhMyMacEngineProtocol = RustOhMyMacEngine()
   @State private var updateManager = AppUpdateManager.makeDefault()
+  @State private var hasActiveOperations = false
 
   var body: some Scene {
     WindowGroup("OhMyMac") {
-      RootSplitView(engine: engine, updateManager: updateManager)
-        .task {
-          updateManager.startAutomaticChecks()
+      RootSplitView(
+        engine: engine,
+        updateManager: updateManager,
+        onActiveOperationsChange: { hasActiveOperations = $0 }
+      )
+      .task {
+        updateManager.startAutomaticChecks()
+      }
+      .toolbar {
+        if #available(macOS 26.0, *) {
+          ToolbarSpacer(.fixed, placement: .navigation)
         }
-        .toolbar {
-          if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .navigation)
-          }
-        }
-        .toolbarVisibility(.visible, for: .windowToolbar)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+      }
+      .toolbarVisibility(.visible, for: .windowToolbar)
+      .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
     .windowToolbarStyle(.unified(showsTitle: false))
     .windowBackgroundDragBehavior(.enabled)
     .defaultSize(width: 1140, height: 720)
     .commands {
       AppUpdateCommands()
-      PreviewCommands()
     }
 
     Settings {
       MacSettingsView(
         updateManager: updateManager,
         health: engine.health(),
+        hasActiveOperations: { hasActiveOperations },
         onOpenUpdateSheet: {
           NotificationCenter.default.post(
             name: RootSplitView.openUpdateSheetNotification,
@@ -54,17 +59,6 @@ private struct AppUpdateCommands: Commands {
           object: nil
         )
       }
-    }
-  }
-}
-
-private struct PreviewCommands: Commands {
-  @FocusedBinding(\.removalPreview) private var showingPreview
-
-  var body: some Commands {
-    CommandGroup(after: .help) {
-      Button("预览卸载确认界面…") { showingPreview = true }
-        .disabled(showingPreview == nil)
     }
   }
 }

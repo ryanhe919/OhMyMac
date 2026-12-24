@@ -21,6 +21,7 @@ struct AssociatedFilesCleanerView: View {
   @State private var activePreset: CleanPreset? = .cachesOnly
   @State private var compactSourceFilter: SoftwareFilter = .all
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.fullDiskAccessActions) private var fdaActions
 
   private var breakdown: AppStorageBreakdown? {
     store.breakdowns[target.id]
@@ -219,12 +220,41 @@ struct AssociatedFilesCleanerView: View {
         OhMyMacScrollView(trailingInset: 2) {
           VStack(alignment: .leading, spacing: 12) {
             if let restricted = breakdown?.restrictedDirCount, restricted > 0 {
-              HStack(spacing: 8) {
+              HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.shield")
                   .foregroundStyle(Theme.brewAmber)
                 Text("扫描中跳过了 \(restricted) 个受 macOS 隐私权限保护的目录；授予「完全磁盘访问权限」可获取完整统计。")
                   .font(.system(size: 11.5))
                   .foregroundStyle(Theme.detail)
+                  .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if let fdaActions {
+                  HStack(spacing: 6) {
+                    Button("图文说明") { fdaActions.openGuide() }
+                      .buttonStyle(.plain)
+                      .font(.system(size: 11.5, weight: .medium))
+                      .foregroundStyle(Theme.accentBlue)
+                      .padding(.horizontal, 8)
+                      .padding(.vertical, 4)
+                      .contentShape(Capsule())
+                      .help("查看完全磁盘访问权限图文说明")
+                    Button("分步引导") { fdaActions.startCoach() }
+                      .buttonStyle(.plain)
+                      .font(.system(size: 11.5, weight: .semibold))
+                      .foregroundStyle(Color.white)
+                      .padding(.horizontal, 10)
+                      .padding(.vertical, 4)
+                      .background(Theme.primaryButton, in: Capsule())
+                      .help("打开系统设置并在旁边显示分步引导")
+                  }
+                  .fixedSize()
+                } else {
+                  Button("前往设置") { MacOSHostServices.openFullDiskAccessSettings() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.accentBlue)
+                    .fixedSize()
+                }
               }
               .padding(.horizontal, 12)
               .padding(.vertical, 8)

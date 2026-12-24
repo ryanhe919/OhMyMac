@@ -44,7 +44,7 @@
 
 ### ADR-004：双侧插件化扩展模型
 - **Rust 侧**：核心引擎依赖 `omm-domain` 中的 Trait（`SoftwareProvider`、`CleanupAnalyzer`、`SafetyGuard`），新增软件来源（如 `CargoProvider`、`MiseProvider`、`NixProvider`）只需实现 Trait 并在 `omm-engine` 注册。
-- **Swift 侧**：主 App 作为极薄容器，通过 `OhMyMacFeature` 注册表装配各个本地 Swift Package（`FeatureSoftware`、`FeatureUninstaller`、`FeatureStartup` 等），各 Feature 仅依赖 `OhMyMacCore` 与 `OhMyMacUI`，相互解耦。
+- **Swift 侧**：主 App 作为极薄容器，通过 `OhMyMacShell` 侧边栏注册表装配各个本地 Swift Package（`FeatureSoftware`、`FeatureCleanup` 等），各 Feature 仅依赖 `OhMyMacCore` 与 `OhMyMacUI`，相互解耦；全机权限引导（完全磁盘访问权限）统一由 `OhMyMacShell` 托管并挂载至设置页与各模块受限提示入口。
 
 ### ADR-005：删除与系统改动的安全红线
 - **决策**：
@@ -62,7 +62,7 @@
 
 ```mermaid
 flowchart TD
-    UI["SwiftUI App & Feature Packages\n(FeatureSoftware / FeatureUninstaller / ...)"]
+    UI["SwiftUI App & Feature Packages\n(OhMyMacShell / FeatureSoftware / FeatureCleanup)"]
     Proto["OhMyMacCore (Swift)\nOhMyMacEngineProtocol + @Observable Store + IconCache"]
     Mock["MockOhMyMacEngine\n(SwiftUI Previews & UI Tests)"]
     FFI["UniFFI Bindings + OhMyMacCoreFFI.xcframework"]
@@ -135,8 +135,9 @@ OhMyMac/
     └── Packages/                   # 本地 Swift Packages
         ├── OhMyMacCore/            # UniFFI 包装、OhMyMacEngineProtocol、MockEngine、权限与废纸篓工具
         ├── OhMyMacUI/              # 共享组件、Badge、状态胶囊、空状态、日志视图
-        ├── FeatureSoftware/        # [MVP] 软件总览、搜索筛选、Inspector、Homebrew 管理
-        └── FeatureUninstaller/     # [MVP] 关联残留扫描与安全卸载确认视图
+        ├── OhMyMacShell/           # 窗口壳、侧边栏、内核诊断、设置页与完全磁盘访问权限引导
+        ├── FeatureSoftware/        # [MVP] 应用管理、更新器、关联文件/缓存清理、废纸篓安全卸载与孤立残余清理
+        └── FeatureCleanup/         # 深度清理工作台（休眠项目、重复文件、Docker、AI 模型与系统缓存）
 ```
 
 ### 依赖单向性规则
@@ -172,5 +173,5 @@ M0 骨架已确立以下跨语言核心模式，后续所有业务能力沿用�
 - [x] **架构规划与 ADR 确认**：确定 SwiftUI + Swift 6 + Rust (UniFFI) + XcodeGen + `just` 路线。
 - [x] **M0（已完成）**：搭建完整 Monorepo 骨架，跑通 `Rust (omm-engine + omm-ffi)` → `UniFFI XCFramework` → `SwiftUI` 异步调用与进度流 + `omm-cli` 验证。
 - [ ] **M1**：实现真实 `.app` 并行扫描（`Info.plist` + Mach-O 架构 + APFS 大小 + 来源识别）与 Homebrew 本地元数据快读，完成 `FeatureSoftware` 主列表与 Inspector。
-- [ ] **M2**：实现 Homebrew 异步升级/安装/卸载实时日志流 + `omm-uninstaller` 残留扫描引擎 + `FeatureUninstaller` 废纸篓安全卸载。
+- [x] **M2**：实现 Homebrew 异步升级/安装/卸载实时日志流 + `omm-uninstaller` 残留扫描引擎 + `FeatureSoftware` 废纸篓安全卸载与关联残留清理。
 - [ ] **M3+**：接入 SQLite/FTS5 增量缓存与 FSEvents 监听，扩展启动项管理、开发缓存清理、环境快照与菜单栏模式。

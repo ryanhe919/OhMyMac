@@ -14,7 +14,6 @@ let package = Package(
     .package(path: "../OhMyMacCore"),
     .package(path: "../OhMyMacUI"),
     .package(path: "../FeatureSoftware"),
-    .package(path: "../FeatureUninstaller"),
     .package(path: "../FeatureCleanup"),
   ],
   targets: [
@@ -24,7 +23,6 @@ let package = Package(
         "OhMyMacCore",
         "OhMyMacUI",
         "FeatureSoftware",
-        "FeatureUninstaller",
         "FeatureCleanup",
       ],
       path: "Sources/OhMyMacShell"
@@ -36,7 +34,6 @@ let package = Package(
         "OhMyMacCore",
         "OhMyMacUI",
         "FeatureSoftware",
-        "FeatureUninstaller",
         "FeatureCleanup",
       ],
       path: "Tests/OhMyMacVisualTests"

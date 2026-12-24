@@ -1,3 +1,4 @@
+import AppKit
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
@@ -111,9 +112,14 @@ public struct CoreDiagnosticsView: View {
 
 public struct MacSettingsView: View {
   @Environment(\.dismissWindow) private var dismissWindow
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var titlebarInset: CGFloat = 0
   @State private var updateManager: AppUpdateManager
+  @State private var fdaStatus: FullDiskAccessStatus
+  @State private var isRefreshingFDA = false
+  @State private var isShowingFDAGuide = false
   private let health: CoreHealthInfo?
+  private let hasActiveOperations: @MainActor () -> Bool
   private let onOpenUpdateSheet: (() -> Void)?
 
   @State private var tokenDraft = ""
@@ -123,10 +129,14 @@ public struct MacSettingsView: View {
   public init(
     updateManager: AppUpdateManager? = nil,
     health: CoreHealthInfo? = nil,
+    initialFDAStatus: FullDiskAccessStatus? = nil,
+    hasActiveOperations: @escaping @MainActor () -> Bool = { false },
     onOpenUpdateSheet: (() -> Void)? = nil
   ) {
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
+    _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
     self.health = health
+    self.hasActiveOperations = hasActiveOperations
     self.onOpenUpdateSheet = onOpenUpdateSheet
   }
 
@@ -166,6 +176,7 @@ public struct MacSettingsView: View {
           .padding(.top, 4)
 
           updateSection
+          permissionSection
           tokenSection
           aboutSection
         }
@@ -183,6 +194,109 @@ public struct MacSettingsView: View {
       $0.safeAreaInsets.top
     } action: {
       titlebarInset = $0
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    { _ in
+      fdaStatus = MacOSHostServices.fullDiskAccessStatus()
+    }
+    .sheet(
+      isPresented: $isShowingFDAGuide,
+      onDismiss: {
+        fdaStatus = MacOSHostServices.fullDiskAccessStatus()
+      },
+      content: {
+        FullDiskAccessGuideView(
+          initialStatus: fdaStatus,
+          hasActiveOperations: hasActiveOperations(),
+          onRefreshStatus: {
+            let current = MacOSHostServices.fullDiskAccessStatus()
+            fdaStatus = current
+            return current
+          },
+          onClose: { isShowingFDAGuide = false }
+        )
+      }
+    )
+  }
+
+  private var permissionSection: some View {
+    let granted = fdaStatus.isGranted
+    return VStack(alignment: .leading, spacing: 7) {
+      HStack {
+        MacSectionTitle("系统权限")
+        Spacer()
+        Label(
+          granted ? "已授权" : "未授权",
+          systemImage: granted ? "checkmark.circle" : "info.circle"
+        )
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(granted ? Theme.safeEmerald : Theme.brewAmber)
+      }
+
+      MacGroup {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack(spacing: 12) {
+            MacArtwork.crystal.view(40)
+            VStack(alignment: .leading, spacing: 3) {
+              Text("完全磁盘访问权限")
+                .fontWeight(.medium)
+              Text(
+                granted
+                  ? "已获得受保护目录与系统级 TCC 隐私数据库的完整读取权限。"
+                  : "授权后可完整扫描受保护的应用容器与缓存，并读取系统级隐私权限 (TCC)。"
+              )
+              .font(.system(size: 11.5))
+              .foregroundStyle(Theme.detail)
+              .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+          }
+
+          HStack(spacing: 8) {
+            Button {
+              refreshFDAStatus()
+            } label: {
+              HStack(spacing: 4) {
+                Image(systemName: "arrow.clockwise")
+                  .symbolEffect(.rotate, isActive: isRefreshingFDA && !reduceMotion)
+                Text("刷新状态")
+              }
+            }
+            .buttonStyle(MacButtonStyle(.link))
+            .disabled(isRefreshingFDA)
+
+            Spacer(minLength: 8)
+
+            Button {
+              isShowingFDAGuide = true
+            } label: {
+              Label(granted ? "权限说明" : "图文说明", systemImage: "book")
+            }
+            .buttonStyle(MacButtonStyle(.secondary))
+
+            if !granted {
+              Button("分步引导") {
+                FullDiskAccessCoachController.shared.start(
+                  canRelaunch: { !hasActiveOperations() },
+                  onStatusChanged: { fdaStatus = $0 }
+                )
+              }
+              .buttonStyle(MacButtonStyle(.primary))
+              .help("打开系统设置，并在旁边显示分步指引")
+            }
+          }
+        }
+        .padding(.vertical, 10)
+      }
+    }
+  }
+
+  private func refreshFDAStatus() {
+    isRefreshingFDA = true
+    fdaStatus = MacOSHostServices.fullDiskAccessStatus()
+    Task {
+      try? await Task.sleep(for: .milliseconds(300))
+      isRefreshingFDA = false
     }
   }
 

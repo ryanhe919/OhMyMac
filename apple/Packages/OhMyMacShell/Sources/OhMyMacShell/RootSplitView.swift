@@ -1,6 +1,6 @@
+import AppKit
 import FeatureCleanup
 import FeatureSoftware
-import FeatureUninstaller
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
@@ -21,14 +21,12 @@ public struct RootSplitView: View {
   @State private var cleanupStore: CleanupStore
   @State private var updateManager: AppUpdateManager
   @State private var health: CoreHealthInfo
-  @State private var previewRemoval = false
-  @State private var presentingGuide = false
+  @State private var fdaStatus: FullDiskAccessStatus
+  @State private var isShowingFDAGuide = false
   @State private var isShowingUpdateSheet = false
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @State private var titlebarInset: CGFloat = 0
-  private let uninstallerProbePath: String
-  private let uninstallerProbeResult: UninstallerHomeView.ProbeResult?
-  private let uninstallerHasFDA: Bool?
+  private let onActiveOperationsChange: (@MainActor (Bool) -> Void)?
 
   public init(
     engine: any OhMyMacEngineProtocol,
@@ -36,9 +34,7 @@ public struct RootSplitView: View {
     softwareStore: SoftwareStore? = nil,
     cleanupStore: CleanupStore? = nil,
     updateManager: AppUpdateManager? = nil,
-    uninstallerProbePath: String = "/System/Applications/Safari.app",
-    uninstallerProbeResult: UninstallerHomeView.ProbeResult? = nil,
-    uninstallerHasFDA: Bool? = nil
+    onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
     self.engine = engine
     _selectedSection = State(initialValue: initialSection)
@@ -47,9 +43,12 @@ public struct RootSplitView: View {
     _cleanupStore = State(initialValue: cleanupStore ?? CleanupStore(engine: engine))
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _health = State(initialValue: engine.health())
-    self.uninstallerProbePath = uninstallerProbePath
-    self.uninstallerProbeResult = uninstallerProbeResult
-    self.uninstallerHasFDA = uninstallerHasFDA
+    _fdaStatus = State(initialValue: MacOSHostServices.fullDiskAccessStatus())
+    self.onActiveOperationsChange = onActiveOperationsChange
+  }
+
+  private var hasActiveOperations: Bool {
+    softwareStore.hasActiveOperations || cleanupStore.isExecutingCleanup
   }
 
   public var body: some View {
@@ -88,7 +87,7 @@ public struct RootSplitView: View {
             .padding(.trailing, layout.narrow ? 20 : 26)
             .padding(.bottom, 20)
         }
-        .blur(radius: !reduceTransparency && (presentingGuide || previewRemoval) ? 3 : 0)
+        .blur(radius: !reduceTransparency && isShowingFDAGuide ? 3 : 0)
         .disabled(drawer != nil)
         .accessibilityHidden(drawer != nil)
         if let drawer {
@@ -98,6 +97,18 @@ public struct RootSplitView: View {
         }
       }
       .environment(\.macLayout, layout)
+      .environment(
+        \.fullDiskAccessActions,
+        FullDiskAccessActions(
+          openGuide: {
+            fdaStatus = MacOSHostServices.fullDiskAccessStatus()
+            isShowingFDAGuide = true
+          },
+          startCoach: {
+            startFDACoach()
+          }
+        )
+      )
     }
     .font(.system(size: 13))
     .foregroundStyle(Theme.ink)
@@ -110,10 +121,31 @@ public struct RootSplitView: View {
     } action: {
       titlebarInset = $0
     }
-    .focusedSceneValue(\.removalPreview, $previewRemoval)
-    .sheet(isPresented: $previewRemoval) {
-      RemovalPreviewView()
+    .onChange(of: hasActiveOperations, initial: true) { _, active in
+      onActiveOperationsChange?(active)
     }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    { _ in
+      handleFDAStatusUpdate(MacOSHostServices.fullDiskAccessStatus())
+    }
+    .sheet(
+      isPresented: $isShowingFDAGuide,
+      onDismiss: {
+        handleFDAStatusUpdate(MacOSHostServices.fullDiskAccessStatus())
+      },
+      content: {
+        FullDiskAccessGuideView(
+          initialStatus: fdaStatus,
+          hasActiveOperations: hasActiveOperations,
+          onRefreshStatus: {
+            let current = MacOSHostServices.fullDiskAccessStatus()
+            handleFDAStatusUpdate(current)
+            return current
+          },
+          onClose: { isShowingFDAGuide = false }
+        )
+      }
+    )
     // Audit P0 fix: host blocking sudo, trash, high-risk confirmation, and Manifest sheets at window level
     // so switching sidebar sections can never unmount or deadlock an in-flight prompt.
     .sheet(
@@ -198,19 +230,37 @@ public struct RootSplitView: View {
     switch selectedSection {
     case .software:
       SoftwareDashboardView(store: softwareStore)
-    case .uninstaller:
-      UninstallerHomeView(
-        engine: engine,
-        initialProbePath: uninstallerProbePath,
-        initialProbeResult: uninstallerProbeResult,
-        initialHasFDA: uninstallerHasFDA,
-        hasActiveOperations: softwareStore.hasActiveOperations,
-        onGuidePresentationChange: { presentingGuide = $0 }
-      )
     case .deepCleanup:
       DeepCleanupDashboardView(store: cleanupStore)
     case .diagnostics:
       CoreDiagnosticsView(engine: engine, health: $health)
+    }
+  }
+
+  private func startFDACoach() {
+    FullDiskAccessCoachController.shared.start(
+      canRelaunch: { !hasActiveOperations },
+      onStatusChanged: { latest in
+        handleFDAStatusUpdate(latest)
+      }
+    )
+  }
+
+  private func handleFDAStatusUpdate(_ latest: FullDiskAccessStatus) {
+    let becameGranted = !fdaStatus.isGranted && latest.isGranted
+    fdaStatus = latest
+    guard becameGranted else { return }
+
+    if let target = softwareStore.inspectingFilesItem ?? softwareStore.selectedItem {
+      Task {
+        await softwareStore.loadBreakdown(for: target, force: true)
+        await softwareStore.loadGovernance(for: target, force: true)
+      }
+    }
+    if softwareStore.spaceReport != nil {
+      Task {
+        await softwareStore.loadGlobalSpace(force: true)
+      }
     }
   }
 
@@ -424,16 +474,5 @@ private struct MacSidebar: View {
       .frame(width: size.width, height: size.height)
     }
     .allowsHitTesting(false)
-  }
-}
-
-private struct RemovalPreviewKey: FocusedValueKey {
-  typealias Value = Binding<Bool>
-}
-
-extension FocusedValues {
-  public var removalPreview: Binding<Bool>? {
-    get { self[RemovalPreviewKey.self] }
-    set { self[RemovalPreviewKey.self] = newValue }
   }
 }

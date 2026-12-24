@@ -17,8 +17,23 @@ public struct MacLayout: Equatable, Sendable {
   public var row: CGFloat { short ? 54 : 61.5 }
 }
 
+/// Decoupled triggers for opening the Full Disk Access guide or floating coach from feature modules.
+public struct FullDiskAccessActions: Sendable {
+  public let openGuide: @MainActor @Sendable () -> Void
+  public let startCoach: @MainActor @Sendable () -> Void
+
+  public init(
+    openGuide: @escaping @MainActor @Sendable () -> Void,
+    startCoach: @escaping @MainActor @Sendable () -> Void
+  ) {
+    self.openGuide = openGuide
+    self.startCoach = startCoach
+  }
+}
+
 extension EnvironmentValues {
   @Entry public var macLayout = MacLayout(size: CGSize(width: 1140, height: 720))
+  @Entry public var fullDiskAccessActions: FullDiskAccessActions?
 }
 
 public enum OhMyMacTheme {

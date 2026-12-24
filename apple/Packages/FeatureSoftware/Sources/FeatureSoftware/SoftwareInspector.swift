@@ -41,6 +41,7 @@ struct SoftwareInspector: View {
   @Environment(\.macLayout) private var layout
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.fullDiskAccessActions) private var fdaActions
   @State private var copied = false
   @FocusState private var closeFocused: Bool
 
@@ -376,6 +377,42 @@ struct SoftwareInspector: View {
             Text("注：系统级 TCC.db 受限，当前仅展示可读取权限。")
               .font(.system(size: 10.5))
               .foregroundStyle(Theme.detail)
+          }
+
+          if tccResult.isPartiallyRestricted {
+            HStack(spacing: 8) {
+              if let fdaActions {
+                Button {
+                  fdaActions.startCoach()
+                } label: {
+                  Label("分步引导", systemImage: "checkmark.shield")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.accentBlue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Theme.accentBlue.opacity(0.11), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("打开系统设置并在旁边显示完全磁盘访问分步引导")
+
+                Button("图文说明") {
+                  fdaActions.openGuide()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.detail)
+                .help("查看完全磁盘访问权限图文说明")
+              } else {
+                Button("前往系统设置") {
+                  MacOSHostServices.openFullDiskAccessSettings()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.accentBlue)
+              }
+              Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
           }
         }
       }

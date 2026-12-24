@@ -9,6 +9,7 @@ private typealias Theme = OhMyMacTheme
 struct SpaceCleanupView: View {
   @Bindable var store: SoftwareStore
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.fullDiskAccessActions) private var fdaActions
 
   private var report: GlobalSpaceReport? { store.spaceReport }
 
@@ -505,6 +506,19 @@ struct SpaceCleanupView: View {
       )
       .font(.system(size: 11.5))
       .foregroundStyle(Theme.detail)
+      if report.restrictedDirCount > 0 {
+        Button("开启权限引导") {
+          if let fdaActions {
+            fdaActions.startCoach()
+          } else {
+            MacOSHostServices.openFullDiskAccessSettings()
+          }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(Theme.accentBlue)
+        .help("授予完全磁盘访问权限以扫描更多受保护目录")
+      }
       Spacer()
       Text("已选 \(selectedArtifacts.count) 项 · 共 \(formatBytes(selectedBytes))")
         .font(.system(size: 12, weight: .medium).monospacedDigit())

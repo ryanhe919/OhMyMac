@@ -1,7 +1,6 @@
 import AppKit
 import FeatureCleanup
 import FeatureSoftware
-import FeatureUninstaller
 import Foundation
 import OhMyMacCore
 import OhMyMacShell
@@ -345,48 +344,33 @@ struct OhMyMacVisualTests {
       in: outDir
     )
 
-    // 9. Uninstaller — FDA Not Granted + Protected System Path Blocked (Dark)
+    let fdaDeniedStatus = FullDiskAccessStatus(
+      isGranted: false,
+      checkedProbePath: "/Library/Application Support/com.apple.TCC/TCC.db",
+      appBundleURL: URL(fileURLWithPath: "/Applications/OhMyMac.app"),
+      isInApplicationsFolder: true
+    )
+    let fdaGrantedStatus = FullDiskAccessStatus(
+      isGranted: true,
+      checkedProbePath: "/Library/Application Support/com.apple.TCC/TCC.db",
+      appBundleURL: URL(fileURLWithPath: "/Applications/OhMyMac.app"),
+      isInApplicationsFolder: true
+    )
+
+    // 9. Settings — Full Disk Access Not Granted (Dark)
     try capture(
-      RootSplitView(
-        engine: MockOhMyMacEngine(scenario: .populated),
-        initialSection: .uninstaller,
-        softwareStore: SoftwareStore(
-          engine: MockOhMyMacEngine(scenario: .populated),
-          autoRefreshOnAppear: false
-        ),
-        uninstallerProbePath: "/System/Applications/Safari.app",
-        uninstallerProbeResult: .init(
-          allowed: false,
-          message: "已拦截：受保护的系统路径不可修改：/System/Applications/Safari.app"
-        ),
-        uninstallerHasFDA: false
-      ),
-      filename: "09_uninstaller_fda_denied_blocked_dark.png",
-      size: CGSize(width: 1140, height: 720),
+      MacSettingsView(initialFDAStatus: fdaDeniedStatus),
+      filename: "09_settings_fda_denied_dark.png",
+      size: CGSize(width: 500, height: 590),
       dark: true,
       in: outDir
     )
 
-    // 10. Uninstaller — FDA Granted + Extra-Long Allowed Path (Light)
+    // 10. Settings — Full Disk Access Granted (Light)
     try capture(
-      RootSplitView(
-        engine: MockOhMyMacEngine(scenario: .populated),
-        initialSection: .uninstaller,
-        softwareStore: SoftwareStore(
-          engine: MockOhMyMacEngine(scenario: .populated),
-          autoRefreshOnAppear: false
-        ),
-        uninstallerProbePath:
-          "/Users/heyufan/Library/Application Support/Super Ultra Long Enterprise Organization Suite/Nested Subfolder/Cache Data 2026",
-        uninstallerProbeResult: .init(
-          allowed: true,
-          message:
-            "通过 Rust SafetyGuard 校验：允许在用户确认后移入废纸篓（/Users/heyufan/Library/Application Support/Super Ultra Long Enterprise Organization Suite/Nested Subfolder/Cache Data 2026）。"
-        ),
-        uninstallerHasFDA: true
-      ),
-      filename: "10_uninstaller_fda_granted_allowed_light.png",
-      size: CGSize(width: 1140, height: 720),
+      MacSettingsView(initialFDAStatus: fdaGrantedStatus),
+      filename: "10_settings_fda_granted_light.png",
+      size: CGSize(width: 500, height: 590),
       dark: false,
       in: outDir
     )
@@ -550,19 +534,6 @@ struct OhMyMacVisualTests {
     )
 
     // 16–20. Codex-Style Live Floating Spotlight + Step-by-Step Coach Card Composite Previews
-    let fdaDeniedStatus = FullDiskAccessStatus(
-      isGranted: false,
-      checkedProbePath: "/Library/Application Support/com.apple.TCC/TCC.db",
-      appBundleURL: URL(fileURLWithPath: "/Applications/OhMyMac.app"),
-      isInApplicationsFolder: true
-    )
-    let fdaGrantedStatus = FullDiskAccessStatus(
-      isGranted: true,
-      checkedProbePath: "/Library/Application Support/com.apple.TCC/TCC.db",
-      appBundleURL: URL(fileURLWithPath: "/Applications/OhMyMac.app"),
-      isInApplicationsFolder: true
-    )
-
     try capture(
       coachCompositePreview(status: fdaDeniedStatus, step: .openFullDiskAccessPane, dark: false),
       filename: "16_fda_coach_step0_open_subpane_light.png",
@@ -745,6 +716,11 @@ struct OhMyMacVisualTests {
     let aiModel = MockOhMyMacEngine.sampleCleanupItems[12]
     #expect(!store.selectedIDs.contains(dockerVolume.id))
     #expect(!store.selectedIDs.contains(aiModel.id))
+  }
+
+  @Test("Sidebar sections only expose active primary workspaces")
+  func sidebarSectionsExcludeRemovedUninstaller() {
+    #expect(AppSection.allCases == [.software, .deepCleanup, .diagnostics])
   }
 
   @Test("FDACoachSession adapts step progression for macOS 27.3+ manual drill-down vs older macOS")
