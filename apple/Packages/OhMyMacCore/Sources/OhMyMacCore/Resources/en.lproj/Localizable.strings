@@ -1488,6 +1488,7 @@
 "spaceLens.legend.user" = "User";
 "spaceLens.legend.apps" = "Apps";
 "spaceLens.legend.system" = "System";
+"spaceLens.legend.systemAndOther" = "System & Other";
 "spaceLens.legend.purgeable" = "Purgeable";
 "spaceLens.legend.available" = "Available";
 "spaceLens.legend.usedOfTotal" = "Used %@ / %@";
@@ -1496,7 +1497,7 @@
 "spaceLens.badge.protected" = "Protected";
 "spaceLens.badge.restricted" = "Restricted";
 "spaceLens.badge.queued" = "Queued";
-"spaceLens.hud.hint" = "Click folder to drill down · Space for Quick Look · Protected read-only";
+"spaceLens.hud.hint" = "Click to select · Double-click folder to open · Right-click menu · Space for Quick Look";
 "spaceLens.hud.shareAndCount" = "%@ share · %lld items";
 "spaceLens.list.colName" = "Name";
 "spaceLens.list.colKind" = "Type";
@@ -1511,7 +1512,8 @@
 "spaceLens.queue.emptyTitle" = "Queue Is Empty";
 "spaceLens.queue.emptySubtitle" = "Stage non-protected files or folders across any level, then move them safely to Trash.";
 "spaceLens.queue.totalLabel" = "Reclaimable";
-"spaceLens.queue.protectedRefused" = "Protected or aggregated nodes cannot be queued: %@";
+"spaceLens.queue.protectedRefused" = "Protected, restricted, or aggregated nodes cannot be queued: %@";
+"spaceLens.queue.coveredByAncestor" = "Already included via queued folder \"%@\"";
 "spaceLens.trash.confirmTitle" = "Confirm Move to Trash";
 "spaceLens.trash.confirmMessage" = "Move %lld item(s) totaling %@ to the macOS Trash. You can restore them anytime from Trash.";
 "spaceLens.trash.completed" = "Moved %lld item(s) (%@) to Trash";

@@ -41,15 +41,17 @@ extension RustOhMyMacEngine {
     }
   }
 
-  /// 将已移入废纸篓的路径列表从活跃目录树中剪枝并同步刷新会话摘要。
+  /// 将已移入废纸篓的路径列表从活跃目录树中剪枝并按失败数记录操作历史。
   public func pruneSpaceLensPaths(
     sessionID: String,
-    removedPaths: [String]
+    removedPaths: [String],
+    failedCount: UInt32
   ) throws -> SpaceLensSessionSummary {
     do {
       let raw = try handle.pruneSpaceLensPaths(
         sessionId: sessionID,
-        removedPaths: removedPaths
+        removedPaths: removedPaths,
+        failedCount: failedCount
       )
       return Self.mapSpaceLensSessionSummary(raw)
     } catch let error as FfiError {

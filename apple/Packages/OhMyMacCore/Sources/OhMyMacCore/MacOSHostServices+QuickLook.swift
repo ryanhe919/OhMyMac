@@ -33,13 +33,10 @@ private final class QuickLookPanelCoordinator: NSObject, QLPreviewPanelDataSourc
     }
     panel.dataSource = self
     panel.delegate = self
-    if panel.isVisible {
-      panel.reloadData()
-      panel.makeKeyAndOrderFront(nil)
-    } else {
-      panel.makeKeyAndOrderFront(nil)
-      panel.reloadData()
-    }
+    panel.makeKeyAndOrderFront(nil)
+    panel.dataSource = self
+    panel.delegate = self
+    panel.reloadData()
     return true
   }
 

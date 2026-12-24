@@ -336,7 +336,7 @@ public enum SpaceLensLayoutEngine {
     return placed.map { circle in
       let cx = Double(usable.midX) + (circle.x - midX) * scale
       let cy = Double(usable.midY) + (circle.y - midY) * scale
-      let r = max(circle.r * scale, 1.0)
+      let r = circle.r * scale
       return PackedBubble(
         node: ordered[circle.index],
         center: CGPoint(x: cx, y: cy),

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use omm_domain::{SpaceLensLevelView, SpaceLensNode, SpaceLensSessionSummary, SpaceNodeKind};
-use omm_engine::OhMyMacEngine;
+use omm_engine::{OhMyMacEngine, SPACE_LENS_MAX_LEVEL_LIMIT};
 use serde::Serialize;
 
 use crate::args::SpaceLensArgs;
@@ -32,7 +32,7 @@ pub async fn run_space_lens(engine: &OhMyMacEngine, args: SpaceLensArgs, json: b
         }
     };
     let effective_depth = args.depth.clamp(1, MAX_CLI_DEPTH);
-    let effective_limit = args.limit.max(1);
+    let effective_limit = args.limit.clamp(1, SPACE_LENS_MAX_LEVEL_LIMIT);
 
     let summary = match engine.scan_space_lens(target_path, None, |_| {}).await {
         Ok(summary) => summary,

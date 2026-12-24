@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use omm_domain::DomainError;
 use omm_scanner::file_disk_bytes;
-use omm_space::{SpaceLensScanOptions, SpaceLensService};
+use omm_space::{SpaceLensScanOptions, SpaceLensService, should_skip_macos_virtual_path};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -163,4 +163,33 @@ async fn path_traversal_and_escape_attempts_are_rejected() -> TestResult {
     let bad_prune = index.prune_paths(&[format!("{}/safe/../../etc/hosts", root.display())]);
     assert!(matches!(bad_prune, Err(DomainError::ProtectedPath { .. })));
     Ok(())
+}
+
+/// 验证扫描启动卷 `/` 时的 macOS Firmlink 与伪文件系统排除名单拦截全部重复挂载与虚拟目录。
+#[test]
+fn macos_virtual_and_firmlink_exclusions_block_duplicate_mounts() {
+    for excluded in [
+        "/System/Volumes",
+        "/System/Volumes/Data",
+        "/Volumes",
+        "/dev",
+        "/net",
+        "/home",
+    ] {
+        assert!(
+            should_skip_macos_virtual_path(Path::new(excluded)),
+            "expected {excluded} to be excluded on root scan"
+        );
+    }
+    for allowed in [
+        "/Users",
+        "/Applications",
+        "/Library",
+        "/System/Applications",
+    ] {
+        assert!(
+            !should_skip_macos_virtual_path(Path::new(allowed)),
+            "expected {allowed} to remain scannable"
+        );
+    }
 }

@@ -17,6 +17,7 @@ private struct VolumeLegendSegment: Identifiable {
 /// 在空间透镜顶部展示磁盘卷总容量、已用比例与用户/应用/系统/可清除/可用五维图例。
 struct SpaceLensLegendBarView: View {
   let breakdown: SpaceVolumeBreakdown
+  let isFullVolumeScan: Bool
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.macLayout) private var layout
 
@@ -36,7 +37,9 @@ struct SpaceLensLegendBarView: View {
       ),
       VolumeLegendSegment(
         id: "system",
-        label: L10n.tr("spaceLens.legend.system"),
+        label: L10n.tr(
+          isFullVolumeScan ? "spaceLens.legend.system" : "spaceLens.legend.systemAndOther"
+        ),
         bytes: breakdown.systemBytes,
         color: Theme.brewAmber
       ),

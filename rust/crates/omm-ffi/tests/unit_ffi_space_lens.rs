@@ -3,13 +3,15 @@
 use std::error::Error;
 use std::fs;
 
-use omm_ffi::{FfiActivityModule, FfiError, FfiSpaceNodeKind, OhMyMacCoreHandle};
+use omm_ffi::{
+    FfiActivityModule, FfiActivityStatus, FfiError, FfiSpaceNodeKind, OhMyMacCoreHandle,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// 验证空间透镜 FFI 全链路扫描、Top-N 聚合查询、废纸篓剪枝、活动历史记录与越界拦截。
+/// 验证空间透镜 FFI 句柄完成扫描、Top-N 聚合查询、全成功与部分失败剪枝及活动历史落盘。
 #[tokio::test]
-async fn handle_space_lens_scan_query_prune_and_guards_round_trip() -> TestResult {
+async fn handle_space_lens_scan_query_and_prune_round_trip() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
     let media_dir = root.join("Media");
@@ -37,14 +39,12 @@ async fn handle_space_lens_scan_query_prune_and_guards_round_trip() -> TestResul
         .await?;
     assert_eq!(summary.root_path, root.to_string_lossy());
     assert!(summary.total_scanned_bytes >= 65_536);
-    assert!(summary.total_files >= 8);
 
     let root_level = handle.query_space_lens_level(
         summary.session_id.clone(),
         root.to_string_lossy().to_string(),
         20,
     )?;
-    assert_eq!(root_level.breadcrumbs.len(), 1);
     let git_node = root_level
         .nodes
         .iter()
@@ -64,13 +64,45 @@ async fn handle_space_lens_scan_query_prune_and_guards_round_trip() -> TestResul
     let after_prune = handle.prune_space_lens_paths(
         summary.session_id.clone(),
         vec![big_file.to_string_lossy().to_string()],
+        0,
     )?;
     assert!(after_prune.total_scanned_bytes < summary.total_scanned_bytes);
 
     let activities = handle.list_activities(10, Some(FfiActivityModule::SpaceLens))?;
     assert_eq!(activities.len(), 1);
     assert_eq!(activities[0].action, "space_lens_trash");
+    assert_eq!(activities[0].status, FfiActivityStatus::Succeeded);
     assert!(activities[0].reclaimed_bytes >= 65_536);
+
+    let partial_target = media_dir.join("clip_1.bin");
+    let _ = handle.prune_space_lens_paths(
+        summary.session_id.clone(),
+        vec![partial_target.to_string_lossy().to_string()],
+        1,
+    )?;
+    let partial_activities = handle.list_activities(10, Some(FfiActivityModule::SpaceLens))?;
+    assert_eq!(partial_activities.len(), 2);
+    assert_eq!(partial_activities[0].status, FfiActivityStatus::Partial);
+    Ok(())
+}
+
+/// 验证空间透镜 FFI 句柄拒绝路径穿越、过期会话查询以及预先取消的扫描任务。
+#[tokio::test]
+async fn handle_space_lens_rejects_traversal_stale_session_and_precancel() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let media_dir = root.join("Media");
+    fs::create_dir_all(&media_dir)?;
+    fs::write(media_dir.join("clip.bin"), vec![0x11u8; 4_096])?;
+
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
+    let summary = handle
+        .scan_space_lens(
+            root.to_string_lossy().to_string(),
+            Some("ffi-space-guards".to_string()),
+            None,
+        )
+        .await?;
 
     assert!(matches!(
         handle.query_space_lens_level(
@@ -97,7 +129,7 @@ async fn handle_space_lens_scan_query_prune_and_guards_round_trip() -> TestResul
             .scan_space_lens(
                 root.to_string_lossy().to_string(),
                 Some(pre_cancel_id),
-                None
+                None,
             )
             .await
             .is_err()

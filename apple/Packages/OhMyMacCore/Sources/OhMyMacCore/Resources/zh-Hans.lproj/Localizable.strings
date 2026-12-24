@@ -1488,6 +1488,7 @@
 "spaceLens.legend.user" = "用户";
 "spaceLens.legend.apps" = "应用";
 "spaceLens.legend.system" = "系统";
+"spaceLens.legend.systemAndOther" = "系统及其他";
 "spaceLens.legend.purgeable" = "可清除";
 "spaceLens.legend.available" = "可用";
 "spaceLens.legend.usedOfTotal" = "已用 %@ / %@";
@@ -1496,7 +1497,7 @@
 "spaceLens.badge.protected" = "受保护只读";
 "spaceLens.badge.restricted" = "权限受限";
 "spaceLens.badge.queued" = "已加入清单";
-"spaceLens.hud.hint" = "点击文件夹下钻 · 空格快速查看 · 受保护项只读";
+"spaceLens.hud.hint" = "单击选中 · 双击目录进入 · 右键更多操作 · 空格快速查看";
 "spaceLens.hud.shareAndCount" = "占比 %@ · %lld 项";
 "spaceLens.list.colName" = "名称";
 "spaceLens.list.colKind" = "类型";
@@ -1511,7 +1512,8 @@
 "spaceLens.queue.emptyTitle" = "暂未选择清理项";
 "spaceLens.queue.emptySubtitle" = "可在任意目录层级勾选非受保护文件或文件夹，统一核对后安全移入废纸篓。";
 "spaceLens.queue.totalLabel" = "预计释放";
-"spaceLens.queue.protectedRefused" = "受系统保护或聚合节点不可加入待清理清单：%@";
+"spaceLens.queue.protectedRefused" = "受系统保护、权限受限或聚合节点不可加入待清理清单：%@";
+"spaceLens.queue.coveredByAncestor" = "该条目已包含在待清理目录「%@」中";
 "spaceLens.trash.confirmTitle" = "确认移入系统废纸篓";
 "spaceLens.trash.confirmMessage" = "即将把 %lld 项（共 %@）安全移入 macOS 废纸篓，此操作可随时在废纸篓中还原。";
 "spaceLens.trash.completed" = "已将 %lld 项（%@）安全移入废纸篓";

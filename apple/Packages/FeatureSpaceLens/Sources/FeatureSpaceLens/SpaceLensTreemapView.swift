@@ -1,4 +1,4 @@
-// 渲染基于 SwiftUI Canvas 的交互式 Squarified Treemap 矩形树图视图。
+// 渲染带缓存布局的 SwiftUI Canvas 交互式 Squarified Treemap 矩形树图视图。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -6,23 +6,43 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 缓存矩形树图切分结果，避免悬停高亮切换时重复计算图块坐标。
+@MainActor
+private final class TreemapLayoutCache {
+  private var lastNodes: [SpaceLensNode] = []
+  private var lastSize: CGSize = .zero
+  private var cachedTiles: [TreemapTile] = []
+
+  /// 当节点数组或画布尺寸未变化时直接返回缓存图块，否则重新切分矩形树图。
+  func tiles(for nodes: [SpaceLensNode], in size: CGSize) -> [TreemapTile] {
+    if size == lastSize && nodes == lastNodes {
+      return cachedTiles
+    }
+    let computed = SpaceLensLayoutEngine.squarifiedTreemap(
+      nodes: nodes,
+      in: CGRect(origin: .zero, size: size),
+      spacing: 5
+    )
+    lastNodes = nodes
+    lastSize = size
+    cachedTiles = computed
+    return computed
+  }
+}
+
 /// 使用 Squarified Treemap 布局以按面积成比例的圆角图块可视化目录空间分布。
 struct SpaceLensTreemapView: View {
   @Bindable var store: SpaceLensStore
   let nodes: [SpaceLensNode]
 
   @Environment(\.colorScheme) private var colorScheme
+  @State private var layoutCache = TreemapLayoutCache()
 
   var body: some View {
     VStack(spacing: 8) {
       GlassSurfaceCard(padding: 8, cornerRadius: 16) {
         GeometryReader { proxy in
-          let rect = CGRect(origin: .zero, size: proxy.size)
-          let tiles = SpaceLensLayoutEngine.squarifiedTreemap(
-            nodes: nodes,
-            in: rect,
-            spacing: 5
-          )
+          let tiles = layoutCache.tiles(for: nodes, in: proxy.size)
           Canvas { context, _ in
             drawTiles(tiles, in: &context)
           }
@@ -31,12 +51,22 @@ struct SpaceLensTreemapView: View {
             handleHover(phase: phase, tiles: tiles)
           }
           .gesture(
-            SpatialTapGesture().onEnded { value in
+            SpatialTapGesture(count: 2).onEnded { value in
               if let hit = SpaceLensLayoutEngine.hitTestTile(at: value.location, in: tiles) {
-                store.handlePrimaryNodeActivation(hit.node)
+                store.handleCanvasDoubleClick(hit.node)
               }
             }
           )
+          .simultaneousGesture(
+            SpatialTapGesture(count: 1).onEnded { value in
+              if let hit = SpaceLensLayoutEngine.hitTestTile(at: value.location, in: tiles) {
+                store.handleCanvasSingleClick(hit.node)
+              }
+            }
+          )
+          .contextMenu {
+            SpaceLensNodeContextMenuItems(store: store, node: store.focusedNode)
+          }
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -45,7 +75,7 @@ struct SpaceLensTreemapView: View {
     }
   }
 
-  /// 在 Canvas 上下文中绘制全部矩形树图图块、状态边框与裁剪安全文字标签。
+  /// 在 Canvas 上下文中绘制全部矩形树图图块、高对比状态边框与裁剪安全文字标签。
   private func drawTiles(_ tiles: [TreemapTile], in context: inout GraphicsContext) {
     let hoveredID = store.hoveredNodeID
     let selectedID = store.selectedNodeID
@@ -73,7 +103,7 @@ struct SpaceLensTreemapView: View {
     }
   }
 
-  /// 绘制单个矩形树图图块的渐变填充与保护/入队/悬停描边。
+  /// 绘制单个矩形树图图块的渐变填充与浅深色均清晰可见的保护/入队/选中描边。
   private func drawTileBody(
     tile: TreemapTile,
     tint: Color,
@@ -88,13 +118,13 @@ struct SpaceLensTreemapView: View {
     let baseAlpha: Double =
       isProtected
       ? (colorScheme == .dark ? 0.34 : 0.36)
-      : ((isHovered || isSelected) ? 0.88 : (colorScheme == .dark ? 0.68 : 0.78))
+      : ((isHovered || isSelected) ? 0.90 : (colorScheme == .dark ? 0.68 : 0.78))
 
     context.fill(
       path,
       with: .linearGradient(
         Gradient(colors: [
-          tint.opacity(min(baseAlpha + 0.10, 0.95)),
+          tint.opacity(min(baseAlpha + 0.10, 0.96)),
           tint.opacity(max(baseAlpha - 0.10, 0.24)),
         ]),
         startPoint: CGPoint(x: tile.rect.minX, y: tile.rect.minY),
@@ -111,7 +141,14 @@ struct SpaceLensTreemapView: View {
     } else if isQueued {
       context.stroke(path, with: .color(Theme.dangerCoral), lineWidth: 2.2)
     } else if isHovered || isSelected {
-      context.stroke(path, with: .color(Color.white.opacity(0.92)), lineWidth: 2.0)
+      let outerStroke: Color =
+        colorScheme == .dark ? Color.white.opacity(0.95) : Theme.ink.opacity(0.85)
+      context.stroke(path, with: .color(outerStroke), lineWidth: 2.2)
+      let innerPath = Path(
+        roundedRect: tile.rect.insetBy(dx: 1.5, dy: 1.5),
+        cornerRadius: max(corner - 1.5, 1)
+      )
+      context.stroke(innerPath, with: .color(Color.white.opacity(0.75)), lineWidth: 1.0)
     } else {
       context.stroke(path, with: .color(Color.white.opacity(0.24)), lineWidth: 0.8)
     }
@@ -133,7 +170,7 @@ struct SpaceLensTreemapView: View {
 
     if rect.width >= 76 && rect.height >= 42 {
       let maxChars = max(Int((rect.width - 16) / 7.2), 5)
-      let name = truncateTitle(tile.node.displayTitle, maxChars: maxChars)
+      let name = SpaceLensFormatting.truncateTitle(tile.node.displayTitle, maxChars: maxChars)
       let prefix = tile.node.isProtected ? "🔒 " : ""
       let resolvedName = clipped.resolve(
         Text("\(prefix)\(name)")
@@ -178,11 +215,5 @@ struct SpaceLensTreemapView: View {
         store.hoveredNodeID = nil
       }
     }
-  }
-
-  /// 按最大字符预算截断节点展示名称以防图块内溢边。
-  private func truncateTitle(_ raw: String, maxChars: Int) -> String {
-    guard raw.count > maxChars, maxChars > 2 else { return raw }
-    return String(raw.prefix(maxChars - 1)) + "…"
   }
 }

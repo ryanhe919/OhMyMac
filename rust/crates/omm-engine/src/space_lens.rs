@@ -16,16 +16,18 @@ use crate::smart_care_prune::now_epoch_secs;
 
 static SPACE_LENS_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 空间透镜会话与操作编号单调递增计数器
 
-/// 在作用域退出或任务取消时自动注销取消令牌并终止桥接协程的 RAII 守卫。
+/// 在作用域退出或异步 Future 被提前丢弃时自动置位取消标志并清理取消表的 RAII 守卫。
 struct SpaceLensCancellationGuard<'a> {
     engine: &'a OhMyMacEngine,
     operation_id: String,
+    cancel_flag: Arc<AtomicBool>,
     bridge_task: JoinHandle<()>,
 }
 
 impl Drop for SpaceLensCancellationGuard<'_> {
-    /// 注销引擎取消表登记并中止异步取消转发任务。
+    /// 立即通知阻塞遍历线程中止、终止异步桥接任务并注销引擎取消表记录。
     fn drop(&mut self) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
         self.bridge_task.abort();
         self.engine.cleanup_cancellation(&self.operation_id);
     }
@@ -58,6 +60,7 @@ impl OhMyMacEngine {
         let _guard = SpaceLensCancellationGuard {
             engine: self,
             operation_id: op_id,
+            cancel_flag: Arc::clone(&cancel_flag),
             bridge_task,
         };
 
@@ -104,11 +107,12 @@ impl OhMyMacEngine {
         index.query_level(path, limit)
     }
 
-    /// 将已安全移入废纸篓的路径从活跃目录树中剪枝并写入空间透镜操作历史记录。
+    /// 将已安全移入废纸篓的路径从活跃目录树中剪枝，并按成功与失败数准确记录活动历史状态。
     pub fn prune_space_lens_paths(
         &self,
         session_id: &str,
         removed_paths: Vec<String>,
+        failed_count: u32,
     ) -> Result<SpaceLensSessionSummary, DomainError> {
         let outcome = {
             let mut session_guard = self
@@ -128,31 +132,45 @@ impl OhMyMacEngine {
             index.prune_paths(&removed_paths)?
         };
 
-        if outcome.pruned_count > 0 {
+        if outcome.pruned_count > 0 || failed_count > 0 {
             self.record_space_lens_trash_activity(
                 &outcome.summary.root_path,
                 outcome.pruned_count,
+                failed_count,
                 outcome.pruned_bytes,
             );
         }
         Ok(outcome.summary)
     }
 
-    /// 将空间透镜批量移入废纸篓的清理统计持久化写入活动历史表。
+    /// 将空间透镜批量移入废纸篓的成功与部分失败统计持久化写入活动历史表。
     fn record_space_lens_trash_activity(
         &self,
         root_path: &str,
         pruned_count: u32,
+        failed_count: u32,
         pruned_bytes: u64,
     ) {
+        let status = if failed_count == 0 {
+            ActivityStatus::Succeeded
+        } else if pruned_count > 0 {
+            ActivityStatus::Partial
+        } else {
+            ActivityStatus::Failed
+        };
+        let detail = if failed_count > 0 {
+            format!("根目录：{root_path}（成功 {pruned_count} 项，失败 {failed_count} 项）")
+        } else {
+            format!("根目录：{root_path}")
+        };
         let event = NewActivityEvent {
             module: ActivityModule::SpaceLens,
             action: "space_lens_trash".to_string(),
             title: format!("空间透镜安全清理（{pruned_count} 项）"),
-            detail: Some(format!("根目录：{root_path}")),
+            detail: Some(detail),
             reclaimed_bytes: pruned_bytes,
-            item_count: pruned_count,
-            status: ActivityStatus::Succeeded,
+            item_count: pruned_count.saturating_add(failed_count),
+            status,
         };
         if let Err(err) = self.record_activity(event) {
             tracing::warn!(error = %err, "failed to persist space lens trash activity");

@@ -24,6 +24,7 @@ mod tests;
 pub use askpass::SudoAskpassCallback;
 pub use brew_upgrade::{BrewAdoptCaskRequest, BrewInstallRequest};
 pub use launchctl::LaunchItemToggleRequest;
+pub use omm_space::MAX_LEVEL_LIMIT as SPACE_LENS_MAX_LEVEL_LIMIT;
 pub use smart_care::SmartCareOrchestrator;
 
 use std::collections::{HashMap, VecDeque};

@@ -298,21 +298,22 @@ extension MockOhMyMacEngine {
     }
   }
 
-  /// 在模拟空间透镜会话中剪枝已移入废纸篓的路径、扣减总计并写入操作历史事件。
+  /// 在模拟空间透镜会话中剪枝已移入废纸篓的路径（祖先与子孙去重）并按失败数写入操作历史事件。
   public func pruneSpaceLensPaths(
     sessionID: String,
-    removedPaths: [String]
+    removedPaths: [String],
+    failedCount: UInt32
   ) throws -> SpaceLensSessionSummary {
     let (updatedSummary, freedBytes, prunedCount) = try spaceLensMock.lock.withLock {
       () -> (SpaceLensSessionSummary, UInt64, UInt32) in
       guard let active = spaceLensMock.summary, active.sessionID == sessionID else {
         throw OhMyMacEngineError.invalidArgument("无效或过期的空间透镜会话：\(sessionID)")
       }
+      let dedupedTargets = deduplicateMockPrunePaths(removedPaths)
       var freed: UInt64 = 0
       var count: UInt32 = 0
-      for rawPath in removedPaths {
-        let target = normalizeSpacePath(rawPath)
-        guard !spaceLensMock.prunedPaths.contains(target) else { continue }
+      for target in dedupedTargets {
+        guard !isAlreadyPrunedOrUnderPruned(target) else { continue }
         if let matched = findMockNode(path: target, in: spaceLensMock.levelsByPath) {
           spaceLensMock.prunedPaths.insert(target)
           freed = freed &+ matched.sizeBytes
@@ -348,7 +349,9 @@ extension MockOhMyMacEngine {
       return (next, freed, count)
     }
 
-    if prunedCount > 0 {
+    if prunedCount > 0 || failedCount > 0 {
+      let status: ActivityStatus =
+        failedCount == 0 ? .succeeded : (prunedCount > 0 ? .partial : .failed)
       _ = try? recordActivity(
         NewActivityEvent(
           module: .spaceLens,
@@ -356,19 +359,44 @@ extension MockOhMyMacEngine {
           title: "空间透镜安全清理（\(prunedCount) 项）",
           detail: "根目录：\(updatedSummary.rootPath)",
           reclaimedBytes: freedBytes,
-          itemCount: prunedCount,
-          status: .succeeded
+          itemCount: prunedCount &+ failedCount,
+          status: status
         )
       )
     }
     return updatedSummary
   }
 
-  /// 折叠路径尾斜杠以便于模拟层级表查找。
+  /// 折叠路径尾部的全部多余斜杠以便于模拟层级表查找。
   private func normalizeSpacePath(_ raw: String) -> String {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard trimmed.count > 1, trimmed.hasSuffix("/") else { return trimmed }
-    return String(trimmed.dropLast())
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    while trimmed.count > 1 && trimmed.hasSuffix("/") {
+      trimmed.removeLast()
+    }
+    return trimmed
+  }
+
+  /// 剔除待剪枝路径集合中已被其他待剪枝祖先覆盖的重复子孙路径。
+  private func deduplicateMockPrunePaths(_ rawPaths: [String]) -> [String] {
+    let unique = Array(Set(rawPaths.map(normalizeSpacePath))).sorted()
+    return unique.filter { candidate in
+      !unique.contains { other in
+        other != candidate && isMockAncestor(other, of: candidate)
+      }
+    }
+  }
+
+  /// 判断目标路径本身或其任一祖先目录是否已处于模拟已剪枝集合中。
+  private func isAlreadyPrunedOrUnderPruned(_ target: String) -> Bool {
+    spaceLensMock.prunedPaths.contains { existing in
+      existing == target || isMockAncestor(existing, of: target)
+    }
+  }
+
+  /// 判断路径是否为候选路径的严格祖先目录。
+  private func isMockAncestor(_ ancestor: String, of candidate: String) -> Bool {
+    let prefix = ancestor == "/" ? "/" : "\(ancestor)/"
+    return candidate.hasPrefix(prefix)
   }
 
   /// 在模拟层级表中查找指定绝对路径对应的节点。

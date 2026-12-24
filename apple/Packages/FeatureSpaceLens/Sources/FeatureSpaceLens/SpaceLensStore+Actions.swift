@@ -1,10 +1,35 @@
-// 扩展空间透镜状态容器的层级下钻、跨层级待清理队列管理、Quick Look 预览与废纸篓执行能力。
+// 扩展空间透镜状态容器的选中下钻、跨层级待清理队列管理、Quick Look 预览与废纸篓执行能力。
 
 import Foundation
 import OhMyMacCore
 
 extension SpaceLensStore {
-  /// 点击节点时执行下钻浏览（目录）或切换待清理队列（可移除文件与应用包）。
+  /// 单击气泡或树图图块时保持焦点选中以便操作底部动作条，再次点击已选中目录时下钻进入。
+  public func handleCanvasSingleClick(_ node: SpaceLensNode) {
+    noticeMessage = nil
+    if selectedNodeID == node.id && node.kind == .directory && node.hasChildren {
+      loadLevel(at: node.path)
+      return
+    }
+    selectedNodeID = node.id
+  }
+
+  /// 双击气泡或树图图块时对目录执行下钻浏览，对可移除文件与应用包切换待清理队列状态。
+  public func handleCanvasDoubleClick(_ node: SpaceLensNode) {
+    selectedNodeID = node.id
+    noticeMessage = nil
+    if node.canDrillDown {
+      loadLevel(at: node.path)
+      return
+    }
+    if node.canQueueForTrash {
+      toggleQueueItem(for: node)
+    } else {
+      noticeMessage = L10n.tr("spaceLens.queue.protectedRefused", node.displayTitle)
+    }
+  }
+
+  /// 点击列表行时执行下钻浏览（目录）或切换待清理队列（可移除文件与应用包）。
   public func handlePrimaryNodeActivation(_ node: SpaceLensNode) {
     selectedNodeID = node.id
     noticeMessage = nil
@@ -39,8 +64,9 @@ extension SpaceLensStore {
     loadLevel(at: parent)
   }
 
-  /// 切换指定节点在右侧待清理清单中的勾选状态，严禁受保护与聚合节点入队。
+  /// 切换指定节点在右侧待清理清单中的勾选状态，严禁受保护、受限未读与聚合节点入队。
   public func toggleQueueItem(for node: SpaceLensNode) {
+    guard !isMovingToTrash else { return }
     guard node.canQueueForTrash else {
       noticeMessage = L10n.tr("spaceLens.queue.protectedRefused", node.displayTitle)
       return
@@ -51,20 +77,26 @@ extension SpaceLensStore {
       noticeMessage = nil
       return
     }
+    if let covering = coveringQueuedAncestor(of: target) {
+      noticeMessage = L10n.tr("spaceLens.queue.coveredByAncestor", covering.name)
+      return
+    }
     addToQueue(node)
   }
 
-  /// 将可移除节点加入跨层级待清理清单，自动去重并折叠已被祖先目录覆盖的子项。
+  /// 将可移除节点加入跨层级待清理清单，自动去重、折叠子孙并拒绝受限或受保护目录。
   public func addToQueue(_ node: SpaceLensNode) {
+    guard !isMovingToTrash else { return }
     guard node.canQueueForTrash else {
       noticeMessage = L10n.tr("spaceLens.queue.protectedRefused", node.displayTitle)
       return
     }
     let target = Self.normalizePath(node.path)
-    if cleanQueue.contains(where: { existing in
-      let queued = Self.normalizePath(existing.path)
-      return queued == target || Self.isAncestor(queued, of: target)
-    }) {
+    if isDirectlyQueued(target) {
+      return
+    }
+    if let covering = coveringQueuedAncestor(of: target) {
+      noticeMessage = L10n.tr("spaceLens.queue.coveredByAncestor", covering.name)
       return
     }
     cleanQueue.removeAll { existing in
@@ -79,12 +111,14 @@ extension SpaceLensStore {
 
   /// 从右侧待清理清单中移除指定路径条目。
   public func removeFromQueue(path: String) {
+    guard !isMovingToTrash else { return }
     let target = Self.normalizePath(path)
     cleanQueue.removeAll { Self.normalizePath($0.path) == target }
   }
 
   /// 清空右侧待清理清单中所有已暂存条目。
   public func clearQueue() {
+    guard !isMovingToTrash else { return }
     cleanQueue.removeAll()
   }
 
@@ -110,6 +144,7 @@ extension SpaceLensStore {
 
   /// 弹出原生目录选择器并在用户确认后立即启动该文件夹的空间透镜扫描。
   public func chooseCustomFolderAndScan() {
+    guard !isMovingToTrash else { return }
     let picked = folderPickerHandler(L10n.tr("spaceLens.folder.pickerTitle"), selectedRootPath)
     guard let picked, !picked.isEmpty else { return }
     startScan(rootPath: picked)
@@ -121,7 +156,7 @@ extension SpaceLensStore {
     isConfirmingTrash = true
   }
 
-  /// 在后台线程经由引擎安全护栏校验并可逆移入废纸篓，随后剪枝目录树并记录活动历史。
+  /// 在后台线程经由引擎安全护栏校验并可逆移入废纸篓，随后剪枝目录树并记录准确活动状态。
   public func executeMoveQueueToTrash() async {
     guard !cleanQueue.isEmpty, !isMovingToTrash else { return }
     isConfirmingTrash = false
@@ -130,7 +165,8 @@ extension SpaceLensStore {
     noticeMessage = nil
     defer { isMovingToTrash = false }
 
-    let items = cleanQueue
+    let capturedSessionID = summary?.sessionID
+    let items = cleanQueue.filter { $0.kind != .otherAggregated }
     let coreEngine = engine
     let mover = trashMover
 
@@ -155,22 +191,26 @@ extension SpaceLensStore {
       )
     }.value
 
-    applyTrashOutcome(outcome)
+    applyTrashOutcome(outcome, sessionID: capturedSessionID)
   }
 
   /// 将后台废纸篓执行报告同步到内存目录树剪枝、当前层级视图与顶部反馈提示。
-  private func applyTrashOutcome(_ report: TrashExecutionReport) {
+  private func applyTrashOutcome(_ report: TrashExecutionReport, sessionID: String?) {
     let movedSet = Set(report.movedPaths.map(Self.normalizePath))
     cleanQueue.removeAll { movedSet.contains(Self.normalizePath($0.path)) }
 
-    if !report.movedPaths.isEmpty, let sessionID = summary?.sessionID {
+    let failedCount = UInt32(min(report.failures.count, Int(UInt32.max)))
+    if let sessionID, !report.movedPaths.isEmpty || failedCount > 0 {
       do {
         let updated = try engine.pruneSpaceLensPaths(
           sessionID: sessionID,
-          removedPaths: report.movedPaths
+          removedPaths: report.movedPaths,
+          failedCount: failedCount
         )
         summary = updated
-        reloadSurvivingLevel(afterRemoving: movedSet, fallbackRoot: updated.rootPath)
+        if !movedSet.isEmpty {
+          reloadSurvivingLevel(afterRemoving: movedSet, fallbackRoot: updated.rootPath)
+        }
       } catch {
         errorMessage = error.localizedDescription
       }

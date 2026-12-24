@@ -70,6 +70,11 @@ fn e2e_space_lens_cli_json_table_and_traversal_guard() -> TestResult {
     assert!(stdout.contains("Videos"));
     assert!(stdout.contains("top.bin"));
 
+    let clamped_out = run_omm(&["space-lens", &root_str, "--limit", "999", "--json"])?;
+    assert_eq!(clamped_out.status.code(), Some(0));
+    let clamped_payload: CliSpaceLensPayload = serde_json::from_slice(&clamped_out.stdout)?;
+    assert_eq!(clamped_payload.limit, 200);
+
     let traversal_arg = format!("{root_str}/Videos/../../etc");
     let traversal_out = run_omm(&["space-lens", &traversal_arg])?;
     assert_ne!(traversal_out.status.code(), Some(0));

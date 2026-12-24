@@ -52,15 +52,16 @@ impl OhMyMacCoreHandle {
         Ok(level.into())
     }
 
-    /// 将已安全移入废纸篓的路径从内存目录树中剪枝并同步记录操作历史。
+    /// 将已安全移入废纸篓的路径从内存目录树中剪枝并按失败数准确记录操作历史状态。
     pub fn prune_space_lens_paths(
         &self,
         session_id: String,
         removed_paths: Vec<String>,
+        failed_count: u32,
     ) -> Result<FfiSpaceLensSessionSummary, FfiError> {
-        let summary = self
-            .engine
-            .prune_space_lens_paths(&session_id, removed_paths)?;
+        let summary =
+            self.engine
+                .prune_space_lens_paths(&session_id, removed_paths, failed_count)?;
         Ok(summary.into())
     }
 }

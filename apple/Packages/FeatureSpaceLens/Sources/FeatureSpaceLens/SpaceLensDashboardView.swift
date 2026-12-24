@@ -21,7 +21,10 @@ public struct SpaceLensDashboardView: View {
     VStack(alignment: .leading, spacing: layout.short ? 10 : 12) {
       toolbar
       if let summary = store.summary {
-        SpaceLensLegendBarView(breakdown: summary.volumeBreakdown)
+        SpaceLensLegendBarView(
+          breakdown: summary.volumeBreakdown,
+          isFullVolumeScan: summary.rootPath == "/"
+        )
       }
       navigationAndModeRow
       feedbackBanner

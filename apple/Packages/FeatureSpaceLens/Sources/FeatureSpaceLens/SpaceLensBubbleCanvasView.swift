@@ -1,4 +1,4 @@
-// 渲染 60fps SwiftUI Canvas 交互式 Circle Packing 气泡图与底部焦点节点快捷操作条。
+// 渲染 60fps 缓存布局的 SwiftUI Canvas 交互式 Circle Packing 气泡图与底部焦点节点快捷操作条。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -6,32 +6,43 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 缓存气泡图几何计算结果，确保悬停高亮与选中切换零重复布局计算且首帧同步立即可用。
+@MainActor
+private final class BubbleLayoutCache {
+  private var lastNodes: [SpaceLensNode] = []
+  private var lastSize: CGSize = .zero
+  private var cachedBubbles: [PackedBubble] = []
+
+  /// 当节点数组或画布尺寸未变化时直接命中缓存，否则重新执行 Circle Packing 布局。
+  func bubbles(for nodes: [SpaceLensNode], in size: CGSize) -> [PackedBubble] {
+    if size == lastSize && nodes == lastNodes {
+      return cachedBubbles
+    }
+    let computed = SpaceLensLayoutEngine.packCircles(
+      nodes: nodes,
+      in: CGRect(origin: .zero, size: size),
+      padding: 14
+    )
+    lastNodes = nodes
+    lastSize = size
+    cachedBubbles = computed
+    return computed
+  }
+}
+
 /// 基于 SwiftUI Canvas 实现的高性能 Circle Packing 交互式气泡图画布。
 struct SpaceLensBubbleCanvasView: View {
   @Bindable var store: SpaceLensStore
   let nodes: [SpaceLensNode]
 
   @Environment(\.colorScheme) private var colorScheme
-  @State private var canvasSize: CGSize = .zero
-
-  private var packedBubbles: [PackedBubble] {
-    SpaceLensLayoutEngine.packCircles(
-      nodes: nodes,
-      in: CGRect(origin: .zero, size: canvasSize),
-      padding: 14
-    )
-  }
+  @State private var layoutCache = BubbleLayoutCache()
 
   var body: some View {
     VStack(spacing: 8) {
       GlassSurfaceCard(padding: 0, cornerRadius: 16) {
         GeometryReader { proxy in
-          let size = proxy.size
-          let bubbles = SpaceLensLayoutEngine.packCircles(
-            nodes: nodes,
-            in: CGRect(origin: .zero, size: size),
-            padding: 14
-          )
+          let bubbles = layoutCache.bubbles(for: nodes, in: proxy.size)
           Canvas { context, _ in
             drawBubbles(bubbles, in: &context)
           }
@@ -40,17 +51,21 @@ struct SpaceLensBubbleCanvasView: View {
             handleHover(phase: phase, bubbles: bubbles)
           }
           .gesture(
-            SpatialTapGesture().onEnded { value in
+            SpatialTapGesture(count: 2).onEnded { value in
               if let hit = SpaceLensLayoutEngine.hitTestBubble(at: value.location, in: bubbles) {
-                store.handlePrimaryNodeActivation(hit.node)
+                store.handleCanvasDoubleClick(hit.node)
               }
             }
           )
-          .onAppear {
-            canvasSize = size
-          }
-          .onChange(of: size) { _, next in
-            canvasSize = next
+          .simultaneousGesture(
+            SpatialTapGesture(count: 1).onEnded { value in
+              if let hit = SpaceLensLayoutEngine.hitTestBubble(at: value.location, in: bubbles) {
+                store.handleCanvasSingleClick(hit.node)
+              }
+            }
+          )
+          .contextMenu {
+            SpaceLensNodeContextMenuItems(store: store, node: store.focusedNode)
           }
         }
       }
@@ -101,13 +116,16 @@ struct SpaceLensBubbleCanvasView: View {
     let circlePath = Path(ellipseIn: rect)
     let isProtected = bubble.node.isProtected
     let fillAlpha = fillOpacity(
-      isProtected: isProtected, isHovered: isHovered, isSelected: isSelected)
+      isProtected: isProtected,
+      isHovered: isHovered,
+      isSelected: isSelected
+    )
 
     if isHovered || isSelected {
       let haloRect = rect.insetBy(dx: -3, dy: -3)
       context.stroke(
         Path(ellipseIn: haloRect),
-        with: .color(tint.opacity(colorScheme == .dark ? 0.55 : 0.42)),
+        with: .color(tint.opacity(colorScheme == .dark ? 0.58 : 0.48)),
         lineWidth: 2.5
       )
     }
@@ -235,7 +253,7 @@ struct SpaceLensBubbleCanvasView: View {
     }
 
     let maxChars = max(Int(r / 4.4), 6)
-    let title = truncateTitle(bubble.node.displayTitle, maxChars: maxChars)
+    let title = SpaceLensFormatting.truncateTitle(bubble.node.displayTitle, maxChars: maxChars)
     let titleFontSize = min(max(r * 0.19, 11), 15)
     let sizeFontSize = min(max(r * 0.145, 9.5), 12)
     let prefix = bubble.node.isProtected ? "🔒 " : ""
@@ -288,11 +306,50 @@ struct SpaceLensBubbleCanvasView: View {
       }
     }
   }
+}
 
-  /// 按气泡可用宽度截断过长节点名称并在末尾补全省略号。
-  private func truncateTitle(_ raw: String, maxChars: Int) -> String {
-    guard raw.count > maxChars, maxChars > 2 else { return raw }
-    return String(raw.prefix(maxChars - 1)) + "…"
+/// 为气泡图、矩形树图与列表节点提供统一的右键快捷菜单操作项集合。
+struct SpaceLensNodeContextMenuItems: View {
+  @Bindable var store: SpaceLensStore
+  let node: SpaceLensNode?
+
+  var body: some View {
+    if let node {
+      if node.canDrillDown {
+        Button {
+          store.drillDown(into: node)
+        } label: {
+          Label(L10n.tr("spaceLens.action.drillDown"), systemImage: "arrow.down.right.circle")
+        }
+      }
+      if node.kind != .otherAggregated {
+        Button {
+          store.previewInQuickLook(path: node.path)
+        } label: {
+          Label(L10n.tr("spaceLens.action.quickLook"), systemImage: "eye")
+        }
+        Button {
+          store.revealInFinder(path: node.path)
+        } label: {
+          Label(L10n.tr("spaceLens.action.revealFinder"), systemImage: "folder")
+        }
+      }
+      if node.canQueueForTrash {
+        let directlyQueued = store.isDirectlyQueued(node.path)
+        Divider()
+        Button {
+          store.toggleQueueItem(for: node)
+        } label: {
+          Label(
+            directlyQueued
+              ? L10n.tr("spaceLens.action.removeFromQueue")
+              : L10n.tr("spaceLens.action.addToQueue"),
+            systemImage: directlyQueued ? "minus.circle" : "trash"
+          )
+        }
+        .disabled(store.isMovingToTrash)
+      }
+    }
   }
 }
 
@@ -313,7 +370,9 @@ struct SpaceLensNodeInspectorStrip: View {
 
   /// 渲染当前焦点节点的名称、大小占比、保护标识及下钻/预览/定位/入队快捷按钮。
   private func focusedNodeBar(for node: SpaceLensNode) -> some View {
-    let queued = node.canQueueForTrash && store.isPathQueued(node.path)
+    let directlyQueued = node.canQueueForTrash && store.isDirectlyQueued(node.path)
+    let coveredAncestor = node.canQueueForTrash ? store.coveringQueuedAncestor(of: node.path) : nil
+    let queued = directlyQueued || coveredAncestor != nil
     return HStack(spacing: 10) {
       Image(systemName: node.isProtected ? "lock.shield.fill" : node.kind.systemImage)
         .font(.system(size: 14, weight: .semibold))
@@ -349,13 +408,27 @@ struct SpaceLensNodeInspectorStrip: View {
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-      nodeActionButtons(for: node, queued: queued)
+      nodeActionButtons(
+        for: node,
+        directlyQueued: directlyQueued,
+        coveredAncestor: coveredAncestor
+      )
     }
   }
 
   /// 渲染焦点节点对应的打开目录、加入清单、快速查看与访达定位图标按钮组。
-  private func nodeActionButtons(for node: SpaceLensNode, queued: Bool) -> some View {
-    HStack(spacing: 6) {
+  private func nodeActionButtons(
+    for node: SpaceLensNode,
+    directlyQueued: Bool,
+    coveredAncestor: SpaceLensQueueItem?
+  ) -> some View {
+    let queued = directlyQueued || coveredAncestor != nil
+    let queueTooltip: String =
+      directlyQueued
+      ? L10n.tr("spaceLens.action.removeFromQueue")
+      : (coveredAncestor.map { L10n.tr("spaceLens.queue.coveredByAncestor", $0.name) }
+        ?? L10n.tr("spaceLens.action.addToQueue"))
+    return HStack(spacing: 6) {
       if node.canDrillDown {
         MacIconButton(
           L10n.tr("spaceLens.action.drillDown"),
@@ -396,11 +469,8 @@ struct SpaceLensNodeInspectorStrip: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(
-          queued
-            ? L10n.tr("spaceLens.action.removeFromQueue")
-            : L10n.tr("spaceLens.action.addToQueue")
-        )
+        .disabled(store.isMovingToTrash)
+        .help(queueTooltip)
       }
     }
   }

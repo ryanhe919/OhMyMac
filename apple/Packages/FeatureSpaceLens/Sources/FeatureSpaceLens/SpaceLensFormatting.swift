@@ -1,4 +1,4 @@
-// 定义空间透镜展示模式枚举、字节与占比格式化工具及节点语义配色辅助函数。
+// 定义空间透镜展示模式枚举、统一字节与占比格式化、文本截断及节点语义配色辅助函数。
 
 import Foundation
 import OhMyMacCore
@@ -32,7 +32,7 @@ public enum SpaceLensViewMode: String, CaseIterable, Identifiable, Hashable, Sen
   }
 }
 
-/// 提供空间透镜字节大小、占比百分比、路径截断与节点主题色彩辅助方法。
+/// 提供空间透镜字节大小、占比百分比、文本截断、路径精简与节点主题色彩辅助方法。
 public enum SpaceLensFormatting {
   private static let directoryPaletteLight: [Color] = [  // 浅色模式下目录气泡的柔和多色梯度表
     Color(red: 0.14, green: 0.49, blue: 0.92),
@@ -50,22 +50,9 @@ public enum SpaceLensFormatting {
     Color(red: 0.28, green: 0.80, blue: 0.68),
   ]
 
-  /// 将字节数格式化为紧凑且带单位的磁盘占用文本。
+  /// 使用系统文件计数规范将字节数格式化为与全应用一致的紧凑磁盘占用文本。
   public static func formatBytes(_ bytes: UInt64) -> String {
-    let value = Double(bytes)
-    if value >= 1_000_000_000_000 {
-      return String(format: "%.2f TB", value / 1_000_000_000_000)
-    }
-    if value >= 1_000_000_000 {
-      return String(format: "%.1f GB", value / 1_000_000_000)
-    }
-    if value >= 1_000_000 {
-      return String(format: "%.1f MB", value / 1_000_000)
-    }
-    if value >= 1_000 {
-      return String(format: "%.1f KB", value / 1_000)
-    }
-    return "\(bytes) B"
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 
   /// 将 0.0 至 1.0 占比数值格式化为保留一位小数的百分比文本。
@@ -75,6 +62,12 @@ public enum SpaceLensFormatting {
       return "<0.1%"
     }
     return String(format: "%.1f%%", clamped)
+  }
+
+  /// 按最大字符预算截断节点展示名称并在超长时补全省略号。
+  public static func truncateTitle(_ raw: String, maxChars: Int) -> String {
+    guard raw.count > maxChars, maxChars > 2 else { return raw }
+    return String(raw.prefix(maxChars - 1)) + "…"
   }
 
   /// 根据节点类型、受保护状态、排位序号及浅深色模式返回气泡或图块主色调。

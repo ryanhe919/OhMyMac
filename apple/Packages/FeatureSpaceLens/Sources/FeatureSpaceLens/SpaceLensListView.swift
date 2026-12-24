@@ -117,6 +117,9 @@ struct SpaceLensListView: View {
     .onTapGesture {
       store.handlePrimaryNodeActivation(node)
     }
+    .contextMenu {
+      SpaceLensNodeContextMenuItems(store: store, node: node)
+    }
   }
 
   /// 渲染单行名称下方的细占比进度指示条。
@@ -154,6 +157,13 @@ struct SpaceLensListView: View {
         }
       }
       if node.canQueueForTrash {
+        let directlyQueued = store.isDirectlyQueued(node.path)
+        let coveredAncestor = store.coveringQueuedAncestor(of: node.path)
+        let tooltip =
+          directlyQueued
+          ? L10n.tr("spaceLens.action.removeFromQueue")
+          : (coveredAncestor.map { L10n.tr("spaceLens.queue.coveredByAncestor", $0.name) }
+            ?? L10n.tr("spaceLens.action.addToQueue"))
         Button {
           store.toggleQueueItem(for: node)
         } label: {
@@ -168,11 +178,8 @@ struct SpaceLensListView: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(
-          isQueued
-            ? L10n.tr("spaceLens.action.removeFromQueue")
-            : L10n.tr("spaceLens.action.addToQueue")
-        )
+        .disabled(store.isMovingToTrash)
+        .help(tooltip)
       } else {
         Image(systemName: "lock.fill")
           .font(.system(size: 11))

@@ -90,9 +90,9 @@ public struct SpaceLensNode: Identifiable, Hashable, Sendable {
     return name
   }
 
-  /// 判断节点是否允许加入右侧待清理废纸篓队列。
+  /// 判断节点是否允许加入右侧待清理废纸篓队列（排除受保护、受限未读及聚合节点）。
   public var canQueueForTrash: Bool {
-    !isProtected && kind != .otherAggregated
+    !isProtected && !isRestricted && kind != .otherAggregated
   }
 
   /// 判断节点是否支持点击下钻查看下一层级子节点。

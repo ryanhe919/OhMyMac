@@ -2,22 +2,25 @@
 
 use std::error::Error;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use omm_domain::SpaceNodeKind;
-use omm_scanner::file_disk_bytes;
-use omm_space::{SpaceLensScanOptions, SpaceLensService};
+use omm_space::{
+    ScannedVolumeHints, SpaceLensScanOptions, SpaceLensService, compute_volume_breakdown,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// 写入指定字节数的合成文件并返回其磁盘实际占用字节数。
+const APFS_BLOCK_BYTES: u64 = 512; // 磁盘分配块字节大小基准
+
+/// 写入指定字节数的合成文件并返回其磁盘实际块占用字节数。
 fn write_payload_file(path: &Path, byte_len: usize) -> Result<u64, Box<dyn Error>> {
     fs::write(path, vec![0x5Au8; byte_len])?;
     let meta = fs::symlink_metadata(path)?;
-    Ok(file_disk_bytes(&meta))
+    Ok(meta.blocks().saturating_mul(APFS_BLOCK_BYTES))
 }
 
 /// 验证同一文件创建多个硬链接时仅计费一次并准确累计硬链接去重次数。
@@ -236,5 +239,160 @@ async fn permission_denied_directory_is_recorded_without_aborting_scan() -> Test
             .ok_or("missing locked dir node")?;
         assert!(locked_node.is_restricted);
     }
+    Ok(())
+}
+
+/// 验证 8 MiB 空洞稀疏文件按真实块分配计费而不回退为膨胀的逻辑文件长度。
+#[tokio::test]
+async fn sparse_file_reports_allocated_blocks_below_apparent_size() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let sparse_path = root.join("virtual-disk.raw");
+    let apparent_len: u64 = 8 * 1024 * 1024;
+    let file = fs::File::create(&sparse_path)?;
+    file.set_len(apparent_len)?;
+    drop(file);
+
+    let index = SpaceLensService::scan_directory_async(
+        SpaceLensScanOptions {
+            root_path: root.clone(),
+            session_id: "unit-sparse".to_string(),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        },
+        |_| {},
+    )
+    .await?;
+
+    let level = index.query_level(&root, 20)?;
+    let node = level
+        .nodes
+        .iter()
+        .find(|n| n.name == "virtual-disk.raw")
+        .ok_or("missing sparse file node")?;
+    assert_eq!(node.apparent_size_bytes, apparent_len);
+    assert!(node.size_bytes < node.apparent_size_bytes);
+    assert_eq!(index.summary().total_scanned_bytes, node.size_bytes);
+    Ok(())
+}
+
+/// 验证超深层嵌套目录（120 层）通过显式堆栈扫描完整通过且无线程栈溢出风险。
+#[tokio::test]
+async fn deeply_nested_directory_tree_scans_iteratively_without_stack_overflow() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let mut deep = root.clone();
+    for depth in 0..120usize {
+        deep.push(format!("d{depth}"));
+    }
+    fs::create_dir_all(&deep)?;
+    let leaf_bytes = write_payload_file(&deep.join("leaf.bin"), 8_192)?;
+
+    let index = SpaceLensService::scan_directory_async(
+        SpaceLensScanOptions {
+            root_path: root.clone(),
+            session_id: "unit-deep".to_string(),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        },
+        |_| {},
+    )
+    .await?;
+
+    assert_eq!(index.summary().total_files, 1);
+    assert_eq!(index.summary().total_directories, 121);
+    assert_eq!(index.summary().total_scanned_bytes, leaf_bytes);
+    let deep_level = index.query_level(&deep, 10)?;
+    assert_eq!(deep_level.breadcrumbs.len(), 121);
+    assert_eq!(deep_level.total_bytes, leaf_bytes);
+    Ok(())
+}
+
+/// 验证剪枝包含嵌套子应用包的外层 `.app` 时仅扣减一次 `apps_bytes` 而不重复扣减。
+#[tokio::test]
+async fn pruning_nested_app_bundles_never_double_subtracts_app_bytes() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let outer_bin_dir = root.join("Outer.app/Contents/MacOS");
+    let inner_bin_dir = root.join("Outer.app/Contents/Helpers/Inner.app/Contents/MacOS");
+    let peer_app_dir = root.join("Peer.app/Contents/MacOS");
+    fs::create_dir_all(&outer_bin_dir)?;
+    fs::create_dir_all(&inner_bin_dir)?;
+    fs::create_dir_all(&peer_app_dir)?;
+
+    let outer_bin = write_payload_file(&outer_bin_dir.join("outer"), 16_384)?;
+    let inner_bin = write_payload_file(&inner_bin_dir.join("inner"), 32_768)?;
+    let peer_bin = write_payload_file(&peer_app_dir.join("peer"), 24_576)?;
+
+    let mut index = SpaceLensService::scan_directory_async(
+        SpaceLensScanOptions {
+            root_path: root.clone(),
+            session_id: "unit-nested-app".to_string(),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        },
+        |_| {},
+    )
+    .await?;
+
+    let expected_outer = outer_bin + inner_bin;
+    assert_eq!(
+        index.summary().volume_breakdown.apps_bytes,
+        expected_outer + peer_bin
+    );
+
+    let outcome = index.prune_paths(&[root.join("Outer.app").to_string_lossy().to_string()])?;
+    assert_eq!(outcome.pruned_bytes, expected_outer);
+    assert_eq!(outcome.summary.volume_breakdown.apps_bytes, peer_bin);
+    Ok(())
+}
+
+/// 验证卷空间构成按 `/`、`/Applications`、`/System` 与用户路径诚实归类且总和守恒。
+#[test]
+fn compute_volume_breakdown_classifies_scopes_honestly_and_conserves_totals() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let user_breakdown = compute_volume_breakdown(
+        &root,
+        ScannedVolumeHints {
+            total_scanned_bytes: 120_000,
+            scanned_app_bytes: 40_000,
+            root_users_bytes: None,
+            root_applications_bytes: None,
+        },
+    );
+    assert!(user_breakdown.total_bytes > 0);
+    assert_eq!(
+        user_breakdown.used_bytes + user_breakdown.available_bytes,
+        user_breakdown.total_bytes
+    );
+    assert_eq!(
+        user_breakdown.apps_bytes
+            + user_breakdown.user_bytes
+            + user_breakdown.system_bytes
+            + user_breakdown.purgeable_bytes,
+        user_breakdown.used_bytes
+    );
+
+    let apps_breakdown = compute_volume_breakdown(
+        Path::new("/Applications"),
+        ScannedVolumeHints {
+            total_scanned_bytes: 500_000,
+            scanned_app_bytes: 450_000,
+            root_users_bytes: None,
+            root_applications_bytes: None,
+        },
+    );
+    assert_eq!(apps_breakdown.user_bytes, 0);
+    assert_eq!(apps_breakdown.apps_bytes, 500_000);
+
+    let root_breakdown = compute_volume_breakdown(
+        Path::new("/"),
+        ScannedVolumeHints {
+            total_scanned_bytes: 900_000,
+            scanned_app_bytes: 200_000,
+            root_users_bytes: Some(500_000),
+            root_applications_bytes: Some(250_000),
+        },
+    );
+    assert_eq!(root_breakdown.apps_bytes, 250_000);
+    assert_eq!(root_breakdown.user_bytes, 500_000);
     Ok(())
 }

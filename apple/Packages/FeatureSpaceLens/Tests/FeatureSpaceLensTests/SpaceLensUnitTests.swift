@@ -207,4 +207,119 @@ struct SpaceLensUnitTests {
     #expect(afterActivities.count == beforeEvents + 1)
     #expect(afterActivities.first?.reclaimedBytes == backupNode.sizeBytes)
   }
+
+  /// 验证气泡/树图单击保持目录选中、二次或双击下钻，且受限未读目录与父目录已覆盖子项均正确反馈。
+  @Test(
+    "Canvas single-click selects directory stickily, double-click opens, and restricted/covered notices work"
+  )
+  func canvasInteractionRestrictedRefusalAndCoveredAncestorNotice() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let store = SpaceLensStore(engine: engine, initialRootPath: "/Users/demo")
+    await store.performScan()
+
+    let projectsNode = try #require(store.currentLevel?.nodes.first { $0.name == "Projects" })
+    store.handleCanvasSingleClick(projectsNode)
+    #expect(store.selectedNodeID == projectsNode.id)
+    #expect(store.currentLevel?.currentPath == "/Users/demo")
+
+    store.handleCanvasDoubleClick(projectsNode)
+    #expect(store.currentLevel?.currentPath == "/Users/demo/Projects")
+
+    let archiveNode = try #require(
+      store.currentLevel?.nodes.first { $0.name == "DerivedCache.xcarchive" }
+    )
+    store.navigate(to: "/Users/demo")
+    let rootProjects = try #require(store.currentLevel?.nodes.first { $0.name == "Projects" })
+    store.addToQueue(rootProjects)
+    store.noticeMessage = nil
+    store.toggleQueueItem(for: archiveNode)
+    #expect(store.noticeMessage != nil)
+    #expect(store.coveringQueuedAncestor(of: archiveNode.path)?.path == rootProjects.path)
+    #expect(!store.isDirectlyQueued(archiveNode.path))
+
+    let restrictedDir = SpaceLensNode(
+      id: "node:/Users/demo/Locked",
+      name: "Locked",
+      path: "/Users/demo/Locked",
+      parentPath: "/Users/demo",
+      kind: .directory,
+      sizeBytes: 0,
+      isProtected: false,
+      isRestricted: true,
+      hasChildren: false
+    )
+    store.noticeMessage = nil
+    store.addToQueue(restrictedDir)
+    #expect(!store.isDirectlyQueued(restrictedDir.path))
+    #expect(store.noticeMessage != nil)
+  }
+
+  /// 验证高频连续触发扫描时的代际竞态防护、主动取消扫描以及非真实聚合队列项的纵深过滤。
+  @Test("Rapid startScan generation race, cancelScan, and OtherAggregated defense-in-depth")
+  func rapidStartScanRaceCancelAndDefenseInDepth() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 50)
+    let forgedOther = SpaceLensQueueItem(
+      name: "Other (18 items)",
+      path: "/Users/demo",
+      parentPath: "/Users/demo",
+      kind: .otherAggregated,
+      sizeBytes: 1_000_000_000
+    )
+    let store = SpaceLensStore(
+      engine: engine,
+      initialRootPath: "/Users/demo///",
+      initialQueue: [forgedOther]
+    )
+    #expect(store.selectedRootPath == "/Users/demo")
+    #expect(store.cleanQueue.isEmpty)
+
+    store.startScan(rootPath: "/Users/demo/First")
+    store.startScan(rootPath: "/Users/demo/Second")
+    try await Task.sleep(for: .milliseconds(160))
+    #expect(!store.isScanning)
+    #expect(store.summary?.rootPath == "/Users/demo/Second")
+
+    store.startScan(rootPath: "/Users/demo/ToCancel")
+    store.cancelScan()
+    #expect(!store.isScanning)
+    try await Task.sleep(for: .milliseconds(120))
+    #expect(store.summary?.rootPath == "/Users/demo/Second")
+  }
+
+  /// 验证废纸篓执行期间拒绝队列与扫描变更，且移除当前浏览目录后自动回退至存活祖先目录。
+  @Test(
+    "Trash execution locks mutations and falls back to surviving ancestor when current dir is trashed"
+  )
+  func trashLocksMutationsAndReloadsSurvivingAncestor() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let store = SpaceLensStore(
+      engine: engine,
+      initialRootPath: "/Users/demo",
+      trashMover: { path, coreEngine in
+        _ = try coreEngine.validateRemovablePath(path)
+        return URL(
+          fileURLWithPath: "/Users/demo/.Trash/" + URL(fileURLWithPath: path).lastPathComponent)
+      }
+    )
+    await store.performScan()
+
+    let projectsNode = try #require(store.currentLevel?.nodes.first { $0.name == "Projects" })
+    store.addToQueue(projectsNode)
+    store.drillDown(into: projectsNode)
+    #expect(store.currentLevel?.currentPath == "/Users/demo/Projects")
+
+    store.isMovingToTrash = true
+    let countBefore = store.cleanQueue.count
+    store.clearQueue()
+    store.removeFromQueue(path: projectsNode.path)
+    store.startScan(rootPath: "/Users/demo/Blocked")
+    #expect(store.cleanQueue.count == countBefore)
+    #expect(store.selectedRootPath == "/Users/demo")
+    store.isMovingToTrash = false
+
+    await store.executeMoveQueueToTrash()
+    #expect(store.cleanQueue.isEmpty)
+    #expect(store.currentLevel?.currentPath == "/Users/demo")
+    #expect(!(store.currentLevel?.nodes.contains { $0.path == projectsNode.path } ?? true))
+  }
 }

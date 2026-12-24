@@ -1,12 +1,12 @@
 //! 计算目标磁盘卷的总容量、可用空间、macOS APFS 可清除空间与分类存储构成。
 
+#[cfg(unix)]
 use std::ffi::CString;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
 use omm_domain::SpaceVolumeBreakdown;
-
-#[cfg(target_os = "macos")]
-use std::os::unix::ffi::OsStrExt;
 
 #[cfg(target_os = "macos")]
 const CF_NUMBER_SINT64_TYPE: isize = 4; // CoreFoundation 64 位有符号整数类型常量
@@ -49,7 +49,7 @@ pub fn compute_volume_breakdown(
     }
 }
 
-/// 根据扫描路径与树统计提示将活跃已用空间拆分为应用、用户与系统三部分。
+/// 根据扫描根路径语义将活跃已用空间诚实拆分为应用、用户与系统及其他三部分。
 fn classify_used_space(
     root_path: &Path,
     active_used: u64,
@@ -69,14 +69,41 @@ fn classify_used_space(
         return (apps, users, system);
     }
 
+    if is_applications_scope(root_path) {
+        let apps = hints.total_scanned_bytes.min(active_used);
+        let system_and_other = active_used.saturating_sub(apps);
+        return (apps, 0, system_and_other);
+    }
+
+    if is_system_scope(root_path) {
+        let apps = hints.scanned_app_bytes.min(active_used);
+        let system_and_other = active_used.saturating_sub(apps);
+        return (apps, 0, system_and_other);
+    }
+
     let apps = hints.scanned_app_bytes.min(active_used);
     let remaining_after_apps = active_used.saturating_sub(apps);
     let scanned_non_app = hints
         .total_scanned_bytes
         .saturating_sub(hints.scanned_app_bytes);
     let users = scanned_non_app.min(remaining_after_apps);
-    let system = remaining_after_apps.saturating_sub(users);
-    (apps, users, system)
+    let system_and_other = remaining_after_apps.saturating_sub(users);
+    (apps, users, system_and_other)
+}
+
+/// 判断扫描根路径是否位于全机应用程序目录下。
+fn is_applications_scope(path: &Path) -> bool {
+    path == Path::new("/Applications") || path.starts_with("/Applications/")
+}
+
+/// 判断扫描根路径是否位于系统或全局资源库目录下。
+fn is_system_scope(path: &Path) -> bool {
+    path == Path::new("/System")
+        || path.starts_with("/System/")
+        || path == Path::new("/Library")
+        || path.starts_with("/Library/")
+        || path == Path::new("/usr")
+        || path.starts_with("/usr/")
 }
 
 /// 从目标路径推导其所属磁盘卷的展示挂载路径。
@@ -94,7 +121,7 @@ fn detect_volume_mount_path(path: &Path) -> String {
 /// 通过 Unix statvfs 系统调用读取目标路径所在卷的可用字节数与总容量字节数。
 #[cfg(unix)]
 fn read_unix_statvfs(path: &Path) -> Option<(u64, u64)> {
-    let c_path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
     if rc != 0 {

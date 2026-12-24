@@ -34,7 +34,7 @@ public final class SpaceLensStore {
   public var noticeMessage: String?
   public var errorMessage: String?
 
-  /// 初始化空间透镜状态容器并支持为预览与测试注入初始会话和宿主回调。
+  /// 初始化空间透镜状态容器并过滤掉非真实磁盘路径的虚拟聚合条目。
   public init(
     engine: any OhMyMacEngineProtocol,
     initialRootPath: String? = nil,
@@ -49,11 +49,13 @@ public final class SpaceLensStore {
   ) {
     self.engine = engine
     let fallbackHome = FileManager.default.homeDirectoryForCurrentUser.path
-    self.selectedRootPath = initialRootPath ?? initialSummary?.rootPath ?? fallbackHome
+    self.selectedRootPath = Self.normalizePath(
+      initialRootPath ?? initialSummary?.rootPath ?? fallbackHome
+    )
     self.summary = initialSummary
     self.currentLevel = initialLevel
     self.viewMode = initialViewMode
-    self.cleanQueue = initialQueue
+    self.cleanQueue = initialQueue.filter { $0.kind != .otherAggregated }
     self.quickLookHandler =
       quickLookHandler ?? { path in MacOSHostServices.previewInQuickLook(path: path) }
     self.revealInFinderHandler =
@@ -113,41 +115,65 @@ public final class SpaceLensStore {
     return leaf.isEmpty ? selectedRootPath : leaf
   }
 
+  /// 判断指定绝对路径本身是否直接存在于待清理清单中。
+  public func isDirectlyQueued(_ path: String) -> Bool {
+    let norm = Self.normalizePath(path)
+    return cleanQueue.contains { Self.normalizePath($0.path) == norm }
+  }
+
+  /// 返回覆盖指定路径的已入队严格祖先目录条目（若不存在则返回空）。
+  public func coveringQueuedAncestor(of path: String) -> SpaceLensQueueItem? {
+    let norm = Self.normalizePath(path)
+    return cleanQueue.first { item in
+      Self.isAncestor(Self.normalizePath(item.path), of: norm)
+    }
+  }
+
   /// 判断指定绝对路径（或其任意祖先目录）当前是否已进入待清理清单。
   public func isPathQueued(_ path: String) -> Bool {
-    let norm = Self.normalizePath(path)
-    return cleanQueue.contains { item in
-      let queued = Self.normalizePath(item.path)
-      return queued == norm || Self.isAncestor(queued, of: norm)
-    }
+    isDirectlyQueued(path) || coveringQueuedAncestor(of: path) != nil
   }
 
   /// 首次挂载工作区且尚未扫描过任何目录时触发一次默认主目录扫描。
   public func loadInitialScanIfNeeded() {
-    guard summary == nil, !isScanning else { return }
+    guard summary == nil, !isScanning, !isMovingToTrash else { return }
     startScan()
   }
 
-  /// 启动或重启指定根目录的异步空间透镜扫描任务并托管取消句柄。
+  /// 启动或重启指定根目录的异步空间透镜扫描任务，同步递增代际号以杜绝并发竞态。
   public func startScan(rootPath: String? = nil) {
+    guard !isMovingToTrash else { return }
     if let rootPath {
       selectedRootPath = Self.normalizePath(rootPath)
     }
     cancelScan()
+    scanGeneration &+= 1
+    let expectedGen = scanGeneration
     let targetRoot = selectedRootPath
     scanTask = Task { @MainActor [weak self] in
       guard let self else { return }
-      await self.performScan(rootPath: targetRoot)
+      await self.performScan(rootPath: targetRoot, expectedGeneration: expectedGen)
     }
   }
 
-  /// 异步执行单次空间透镜扫描，使用单调代际号拦截过期回调并懒加载根层级视图。
-  public func performScan(rootPath: String? = nil) async {
+  /// 异步执行单次空间透镜扫描，使用严格代际号校验拦截过期回调并懒加载根层级视图。
+  public func performScan(
+    rootPath: String? = nil,
+    expectedGeneration: UInt64? = nil
+  ) async {
+    guard !isMovingToTrash else { return }
+    let currentGen: UInt64
+    if let expectedGeneration {
+      guard !Task.isCancelled, scanGeneration == expectedGeneration else { return }
+      currentGen = expectedGeneration
+    } else {
+      scanGeneration &+= 1
+      currentGen = scanGeneration
+    }
+
     let targetRoot = Self.normalizePath(rootPath ?? selectedRootPath)
     selectedRootPath = targetRoot
 
-    scanGeneration &+= 1
-    let currentGen = scanGeneration
     let opID = "spacelens-ui-\(currentGen)-\(UUID().uuidString.prefix(6))"
     activeOperationID = opID
     isScanning = true
@@ -187,7 +213,7 @@ public final class SpaceLensStore {
     continuation.finish()
     await progressConsumer.value
 
-    guard scanGeneration == currentGen else { return }
+    guard !Task.isCancelled, scanGeneration == currentGen else { return }
     isScanning = false
     activeOperationID = nil
     scanTask = nil
@@ -203,33 +229,23 @@ public final class SpaceLensStore {
     }
   }
 
-  /// 立即取消当前运行中的空间透镜扫描并通知底层 Rust 停止遍历。
+  /// 立即无条件递增代际号、取消当前运行中的扫描任务并通知底层 Rust 停止遍历。
   public func cancelScan() {
+    scanGeneration &+= 1
     if let opID = activeOperationID {
       _ = engine.cancelOperation(operationID: opID)
     }
     scanTask?.cancel()
     scanTask = nil
-    if isScanning {
-      scanGeneration &+= 1
-      isScanning = false
-      activeOperationID = nil
-    }
+    isScanning = false
+    activeOperationID = nil
   }
 
-  /// 等待当前托管的后台扫描任务完成，供单元测试确定性同步状态。
-  internal func awaitActiveScanTask() async {
-    await scanTask?.value
-  }
-
-  /// 提交最新完成的扫描摘要、清理跨根目录过期队列并加载首层 Top-N 视图。
+  /// 提交最新完成的扫描摘要、重置可能过期的待清理清单并加载首层 Top-N 视图。
   private func applyCompletedScan(_ scannedSummary: SpaceLensSessionSummary) {
-    let previousRoot = summary?.rootPath
     summary = scannedSummary
     selectedRootPath = scannedSummary.rootPath
-    if previousRoot != scannedSummary.rootPath {
-      cleanQueue.removeAll()
-    }
+    cleanQueue.removeAll()
     hoveredNodeID = nil
     selectedNodeID = nil
     loadLevel(at: scannedSummary.rootPath)
@@ -253,11 +269,13 @@ public final class SpaceLensStore {
     }
   }
 
-  /// 规整绝对路径末尾多余斜杠以保证路径比较一致。
+  /// 折叠路径末尾全部多余斜杠以保证规范路径比较一致。
   internal static func normalizePath(_ raw: String) -> String {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard trimmed.count > 1, trimmed.hasSuffix("/") else { return trimmed }
-    return String(trimmed.dropLast())
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    while trimmed.count > 1 && trimmed.hasSuffix("/") {
+      trimmed.removeLast()
+    }
+    return trimmed
   }
 
   /// 判断候选路径是否为目标路径的严格祖先目录。
