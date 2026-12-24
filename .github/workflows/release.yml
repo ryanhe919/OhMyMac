@@ -10,33 +10,129 @@ on:
         description: "Release tag to build (e.g. v0.2.0). Must already exist on the repo."
         required: true
         type: string
+      runner_mode:
+        description: "macOS runner selection (auto: prefer online self-hosted, fallback to macos-15)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - self-hosted
+          - github-hosted
 
 permissions:
   contents: read
 
 jobs:
+  select-macos-runner:
+    name: Select macOS Runner (Self-Hosted / Cloud Fallback)
+    runs-on: ubuntu-latest
+    outputs:
+      runs_on: ${{ steps.select.outputs.runs_on }}
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+      - name: Resolve available macOS runner
+        id: select
+        env:
+          RUNNER_MODE: ${{ inputs.runner_mode || 'auto' }}
+          RUNNERS_READ_TOKEN: ${{ secrets.RUNNERS_READ_TOKEN }}
+          TARGET_LABEL: ohmymac-mac
+        run: |
+          set -euo pipefail
+          SELF_HOSTED_JSON='["self-hosted","macOS","ARM64","ohmymac-mac"]'
+          CLOUD_JSON='"macos-15"'
+
+          if [[ "$RUNNER_MODE" == "github-hosted" ]]; then
+            echo "Manual override: github-hosted."
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (manual)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$RUNNER_MODE" == "self-hosted" ]]; then
+            echo "Manual override: self-hosted."
+            echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=self-hosted (manual)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ -z "${RUNNERS_READ_TOKEN}" ]]; then
+            echo "::notice::Secret RUNNERS_READ_TOKEN is not configured; falling back to GitHub-hosted macos-15."
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (no-token)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          HTTP_BODY="$(mktemp)"
+          HTTP_CODE="$(curl -sS -o "$HTTP_BODY" -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${RUNNERS_READ_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" || echo "000")"
+
+          if [[ "$HTTP_CODE" != "200" ]]; then
+            echo "::warning::Failed to query repository runners API (HTTP ${HTTP_CODE}); falling back to GitHub-hosted macos-15."
+            rm -f "$HTTP_BODY"
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (api-error-${HTTP_CODE})" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ONLINE_COUNT="$(jq --arg label "$TARGET_LABEL" \
+            '[.runners[] | select(.status == "online") | select(any(.labels[]; .name == $label))] | length' \
+            "$HTTP_BODY" 2>/dev/null || echo "0")"
+          rm -f "$HTTP_BODY"
+
+          if [[ "${ONLINE_COUNT:-0}" -gt 0 ]]; then
+            echo "Found ${ONLINE_COUNT} online self-hosted runner(s) matching '${TARGET_LABEL}'."
+            echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=self-hosted (${ONLINE_COUNT} online)" >> "$GITHUB_OUTPUT"
+          else
+            echo "No online self-hosted runner matching '${TARGET_LABEL}'; falling back to GitHub-hosted macos-15."
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (offline-fallback)" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
     name: Pre-Release Style & Tests
-    runs-on: macos-15
+    needs: [select-macos-runner]
+    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - name: Select Xcode 26 toolchain
+      - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
+            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$XCODE_APP" ]]; then
+              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+            fi
+          fi
           xcodebuild -version
 
       - name: Setup Rust toolchain
+        if: runner.environment != 'self-hosted'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
           targets: aarch64-apple-darwin
 
+      - name: Verify local Rust toolchain (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
+          rustup component list --installed | grep -q '^rustfmt' || rustup component add rustfmt
+          rustup component list --installed | grep -q '^clippy' || rustup component add clippy
+
       - name: Cache Rust build artifacts
+        if: runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -67,10 +163,10 @@ jobs:
 
   package-and-release:
     name: Build DMG & Publish GitHub Release
-    needs: verify
+    needs: [select-macos-runner, verify]
     permissions:
       contents: write
-    runs-on: macos-15
+    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -78,10 +174,16 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Select Xcode 26 toolchain
+      - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
+            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$XCODE_APP" ]]; then
+              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+            fi
+          fi
           xcodebuild -version
 
       - name: Resolve release tag and version metadata
@@ -107,11 +209,20 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust toolchain (aarch64-apple-darwin)
+        if: runner.environment != 'self-hosted'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
 
+      - name: Verify local Rust toolchain (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
+
       - name: Cache Rust build artifacts
+        if: runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -140,7 +251,14 @@ jobs:
             security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             security import "$CERT_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
             security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            existing_keychains=()
+            while IFS= read -r kc; do
+              kc="${kc#"${kc%%[![:space:]]*}"}"
+              kc="${kc%\"}"
+              kc="${kc#\"}"
+              [[ -n "$kc" ]] && existing_keychains+=("$kc")
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "$KEYCHAIN_PATH" "${existing_keychains[@]}"
             rm -f "$CERT_PATH"
 
             echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"

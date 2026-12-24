@@ -8,6 +8,16 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      runner_mode:
+        description: "macOS runner selection (auto: prefer online self-hosted, fallback to macos-15)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - self-hosted
+          - github-hosted
 
 permissions:
   contents: read
@@ -18,7 +28,89 @@ concurrency:
 
 jobs:
   # ============================================================================
-  # Stage 1: Linux 20-concurrency instant gates + 1 GA macos-15 (Xcode 26) runner
+  # Stage 0: Dynamic macOS Runner Selection (Self-Hosted with Cloud Fallback)
+  # ============================================================================
+
+  select-macos-runner:
+    name: Select macOS Runner (Self-Hosted / Cloud Fallback)
+    runs-on: ubuntu-latest
+    outputs:
+      runs_on: ${{ steps.select.outputs.runs_on }}
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+      - name: Resolve available macOS runner
+        id: select
+        env:
+          RUNNER_MODE: ${{ inputs.runner_mode || 'auto' }}
+          RUNNERS_READ_TOKEN: ${{ secrets.RUNNERS_READ_TOKEN }}
+          TARGET_LABEL: ohmymac-mac
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -euo pipefail
+          SELF_HOSTED_JSON='["self-hosted","macOS","ARM64","ohmymac-mac"]'
+          CLOUD_JSON='"macos-15"'
+
+          if [[ "$IS_FORK_PR" == "true" ]]; then
+            echo "External fork PR (${PR_HEAD_REPO}); using isolated GitHub-hosted macos-15."
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (fork-pr)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$RUNNER_MODE" == "github-hosted" ]]; then
+            echo "Manual override: github-hosted."
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (manual)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$RUNNER_MODE" == "self-hosted" ]]; then
+            echo "Manual override: self-hosted."
+            echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=self-hosted (manual)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ -z "${RUNNERS_READ_TOKEN}" ]]; then
+            echo "::notice::Secret RUNNERS_READ_TOKEN is not configured; falling back to GitHub-hosted macos-15."
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (no-token)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          HTTP_BODY="$(mktemp)"
+          HTTP_CODE="$(curl -sS -o "$HTTP_BODY" -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${RUNNERS_READ_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" || echo "000")"
+
+          if [[ "$HTTP_CODE" != "200" ]]; then
+            echo "::warning::Failed to query repository runners API (HTTP ${HTTP_CODE}); falling back to GitHub-hosted macos-15."
+            rm -f "$HTTP_BODY"
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (api-error-${HTTP_CODE})" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ONLINE_COUNT="$(jq --arg label "$TARGET_LABEL" \
+            '[.runners[] | select(.status == "online") | select(any(.labels[]; .name == $label))] | length' \
+            "$HTTP_BODY" 2>/dev/null || echo "0")"
+          rm -f "$HTTP_BODY"
+
+          if [[ "${ONLINE_COUNT:-0}" -gt 0 ]]; then
+            echo "Found ${ONLINE_COUNT} online self-hosted runner(s) matching '${TARGET_LABEL}'."
+            echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=self-hosted (${ONLINE_COUNT} online)" >> "$GITHUB_OUTPUT"
+          else
+            echo "No online self-hosted runner matching '${TARGET_LABEL}'; falling back to GitHub-hosted macos-15."
+            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (offline-fallback)" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ============================================================================
+  # Stage 1: Linux 20-concurrency instant gates + macOS Rust/FFI build
   # ============================================================================
 
   static-quality-gate:
@@ -90,23 +182,39 @@ jobs:
 
   rust-macos-tests-and-ffi:
     name: Rust macOS Tests (Unit/Sec/Stress/E2E) & FFI Build
-    runs-on: macos-15
+    needs: [select-macos-runner]
+    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26 toolchain
+      - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
+            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$XCODE_APP" ]]; then
+              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+            fi
+          fi
           xcodebuild -version
 
       - name: Setup Rust toolchain (aarch64-apple-darwin)
+        if: runner.environment != 'self-hosted'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
 
+      - name: Verify local Rust toolchain (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
+
       - name: Cache Rust build artifacts
+        if: runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -141,21 +249,27 @@ jobs:
           retention-days: 1
 
   # ============================================================================
-  # Stage 2: 4-way GA macos-15 Parallel Fan-Out (within GitHub's 5-macOS cap)
+  # Stage 2: 4-way macOS Parallel Fan-Out (Self-Hosted or GA macos-15 Fallback)
   # ============================================================================
 
   swift-core-tests:
     name: Swift Core Tests (Unit+Cov / Security / E2E / Stress)
-    needs: [rust-macos-tests-and-ffi]
-    runs-on: macos-15
+    needs: [select-macos-runner, rust-macos-tests-and-ffi]
+    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26 toolchain
+      - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
+            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$XCODE_APP" ]]; then
+              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+            fi
+          fi
           swift --version
 
       - name: Download prebuilt Rust FFI artifact
@@ -184,16 +298,22 @@ jobs:
 
   swift-style-ui-features:
     name: Swift Style, UI & Feature Tests (Software & Cleanup)
-    needs: [rust-macos-tests-and-ffi]
-    runs-on: macos-15
+    needs: [select-macos-runner, rust-macos-tests-and-ffi]
+    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26 toolchain
+      - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
+            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$XCODE_APP" ]]; then
+              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+            fi
+          fi
           swift --version
 
       - name: Download prebuilt Rust FFI artifact
@@ -240,16 +360,22 @@ jobs:
 
   swift-visual-regression:
     name: Swift Visual Stability & Pixel Regression Tests
-    needs: [rust-macos-tests-and-ffi]
-    runs-on: macos-15
+    needs: [select-macos-runner, rust-macos-tests-and-ffi]
+    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26 toolchain
+      - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
+            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$XCODE_APP" ]]; then
+              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+            fi
+          fi
           swift --version
 
       - name: Download prebuilt Rust FFI artifact
@@ -274,16 +400,22 @@ jobs:
 
   app-build-and-e2e-smoke:
     name: macOS App Build & Bundle E2E Smoke
-    needs: [rust-macos-tests-and-ffi]
-    runs-on: macos-15
+    needs: [select-macos-runner, rust-macos-tests-and-ffi]
+    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26 toolchain
+      - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
+            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$XCODE_APP" ]]; then
+              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+            fi
+          fi
           xcodebuild -version
 
       - name: Download prebuilt Rust FFI artifact
@@ -319,6 +451,7 @@ jobs:
   ci-gate-summary:
     name: Enterprise CI Gate Summary
     needs:
+      - select-macos-runner
       - static-quality-gate
       - rust-supply-chain-audit
       - rust-clippy-linux
@@ -333,11 +466,20 @@ jobs:
       - name: Summarize parallel pipeline results
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
+          MACOS_RUNNER_MODE: ${{ needs.select-macos-runner.outputs.mode }}
         run: |
           python3 - <<'PY'
           import json, os, sys
           needs = json.loads(os.environ["NEEDS_JSON"])
-          lines = ["## OhMyMac Enterprise Parallel CI Summary", "", "| Job | Result |", "| :--- | :--- |"]
+          mode = os.environ.get("MACOS_RUNNER_MODE") or "unknown"
+          lines = [
+              "## OhMyMac Enterprise Parallel CI Summary",
+              "",
+              f"- **macOS Runner Mode**: `{mode}`",
+              "",
+              "| Job | Result |",
+              "| :--- | :--- |",
+          ]
           failed = []
           for job, info in needs.items():
             res = info.get("result", "unknown")
