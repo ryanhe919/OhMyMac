@@ -43,22 +43,20 @@ just test-report
 
 ## 2. 高并发企业级 CI 流水线（精准匹配 GitHub 开源并发配额）
 
-GitHub 开源免费额度总并发为 20，但标准 macOS Runner 并发上限为 **5**（Linux 为 20 且秒级启动）。`.github/workflows/ci.yml` 顶层声明最小权限 `permissions: contents: read`，采用 **9 个三阶段并行 Job**（3 个 Linux 零排队门禁 + Stage 1 仅 1 路 macOS + Stage 2 仅 4 路 macOS，全程严控 ≤ 4 并发以彻底避免 macOS Runner 排队超时）：
+GitHub 开源免费额度总并发为 20，Linux Runner 秒级启动，而 `macos-26` 预览节点存在较严格的并发池配额。`.github/workflows/ci.yml` 顶层声明最小权限 `permissions: contents: read`，采用 **7 个三阶段并行 Job**（3 个 Linux 零排队门禁 + Stage 1 单路 macOS + Stage 2 双路 macOS，避免 macOS Runner 排队超时与重复编译）：
 
 ### Stage 1（T=0 立即并行启动：3 路 Linux + 1 路 macOS）
-1. **`static-quality-gate`**（`ubuntu-latest`）：`scripts/check_code_quality.py` 全量门禁 + `shellcheck`（约 5–8s）。
+1. **`static-quality-gate`**（`ubuntu-latest`）：`scripts/check_code_quality.py` 全量门禁 + `shellcheck`（约 6–8s）。
 2. **`rust-supply-chain-audit`**（`ubuntu-latest`）：`cargo fmt --check` + `cargo-deny`（CVE / 许可证 / 来源校验，约 10s）。
-3. **`rust-clippy-linux`**（`ubuntu-latest`）：全工作区严格 Clippy 门禁（约 40s，不占用 macOS 配额）。
+3. **`rust-clippy-linux`**（`ubuntu-latest`）：全工作区严格 Clippy 门禁（约 18–40s，不占用 macOS 配额）。
 4. **`rust-macos-tests-and-ffi`**（`macos-26`）：单台热缓存 macOS Runner 连续运行 Rust Unit / Security / Stress / `omm` CLI E2E，并**单次**编译 `OhMyMacCoreFFI.xcframework` + UniFFI Swift 绑定上传为 Artifact 供 Stage 2 共享。
 
-### Stage 2（下载预编译 FFI Artifact 后 4 路 macOS 并行扇出，严守 ≤ 5 并发上限）
-5. **`swift-core-tests`**（`macos-26`）：`OhMyMacCore` 单元测试（输出行覆盖率）+ 安全对抗 + UniFFI E2E + 并发吞吐压测。
-6. **`swift-features-tests`**（`macos-26`）：全仓 Swift 严格风格与 4 路并发格式化比对 + `OhMyMacUI` + `FeatureSoftware` + `FeatureCleanup` 单元与压测。
-7. **`swift-visual-regression`**（`macos-26`）：`OhMyMacShell` 视觉稳定性、0.0pt 防抖与严格像素/感知哈希回归，上传截图与 `visual-regression-report.json`。
-8. **`app-build-and-e2e-smoke`**（`macos-26`）：XcodeGen 生成工程 + `xcodebuild` 构建 `OhMyMac.app` + `scripts/verify-app-bundle.sh` 产物冒烟校验。
+### Stage 2（下载预编译 FFI Artifact 后 2 路 macOS 并行扇出，零排队拥塞）
+5. **`swift-tests-and-app-build`**（`macos-26`）：全仓 Swift 严格风格与 4 路并发格式比对 + `OhMyMacUI`、`OhMyMacCore`（单元与覆盖率/安全/E2E/压测）、`FeatureSoftware`、`FeatureCleanup` 全套测试 + `XcodeGen`/`xcodebuild`/`verify-app-bundle.sh` 应用构建与产物冒烟。
+6. **`swift-visual-regression`**（`macos-26`）：`OhMyMacShell` 视觉稳定性、0.0pt 防抖与严格像素/感知哈希回归，上传截图与 `visual-regression-report.json`。
 
 ### Stage 3（统一汇总门禁）
-9. **`ci-gate-summary`**（`ubuntu-latest`）：汇总全部 8 个上游 Job 状态写入 `$GITHUB_STEP_SUMMARY`，作为分支保护单一必选门禁。
+7. **`ci-gate-summary`**（`ubuntu-latest`）：汇总全部 6 个上游 Job 状态写入 `$GITHUB_STEP_SUMMARY`，作为分支保护单一必选门禁。
 
 ---
 

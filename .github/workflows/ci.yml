@@ -135,46 +135,11 @@ jobs:
           retention-days: 1
 
   # ============================================================================
-  # Stage 2: 4-way macOS Parallel Fan-Out (strictly within GitHub's 5-macOS cap)
+  # Stage 2: 2-way macOS Parallel Fan-Out (resilient against macos-26 pool caps)
   # ============================================================================
 
-  swift-core-tests:
-    name: Swift Core Tests (Unit+Cov / Security / E2E / Stress)
-    needs: [rust-macos-tests-and-ffi]
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download prebuilt Rust FFI artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ohmymac-rust-ffi
-          path: apple/Packages/OhMyMacCore
-
-      - name: Cache SwiftPM build artifacts (OhMyMacCore)
-        uses: actions/cache@v4
-        with:
-          path: apple/Packages/OhMyMacCore/.build
-          key: ${{ runner.os }}-spm-core-${{ hashFiles('apple/Packages/OhMyMacCore/Package.swift', 'apple/Packages/OhMyMacCore/Sources/**') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-core-
-
-      - name: Run OhMyMacCore Unit, Security, E2E & Stress tests with coverage
-        working-directory: apple/Packages/OhMyMacCore
-        run: |
-          swift test --enable-code-coverage \
-            --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|OhMyMacCoreTests\.OhMyMacCoreTests"
-          COV_JSON="$(swift test --show-codecov-path)"
-          if [[ -f "$COV_JSON" ]]; then
-            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d["data"][0]["totals"]["lines"]; print(f"OhMyMacCore Line Coverage: {t[\"percent\"]:.2f}% ({t[\"covered\"]}/{t[\"count\"]})")' "$COV_JSON" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          swift test --filter "CoreSecurityTests"
-          swift test --filter "CoreE2ETests"
-          swift test --filter "CoreStressTests"
-
-  swift-features-tests:
-    name: Swift Style, UI & Feature Tests (Software & Cleanup)
+  swift-tests-and-app-build:
+    name: Swift Style, Unit/Sec/E2E/Stress Tests & App Build
     needs: [rust-macos-tests-and-ffi]
     runs-on: macos-26
     steps:
@@ -215,6 +180,24 @@ jobs:
         working-directory: apple/Packages/OhMyMacUI
         run: swift test --enable-code-coverage
 
+      - name: Run OhMyMacCore Unit, Security, E2E & Stress tests with coverage
+        working-directory: apple/Packages/OhMyMacCore
+        run: |
+          swift test --enable-code-coverage \
+            --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+          COV_JSON="$(swift test --show-codecov-path)"
+          if [[ -f "$COV_JSON" ]]; then
+            python3 - "$COV_JSON" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          totals = data["data"][0]["totals"]["lines"]
+          print(f"- **OhMyMacCore Line Coverage**: `{totals['percent']:.2f}%` ({totals['covered']}/{totals['count']})")
+          PY
+          fi
+          swift test --filter "CoreSecurityTests"
+          swift test --filter "CoreE2ETests"
+          swift test --filter "CoreStressTests"
+
       - name: Run FeatureSoftware unit & stress tests
         working-directory: apple/Packages/FeatureSoftware
         run: swift test --enable-code-coverage
@@ -222,6 +205,26 @@ jobs:
       - name: Run FeatureCleanup unit & stress tests
         working-directory: apple/Packages/FeatureCleanup
         run: swift test --enable-code-coverage
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project, build OhMyMac.app & run bundle smoke verification
+        run: |
+          xcodegen generate --spec project.yml
+          xcodebuild \
+            -project OhMyMac.xcodeproj \
+            -scheme OhMyMac \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+          ./scripts/verify-app-bundle.sh build/DerivedData/Build/Products/Debug/OhMyMac.app
 
   swift-visual-regression:
     name: Swift Visual Stability & Pixel Regression Tests
@@ -251,40 +254,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  app-build-and-e2e-smoke:
-    name: macOS App Build & Bundle E2E Smoke
-    needs: [rust-macos-tests-and-ffi]
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download prebuilt Rust FFI artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ohmymac-rust-ffi
-          path: apple/Packages/OhMyMacCore
-
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-
-      - name: Generate Xcode project, build OhMyMac.app & run bundle smoke verification
-        run: |
-          xcodegen generate --spec project.yml
-          xcodebuild \
-            -project OhMyMac.xcodeproj \
-            -scheme OhMyMac \
-            -configuration Debug \
-            -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            build
-          ./scripts/verify-app-bundle.sh build/DerivedData/Build/Products/Debug/OhMyMac.app
-
   # ============================================================================
   # Stage 3: Consolidated Pipeline Gate Summary
   # ============================================================================
@@ -296,10 +265,8 @@ jobs:
       - rust-supply-chain-audit
       - rust-clippy-linux
       - rust-macos-tests-and-ffi
-      - swift-core-tests
-      - swift-features-tests
+      - swift-tests-and-app-build
       - swift-visual-regression
-      - app-build-and-e2e-smoke
     if: always()
     runs-on: ubuntu-latest
     steps:
