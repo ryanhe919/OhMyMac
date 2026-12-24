@@ -5,8 +5,9 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use omm_domain::{
-    ActivityModule, ActivityStatus, BinaryArchitecture, IgnoreMatchKind, IgnoreScope,
-    InstallSource, NewActivityEvent, NewIgnoreRule, SmartCarePreferences, SoftwareItem,
+    ActivityModule, ActivityStatus, BinaryArchitecture, CodeSignStatus, IgnoreMatchKind,
+    IgnoreScope, InstallSource, NewActivityEvent, NewIgnoreRule, NotarizationStatus,
+    SmartCarePreferences, SoftwareItem,
 };
 use omm_storage::{InMemorySoftwareStore, SqliteStorage};
 
@@ -47,6 +48,10 @@ fn sample_software_item(
         last_used_epoch: Some(1_730_000_000),
         app_group_ids: Vec::new(),
         requires_admin_upgrade: false,
+        code_sign_status: CodeSignStatus::Unknown,
+        signing_team_id: None,
+        notarization_status: NotarizationStatus::Unknown,
+        is_legacy_32bit: false,
     }
 }
 

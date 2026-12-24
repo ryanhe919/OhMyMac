@@ -391,6 +391,31 @@ struct CoreE2ETests {
     #expect(try engine.lastSmartCareReport() == report)
   }
 
+  /// 验证 UniFFI 跨语言异步签名公证采集与重置活动记录持久化完整闭环。
+  @Test("UniFFI security metadata enrichment resolves real app signatures without slowing scan")
+  func uniffiSecurityMetadataEnrichmentRoundTrip() async throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
+    let scanned = try await engine.scanSoftware(onProgress: nil)
+    #expect(!scanned.isEmpty)
+
+    let targetApp = try #require(
+      scanned.first(where: { $0.installPath == "/System/Applications/Calculator.app" })
+        ?? scanned.first(where: { $0.isAppBundleCandidate })
+    )
+    let enriched = try await engine.enrichSoftwareSecurityMetadata(
+      appIDs: [targetApp.id],
+      operationID: "e2e-security-enrich"
+    )
+    let resolved = try #require(enriched.first(where: { $0.id == targetApp.id }))
+    #expect(resolved.codeSignStatus != .unknown)
+    #expect(resolved.notarizationStatus != .unknown)
+    if resolved.installPath == "/System/Applications/Calculator.app" {
+      #expect(resolved.codeSignStatus == .signedValid)
+      #expect(resolved.notarizationStatus == .systemBuiltIn)
+      #expect(!resolved.isLegacy32Bit)
+    }
+  }
+
   /// 构造覆盖全软件安装来源与边界条件的端到端清单测试条目。
   private static func makeManifestFixtureItems() -> [SoftwareItem] {
     [

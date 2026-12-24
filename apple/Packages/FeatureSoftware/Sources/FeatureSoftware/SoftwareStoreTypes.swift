@@ -20,11 +20,27 @@ public enum AppManagementMode: String, CaseIterable, Identifiable, Sendable {
   }
 }
 
-/// 全部应用视图顶部快捷洞察卡片对应的筛选维度。
+/// 全部应用视图顶部快捷洞察卡片与风险筛选芯片对应的筛选维度。
 public enum QuickInsightFilter: Equatable, Sendable {
   case none
   case updatable
   case largeOrUnused
+  case unused
+  case legacy
+  case signatureRisk
+}
+
+/// 长期未用快捷筛选支持的可自定义闲置天数阈值。
+public enum UnusedDaysThreshold: Int, CaseIterable, Identifiable, Sendable {
+  case days30 = 30
+  case days90 = 90
+  case days180 = 180
+
+  public var id: Int { rawValue }
+
+  public var displayName: String {
+    L10n.tr("software.filter.unusedDays", rawValue)
+  }
 }
 
 /// 进入单应用深层关联文件清理页时的默认勾选预设。

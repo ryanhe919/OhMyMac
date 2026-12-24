@@ -157,6 +157,17 @@
 "arch.archIndependent" = "脚本 / 通用";
 "arch.unknown" = "未知";
 
+"security.codesign.signedValid" = "签名有效";
+"security.codesign.adHoc" = "Ad-hoc 签名";
+"security.codesign.unsigned" = "未签名";
+"security.codesign.brokenSignature" = "签名损坏";
+"security.codesign.unknown" = "未知";
+
+"security.notarization.notarized" = "已公证";
+"security.notarization.notNotarized" = "未公证";
+"security.notarization.systemBuiltIn" = "系统内置";
+"security.notarization.unknown" = "未知";
+
 "confidence.exact" = "精确匹配";
 "confidence.heuristic" = "疑似相关";
 
@@ -255,6 +266,14 @@
 "software.filter.compact.brew" = "Brew";
 "software.filter.compact.independent" = "独立";
 "software.filter.compact.system" = "系统";
+"software.filter.unused" = "长期未用";
+"software.filter.unusedDays" = "%lld 天以上";
+"software.filter.unusedTooltip" = "筛选超过 %lld 天未打开的应用";
+"software.filter.unusedThresholdMenu" = "设置未用天数阈值";
+"software.filter.legacy" = "遗留 / 旧架构";
+"software.filter.legacyTooltip" = "筛选 32 位不可运行应用或 Intel Rosetta 应用";
+"software.filter.signatureRisk" = "签名异常 / 未公证";
+"software.filter.signatureRiskTooltip" = "筛选未签名、签名损坏或未通过 Apple 公证的第三方应用";
 
 "software.channelFilter.allOutdated" = "可更新";
 "software.channelFilter.upToDate" = "已是最新";
@@ -329,6 +348,9 @@
 "software.row.context.reset" = "重置应用…";
 "software.row.context.uninstall" = "彻底卸载…";
 "software.row.context.copyPath" = "复制安装路径";
+"software.row.badge.brokenSignature" = "签名损坏";
+"software.row.badge.unsigned" = "未签名";
+"software.row.badge.legacy32Bit" = "32-bit";
 
 "software.pill.update" = "更新 %@";
 "software.pill.updateTooltip" = "发现新版本 %@";
@@ -346,6 +368,13 @@
 /* MARK: - Software Inspector */
 "inspector.closeTooltip" = "关闭详情";
 "inspector.arch" = "架构";
+"inspector.arch.legacy32Bit" = "32 位遗留（无法运行）";
+"inspector.arch.intelRosetta" = "Intel (Rosetta)";
+"inspector.security.section" = "签名与公证";
+"inspector.security.checking" = "正在校验…";
+"inspector.security.codeSign" = "代码签名";
+"inspector.security.teamId" = "Team ID";
+"inspector.security.notarization" = "公证状态";
 "inspector.brewToken" = "Brew 标识";
 "inspector.lastUsed" = "最近打开";
 "inspector.runState" = "运行状态";
@@ -577,7 +606,8 @@
 "trash.confirm.uninstall" = "确认卸载";
 "trash.confirm.reset" = "确认重置";
 "trash.confirm.move" = "移入废纸篓";
-"trash.resetWarning" = "将清除此应用的设置与登录状态并移入废纸篓，应用本体保留。";
+"trash.resetBannerTitle" = "保留应用本体，仅重置偏好与缓存";
+"trash.resetWarning" = "此操作不会删除 .app 本体，仅将偏好设置、缓存与应用数据可逆移入废纸篓并刷新系统偏好缓存。";
 "trash.runningHeader" = "%lld 个关联应用正在运行（%@）";
 "trash.quitBeforeClean" = "操作前先退出运行中的应用";
 "trash.section.binary" = "应用本体";
@@ -614,6 +644,8 @@
 "store.error.upgradeRunningBeforeTrash" = "正在执行更新，请等待完成后再清理。";
 "store.error.brewCacheSkipped" = "Homebrew 正在运行，已跳过其缓存。";
 "store.error.noRemovableFiles" = "所选应用中没有可安全移除的文件。";
+"store.error.resetProtectedApp" = "「%@」受系统保护，无法重置。";
+"store.error.noResettableFiles" = "未发现「%@」可重置的偏好设置、缓存或数据文件。";
 "store.sudo.expired" = "授权请求已失效";
 "store.sudo.cancelled" = "任务已取消";
 

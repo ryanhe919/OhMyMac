@@ -55,6 +55,7 @@ public struct SoftwareDashboardView: View {
       if store.items.isEmpty && !store.isScanning {
         await store.refresh()
       } else {
+        store.startBackgroundSecurityEnrichment()
         Task { await store.loadGlobalSpace() }
         Task { await store.checkUpdates() }
       }
@@ -67,6 +68,7 @@ public struct SoftwareDashboardView: View {
     .onChange(of: store.searchText) { store.reconcileSelection() }
     .onChange(of: store.selectedFilter) { store.reconcileSelection() }
     .onChange(of: store.quickInsight) { store.reconcileSelection() }
+    .onChange(of: store.unusedDaysThreshold) { store.reconcileSelection() }
     .onChange(of: store.showFormulaDependencies) { store.reconcileSelection() }
     .onChange(of: store.selectedItemID) { old, new in
       if old != nil && new == nil && layout.floatingInspector { listFocused = true }
@@ -225,7 +227,10 @@ public struct SoftwareDashboardView: View {
           .padding(.bottom, layout.short ? 10 : 14)
 
         sourceFilterRow
-          .padding(.bottom, layout.short ? 10 : 14)
+          .padding(.bottom, layout.short ? 8 : 10)
+
+        SoftwareQuickFilterBar(store: store)
+          .padding(.bottom, layout.short ? 8 : 12)
 
         if store.isBatchSelectionMode {
           batchSelectionBar

@@ -26,10 +26,11 @@ pub use models_smart_care::{
 pub use models_software::{
     FfiAppCacheSummary, FfiAppStorageBreakdown, FfiArtifactCategory, FfiAssociatedArtifact,
     FfiBinaryArchitecture, FfiBrewAdoptCaskRequest, FfiBrewInstallRequest, FfiBrewOutdatedEntry,
-    FfiConfidenceLevel, FfiCoreHealthInfo, FfiError, FfiGlobalSpaceReport, FfiInstallSource,
-    FfiLaunchItemRecord, FfiLaunchItemScope, FfiLaunchItemToggleRequest, FfiMasOutdatedEntry,
-    FfiOperationLogEvent, FfiOrphanLeftoverGroup, FfiScanProgressEvent, FfiSoftwareItem,
-    FfiSudoPromptRequest, OperationLogListener, ScanProgressListener, SudoAskpassProvider,
+    FfiCodeSignStatus, FfiConfidenceLevel, FfiCoreHealthInfo, FfiError, FfiGlobalSpaceReport,
+    FfiInstallSource, FfiLaunchItemRecord, FfiLaunchItemScope, FfiLaunchItemToggleRequest,
+    FfiMasOutdatedEntry, FfiNotarizationStatus, FfiOperationLogEvent, FfiOrphanLeftoverGroup,
+    FfiScanProgressEvent, FfiSoftwareItem, FfiSudoPromptRequest, OperationLogListener,
+    ScanProgressListener, SudoAskpassProvider,
 };
 pub use models_storage::{
     FfiActivityEvent, FfiActivityModule, FfiActivityStatus, FfiActivitySummary, FfiIgnoreMatchKind,

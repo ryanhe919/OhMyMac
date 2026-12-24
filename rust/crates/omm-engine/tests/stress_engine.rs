@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use omm_domain::{BinaryArchitecture, DomainError, InstallSource, SoftwareItem, SoftwareProvider};
+use omm_domain::{
+    BinaryArchitecture, CodeSignStatus, DomainError, InstallSource, NotarizationStatus,
+    SoftwareItem, SoftwareProvider,
+};
 use omm_engine::OhMyMacEngine;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -78,6 +81,10 @@ fn build_synthetic_software(provider_id: &str, index: usize) -> SoftwareItem {
         last_used_epoch: None,
         app_group_ids: vec![],
         requires_admin_upgrade: false,
+        code_sign_status: CodeSignStatus::Unknown,
+        signing_team_id: None,
+        notarization_status: NotarizationStatus::Unknown,
+        is_legacy_32bit: false,
     }
 }
 

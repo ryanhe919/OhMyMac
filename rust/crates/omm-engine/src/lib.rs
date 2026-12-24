@@ -13,6 +13,7 @@ mod smart_care;
 mod smart_care_cards;
 mod smart_care_prune;
 mod smart_care_score;
+mod software_security;
 #[cfg(test)]
 mod tests;
 
@@ -185,6 +186,7 @@ impl OhMyMacEngine {
 
         let mut merged = merge_software_items(all_items);
         enrich_mas_app_ids(&mut merged).await;
+        self.preserve_cached_security_metadata(&mut merged);
         merged.sort_by_key(|a| a.name.to_lowercase());
         self.storage.replace_all(merged.clone());
         self.persist_software_snapshot(&merged);

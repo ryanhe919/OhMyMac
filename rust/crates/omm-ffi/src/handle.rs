@@ -117,6 +117,19 @@ impl OhMyMacCoreHandle {
         Ok(items.into_iter().map(Into::into).collect())
     }
 
+    /// 异步采集应用包的静态代码签名、Team ID 与公证状态并更新缓存。
+    pub async fn enrich_software_security_metadata(
+        &self,
+        app_ids: Option<Vec<String>>,
+        operation_id: Option<String>,
+    ) -> Result<Vec<FfiSoftwareItem>, FfiError> {
+        let items = self
+            .engine
+            .enrich_software_security_metadata(app_ids, operation_id)
+            .await?;
+        Ok(items.into_iter().map(Into::into).collect())
+    }
+
     /// 校验目标路径是否允许被安全移除。
     pub fn validate_removable_path(&self, path: String) -> Result<bool, FfiError> {
         self.engine.validate_removable_path(Path::new(&path))?;

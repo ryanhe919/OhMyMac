@@ -44,6 +44,12 @@ extension SoftwareStore {
         guard updateStatus(for: item).isUpdateAvailable else { return false }
       case .largeOrUnused:
         guard item.isLargeOrUnused else { return false }
+      case .unused:
+        guard item.isUnused(forAtLeastDays: unusedDaysThreshold.rawValue) else { return false }
+      case .legacy:
+        guard item.isLegacyArchitecture else { return false }
+      case .signatureRisk:
+        guard item.hasObjectiveSignatureRisk else { return false }
       }
 
       if query.isEmpty { return true }
@@ -186,6 +192,19 @@ extension SoftwareStore {
 
   public var largeOrUnusedCount: Int {
     visibleUniverse.filter(\.isLargeOrUnused).count
+  }
+
+  public var unusedCount: Int {
+    let days = unusedDaysThreshold.rawValue
+    return visibleUniverse.filter { $0.isUnused(forAtLeastDays: days) }.count
+  }
+
+  public var legacyCount: Int {
+    visibleUniverse.filter(\.isLegacyArchitecture).count
+  }
+
+  public var signatureRiskCount: Int {
+    visibleUniverse.filter(\.hasObjectiveSignatureRisk).count
   }
 
   public var totalInventoryBytes: UInt64 {

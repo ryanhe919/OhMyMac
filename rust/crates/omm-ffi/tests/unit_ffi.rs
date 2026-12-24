@@ -4,15 +4,17 @@ use std::io;
 use std::path::PathBuf;
 
 use omm_domain::{
-    CleanupActionKind, CleanupActionRequest, CleanupCategory, CleanupConfig, DomainError,
+    BinaryArchitecture, CleanupActionKind, CleanupActionRequest, CleanupCategory, CleanupConfig,
+    CodeSignStatus, DomainError, InstallSource, NotarizationStatus, SoftwareItem,
 };
 use omm_engine::{BrewAdoptCaskRequest, BrewInstallRequest, LaunchItemToggleRequest};
 use omm_ffi::{
     FfiActivityModule, FfiActivityStatus, FfiBrewAdoptCaskRequest, FfiBrewInstallRequest,
-    FfiCleanupActionKind, FfiCleanupActionRequest, FfiCleanupCategory, FfiCleanupConfig, FfiError,
-    FfiIgnoreMatchKind, FfiIgnoreScope, FfiLaunchItemScope, FfiLaunchItemToggleRequest,
-    FfiNewActivityEvent, FfiNewIgnoreRule, FfiSmartCareDimension, FfiSmartCareDimensionStatus,
-    FfiSmartCarePreferences, OhMyMacCoreHandle,
+    FfiCleanupActionKind, FfiCleanupActionRequest, FfiCleanupCategory, FfiCleanupConfig,
+    FfiCodeSignStatus, FfiError, FfiIgnoreMatchKind, FfiIgnoreScope, FfiLaunchItemScope,
+    FfiLaunchItemToggleRequest, FfiNewActivityEvent, FfiNewIgnoreRule, FfiNotarizationStatus,
+    FfiSmartCareDimension, FfiSmartCareDimensionStatus, FfiSmartCarePreferences, FfiSoftwareItem,
+    OhMyMacCoreHandle,
 };
 
 /// 验证核心引擎句柄健康检查返回完整的版本、目标平台与提供方元信息。
@@ -467,5 +469,92 @@ async fn handle_smart_care_scan_and_health_score_round_trip()
         pruned.as_ref().map(|item| item.cards.len()),
         Some(report.cards.len())
     );
+    Ok(())
+}
+
+/// 验证软件静态安全元数据枚举、SoftwareItem 新增字段转换及空缓存安全采集句柄契约。
+#[tokio::test]
+async fn ffi_software_security_metadata_conversion_and_handle_contract()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sign_pairs = [
+        (CodeSignStatus::SignedValid, FfiCodeSignStatus::SignedValid),
+        (CodeSignStatus::AdHoc, FfiCodeSignStatus::AdHoc),
+        (CodeSignStatus::Unsigned, FfiCodeSignStatus::Unsigned),
+        (
+            CodeSignStatus::BrokenSignature,
+            FfiCodeSignStatus::BrokenSignature,
+        ),
+        (CodeSignStatus::Unknown, FfiCodeSignStatus::Unknown),
+    ];
+    for (domain_status, expected_ffi) in sign_pairs {
+        let converted: FfiCodeSignStatus = domain_status.into();
+        assert_eq!(converted, expected_ffi);
+    }
+
+    let nota_pairs = [
+        (
+            NotarizationStatus::Notarized,
+            FfiNotarizationStatus::Notarized,
+        ),
+        (
+            NotarizationStatus::NotNotarized,
+            FfiNotarizationStatus::NotNotarized,
+        ),
+        (
+            NotarizationStatus::SystemBuiltIn,
+            FfiNotarizationStatus::SystemBuiltIn,
+        ),
+        (NotarizationStatus::Unknown, FfiNotarizationStatus::Unknown),
+    ];
+    for (domain_nota, expected_ffi) in nota_pairs {
+        let converted: FfiNotarizationStatus = domain_nota.into();
+        assert_eq!(converted, expected_ffi);
+    }
+
+    let item = SoftwareItem {
+        id: "app:/Applications/LegacyRisk.app".to_string(),
+        name: "LegacyRisk".to_string(),
+        bundle_id: Some("com.example.legacyrisk".to_string()),
+        version: Some("1.0.0".to_string()),
+        bundle_version: Some("10".to_string()),
+        source: InstallSource::AppBundle,
+        install_path: "/Applications/LegacyRisk.app".to_string(),
+        resolved_path: None,
+        architecture: BinaryArchitecture::Intel,
+        disk_bytes: Some(42_000_000),
+        is_protected: false,
+        brew_token: None,
+        brew_tap: None,
+        installed_on_request: None,
+        is_pinned: false,
+        mas_app_id: None,
+        sparkle_feed_url: None,
+        sparkle_public_ed_key: None,
+        cask_zap_paths: Vec::new(),
+        last_used_epoch: Some(1_700_000_000),
+        app_group_ids: Vec::new(),
+        requires_admin_upgrade: false,
+        code_sign_status: CodeSignStatus::BrokenSignature,
+        signing_team_id: Some("TEAM998877".to_string()),
+        notarization_status: NotarizationStatus::NotNotarized,
+        is_legacy_32bit: true,
+    };
+    let ffi_item: FfiSoftwareItem = item.into();
+    assert_eq!(
+        ffi_item.code_sign_status,
+        FfiCodeSignStatus::BrokenSignature
+    );
+    assert_eq!(ffi_item.signing_team_id.as_deref(), Some("TEAM998877"));
+    assert_eq!(
+        ffi_item.notarization_status,
+        FfiNotarizationStatus::NotNotarized
+    );
+    assert!(ffi_item.is_legacy_32bit);
+
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
+    let empty_enriched = handle
+        .enrich_software_security_metadata(None, Some("ffi-sec-empty".to_string()))
+        .await?;
+    assert!(empty_enriched.is_empty());
     Ok(())
 }

@@ -10,6 +10,7 @@ libc.workspace = true
 omm-cleanup.workspace = true
 omm-domain.workspace = true
 omm-providers.workspace = true
+omm-scanner.workspace = true
 omm-storage.workspace = true
 omm-uninstaller.workspace = true
 serde_json.workspace = true

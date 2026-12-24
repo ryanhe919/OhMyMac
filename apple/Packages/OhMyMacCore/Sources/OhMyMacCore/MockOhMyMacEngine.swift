@@ -216,6 +216,36 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     return mockItems
   }
 
+  /// 模拟异步补齐未知应用条目的静态代码签名与公证状态
+  public func enrichSoftwareSecurityMetadata(
+    appIDs: [String]?,
+    operationID: String?
+  ) async throws -> [SoftwareItem] {
+    if simulatedDelayMs > 0 {
+      try await Task.sleep(for: .milliseconds(min(simulatedDelayMs, 60)))
+    }
+    let requested = appIDs.map(Set.init)
+    return mockItems.map { item in
+      guard item.isAppBundleCandidate else { return item }
+      if let requested, !requested.contains(item.id) { return item }
+      if item.codeSignStatus != .unknown && item.notarizationStatus != .unknown {
+        return item
+      }
+      if item.source == .system {
+        return item.withSecurityMetadata(
+          codeSignStatus: .signedValid,
+          signingTeamID: nil,
+          notarizationStatus: .systemBuiltIn
+        )
+      }
+      return item.withSecurityMetadata(
+        codeSignStatus: .signedValid,
+        signingTeamID: item.signingTeamID ?? "MOCKTEAM01",
+        notarizationStatus: .notarized
+      )
+    }
+  }
+
   /// 校验模拟移除路径是否合法且不属于受保护路径
   public func validateRemovablePath(_ path: String) throws -> Bool {
     if path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

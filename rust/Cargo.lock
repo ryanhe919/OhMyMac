@@ -624,6 +624,7 @@ dependencies = [
  "omm-cleanup",
  "omm-domain",
  "omm-providers",
+ "omm-scanner",
  "omm-storage",
  "omm-uninstaller",
  "serde_json",

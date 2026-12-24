@@ -2,11 +2,13 @@
 
 import Foundation
 import OhMyMacCore
+import Synchronization
 
 extension SoftwareStore {
   /// 执行完整软件清单扫描并按需触发空间与更新后台刷新。
   public func refresh(triggerBackgroundEnrichment: Bool = true) async {
     guard !isScanning else { return }
+    cancelSecurityEnrichment()
     isScanning = true
     lastError = nil
     refreshRunningApplications()
@@ -34,6 +36,7 @@ extension SoftwareStore {
       }
 
       if triggerBackgroundEnrichment {
+        startBackgroundSecurityEnrichment()
         Task { await loadGlobalSpace(force: true) }
         Task { await checkUpdates() }
       }
@@ -41,6 +44,91 @@ extension SoftwareStore {
       self.lastError = error.localizedDescription
     }
     isScanning = false
+  }
+
+  /// 在后台非阻塞异步采集应用静态代码签名与公证状态，重新扫描或释放时自动取消。
+  public func startBackgroundSecurityEnrichment(appIDs: [String]? = nil) {
+    let hasPendingApps = items.contains { item in
+      guard item.isAppBundleCandidate else { return false }
+      if let appIDs { return appIDs.contains(item.id) }
+      return item.codeSignStatus == .unknown || item.notarizationStatus == .unknown
+    }
+    guard hasPendingApps else { return }
+
+    cancelSecurityEnrichment()
+    let opID = "software_security:\(UUID().uuidString)"
+    let task = Task<Void, Never> { @MainActor [weak self] in
+      guard let self else { return }
+      await self.runSecurityEnrichment(appIDs: appIDs, operationID: opID)
+    }
+    securityEnrichmentState.withLock { state in
+      state = SecurityEnrichmentSlot(task: task, opID: opID)
+    }
+  }
+
+  /// 异步等待完成应用静态代码签名与公证状态采集并回填当前列表。
+  public func enrichSecurityMetadata(appIDs: [String]? = nil) async {
+    cancelSecurityEnrichment()
+    let opID = "software_security:\(UUID().uuidString)"
+    securityEnrichmentState.withLock { state in
+      state = SecurityEnrichmentSlot(task: nil, opID: opID)
+    }
+    await runSecurityEnrichment(appIDs: appIDs, operationID: opID)
+  }
+
+  /// 取消当前正在运行的后台应用安全元数据采集任务与底层引擎操作。
+  public func cancelSecurityEnrichment() {
+    let previous = securityEnrichmentState.withLock { state -> SecurityEnrichmentSlot in
+      let current = state
+      state = SecurityEnrichmentSlot()
+      return current
+    }
+    previous.task?.cancel()
+    if let previousOpID = previous.opID {
+      _ = engine.cancelOperation(operationID: previousOpID)
+    }
+    isEnrichingSecurityMetadata = false
+  }
+
+  /// 执行底层安全元数据采集并将结果无闪烁合并进当前软件列表。
+  private func runSecurityEnrichment(appIDs: [String]?, operationID: String) async {
+    isEnrichingSecurityMetadata = true
+    defer {
+      let stillActive = securityEnrichmentState.withLock { state -> Bool in
+        guard state.opID == operationID else { return false }
+        state = SecurityEnrichmentSlot()
+        return true
+      }
+      if stillActive {
+        isEnrichingSecurityMetadata = false
+      }
+    }
+
+    guard
+      let enriched = try? await engine.enrichSoftwareSecurityMetadata(
+        appIDs: appIDs,
+        operationID: operationID
+      ),
+      !Task.isCancelled
+    else {
+      return
+    }
+
+    let isCurrent = securityEnrichmentState.withLock { state -> Bool in
+      state.opID == operationID
+    }
+    guard isCurrent else { return }
+
+    let metadataByID = Dictionary(uniqueKeysWithValues: enriched.map { ($0.id, $0) })
+    items = items.map { existing in
+      guard let updated = metadataByID[existing.id] else { return existing }
+      return existing.withSecurityMetadata(
+        codeSignStatus: updated.codeSignStatus,
+        signingTeamID: updated.signingTeamID,
+        notarizationStatus: updated.notarizationStatus
+      )
+    }
+    reconcileSelection()
   }
 
   /// 加载指定软件的存储占用与关联文件明细。

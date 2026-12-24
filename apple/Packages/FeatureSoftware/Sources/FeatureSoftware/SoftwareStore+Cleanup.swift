@@ -4,6 +4,85 @@ import Foundation
 import OhMyMacCore
 
 extension SoftwareStore {
+  private static let resettableCategories: Set<ArtifactCategory> = [  // 重置应用允许清理分类
+    .preferences,
+    .cache,
+    .logs,
+    .userData,
+    .container,
+    .groupContainer,
+    .shipItUpdater,
+  ]
+
+  /// 发起显式一键应用重置流程：严禁移除应用本体，仅将偏好、缓存与用户数据提交废纸篓确认。
+  public func requestResetApp(_ item: SoftwareItem) async {
+    guard !isUpgrading, !isMovingToTrash else {
+      lastError = L10n.tr("store.error.upgradeRunningBeforeTrash")
+      return
+    }
+    guard !item.isProtected, item.source != .system else {
+      lastError = L10n.tr("store.error.resetProtectedApp", item.name)
+      return
+    }
+
+    await loadBreakdown(for: item)
+    guard let breakdown = breakdowns[item.id] else {
+      lastError = L10n.tr("store.error.noResettableFiles", item.name)
+      return
+    }
+
+    let resetArtifacts = Self.filterResettableArtifacts(for: item, from: breakdown.artifacts)
+    guard !resetArtifacts.isEmpty else {
+      lastError = L10n.tr("store.error.noResettableFiles", item.name)
+      return
+    }
+
+    await prepareTrashConfirmation(
+      artifacts: resetArtifacts,
+      title: L10n.tr("cleaner.confirm.resetTitle", item.name),
+      subtitle: L10n.tr("cleaner.confirm.resetSubtitle"),
+      isDestructiveUninstall: false,
+      isDestructiveReset: true,
+      relatedApps: [item]
+    )
+  }
+
+  /// 过滤出可安全用于应用重置的精确关联数据，严格排除 .app 本体及包内路径。
+  public static func filterResettableArtifacts(
+    for item: SoftwareItem,
+    from artifacts: [AssociatedArtifact]
+  ) -> [AssociatedArtifact] {
+    var protectedBundlePaths = Set<String>()
+    for rawPath in [item.installPath, item.resolvedPath].compactMap({ $0 }) where !rawPath.isEmpty {
+      let standardized = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+      let canonical = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL
+        .path
+      protectedBundlePaths.insert(standardized)
+      protectedBundlePaths.insert(canonical)
+    }
+
+    return artifacts.filter { artifact in
+      guard artifact.category != .appBinary,
+        Self.resettableCategories.contains(artifact.category),
+        artifact.confidence == .exact,
+        artifact.isSelectableForRemoval
+      else {
+        return false
+      }
+      let artStd = URL(fileURLWithPath: artifact.path).standardizedFileURL.path
+      let artCanon = URL(fileURLWithPath: artifact.path).resolvingSymlinksInPath()
+        .standardizedFileURL.path
+      for bundlePath in protectedBundlePaths {
+        if artStd == bundlePath || artCanon == bundlePath
+          || artStd.hasPrefix(bundlePath + "/") || artCanon.hasPrefix(bundlePath + "/")
+        {
+          return false
+        }
+      }
+      return true
+    }
+  }
+
   /// 检查安全前置条件并发起文件移入废纸篓的确认弹窗请求。
   public func requestTrash(
     artifacts: [AssociatedArtifact],
@@ -18,37 +97,56 @@ extension SoftwareStore {
       return
     }
     guard !artifacts.isEmpty else { return }
-    refreshRunningApplications()
 
     Task { @MainActor in
-      let externalBrew = await MacOSHostServices.isHomebrewProcessRunningAsync()
-      let brewActive = isUpgrading || externalBrew
-      let filteredArtifacts =
-        brewActive
-        ? artifacts.filter { $0.category != .homebrewCache }
-        : artifacts
-      let skippedBrewCache = filteredArtifacts.count < artifacts.count
-
-      if filteredArtifacts.isEmpty, skippedBrewCache {
-        lastError = L10n.tr("store.error.brewCacheSkipped")
-        return
-      }
-
-      let effectiveSubtitle =
-        skippedBrewCache
-        ? L10n.tr("store.status.skippedBrewCacheNote", subtitle)
-        : subtitle
-      let running = relatedApps.filter { isRunning($0) }
-      pendingTrashRequest = TrashConfirmationRequest(
+      await prepareTrashConfirmation(
+        artifacts: artifacts,
         title: title,
-        subtitle: effectiveSubtitle,
+        subtitle: subtitle,
         isDestructiveUninstall: isDestructiveUninstall,
         isDestructiveReset: isDestructiveReset,
-        artifacts: filteredArtifacts,
-        relatedApps: relatedApps,
-        runningApps: running
+        relatedApps: relatedApps
       )
     }
+  }
+
+  /// 异步检查外部 Homebrew 冲突与运行中应用并生成待确认的废纸篓弹窗请求。
+  private func prepareTrashConfirmation(
+    artifacts: [AssociatedArtifact],
+    title: String,
+    subtitle: String,
+    isDestructiveUninstall: Bool,
+    isDestructiveReset: Bool,
+    relatedApps: [SoftwareItem]
+  ) async {
+    refreshRunningApplications()
+    let externalBrew = await MacOSHostServices.isHomebrewProcessRunningAsync()
+    let brewActive = isUpgrading || externalBrew
+    let filteredArtifacts =
+      brewActive
+      ? artifacts.filter { $0.category != .homebrewCache }
+      : artifacts
+    let skippedBrewCache = filteredArtifacts.count < artifacts.count
+
+    if filteredArtifacts.isEmpty, skippedBrewCache {
+      lastError = L10n.tr("store.error.brewCacheSkipped")
+      return
+    }
+
+    let effectiveSubtitle =
+      skippedBrewCache
+      ? L10n.tr("store.status.skippedBrewCacheNote", subtitle)
+      : subtitle
+    let running = relatedApps.filter { isRunning($0) }
+    pendingTrashRequest = TrashConfirmationRequest(
+      title: title,
+      subtitle: effectiveSubtitle,
+      isDestructiveUninstall: isDestructiveUninstall,
+      isDestructiveReset: isDestructiveReset,
+      artifacts: filteredArtifacts,
+      relatedApps: relatedApps,
+      runningApps: running
+    )
   }
 
   /// 收集批量勾选应用的精确关联文件并发起批量卸载确认。
@@ -137,7 +235,7 @@ extension SoftwareStore {
     let action =
       removedBinaries
       ? "app_uninstall"
-      : (isDestructiveReset ? "app_reset" : "space_cleanup")
+      : (isDestructiveReset ? "reset_app" : "space_cleanup")
     let status: ActivityStatus
     if report.failures.isEmpty {
       status = .succeeded

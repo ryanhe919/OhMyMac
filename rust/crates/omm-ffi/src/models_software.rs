@@ -23,6 +23,25 @@ pub enum FfiBinaryArchitecture {
     Unknown,
 }
 
+/// 跨 FFI 传输的静态代码签名校验状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCodeSignStatus {
+    SignedValid,
+    AdHoc,
+    Unsigned,
+    BrokenSignature,
+    Unknown,
+}
+
+/// 跨 FFI 传输的 Apple 公证与系统内置信任状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiNotarizationStatus {
+    Notarized,
+    NotNotarized,
+    SystemBuiltIn,
+    Unknown,
+}
+
 /// 跨 FFI 传输的关联残留文件匹配置信度等级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiConfidenceLevel {
@@ -90,6 +109,10 @@ pub struct FfiSoftwareItem {
     pub last_used_epoch: Option<u64>,
     pub app_group_ids: Vec<String>,
     pub requires_admin_upgrade: bool,
+    pub code_sign_status: FfiCodeSignStatus,
+    pub signing_team_id: Option<String>,
+    pub notarization_status: FfiNotarizationStatus,
+    pub is_legacy_32bit: bool,
 }
 
 /// 跨 FFI 传输的单个应用关联文件或目录描述。

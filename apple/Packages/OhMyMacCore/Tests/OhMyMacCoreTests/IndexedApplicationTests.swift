@@ -35,7 +35,14 @@ struct IndexedApplicationTests {
     let item = SoftwareItem(
       id: "a", name: "Example", bundleID: "example.app",
       version: "2", source: .system, installPath: "/System/Example.app",
-      architecture: .appleSilicon, diskBytes: 0, isProtected: true)
-    #expect(item.fillingMissingFields(from: attributes) == item)
+      architecture: .appleSilicon, diskBytes: 0, isProtected: true,
+      codeSignStatus: .signedValid, signingTeamID: "TEAM42",
+      notarizationStatus: .systemBuiltIn, isLegacy32Bit: true)
+    let enriched = item.fillingMissingFields(from: attributes)
+    #expect(enriched == item)
+    #expect(enriched.codeSignStatus == .signedValid)
+    #expect(enriched.signingTeamID == "TEAM42")
+    #expect(enriched.notarizationStatus == .systemBuiltIn)
+    #expect(enriched.isLegacy32Bit)
   }
 }

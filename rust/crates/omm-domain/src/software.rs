@@ -40,6 +40,38 @@ pub enum BinaryArchitecture {
     Unknown,
 }
 
+/// 标识应用包静态代码签名的客观技术校验状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeSignStatus {
+    /// 已通过有效开发者或官方证书签名且密封校验通过。
+    SignedValid,
+    /// 仅使用 Ad-hoc 临时签名。
+    AdHoc,
+    /// 应用包未附带任何代码签名。
+    Unsigned,
+    /// 应用包存在签名但完整密封校验失败或被篡改。
+    BrokenSignature,
+    /// 尚未完成检测或无法确定签名状态。
+    #[default]
+    Unknown,
+}
+
+/// 标识应用包的 Apple 公证与系统内置信任状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotarizationStatus {
+    /// 已通过 Apple 公证或来自 App Store 及官方签名信任链。
+    Notarized,
+    /// 未通过 Apple 公证或被 Gatekeeper 拒绝评估。
+    NotNotarized,
+    /// macOS 系统内置组件或平台二进制。
+    SystemBuiltIn,
+    /// 尚未完成检测或无法确定公证状态。
+    #[default]
+    Unknown,
+}
+
 /// 标识卸载关联文件匹配结果的可信度等级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,6 +184,18 @@ pub struct SoftwareItem {
     pub app_group_ids: Vec<String>,
     /// 升级时是否需要管理员权限。
     pub requires_admin_upgrade: bool,
+    /// 静态代码签名校验状态。
+    #[serde(default)]
+    pub code_sign_status: CodeSignStatus,
+    /// 代码签名证书关联的开发者团队标识。
+    #[serde(default)]
+    pub signing_team_id: Option<String>,
+    /// Apple 公证或系统内置状态。
+    #[serde(default)]
+    pub notarization_status: NotarizationStatus,
+    /// 是否为仅含 32 位 Mach-O 切片的遗留应用。
+    #[serde(default)]
+    pub is_legacy_32bit: bool,
 }
 
 /// 描述归属于某个应用或全局缓存的关联文件条目。

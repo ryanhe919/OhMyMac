@@ -3,6 +3,13 @@
 import Foundation
 import Observation
 import OhMyMacCore
+import Synchronization
+
+/// 保存后台代码签名采集任务与对应操作标识的并发安全槽位。
+struct SecurityEnrichmentSlot: Sendable {
+  var task: Task<Void, Never>?
+  var opID: String?
+}
 
 /// 软件管理模块的可观察业务状态容器。
 @MainActor
@@ -18,8 +25,13 @@ public final class SoftwareStore {
   public var searchText = ""
   public var selectedFilter: SoftwareFilter = .all
   public var quickInsight: QuickInsightFilter = .none
+  public var unusedDaysThreshold: UnusedDaysThreshold = .days90
   public var sortOrder: SoftwareSortOrder = .nameAscending
   public var showFormulaDependencies = false
+  public internal(set) var isEnrichingSecurityMetadata = false
+  @ObservationIgnored let securityEnrichmentState = Mutex<SecurityEnrichmentSlot>(
+    SecurityEnrichmentSlot()
+  )
   public var inspectingFilesForAppID: SoftwareItem.ID?
   public var pendingInitialCleanerPreset: CleanerInitialPreset = .cachesOnly
 
@@ -178,6 +190,19 @@ public final class SoftwareStore {
     if let report = initialSpaceReport {
       self.selectedSpaceArtifactIDs = Self.defaultSafeSpaceSelection(
         from: report, includeSystem: true)
+    }
+  }
+
+  /// 释放状态容器时取消尚未完成的后台代码签名采集任务。
+  deinit {
+    let current = securityEnrichmentState.withLock { state -> SecurityEnrichmentSlot in
+      let snapshot = state
+      state = SecurityEnrichmentSlot()
+      return snapshot
+    }
+    current.task?.cancel()
+    if let opID = current.opID {
+      _ = engine.cancelOperation(operationID: opID)
     }
   }
 }

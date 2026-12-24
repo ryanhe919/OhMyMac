@@ -4,19 +4,20 @@ use std::path::PathBuf;
 
 use omm_domain::{
     AppCacheSummary, AppStorageBreakdown, ArtifactCategory, AssociatedArtifact, BinaryArchitecture,
-    BrewOutdatedEntry, ConfidenceLevel, CoreHealthInfo, DomainError, GlobalSpaceReport,
-    InstallSource, LaunchItemRecord, LaunchItemScope, MasOutdatedEntry, OperationLogEvent,
-    OrphanLeftoverGroup, ScanProgressEvent, SoftwareItem, SudoPromptRequest,
+    BrewOutdatedEntry, CodeSignStatus, ConfidenceLevel, CoreHealthInfo, DomainError,
+    GlobalSpaceReport, InstallSource, LaunchItemRecord, LaunchItemScope, MasOutdatedEntry,
+    NotarizationStatus, OperationLogEvent, OrphanLeftoverGroup, ScanProgressEvent, SoftwareItem,
+    SudoPromptRequest,
 };
 use omm_engine::{BrewAdoptCaskRequest, BrewInstallRequest, LaunchItemToggleRequest};
 
 use crate::models_software::{
     FfiAppCacheSummary, FfiAppStorageBreakdown, FfiArtifactCategory, FfiAssociatedArtifact,
     FfiBinaryArchitecture, FfiBrewAdoptCaskRequest, FfiBrewInstallRequest, FfiBrewOutdatedEntry,
-    FfiConfidenceLevel, FfiCoreHealthInfo, FfiError, FfiGlobalSpaceReport, FfiInstallSource,
-    FfiLaunchItemRecord, FfiLaunchItemScope, FfiLaunchItemToggleRequest, FfiMasOutdatedEntry,
-    FfiOperationLogEvent, FfiOrphanLeftoverGroup, FfiScanProgressEvent, FfiSoftwareItem,
-    FfiSudoPromptRequest,
+    FfiCodeSignStatus, FfiConfidenceLevel, FfiCoreHealthInfo, FfiError, FfiGlobalSpaceReport,
+    FfiInstallSource, FfiLaunchItemRecord, FfiLaunchItemScope, FfiLaunchItemToggleRequest,
+    FfiMasOutdatedEntry, FfiNotarizationStatus, FfiOperationLogEvent, FfiOrphanLeftoverGroup,
+    FfiScanProgressEvent, FfiSoftwareItem, FfiSudoPromptRequest,
 };
 
 impl From<InstallSource> for FfiInstallSource {
@@ -42,6 +43,31 @@ impl From<BinaryArchitecture> for FfiBinaryArchitecture {
             BinaryArchitecture::Universal => Self::Universal,
             BinaryArchitecture::ArchIndependent => Self::ArchIndependent,
             BinaryArchitecture::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<CodeSignStatus> for FfiCodeSignStatus {
+    /// 将领域静态代码签名状态转换为 FFI 枚举。
+    fn from(value: CodeSignStatus) -> Self {
+        match value {
+            CodeSignStatus::SignedValid => Self::SignedValid,
+            CodeSignStatus::AdHoc => Self::AdHoc,
+            CodeSignStatus::Unsigned => Self::Unsigned,
+            CodeSignStatus::BrokenSignature => Self::BrokenSignature,
+            CodeSignStatus::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<NotarizationStatus> for FfiNotarizationStatus {
+    /// 将领域公证与系统内置状态转换为 FFI 枚举。
+    fn from(value: NotarizationStatus) -> Self {
+        match value {
+            NotarizationStatus::Notarized => Self::Notarized,
+            NotarizationStatus::NotNotarized => Self::NotNotarized,
+            NotarizationStatus::SystemBuiltIn => Self::SystemBuiltIn,
+            NotarizationStatus::Unknown => Self::Unknown,
         }
     }
 }
@@ -138,6 +164,10 @@ impl From<SoftwareItem> for FfiSoftwareItem {
             last_used_epoch: value.last_used_epoch,
             app_group_ids: value.app_group_ids,
             requires_admin_upgrade: value.requires_admin_upgrade,
+            code_sign_status: value.code_sign_status.into(),
+            signing_team_id: value.signing_team_id,
+            notarization_status: value.notarization_status.into(),
+            is_legacy_32bit: value.is_legacy_32bit,
         }
     }
 }

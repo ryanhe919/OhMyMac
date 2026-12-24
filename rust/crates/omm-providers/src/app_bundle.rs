@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use omm_domain::{
-    DomainError, InstallSource, MacOsSafetyGuard, SafetyGuard, SoftwareItem, SoftwareProvider,
+    CodeSignStatus, DomainError, InstallSource, MacOsSafetyGuard, NotarizationStatus, SafetyGuard,
+    SoftwareItem, SoftwareProvider,
 };
 use omm_scanner::DiscoveredApp;
 use rayon::prelude::*;
@@ -104,8 +105,8 @@ fn build_app_bundle_item(app: DiscoveredApp, guard: &MacOsSafetyGuard) -> Softwa
         InstallSource::AppBundle
     };
 
-    let arch =
-        omm_scanner::detect_app_architecture(canonical_path, meta.executable_name.as_deref());
+    let (arch, is_legacy_32bit) =
+        omm_scanner::detect_app_macho_profile(canonical_path, meta.executable_name.as_deref());
     let disk_usage = omm_scanner::calculate_disk_usage(canonical_path);
     let last_used = omm_scanner::file_mtime_epoch(canonical_path);
 
@@ -132,5 +133,9 @@ fn build_app_bundle_item(app: DiscoveredApp, guard: &MacOsSafetyGuard) -> Softwa
         last_used_epoch: last_used,
         app_group_ids: meta.app_group_ids,
         requires_admin_upgrade: false,
+        code_sign_status: CodeSignStatus::Unknown,
+        signing_team_id: None,
+        notarization_status: NotarizationStatus::Unknown,
+        is_legacy_32bit,
     }
 }

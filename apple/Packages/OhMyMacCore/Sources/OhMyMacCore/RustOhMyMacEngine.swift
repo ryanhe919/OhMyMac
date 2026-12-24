@@ -68,6 +68,24 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 异步采集应用包的静态代码签名、Team ID 与公证状态并刷新本地展示缓存
+  public func enrichSoftwareSecurityMetadata(
+    appIDs: [String]?,
+    operationID: String?
+  ) async throws -> [SoftwareItem] {
+    do {
+      let rawItems = try await handle.enrichSoftwareSecurityMetadata(
+        appIds: appIDs,
+        operationId: operationID
+      )
+      let items = rawItems.map { Self.mapItem($0).withIndexedApplicationInfo() }
+      displaySnapshot.withLock { $0 = items }
+      return items
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
   /// 校验指定路径是否满足安全移除条件
   public func validateRemovablePath(_ path: String) throws -> Bool {
     do {

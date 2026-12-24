@@ -59,7 +59,11 @@ extension SoftwareItem {
       caskZapPaths: caskZapPaths,
       lastUsedEpoch: indexedLastUsed ?? lastUsedEpoch,
       appGroupIDs: appGroupIDs,
-      requiresAdminUpgrade: requiresAdminUpgrade
+      requiresAdminUpgrade: requiresAdminUpgrade,
+      codeSignStatus: codeSignStatus,
+      signingTeamID: signingTeamID,
+      notarizationStatus: notarizationStatus,
+      isLegacy32Bit: isLegacy32Bit
     )
   }
 }
