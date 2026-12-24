@@ -36,6 +36,8 @@ jobs:
         env:
           RUNNER_MODE: ${{ inputs.runner_mode || 'auto' }}
           RUNNERS_READ_TOKEN: ${{ secrets.RUNNERS_READ_TOKEN }}
+          SELF_HOSTED_MAC_HEARTBEAT: ${{ vars.SELF_HOSTED_MAC_HEARTBEAT }}
+          HEARTBEAT_TTL_SECONDS: "420"
           TARGET_LABEL: ohmymac-mac
         run: |
           set -euo pipefail
@@ -56,42 +58,54 @@ jobs:
             exit 0
           fi
 
-          if [[ -z "${RUNNERS_READ_TOKEN}" ]]; then
-            echo "::notice::Secret RUNNERS_READ_TOKEN is not configured; falling back to GitHub-hosted macos-15."
-            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
-            echo "mode=github-hosted (no-token)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          if [[ -n "${RUNNERS_READ_TOKEN}" ]]; then
+            HTTP_BODY="$(mktemp)"
+            HTTP_CODE="$(curl -sS -o "$HTTP_BODY" -w '%{http_code}' \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${RUNNERS_READ_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" || echo "000")"
 
-          HTTP_BODY="$(mktemp)"
-          HTTP_CODE="$(curl -sS -o "$HTTP_BODY" -w '%{http_code}' \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${RUNNERS_READ_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" || echo "000")"
+            if [[ "$HTTP_CODE" == "200" ]]; then
+              ONLINE_COUNT="$(jq --arg label "$TARGET_LABEL" \
+                '[.runners[] | select(.status == "online") | select(any(.labels[]; .name == $label))] | length' \
+                "$HTTP_BODY" 2>/dev/null || echo "0")"
+              rm -f "$HTTP_BODY"
 
-          if [[ "$HTTP_CODE" != "200" ]]; then
-            echo "::warning::Failed to query repository runners API (HTTP ${HTTP_CODE}); falling back to GitHub-hosted macos-15."
+              if [[ "${ONLINE_COUNT:-0}" -gt 0 ]]; then
+                echo "Found ${ONLINE_COUNT} online self-hosted runner(s) matching '${TARGET_LABEL}' via API."
+                echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+                echo "mode=self-hosted (api ${ONLINE_COUNT} online)" >> "$GITHUB_OUTPUT"
+              else
+                echo "No online self-hosted runner matching '${TARGET_LABEL}' via API; falling back to GitHub-hosted macos-15."
+                echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+                echo "mode=github-hosted (api-offline)" >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
+            fi
+
+            echo "::warning::Failed to query repository runners API (HTTP ${HTTP_CODE}); checking heartbeat fallback."
             rm -f "$HTTP_BODY"
+          fi
+
+          if [[ "${SELF_HOSTED_MAC_HEARTBEAT}" =~ ^[0-9]+$ && "${SELF_HOSTED_MAC_HEARTBEAT}" -gt 0 ]]; then
+            NOW_UTC="$(date -u +%s)"
+            AGE=$((NOW_UTC - SELF_HOSTED_MAC_HEARTBEAT))
+            if (( AGE >= -120 && AGE <= HEARTBEAT_TTL_SECONDS )); then
+              echo "Fresh self-hosted heartbeat detected (${AGE}s ago, TTL=${HEARTBEAT_TTL_SECONDS}s)."
+              echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
+              echo "mode=self-hosted (heartbeat ${AGE}s ago)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Self-hosted heartbeat is stale (${AGE}s > ${HEARTBEAT_TTL_SECONDS}s); falling back to GitHub-hosted macos-15."
             echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
-            echo "mode=github-hosted (api-error-${HTTP_CODE})" >> "$GITHUB_OUTPUT"
+            echo "mode=github-hosted (heartbeat-stale-${AGE}s)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          ONLINE_COUNT="$(jq --arg label "$TARGET_LABEL" \
-            '[.runners[] | select(.status == "online") | select(any(.labels[]; .name == $label))] | length' \
-            "$HTTP_BODY" 2>/dev/null || echo "0")"
-          rm -f "$HTTP_BODY"
-
-          if [[ "${ONLINE_COUNT:-0}" -gt 0 ]]; then
-            echo "Found ${ONLINE_COUNT} online self-hosted runner(s) matching '${TARGET_LABEL}'."
-            echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
-            echo "mode=self-hosted (${ONLINE_COUNT} online)" >> "$GITHUB_OUTPUT"
-          else
-            echo "No online self-hosted runner matching '${TARGET_LABEL}'; falling back to GitHub-hosted macos-15."
-            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
-            echo "mode=github-hosted (offline-fallback)" >> "$GITHUB_OUTPUT"
-          fi
+          echo "Self-hosted runner marked offline or no online signal configured; falling back to GitHub-hosted macos-15."
+          echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
+          echo "mode=github-hosted (heartbeat-offline)" >> "$GITHUB_OUTPUT"
 
   verify:
     name: Pre-Release Style & Tests
