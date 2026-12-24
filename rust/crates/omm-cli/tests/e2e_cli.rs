@@ -6,9 +6,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use omm_domain::{
-    ActivityEvent, ActivitySummary, CleanupCategory, CleanupConfig, CleanupScanReport, IgnoreRule,
-    MaintenanceOverview, MaintenanceRunReport, MaintenanceTaskId, MaintenanceTaskStatus,
-    SmartCareDimension, SmartCareDimensionStatus, SmartCareReport,
+    ActivityEvent, ActivitySummary, CleanupCategory, CleanupConfig, CleanupScanReport,
+    ExtensionCategory, ExtensionInventory, IgnoreRule, MaintenanceOverview, MaintenanceRunReport,
+    MaintenanceTaskId, MaintenanceTaskStatus, SmartCareDimension, SmartCareDimensionStatus,
+    SmartCareReport,
 };
 use serde_json::Value;
 
@@ -466,6 +467,84 @@ fn e2e_perf_list_and_run_cli_contract() -> TestResult {
     assert!(events.len() >= 2);
 
     let invalid_out = run_omm(&["perf", "run", "unknown_perf_task_xyz"], Some(&home_root))?;
+    assert_eq!(invalid_out.status.code(), Some(EXIT_CODE_REJECTED));
+    let stderr = String::from_utf8_lossy(&invalid_out.stderr);
+    assert!(!stderr.contains("panicked at"));
+    Ok(())
+}
+
+/// 验证 extensions list 子命令支持 JSON 与表格输出、分类过滤及非法分类安全拒绝。
+#[test]
+fn e2e_extensions_list_cli_contract() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
+    let home_root = fs::canonicalize(isolated_home.path())?;
+    let spotlight_bundle = home_root.join("Library/Spotlight/CliSynth.mdimporter/Contents");
+    fs::create_dir_all(&spotlight_bundle)?;
+    fs::write(
+        spotlight_bundle.join("Info.plist"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <plist version=\"1.0\"><dict>\
+         <key>CFBundleDisplayName</key><string>CLI Synth Spotlight</string>\
+         <key>CFBundleIdentifier</key><string>com.ohmymac.cli.synth</string>\
+         <key>CFBundleShortVersionString</key><string>1.2.0</string>\
+         </dict></plist>",
+    )?;
+
+    let list_json_out = run_omm(&["extensions", "list", "--json"], Some(&home_root))?;
+    assert_eq!(
+        list_json_out.status.code(),
+        Some(0),
+        "extensions list --json failed: stderr={}",
+        String::from_utf8_lossy(&list_json_out.stderr)
+    );
+    let inventory: ExtensionInventory = serde_json::from_slice(&list_json_out.stdout)?;
+    assert!(inventory.scanned_at_epoch_secs > 0);
+    assert!(
+        inventory
+            .items
+            .iter()
+            .any(|item| item.name == "CLI Synth Spotlight"
+                && item.category == ExtensionCategory::SpotlightImporter
+                && item.can_remove)
+    );
+
+    let filtered_out = run_omm(
+        &[
+            "extensions",
+            "list",
+            "--category",
+            "spotlight_importer",
+            "--json",
+        ],
+        Some(&home_root),
+    )?;
+    assert_eq!(filtered_out.status.code(), Some(0));
+    let filtered: ExtensionInventory = serde_json::from_slice(&filtered_out.stdout)?;
+    assert!(
+        filtered
+            .items
+            .iter()
+            .all(|item| item.category == ExtensionCategory::SpotlightImporter)
+    );
+    assert!(
+        filtered
+            .items
+            .iter()
+            .any(|item| item.name == "CLI Synth Spotlight")
+    );
+
+    let table_out = run_omm(
+        &["extensions", "list", "--category", "spotlight_importer"],
+        Some(&home_root),
+    )?;
+    assert_eq!(table_out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&table_out.stdout);
+    assert!(stdout.contains("CLI Synth Spotlight"));
+
+    let invalid_out = run_omm(
+        &["extensions", "list", "--category", "nonexistent_cat_xyz"],
+        Some(&home_root),
+    )?;
     assert_eq!(invalid_out.status.code(), Some(EXIT_CODE_REJECTED));
     let stderr = String::from_utf8_lossy(&invalid_out.stderr);
     assert!(!stderr.contains("panicked at"));

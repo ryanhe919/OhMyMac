@@ -8,6 +8,7 @@ public enum AppManagementMode: String, CaseIterable, Identifiable, Sendable {
   case allApps
   case updates
   case spaceCleanup
+  case extensions
 
   public var id: String { rawValue }
 
@@ -16,7 +17,56 @@ public enum AppManagementMode: String, CaseIterable, Identifiable, Sendable {
     case .allApps: L10n.tr("software.mode.allApps")
     case .updates: L10n.tr("software.mode.updates")
     case .spaceCleanup: L10n.tr("software.mode.spaceCleanup")
+    case .extensions: L10n.tr("software.mode.extensions")
     }
+  }
+}
+
+/// 扩展与插件工作台顶部按用途分组的筛选分类。
+public enum ExtensionFilterGroup: String, CaseIterable, Identifiable, Sendable {
+  case all
+  case appExtensions
+  case browserExtensions
+  case audioPlugins
+  case spotlightAndQuickLook
+  case systemCustomization
+
+  public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .all: L10n.tr("ext.filter.all")
+    case .appExtensions: L10n.tr("ext.filter.appExtensions")
+    case .browserExtensions: L10n.tr("ext.filter.browserExtensions")
+    case .audioPlugins: L10n.tr("ext.filter.audioPlugins")
+    case .spotlightAndQuickLook: L10n.tr("ext.filter.spotlightQuickLook")
+    case .systemCustomization: L10n.tr("ext.filter.systemCustomization")
+    }
+  }
+
+  /// 判断指定底层扩展分类是否归属于当前筛选分组。
+  public func matches(_ category: ExtensionCategory) -> Bool {
+    switch self {
+    case .all: return true
+    case .appExtensions: return category == .appExtensionAndWidget
+    case .browserExtensions: return category == .browserExtension
+    case .audioPlugins: return category == .audioPlugin
+    case .spotlightAndQuickLook:
+      return category == .spotlightImporter || category == .quickLookPlugin
+    case .systemCustomization:
+      return category == .preferencePane || category == .inputMethod || category == .screenSaver
+    }
+  }
+}
+
+/// 封装移入废纸篓前待用户确认的单个用户级插件上下文。
+public struct ExtensionRemovalRequest: Identifiable, Sendable {
+  public let id = UUID()
+  public let item: ExtensionItem
+
+  /// 创建待移除插件的二次确认请求上下文。
+  public init(item: ExtensionItem) {
+    self.item = item
   }
 }
 

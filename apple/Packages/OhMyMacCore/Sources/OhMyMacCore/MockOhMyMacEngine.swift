@@ -22,6 +22,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   var mockSmartCareReport: SmartCareReport?
   var mockHealthScore: MacHealthScore
   var mockMaintenanceOverview: MaintenanceOverview
+  var mockExtensionInventory: ExtensionInventory
   var mockMailRunning: Bool
   var mockCancelledOperationIDs: Set<String>
   private let scanError: String?
@@ -59,6 +60,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     self.mockSmartCareReport = smartCareReport
     self.mockHealthScore = healthScore
     self.mockMaintenanceOverview = Self.sampleMaintenanceOverview
+    self.mockExtensionInventory = Self.makeSampleExtensionInventory()
     self.mockMailRunning = false
     self.mockCancelledOperationIDs = []
     self.scanError = scanError
@@ -98,6 +100,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
         healthScore: Self.emptyHealthScore
       )
       self.mockActivityEvents = []
+      self.mockExtensionInventory = ExtensionInventory()
     case .longNames:
       self.init(
         items: Self.longNameItems,

@@ -623,6 +623,7 @@ dependencies = [
  "libc",
  "omm-cleanup",
  "omm-domain",
+ "omm-extensions",
  "omm-maintenance",
  "omm-providers",
  "omm-scanner",
@@ -633,6 +634,18 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "omm-extensions"
+version = "0.1.0"
+dependencies = [
+ "omm-domain",
+ "omm-scanner",
+ "plist",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
