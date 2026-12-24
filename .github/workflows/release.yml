@@ -167,12 +167,15 @@ jobs:
       - name: Build Rust core (debug) for Swift tests
         run: ./scripts/build-rust-core.sh
 
-      - name: Run all Swift package tests (UI, Core, FeatureSoftware, FeatureCleanup, Visual)
+      - name: Run all Swift package tests (UI, Core, Feature packages, Visual)
         run: |
           (cd apple/Packages/OhMyMacUI && swift test)
           (cd apple/Packages/OhMyMacCore && swift test)
           (cd apple/Packages/FeatureSoftware && swift test)
           (cd apple/Packages/FeatureCleanup && swift test)
+          (cd apple/Packages/FeatureSmartCare && swift test)
+          (cd apple/Packages/FeaturePerformance && swift test)
+          (cd apple/Packages/FeatureSpaceLens && swift test)
           (cd apple/Packages/OhMyMacShell && swift test)
 
   package-and-release:

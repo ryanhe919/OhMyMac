@@ -56,6 +56,7 @@ test-unit: build-core
     cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests"
     cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests"
     cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreUnitTests"
+    cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests"
 
 # Run all Security test suites across Rust and Swift
 test-security: build-core
@@ -70,6 +71,7 @@ test-stress: build-core
     cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreStressTests"
     cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreStressTests"
     cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreStressTests"
+    cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensStressTests"
 
 # Run all E2E test suites (CLI black-box + UniFFI workflow + App bundle smoke)
 test-e2e: build-app

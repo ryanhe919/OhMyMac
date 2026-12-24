@@ -12,6 +12,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   }
 
   let stateLock = NSLock()
+  public let spaceLensMock = MockSpaceLensState()
   private let mockItems: [SoftwareItem]
   private let mockHealth: CoreHealthInfo
   private var mockCleanupConfig: CleanupConfig

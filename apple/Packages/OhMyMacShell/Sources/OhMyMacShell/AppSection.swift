@@ -21,7 +21,7 @@ public enum AppSectionGroup: String, CaseIterable, Identifiable, Hashable, Senda
   /// 返回当前分组包含的一级工作区有序列表。
   public var sections: [AppSection] {
     switch self {
-    case .coreCare: [.smartCare, .deepCleanup, .performance, .software, .myActivity]
+    case .coreCare: [.smartCare, .deepCleanup, .spaceLens, .performance, .software, .myActivity]
     case .tools: [.diagnostics]
     }
   }
@@ -31,6 +31,7 @@ public enum AppSectionGroup: String, CaseIterable, Identifiable, Hashable, Senda
 public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
   case smartCare
   case deepCleanup
+  case spaceLens
   case performance
   case software
   case myActivity
@@ -42,6 +43,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .smartCare: L10n.tr("sidebar.smartCare")
     case .deepCleanup: L10n.tr("sidebar.deepCleanup")
+    case .spaceLens: L10n.tr("sidebar.spaceLens")
     case .performance: L10n.tr("sidebar.performance")
     case .software: L10n.tr("sidebar.software")
     case .myActivity: L10n.tr("sidebar.myActivity")
@@ -53,6 +55,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .smartCare: "wand.and.stars"
     case .deepCleanup: "sparkles"
+    case .spaceLens: "circle.hexagongrid.fill"
     case .performance: "gauge.with.dots.needle.67percent"
     case .software: "square.grid.2x2"
     case .myActivity: "chart.xyaxis.line"
@@ -65,6 +68,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
     case "smart_care", "smartcare": .smartCare
     case "deep_cleanup", "cleanup", "clutter": .deepCleanup
+    case "space_lens", "spacelens": .spaceLens
     case "performance", "speed_up", "speedup", "maintenance": .performance
     case "software", "applications", "updates": .software
     case "my_activity", "activity": .myActivity

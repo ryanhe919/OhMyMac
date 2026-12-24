@@ -8,6 +8,7 @@ mod processes;
 mod safety;
 mod smart_care;
 mod software;
+mod space_lens;
 mod storage;
 mod version;
 
@@ -40,6 +41,10 @@ pub use software::{
     InstallSource, LaunchItemRecord, LaunchItemScope, MasOutdatedEntry, NotarizationStatus,
     OperationLogEvent, OrphanLeftoverGroup, ScanProgressEvent, SoftwareItem, SoftwareProvider,
     SudoPromptRequest,
+};
+pub use space_lens::{
+    SpaceLensBreadcrumb, SpaceLensLevelView, SpaceLensNode, SpaceLensSessionSummary, SpaceNodeKind,
+    SpaceVolumeBreakdown,
 };
 pub use storage::{
     ActivityEvent, ActivityModule, ActivityStatus, ActivitySummary, IgnoreMatchKind, IgnoreRule,

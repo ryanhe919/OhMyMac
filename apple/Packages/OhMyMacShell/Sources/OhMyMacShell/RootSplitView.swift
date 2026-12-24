@@ -5,6 +5,7 @@ import FeatureCleanup
 import FeaturePerformance
 import FeatureSmartCare
 import FeatureSoftware
+import FeatureSpaceLens
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
@@ -25,6 +26,7 @@ public struct RootSplitView: View {
   @State private var smartCareStore: SmartCareStore
   @State private var softwareStore: SoftwareStore
   @State private var cleanupStore: CleanupStore
+  @State private var spaceLensStore: SpaceLensStore
   @State private var performanceStore: PerformanceStore
   @State private var updateManager: AppUpdateManager
   @State private var health: CoreHealthInfo
@@ -45,6 +47,7 @@ public struct RootSplitView: View {
     smartCareStore: SmartCareStore? = nil,
     softwareStore: SoftwareStore? = nil,
     cleanupStore: CleanupStore? = nil,
+    spaceLensStore: SpaceLensStore? = nil,
     performanceStore: PerformanceStore? = nil,
     updateManager: AppUpdateManager? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
@@ -55,6 +58,7 @@ public struct RootSplitView: View {
     _softwareStore = State(
       initialValue: softwareStore ?? SoftwareStore(engine: engine, initialSort: .sizeDescending))
     _cleanupStore = State(initialValue: cleanupStore ?? CleanupStore(engine: engine))
+    _spaceLensStore = State(initialValue: spaceLensStore ?? SpaceLensStore(engine: engine))
     _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _health = State(initialValue: engine.health())
@@ -67,6 +71,7 @@ public struct RootSplitView: View {
       || smartCareStore.isExecutingSafeCleanup
       || softwareStore.hasActiveOperations
       || cleanupStore.isExecutingCleanup
+      || spaceLensStore.hasActiveOperations
       || performanceStore.isRunning
   }
 
@@ -91,6 +96,7 @@ public struct RootSplitView: View {
             cleanupBadgeText: cleanupStore.totalReclaimableBytes > 0
               ? Self.compactBytesBadge(cleanupStore.totalReclaimableBytes)
               : nil,
+            spaceLensQueueCount: spaceLensStore.cleanQueue.count,
             performanceBadgeCount: performanceStore.recommendedSafeCount,
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
               ? updateManager.availableRelease?.tagName
@@ -297,6 +303,8 @@ public struct RootSplitView: View {
       )
     case .deepCleanup:
       DeepCleanupDashboardView(store: cleanupStore)
+    case .spaceLens:
+      SpaceLensDashboardView(store: spaceLensStore)
     case .performance:
       PerformanceDashboardView(store: performanceStore)
     case .software:

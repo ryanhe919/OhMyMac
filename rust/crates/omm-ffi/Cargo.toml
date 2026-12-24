@@ -15,3 +15,6 @@ omm-engine.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uniffi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

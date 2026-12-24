@@ -15,6 +15,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureCleanup",
         "FeatureSmartCare",
         "FeaturePerformance",
+        "FeatureSpaceLens",
         "OhMyMacShell",
     },
     "FeatureSoftware": {
@@ -22,6 +23,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureCleanup",
         "FeatureSmartCare",
         "FeaturePerformance",
+        "FeatureSpaceLens",
         "OhMyMacShell",
     },
     "FeatureCleanup": {
@@ -29,6 +31,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureSoftware",
         "FeatureSmartCare",
         "FeaturePerformance",
+        "FeatureSpaceLens",
         "OhMyMacShell",
     },
     "FeatureSmartCare": {
@@ -36,6 +39,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureSoftware",
         "FeatureCleanup",
         "FeaturePerformance",
+        "FeatureSpaceLens",
         "OhMyMacShell",
     },
     "FeaturePerformance": {
@@ -43,6 +47,16 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureSoftware",
         "FeatureCleanup",
         "FeatureSmartCare",
+        "FeatureSpaceLens",
+        "OhMyMacShell",
+    },
+    "FeatureSpaceLens": {
+        "OhMyMacCoreBindings",
+        "FeatureSoftware",
+        "FeatureCleanup",
+        "FeatureSmartCare",
+        "FeaturePerformance",
+        "FeatureClutter",
         "OhMyMacShell",
     },
     "OhMyMacShell": {"OhMyMacCoreBindings"},
@@ -58,6 +72,7 @@ RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的�
     "omm-cleanup": {"omm-domain", "omm-scanner"},
     "omm-extensions": {"omm-domain", "omm-scanner"},
     "omm-maintenance": {"omm-domain", "omm-scanner"},
+    "omm-space": {"omm-domain", "omm-scanner"},
     "omm-engine": {
         "omm-domain",
         "omm-scanner",
@@ -67,6 +82,7 @@ RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的�
         "omm-cleanup",
         "omm-extensions",
         "omm-maintenance",
+        "omm-space",
     },
     "omm-ffi": {"omm-domain", "omm-engine"},
     "omm-cli": {"omm-domain", "omm-engine"},

@@ -174,6 +174,24 @@ public protocol OhMyMacEngineProtocol: Sendable {
     expectedName: String?,
     expectedExecutablePath: String?
   ) async throws -> ProcessActionResult
+  /// 异步执行空间透镜并行目录树扫描并流式上报扫描进度事件
+  func scanSpaceLens(
+    rootPath: String,
+    operationID: String?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> SpaceLensSessionSummary
+  /// 按会话标识与目标目录路径懒加载单层 Top-N 空间透镜节点与面包屑视图
+  func querySpaceLensLevel(
+    sessionID: String,
+    path: String,
+    limit: UInt32
+  ) throws -> SpaceLensLevelView
+  /// 将已移入废纸篓的路径从活跃空间透镜目录树中剪枝并按失败数记录操作历史
+  func pruneSpaceLensPaths(
+    sessionID: String,
+    removedPaths: [String],
+    failedCount: UInt32
+  ) throws -> SpaceLensSessionSummary
 }
 
 extension OhMyMacEngineProtocol {
