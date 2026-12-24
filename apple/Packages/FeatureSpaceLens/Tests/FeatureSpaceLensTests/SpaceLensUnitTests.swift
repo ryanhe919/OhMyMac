@@ -275,15 +275,39 @@ struct SpaceLensUnitTests {
 
     store.startScan(rootPath: "/Users/demo/First")
     store.startScan(rootPath: "/Users/demo/Second")
-    try await Task.sleep(for: .milliseconds(160))
+    let settled = await waitUntil(timeoutMs: 5_000) {
+      !store.isScanning && store.summary?.rootPath == "/Users/demo/Second"
+    }
+    #expect(settled)
     #expect(!store.isScanning)
     #expect(store.summary?.rootPath == "/Users/demo/Second")
 
     store.startScan(rootPath: "/Users/demo/ToCancel")
     store.cancelScan()
     #expect(!store.isScanning)
-    try await Task.sleep(for: .milliseconds(120))
+    let cancelSettled = await waitUntil(timeoutMs: 5_000) {
+      !store.isScanning && store.summary?.rootPath == "/Users/demo/Second"
+    }
+    #expect(cancelSettled)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(!store.isScanning)
     #expect(store.summary?.rootPath == "/Users/demo/Second")
+  }
+
+  /// 在有界超时窗口内按固定间隔轮询直至条件满足，避免并行覆盖率负载下固定休眠导致脆弱失败。
+  private func waitUntil(
+    timeoutMs: Int,
+    pollIntervalMs: Int = 15,
+    condition: @MainActor () -> Bool
+  ) async -> Bool {
+    let deadline = ContinuousClock.now + .milliseconds(timeoutMs)
+    while !condition() {
+      if ContinuousClock.now >= deadline {
+        return false
+      }
+      try? await Task.sleep(for: .milliseconds(pollIntervalMs))
+    }
+    return true
   }
 
   /// 验证废纸篓执行期间拒绝队列与扫描变更，且移除当前浏览目录后自动回退至存活祖先目录。
