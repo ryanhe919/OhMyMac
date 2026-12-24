@@ -11,15 +11,21 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     case error(String)
   }
 
+  let stateLock = NSLock()
   private let mockItems: [SoftwareItem]
   private let mockHealth: CoreHealthInfo
   private var mockCleanupConfig: CleanupConfig
-  private var mockCleanupReport: CleanupScanReport?
+  var mockCleanupReport: CleanupScanReport?
   var mockActivityEvents: [ActivityEvent]
   var mockIgnoreRules: [IgnoreRule]
   var mockSmartCarePreferences: SmartCarePreferences
+  var mockSmartCareReport: SmartCareReport?
+  var mockHealthScore: MacHealthScore
   private let scanError: String?
   private let simulatedDelayMs: UInt64
+
+  var smartCareScanError: String? { scanError }
+  var smartCareSimulatedDelayMs: UInt64 { simulatedDelayMs }
   private let mockOutdated: [BrewOutdatedEntry]
   private let mockMasOutdated: [MasOutdatedEntry]
   private let homebrewAvailable: Bool
@@ -36,7 +42,9 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     outdated: [BrewOutdatedEntry] = MockOhMyMacEngine.sampleBrewOutdated,
     masOutdated: [MasOutdatedEntry] = [],
     homebrewInstalled: Bool = true,
-    masInstalled: Bool = false
+    masInstalled: Bool = false,
+    smartCareReport: SmartCareReport? = MockOhMyMacEngine.sampleSmartCareReport,
+    healthScore: MacHealthScore = MockOhMyMacEngine.sampleHealthScore
   ) {
     self.mockItems = items
     self.mockHealth = health
@@ -45,6 +53,8 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     self.mockActivityEvents = Self.sampleActivityEvents
     self.mockIgnoreRules = Self.sampleIgnoreRules
     self.mockSmartCarePreferences = SmartCarePreferences()
+    self.mockSmartCareReport = smartCareReport
+    self.mockHealthScore = healthScore
     self.scanError = scanError
     self.simulatedDelayMs = simulatedDelayMs
     self.mockOutdated = outdated
@@ -77,8 +87,11 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
         cleanupReport: Self.emptyCleanupReport,
         scanError: nil,
         simulatedDelayMs: simulatedDelayMs,
-        outdated: []
+        outdated: [],
+        smartCareReport: Self.emptySmartCareReport,
+        healthScore: Self.emptyHealthScore
       )
+      self.mockActivityEvents = []
     case .longNames:
       self.init(
         items: Self.longNameItems,
@@ -218,26 +231,30 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
 
   /// 获取当前内存中的模拟深度清理配置
   public func cleanupConfig() -> CleanupConfig {
-    mockCleanupConfig
+    stateLock.withLock { mockCleanupConfig }
   }
 
   /// 更新并返回内存中的模拟深度清理配置
   public func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig {
-    mockCleanupConfig = config
-    return config
+    stateLock.withLock {
+      mockCleanupConfig = config
+      return config
+    }
   }
 
   /// 向模拟深度清理配置追加忽略路径并返回最新配置
   public func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig {
-    if !mockCleanupConfig.ignoredPaths.contains(pathOrID) {
-      mockCleanupConfig.ignoredPaths.append(pathOrID)
+    stateLock.withLock {
+      if !mockCleanupConfig.ignoredPaths.contains(pathOrID) {
+        mockCleanupConfig.ignoredPaths.append(pathOrID)
+      }
+      return mockCleanupConfig
     }
-    return mockCleanupConfig
   }
 
   /// 返回最近一次缓存的模拟深度清理报告
   public func cachedCleanupReport() -> CleanupScanReport? {
-    mockCleanupReport
+    stateLock.withLock { mockCleanupReport }
   }
 
   /// 模拟执行深度清理扫描并按配置过滤返回汇总报告
@@ -245,8 +262,8 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     config: CleanupConfig?,
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> CleanupScanReport {
-    let effective = config ?? mockCleanupConfig
-    let report = mockCleanupReport ?? Self.emptyCleanupReport
+    let effective = config ?? cleanupConfig()
+    let report = cachedCleanupReport() ?? Self.emptyCleanupReport
 
     onProgress?(
       ScanProgressEvent(
@@ -308,7 +325,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
       dockerRuntime: report.dockerRuntime,
       dockerAvailable: report.dockerAvailable
     )
-    mockCleanupReport = rebuilt
+    stateLock.withLock { mockCleanupReport = rebuilt }
 
     onProgress?(
       ScanProgressEvent(

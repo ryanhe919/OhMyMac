@@ -9,6 +9,7 @@ use omm_engine::{OhMyMacEngine, SudoAskpassCallback};
 use crate::models_cleanup::{
     FfiCleanupActionOutcome, FfiCleanupActionRequest, FfiCleanupConfig, FfiCleanupScanReport,
 };
+use crate::models_smart_care::{FfiMacHealthScore, FfiSmartCareReport};
 use crate::models_software::{
     FfiAppStorageBreakdown, FfiBrewAdoptCaskRequest, FfiBrewInstallRequest, FfiBrewOutdatedEntry,
     FfiCoreHealthInfo, FfiError, FfiGlobalSpaceReport, FfiLaunchItemRecord,
@@ -475,5 +476,43 @@ impl OhMyMacCoreHandle {
     pub fn load_persisted_cleanup_report(&self) -> Result<Option<FfiCleanupScanReport>, FfiError> {
         let report = self.engine.load_persisted_cleanup_report()?;
         Ok(report.map(Into::into))
+    }
+
+    /// 执行智能养护五维编排扫描并实时回调统一扫描进度。
+    pub async fn run_smart_care_scan(
+        &self,
+        operation_id: Option<String>,
+        preferences: Option<FfiSmartCarePreferences>,
+        listener: Option<Box<dyn ScanProgressListener>>,
+    ) -> Result<FfiSmartCareReport, FfiError> {
+        let report = self
+            .engine
+            .run_smart_care_scan(
+                operation_id,
+                preferences.map(Into::into),
+                build_progress_callback(listener),
+            )
+            .await?;
+        Ok(report.into())
+    }
+
+    /// 读取最近一次内存缓存或持久化落盘的智能养护扫描报告。
+    pub fn get_last_smart_care_report(&self) -> Result<Option<FfiSmartCareReport>, FfiError> {
+        let report = self.engine.last_smart_care_report()?;
+        Ok(report.map(Into::into))
+    }
+
+    /// 从最新智能养护报告与深度清理缓存中剪枝已移除条目并重新落盘健康评分与建议。
+    pub fn prune_smart_care_report(
+        &self,
+        removed_item_ids: Vec<String>,
+    ) -> Result<Option<FfiSmartCareReport>, FfiError> {
+        let report = self.engine.prune_smart_care_report(removed_item_ids)?;
+        Ok(report.map(Into::into))
+    }
+
+    /// 计算并返回当前透明可解释的 Mac 综合健康评分。
+    pub fn get_mac_health_score(&self) -> Result<FfiMacHealthScore, FfiError> {
+        Ok(self.engine.compute_health_score()?.into())
     }
 }

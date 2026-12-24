@@ -313,7 +313,7 @@ struct CoreE2ETests {
   /// 验证 Swift 经由 UniFFI 调用隔离 Rust SQLite 存储完成历史记录、忽略规则与养护偏好全链路闭环。
   @Test(
     "UniFFI persistence round-trip: activities, global ignore rules, and Smart Care preferences")
-  func uniffiPersistenceRoundTrip() throws {
+  func uniffiPersistenceRoundTrip() async throws {
     let engine = try RustOhMyMacEngine(inMemory: true)
 
     let event = try engine.recordActivity(
@@ -364,6 +364,31 @@ struct CoreE2ETests {
     #expect(savedPrefs == customPrefs)
     #expect(try engine.smartCarePreferences() == customPrefs)
     #expect(try engine.clearActivities() == 1)
+
+    let score = try engine.macHealthScore()
+    #expect(score.score <= 100)
+    #expect(score.factors.count == 5)
+
+    let progressEvents = Mutex<[ScanProgressEvent]>([])
+    let fastPrefs = SmartCarePreferences(
+      includeCleanup: false,
+      includeProtection: true,
+      includePerformance: true,
+      includeUpdates: false,
+      includeClutter: false,
+      deepScanEnabled: false
+    )
+    let report = try await engine.runSmartCareScan(
+      operationID: "e2e-sc-scan",
+      preferences: fastPrefs
+    ) { event in
+      progressEvents.withLock { $0.append(event) }
+    }
+    #expect(report.cards.count == 5)
+    #expect(report.cards[1].status == .plannedSlot)
+    #expect(report.cards[2].status == .plannedSlot)
+    #expect(!progressEvents.withLock { $0 }.isEmpty)
+    #expect(try engine.lastSmartCareReport() == report)
   }
 
   /// 构造覆盖全软件安装来源与边界条件的端到端清单测试条目。

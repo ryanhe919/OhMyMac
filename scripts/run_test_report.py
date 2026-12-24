@@ -68,6 +68,9 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
       SuiteSpec("Stress (Swift)", "FeatureSoftware 高容量压测", ["swift", "test", "--filter", "SoftwareStoreStressTests"], "apple/Packages/FeatureSoftware"),
       SuiteSpec("Unit (Swift)", "FeatureCleanup 单元测试", ["swift", "test", "--filter", "CleanupStoreUnitTests"], "apple/Packages/FeatureCleanup"),
       SuiteSpec("Stress (Swift)", "FeatureCleanup 高容量压测", ["swift", "test", "--filter", "CleanupStoreStressTests"], "apple/Packages/FeatureCleanup"),
+      SuiteSpec("Unit (Swift)", "FeatureSmartCare 单元测试", ["swift", "test", "--filter", "SmartCareStoreUnitTests"], "apple/Packages/FeatureSmartCare"),
+      SuiteSpec("Stress (Swift)", "FeatureSmartCare 高容量压测", ["swift", "test", "--filter", "SmartCareStoreStressTests"], "apple/Packages/FeatureSmartCare"),
+      SuiteSpec("E2E (Swift)", "FeatureSmartCare 闭环端到端测试", ["swift", "test", "--filter", "SmartCareE2ETests"], "apple/Packages/FeatureSmartCare"),
       SuiteSpec("Visual (Swift)", "OhMyMacShell 视觉场景与稳定性测试", ["swift", "test", "--filter", "OhMyMacVisualTests\\.OhMyMacVisualTests"], "apple/Packages/OhMyMacShell"),
       SuiteSpec("Visual (Swift)", "OhMyMacShell 严格像素与指纹回归测试", ["swift", "test", "--filter", "VisualRegressionTests"], "apple/Packages/OhMyMacShell"),
   ]

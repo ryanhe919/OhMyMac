@@ -23,6 +23,7 @@ pub mod mail_attachments;
 mod mail_attachments_tests;
 pub mod media_versions;
 pub mod orphaned_leftovers;
+mod report_prune;
 pub mod stale_projects;
 pub mod system_app_caches;
 mod system_cache_scan;
@@ -36,15 +37,14 @@ mod trash_fd;
 pub mod xcode_apple;
 mod xcode_simctl;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use omm_domain::{
-    CategorySummary, CleanupActionKind, CleanupActionOutcome, CleanupActionRequest,
-    CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel, CleanupScanReport, DomainError,
-    MacOsSafetyGuard, SafetyGuard, ScanProgressEvent,
+    CleanupActionKind, CleanupActionOutcome, CleanupActionRequest, CleanupCategory, CleanupConfig,
+    CleanupItem, CleanupScanReport, DomainError, MacOsSafetyGuard, SafetyGuard, ScanProgressEvent,
 };
 
 use crate::active_guard::ActiveUsageSnapshot;
@@ -85,18 +85,6 @@ impl CategoryScanOutput {
             warnings: Vec::new(),
         }
     }
-}
-
-/// 封装汇总生成深度清理报告所需的全部输入数据。
-struct ReportBuildInput {
-    items: Vec<CleanupItem>,
-    category_notes: HashMap<CleanupCategory, String>,
-    project_roots: Vec<PathBuf>,
-    scan_dirs: Vec<PathBuf>,
-    docker_runtime: Option<String>,
-    docker_available: bool,
-    warnings: Vec<String>,
-    duration_ms: u64,
 }
 
 impl Default for DeepCleanupService {
@@ -158,10 +146,47 @@ impl DeepCleanupService {
         self.last_report.read().ok().and_then(|r| r.clone())
     }
 
-    /// 按配置并发调度全部已启用的深度清理分析器并实时回报扫描进度。
+    /// 从内存缓存的深度清理报告中移除指定已清理条目并重算汇总统计。
+    pub fn prune_cached_items(&self, removed_ids: &HashSet<String>) -> Option<CleanupScanReport> {
+        if removed_ids.is_empty() {
+            return self.cached_report();
+        }
+        let mut slot = self.last_report.write().ok()?;
+        let rebuilt = report_prune::prune_report_items(slot.as_ref()?, removed_ids)?;
+        *slot = Some(rebuilt.clone());
+        Some(rebuilt)
+    }
+
+    /// 按配置并发调度全部已启用的深度清理分析器并更新深度清理缓存。
     pub async fn scan<F>(
         &self,
         override_config: Option<CleanupConfig>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        self.scan_internal(override_config, true, on_progress).await
+    }
+
+    /// 执行隔离只读深度清理扫描且不覆盖深度清理页已缓存的完整扫描报告。
+    pub async fn scan_isolated<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        self.scan_internal(override_config, false, on_progress)
+            .await
+    }
+
+    /// 按配置调度深度清理分析器并根据参数决定是否刷新服务级缓存。
+    async fn scan_internal<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        update_cache: bool,
         on_progress: F,
     ) -> Result<CleanupScanReport, DomainError>
     where
@@ -231,7 +256,7 @@ impl DeepCleanupService {
             });
         }
 
-        let report = build_report(ReportBuildInput {
+        let report = report_prune::build_report(report_prune::ReportBuildInput {
             items: all_items,
             category_notes,
             project_roots,
@@ -242,7 +267,7 @@ impl DeepCleanupService {
             duration_ms: started.elapsed().as_millis() as u64,
         });
 
-        if let Ok(mut slot) = self.last_report.write() {
+        if update_cache && let Ok(mut slot) = self.last_report.write() {
             *slot = Some(report.clone());
         }
 
@@ -500,66 +525,6 @@ fn scan_all_system_junk(
     }
 }
 
-/// 按分类汇总全部扫描结果并统计可回收与安全可回收空间总量。
-fn build_report(input: ReportBuildInput) -> CleanupScanReport {
-    let mut category_summaries = Vec::new();
-    let mut total_reclaimable_bytes: u64 = 0;
-    let mut safe_reclaimable_bytes: u64 = 0;
-
-    for cat in CleanupCategory::all() {
-        let mut count = 0u32;
-        let mut reclaimable = 0u64;
-        let mut protected = 0u32;
-
-        for item in input.items.iter().filter(|i| i.category == cat) {
-            count += 1;
-            if item.risk == CleanupRiskLevel::Protected
-                || item.action == CleanupActionKind::AdvisoryOnly
-            {
-                protected += 1;
-                continue;
-            }
-            if item.is_group_primary {
-                continue;
-            }
-            reclaimable = reclaimable.saturating_add(item.size_bytes);
-            if item.recommended_selected {
-                safe_reclaimable_bytes = safe_reclaimable_bytes.saturating_add(item.size_bytes);
-            }
-        }
-
-        total_reclaimable_bytes = total_reclaimable_bytes.saturating_add(reclaimable);
-
-        category_summaries.push(CategorySummary {
-            category: cat,
-            item_count: count,
-            reclaimable_bytes: reclaimable,
-            protected_count: protected,
-            status_note: input.category_notes.get(&cat).cloned(),
-        });
-    }
-
-    CleanupScanReport {
-        items: input.items,
-        category_summaries,
-        total_reclaimable_bytes,
-        safe_reclaimable_bytes,
-        scanned_project_roots: input
-            .project_roots
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect(),
-        scanned_directories: input
-            .scan_dirs
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect(),
-        docker_runtime: input.docker_runtime,
-        docker_available: input.docker_available,
-        warnings: input.warnings,
-        duration_ms: input.duration_ms,
-    }
-}
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

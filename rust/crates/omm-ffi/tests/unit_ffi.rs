@@ -11,7 +11,8 @@ use omm_ffi::{
     FfiActivityModule, FfiActivityStatus, FfiBrewAdoptCaskRequest, FfiBrewInstallRequest,
     FfiCleanupActionKind, FfiCleanupActionRequest, FfiCleanupCategory, FfiCleanupConfig, FfiError,
     FfiIgnoreMatchKind, FfiIgnoreScope, FfiLaunchItemScope, FfiLaunchItemToggleRequest,
-    FfiNewActivityEvent, FfiNewIgnoreRule, FfiSmartCarePreferences, OhMyMacCoreHandle,
+    FfiNewActivityEvent, FfiNewIgnoreRule, FfiSmartCareDimension, FfiSmartCareDimensionStatus,
+    FfiSmartCarePreferences, OhMyMacCoreHandle,
 };
 
 /// 验证核心引擎句柄健康检查返回完整的版本、目标平台与提供方元信息。
@@ -411,5 +412,60 @@ fn handle_in_memory_persistence_apis_round_trip() -> Result<(), Box<dyn std::err
     assert_eq!(handle.smart_care_preferences()?, prefs);
     assert!(handle.load_persisted_software_snapshot()?.is_empty());
     assert!(handle.load_persisted_cleanup_report()?.is_none());
+    Ok(())
+}
+
+/// 验证隔离内存核心句柄的智能养护五维编排扫描、快照持久化读取与健康评分接口契约。
+#[tokio::test]
+async fn handle_smart_care_scan_and_health_score_round_trip()
+-> Result<(), Box<dyn std::error::Error>> {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
+    assert!(handle.get_last_smart_care_report()?.is_none());
+
+    let initial_score = handle.get_mac_health_score()?;
+    assert!(initial_score.score <= 100);
+    assert_eq!(initial_score.factors.len(), 5);
+
+    let prefs = FfiSmartCarePreferences {
+        include_cleanup: false,
+        include_protection: true,
+        include_performance: true,
+        include_updates: false,
+        include_clutter: false,
+        deep_scan_enabled: false,
+    };
+    let report = handle
+        .run_smart_care_scan(Some("ffi-sc-op".to_string()), Some(prefs), None)
+        .await?;
+
+    assert_eq!(report.cards.len(), 5);
+    assert_eq!(report.cards[0].dimension, FfiSmartCareDimension::Clean);
+    assert_eq!(report.cards[0].status, FfiSmartCareDimensionStatus::Skipped);
+    assert_eq!(report.cards[1].dimension, FfiSmartCareDimension::Protect);
+    assert_eq!(
+        report.cards[1].status,
+        FfiSmartCareDimensionStatus::PlannedSlot
+    );
+    assert_eq!(report.cards[2].dimension, FfiSmartCareDimension::SpeedUp);
+    assert_eq!(
+        report.cards[2].status,
+        FfiSmartCareDimensionStatus::PlannedSlot
+    );
+    assert_eq!(report.cards[3].dimension, FfiSmartCareDimension::Update);
+    assert_eq!(report.cards[3].status, FfiSmartCareDimensionStatus::Skipped);
+    assert_eq!(report.cards[4].dimension, FfiSmartCareDimension::Declutter);
+    assert_eq!(report.cards[4].status, FfiSmartCareDimensionStatus::Skipped);
+    assert!(report.health_score.score <= 100);
+    assert!(!report.recommendations.is_empty());
+
+    let persisted = handle.get_last_smart_care_report()?;
+    assert_eq!(persisted, Some(report.clone()));
+
+    let pruned = handle.prune_smart_care_report(vec!["nonexistent-id".to_string()])?;
+    assert!(pruned.is_some());
+    assert_eq!(
+        pruned.as_ref().map(|item| item.cards.len()),
+        Some(report.cards.len())
+    );
     Ok(())
 }

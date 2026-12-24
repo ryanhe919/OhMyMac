@@ -265,6 +265,21 @@ public final class CleanupStore {
     warningsDismissed = true
   }
 
+  /// 从引擎缓存或传入的智能养护清理报告同步本地深度清理展示数据。
+  public func reloadCachedReport(fallbackReport: CleanupScanReport? = nil) {
+    guard !isScanning, !isExecutingCleanup else { return }
+    guard let latest = engine.cachedCleanupReport() ?? fallbackReport else { return }
+    guard latest != report else { return }
+    report = latest
+    warningsDismissed = false
+    selectedIDs = Self.defaultSelection(for: latest.items)
+    if let currentID = selectedItemID,
+      !latest.items.contains(where: { $0.id == currentID })
+    {
+      selectedItemID = nil
+    }
+  }
+
   /// 触发深度清理异步扫描并实时更新进度与结果报告。
   public func scan() async {
     guard !isScanning && !isExecutingCleanup else { return }

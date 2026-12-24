@@ -403,7 +403,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
 }
 
 /// 将 Rust 扫描进度监听回调转发至 Swift 闭包
-private final class ProgressCallbackBridge: ScanProgressListener, Sendable {
+final class ProgressCallbackBridge: ScanProgressListener, Sendable {
   private let handler: @Sendable (ScanProgressEvent) -> Void
 
   /// 创建进度回调桥接器

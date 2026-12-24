@@ -1,10 +1,12 @@
 //! OhMyMac 跨语言 FFI 桥接层入口，统一导出面向 Swift 宿主的模型、回调与核心引擎句柄。
 
 mod conversions_cleanup;
+mod conversions_smart_care;
 mod conversions_software;
 mod conversions_storage;
 mod handle;
 mod models_cleanup;
+mod models_smart_care;
 mod models_software;
 mod models_storage;
 
@@ -15,6 +17,11 @@ pub use models_cleanup::{
     FfiCategorySummary, FfiCleanupActionKind, FfiCleanupActionOutcome, FfiCleanupActionRequest,
     FfiCleanupCategory, FfiCleanupConfig, FfiCleanupItem, FfiCleanupRiskLevel,
     FfiCleanupScanReport,
+};
+pub use models_smart_care::{
+    FfiHealthGrade, FfiHealthScoreFactor, FfiMacHealthScore, FfiRecommendationPriority,
+    FfiSmartCareCard, FfiSmartCareDimension, FfiSmartCareDimensionStatus,
+    FfiSmartCareRecommendation, FfiSmartCareReport,
 };
 pub use models_software::{
     FfiAppCacheSummary, FfiAppStorageBreakdown, FfiArtifactCategory, FfiAssociatedArtifact,

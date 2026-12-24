@@ -227,10 +227,20 @@ extension OhMyMacVisualTests {
     #expect(!store.selectedIDs.contains(aiModel.id))
   }
 
-  /// 验证侧边栏分区列表仅暴露当前启用的一级工作区。
-  @Test("Sidebar sections only expose active primary workspaces")
+  /// 验证侧边栏分组架构仅暴露重构后的核心养护与系统工具一级工作区并支持路由映射。
+  @Test("Sidebar sections expose grouped Core Care and Tools workspaces with target routing")
   func sidebarSectionsExcludeRemovedUninstaller() {
-    #expect(AppSection.allCases == [.software, .deepCleanup, .diagnostics])
+    #expect(
+      AppSection.allCases == [.smartCare, .deepCleanup, .software, .myActivity, .diagnostics])
+    #expect(
+      AppSectionGroup.coreCare.sections == [.smartCare, .deepCleanup, .software, .myActivity])
+    #expect(AppSectionGroup.tools.sections == [.diagnostics])
+    #expect(AppSection.fromTargetSectionID("smart_care") == .smartCare)
+    #expect(AppSection.fromTargetSectionID("deep_cleanup") == .deepCleanup)
+    #expect(AppSection.fromTargetSectionID("software") == .software)
+    #expect(AppSection.fromTargetSectionID("my_activity") == .myActivity)
+    #expect(AppSection.fromTargetSectionID("diagnostics") == .diagnostics)
+    #expect(AppSection.fromTargetSectionID("unknown_section") == nil)
   }
 
   /// 验证权限引导会话能够根据是否需要手动进入子页调整步骤流转。

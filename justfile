@@ -54,6 +54,7 @@ test-unit: build-core
     cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|OhMyMacCoreTests\.OhMyMacCoreTests"
     cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests"
     cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests"
+    cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests"
 
 # Run all Security test suites across Rust and Swift
 test-security: build-core
@@ -66,11 +67,13 @@ test-stress: build-core
     cd apple/Packages/OhMyMacCore && swift test --filter "CoreStressTests"
     cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreStressTests"
     cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreStressTests"
+    cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreStressTests"
 
 # Run all E2E test suites (CLI black-box + UniFFI workflow + App bundle smoke)
 test-e2e: build-app
     cd rust && cargo test --workspace --test 'e2e_*'
     cd apple/Packages/OhMyMacCore && swift test --filter "CoreE2ETests"
+    cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareE2ETests"
 
 # Run visual stability and strict pixel/fingerprint regression tests
 visual-test: build-core

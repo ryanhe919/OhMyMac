@@ -5,6 +5,8 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use omm_domain::CleanupRiskLevel;
+
 use super::*;
 
 type TestResult = Result<(), Box<dyn Error>>;

@@ -1,0 +1,330 @@
+// 主窗口左侧 Liquid Glass 分组导航栏视图，集成通知中心弹出面板与智能助手入口。
+
+import FeatureSmartCare
+import OhMyMacCore
+import OhMyMacUI
+import SwiftUI
+
+private typealias Theme = OhMyMacTheme
+
+/// 主窗口左侧导航栏，展示核心养护与系统工具分组、通知铃铛、助手入口及底部状态操作。
+struct MacSidebarView: View {
+  @Binding var selected: AppSection
+  @Bindable var smartCareStore: SmartCareStore
+  let updateBadgeCount: Int
+  let cleanupBadgeText: String?
+  let availableAppUpdateTag: String?
+  let onNavigateTarget: (String) -> Void
+  let onOpenAppUpdate: () -> Void
+  let refreshHealth: () -> Void
+
+  @Environment(\.openSettings) private var openSettings
+  @Environment(\.macLayout) private var layout
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Namespace private var sidebarNamespace
+  @State private var hovered: AppSection?
+  @State private var settingsHover = false
+  @State private var appUpdateHover = false
+  @State private var isShowingNotifications = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      headerBar
+      groupedNavigation
+      Spacer(minLength: 10)
+      footerSection
+    }
+    .buttonStyle(.plain)
+    .padding(.horizontal, 11)
+    .padding(.bottom, 12)
+    .background { sidebarBackdrop }
+  }
+
+  private var headerBar: some View {
+    HStack(spacing: layout.narrow ? 5 : 6) {
+      MacArtwork.mark.view(layout.narrow ? 24 : 28)
+      Text("OhMyMac")
+        .font(.system(size: layout.narrow ? 14 : 15.5, weight: .semibold))
+        .tracking(-0.4)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+      Spacer(minLength: 2)
+      notificationBellButton
+      assistantToggleButton
+    }
+    .padding(.top, 48)
+    .padding(.horizontal, layout.narrow ? 2 : 5)
+    .padding(.bottom, 20)
+  }
+
+  private var notificationBellButton: some View {
+    let unread = smartCareStore.unreadNotificationCount
+    return Button {
+      isShowingNotifications.toggle()
+    } label: {
+      ZStack(alignment: .topTrailing) {
+        Image(systemName: unread > 0 ? "bell.badge.fill" : "bell")
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(unread > 0 ? Theme.accentBlue : Theme.detail)
+          .frame(width: 24, height: 24)
+          .background(Theme.line.opacity(0.65), in: Circle())
+        if unread > 0 {
+          Circle()
+            .fill(Theme.dangerCoral)
+            .frame(width: 6, height: 6)
+            .offset(x: 1, y: -1)
+        }
+      }
+    }
+    .help(L10n.tr("sidebar.notificationsTooltip"))
+    .accessibilityLabel(L10n.tr("sidebar.notificationsTooltip"))
+    .popover(isPresented: $isShowingNotifications, arrowEdge: .trailing) {
+      NotificationCenterPopover(
+        store: smartCareStore,
+        onNavigateSection: { target in
+          onNavigateTarget(target)
+        },
+        onDismiss: {
+          isShowingNotifications = false
+        }
+      )
+    }
+  }
+
+  private var assistantToggleButton: some View {
+    let active = smartCareStore.isAssistantPresented
+    return Button {
+      if reduceMotion {
+        smartCareStore.isAssistantPresented.toggle()
+      } else {
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+          smartCareStore.isAssistantPresented.toggle()
+        }
+      }
+    } label: {
+      Image(systemName: "sparkle")
+        .font(.system(size: 12.5, weight: .semibold))
+        .foregroundStyle(active ? Color.white : Theme.caskViolet)
+        .frame(width: 24, height: 24)
+        .background(active ? Theme.caskViolet : Theme.caskViolet.opacity(0.14), in: Circle())
+    }
+    .help(L10n.tr("sidebar.assistantTooltip"))
+    .accessibilityLabel(L10n.tr("sidebar.assistantTooltip"))
+  }
+
+  private var groupedNavigation: some View {
+    MacControlGroup(spacing: 4) {
+      VStack(alignment: .leading, spacing: 14) {
+        ForEach(AppSectionGroup.allCases) { group in
+          VStack(alignment: .leading, spacing: 4) {
+            Text(group.title)
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(Theme.detail.opacity(0.85))
+              .padding(.horizontal, 12)
+              .padding(.bottom, 2)
+
+            ForEach(group.sections) { section in
+              sectionButton(for: section)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private var footerSection: some View {
+    VStack(spacing: 0) {
+      if let availableAppUpdateTag {
+        Button(action: onOpenAppUpdate) {
+          row(
+            L10n.tr("sidebar.newVersion"),
+            "arrow.down.circle.fill",
+            active: false,
+            hover: appUpdateHover,
+            badge: availableAppUpdateTag,
+            prominentBadge: true
+          )
+        }
+        .onHover { appUpdateHover = $0 }
+        .help(L10n.tr("sidebar.newVersionTooltip", availableAppUpdateTag))
+        .padding(.bottom, 4)
+      }
+
+      Button {
+        refreshHealth()
+        selected = .diagnostics
+      } label: {
+        HStack(spacing: 14) {
+          Circle()
+            .fill(Color(red: 0.09, green: 0.72, blue: 0.44))
+            .frame(width: 7, height: 7)
+            .background(Circle().fill(Color.green.opacity(0.10)).padding(-3))
+          Text(L10n.tr("sidebar.coreHealthy")).font(.system(size: 12))
+          Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Theme.detail)
+        }
+        .padding(.leading, 17)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity, minHeight: 39, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .help(L10n.tr("sidebar.viewDiagnostics"))
+
+      Button {
+        openSettings()
+      } label: {
+        row(L10n.tr("sidebar.settings"), "gearshape", active: false, hover: settingsHover)
+      }
+      .onHover { settingsHover = $0 }
+      .help(L10n.tr("sidebar.openSettingsTooltip"))
+    }
+  }
+
+  /// 构建单个侧边栏工作区导航按钮并配置徽章与选中态动画。
+  private func sectionButton(for section: AppSection) -> some View {
+    let active = selected == section
+    let badge = badgeText(for: section)
+    return Button {
+      if section == .diagnostics { refreshHealth() }
+      if section == .myActivity { smartCareStore.refreshActivities() }
+      if reduceMotion {
+        selected = section
+      } else {
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+          selected = section
+        }
+      }
+    } label: {
+      row(
+        section.title,
+        section.systemImage,
+        active: active,
+        hover: hovered == section,
+        badge: badge.text,
+        prominentBadge: badge.prominent
+      )
+    }
+    .accessibilityAddTraits(active ? .isSelected : [])
+    .onHover { hovered = $0 ? section : (hovered == section ? nil : hovered) }
+  }
+
+  /// 根据目标分区当前业务状态解析侧边栏右侧徽章文本与强调级别。
+  private func badgeText(for section: AppSection) -> (text: String?, prominent: Bool) {
+    switch section {
+    case .smartCare:
+      if smartCareStore.report != nil {
+        return ("\(smartCareStore.healthScore.score)", false)
+      }
+      return (nil, false)
+    case .deepCleanup:
+      return (cleanupBadgeText, false)
+    case .software:
+      return (updateBadgeCount > 0 ? "\(updateBadgeCount)" : nil, true)
+    case .myActivity:
+      let count = smartCareStore.activitySummary.totalEvents
+      return (count > 0 ? "\(count)" : nil, false)
+    case .diagnostics:
+      return (nil, false)
+    }
+  }
+
+  /// 渲染侧边栏单行导航或操作条目。
+  @ViewBuilder
+  private func row(
+    _ title: String,
+    _ symbol: String,
+    active: Bool,
+    hover: Bool,
+    badge: String? = nil,
+    prominentBadge: Bool = true
+  ) -> some View {
+    let content = HStack(spacing: 11) {
+      Image(systemName: symbol).font(.system(size: 15.5, weight: .medium))
+        .foregroundStyle(active ? Theme.accentBlue : Theme.detail)
+        .frame(width: 18).accessibilityHidden(true)
+      Text(title).font(.system(size: 13.5, weight: active ? .semibold : .medium))
+        .foregroundStyle(active ? Theme.sidebarLabel : Theme.ink)
+        .lineLimit(1)
+        .fixedSize()
+      if let badge {
+        Spacer(minLength: 4)
+        Text(badge)
+          .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+          .foregroundStyle(prominentBadge ? Color.white : Theme.detail)
+          .lineLimit(1)
+          .fixedSize()
+          .padding(.horizontal, 6)
+          .frame(height: 18)
+          .background(prominentBadge ? Theme.primaryButton : Theme.line, in: Capsule())
+      }
+    }
+    .padding(.horizontal, 12)
+    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+    .contentShape(Capsule())
+
+    if active {
+      if #available(macOS 26.0, *), !reduceTransparency {
+        content
+          .glassEffect(.regular.interactive(!reduceMotion), in: Capsule())
+          .glassEffectID("sidebar-active", in: sidebarNamespace)
+      } else {
+        content.background(
+          Theme.sidebarSelection.opacity(scheme == .dark ? 0.4 : 0.75),
+          in: Capsule()
+        )
+      }
+    } else {
+      content.background(hover ? Theme.line : .clear, in: Capsule())
+    }
+  }
+
+  @ViewBuilder
+  private var sidebarBackdrop: some View {
+    if #available(macOS 26.0, *) {
+      let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(12)), isUniform: true)
+      shape.fill(Theme.sidebar)
+        .overlay { if !reduceTransparency { refraction.clipShape(shape) } }
+        .overlay(shape.stroke(Theme.edge, lineWidth: 1).clipShape(shape))
+        .shadow(color: .black.opacity(scheme == .dark ? 0.15 : 0.045), radius: 9, y: 4)
+    } else {
+      let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+      shape.fill(Theme.sidebar)
+        .overlay { if !reduceTransparency { refraction.clipShape(shape) } }
+        .overlay(shape.strokeBorder(Theme.edge, lineWidth: 0.5))
+        .shadow(color: .black.opacity(scheme == .dark ? 0.15 : 0.045), radius: 9, y: 4)
+    }
+  }
+
+  private var refraction: some View {
+    GeometryReader { proxy in
+      let dark = scheme == .dark
+      let size = proxy.size
+      ZStack {
+        RadialGradient(
+          colors: [Color.indigo.opacity(dark ? 0.20 : 0.12), .clear],
+          center: UnitPoint(x: 1, y: 0.69), startRadius: 0, endRadius: 250
+        )
+        RadialGradient(
+          colors: [Color.blue.opacity(dark ? 0.33 : 0.24), .clear],
+          center: .bottomLeading, startRadius: 0, endRadius: 310
+        )
+        Circle()
+          .fill(
+            LinearGradient(
+              colors: [.white.opacity(dark ? 0.04 : 0.36), .clear], startPoint: .top,
+              endPoint: .center)
+          )
+          .frame(width: 460, height: 460)
+          .position(x: size.width + 18, y: size.height * 0.67 + 230)
+        Circle()
+          .stroke(Color.white.opacity(dark ? 0.035 : 0.20), lineWidth: 1)
+          .background(Circle().fill(Color.cyan.opacity(0.035)))
+          .frame(width: 456, height: 456)
+          .position(x: size.width - 230, y: size.height * 0.57 + 228)
+      }
+      .frame(width: size.width, height: size.height)
+    }
+    .allowsHitTesting(false)
+  }
+}

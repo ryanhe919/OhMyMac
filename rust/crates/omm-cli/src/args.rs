@@ -63,6 +63,8 @@ pub enum Command {
         #[command(subcommand)]
         action: IgnoreCommand,
     },
+    /// Run 5-in-1 Smart Care health check, reclaimable summary, and recommendations
+    SmartCare(SmartCareArgs),
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -158,4 +160,21 @@ pub struct IgnoreAddArgs {
     /// Optional note describing why the rule was added
     #[arg(long)]
     pub note: Option<String>,
+}
+
+/// 智能养护五合一扫描子命令的可选覆盖参数集合。
+#[derive(Debug, Args)]
+pub struct SmartCareArgs {
+    /// Enable deeper inactivity thresholds for this Smart Care run
+    #[arg(long)]
+    pub deep: bool,
+    /// Skip system & developer junk cleanup scanning for this run
+    #[arg(long)]
+    pub skip_cleanup: bool,
+    /// Skip software & package update checks for this run
+    #[arg(long)]
+    pub skip_updates: bool,
+    /// Skip duplicates, installers, large files, and stale project scanning for this run
+    #[arg(long)]
+    pub skip_clutter: bool,
 }

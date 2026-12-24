@@ -12,7 +12,7 @@ import SwiftUI
 import Testing
 
 /// 描述单次离屏视觉回归渲染任务的元信息与画布配置。
-private struct VisualCaptureSpec {
+struct VisualCaptureSpec {
   let id: String
   let category: String
   let filename: String
@@ -22,7 +22,7 @@ private struct VisualCaptureSpec {
 }
 
 /// 描述响应式窗口断点校验目标的配置项。
-private struct ResponsiveBreakpoint {
+struct ResponsiveBreakpoint {
   let id: String
   let size: CGSize
   let floating: Bool
@@ -30,7 +30,7 @@ private struct ResponsiveBreakpoint {
 
 /// 汇总同一测试套件内全部视觉回归指标并持久化结构化 JSON 报告。
 @MainActor
-private final class VisualRegressionReportAccumulator {
+final class VisualRegressionReportAccumulator {
   static let shared = VisualRegressionReportAccumulator()  // 套件级共享的视觉回归指标汇总器
 
   private var imagesByID: [String: VisualRegressionImageRecord] = [:]
@@ -69,13 +69,13 @@ private final class VisualRegressionReportAccumulator {
 @Suite("Visual: Strict Pixel & Regression Verification", .serialized)
 struct VisualRegressionTests {
   private static let expectedBackingScale: CGFloat = 2.0  // 离屏位图渲染采用的高分屏缩放倍率
-  private static let standardWindowSize = CGSize(width: 1140, height: 720)  // 主工作区标准逻辑点窗口尺寸
+  static let standardWindowSize = CGSize(width: 1140, height: 720)  // 主工作区标准逻辑点窗口尺寸
   private static let settingsWindowSize = CGSize(width: 500, height: 640)  // 偏好设置页标准逻辑点窗口尺寸
   private static let minimumLuminanceStdDev = 0.03  // 防止空白或纯色崩溃画面的最小亮度标准差
   private static let minimumNonTransparentRatio = 0.99  // 离屏窗口渲染最小非透明像素覆盖率
   private static let minimumLightDarkLuminanceGap = 0.25  // 浅色与深色模式最小平均亮度差值
-  private static let maxDeterministicPixelDiffRatio = 0.005  // 同界面连续渲染允许的最大像素差异率
-  private static let responsiveBreakpoints: [ResponsiveBreakpoint] = [  // 响应式窗口断点配置
+  static let maxDeterministicPixelDiffRatio = 0.005  // 同界面连续渲染允许的最大像素差异率
+  static let responsiveBreakpoints: [ResponsiveBreakpoint] = [  // 响应式窗口断点配置
     ResponsiveBreakpoint(
       id: "bp_920x600_floating_min",
       size: CGSize(width: 920, height: 600),
@@ -386,7 +386,7 @@ struct VisualRegressionTests {
   }
 
   /// 初始化 AppKit 运行环境并确保视觉回归输出目录存在。
-  private func prepareOutputDirectory() throws -> URL {
+  func prepareOutputDirectory() throws -> URL {
     _ = NSApplication.shared
     let directory = OhMyMacVisualTests.outputDirectory
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -394,7 +394,7 @@ struct VisualRegressionTests {
   }
 
   /// 渲染指定视图并严格断言尺寸、亮度标准差与非透明覆盖率，同时写入汇总器。
-  private func captureAndVerify<V: View>(
+  func captureAndVerify<V: View>(
     _ view: V,
     spec: VisualCaptureSpec,
     in directory: URL
@@ -437,7 +437,7 @@ struct VisualRegressionTests {
   }
 
   /// 对同一视图成对执行浅色与深色渲染并校验亮度差值与对比度记录。
-  private func verifyLightDarkPair<V: View>(
+  func verifyLightDarkPair<V: View>(
     pairID: String,
     lightSpec: VisualCaptureSpec,
     darkSpec: VisualCaptureSpec,

@@ -5,7 +5,10 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use omm_domain::{ActivitySummary, CleanupCategory, CleanupConfig, CleanupScanReport, IgnoreRule};
+use omm_domain::{
+    ActivitySummary, CleanupCategory, CleanupConfig, CleanupScanReport, IgnoreRule,
+    SmartCareDimension, SmartCareDimensionStatus, SmartCareReport,
+};
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -328,5 +331,70 @@ fn e2e_ignore_and_history_cli_persist_across_invocations() -> TestResult {
     let summary: ActivitySummary = serde_json::from_slice(&summary_out.stdout)?;
     assert_eq!(summary.total_events, 0);
     assert_eq!(summary.total_reclaimed_bytes, 0);
+    Ok(())
+}
+
+/// 验证 smart-care 子命令以 JSON 与文本表格模式输出完整的五维卡片、健康评分与建议。
+#[test]
+fn e2e_smart_care_cli_outputs_five_cards_health_score_and_recommendations() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
+    let home_root = fs::canonicalize(isolated_home.path())?;
+    let docs_dir = home_root.join("Documents");
+    let downloads_dir = home_root.join("Downloads");
+    fs::create_dir_all(&docs_dir)?;
+    fs::create_dir_all(&downloads_dir)?;
+
+    let dup_payload = vec![0x33u8; E2E_DUPLICATE_FILE_BYTES];
+    fs::write(docs_dir.join("smart-care-spec.pdf"), &dup_payload)?;
+    fs::write(downloads_dir.join("smart-care-spec (1).pdf"), &dup_payload)?;
+
+    let json_out = run_omm(
+        &["smart-care", "--skip-cleanup", "--skip-updates", "--json"],
+        Some(&home_root),
+    )?;
+    assert_eq!(
+        json_out.status.code(),
+        Some(0),
+        "smart-care --json failed: stderr={}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+
+    let report: SmartCareReport = serde_json::from_slice(&json_out.stdout)?;
+    assert_eq!(report.cards.len(), 5);
+    assert_eq!(report.cards[0].dimension, SmartCareDimension::Clean);
+    assert_eq!(report.cards[0].status, SmartCareDimensionStatus::Skipped);
+    assert_eq!(report.cards[1].dimension, SmartCareDimension::Protect);
+    assert_eq!(
+        report.cards[1].status,
+        SmartCareDimensionStatus::PlannedSlot
+    );
+    assert_eq!(report.cards[2].dimension, SmartCareDimension::SpeedUp);
+    assert_eq!(
+        report.cards[2].status,
+        SmartCareDimensionStatus::PlannedSlot
+    );
+    assert_eq!(report.cards[3].dimension, SmartCareDimension::Update);
+    assert_eq!(report.cards[3].status, SmartCareDimensionStatus::Skipped);
+    assert_eq!(report.cards[4].dimension, SmartCareDimension::Declutter);
+    assert_eq!(report.cards[4].status, SmartCareDimensionStatus::Actionable);
+    assert!(report.cards[4].reclaimable_bytes >= E2E_DUPLICATE_FILE_BYTES as u64);
+    assert!(report.health_score.score <= 100);
+    assert_eq!(report.health_score.factors.len(), 5);
+    assert!(!report.recommendations.is_empty());
+
+    let table_out = run_omm(
+        &[
+            "smart-care",
+            "--skip-cleanup",
+            "--skip-updates",
+            "--skip-clutter",
+        ],
+        Some(&home_root),
+    )?;
+    assert_eq!(table_out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&table_out.stdout);
+    assert!(stdout.contains("Mac Health Score:"));
+    assert!(stdout.contains("Smart Care Dimensions:"));
+    assert!(stdout.contains("planned_slot"));
     Ok(())
 }
