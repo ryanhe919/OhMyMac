@@ -12,6 +12,8 @@ use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs, now_e
 
 const MIN_MEDIA_CACHE_BYTES: u64 = 20 * 1_048_576; // 照片与媒体缓存纳入扫描的最小体积阈值
 const MIN_DOC_REVISIONS_BYTES: u64 = 50 * 1_048_576; // 系统文档历史版本提醒触发的最小体积阈值
+const PHOTOS_FDA_RESOURCE_ID: &str = "media:photos_fda_required"; // 照片图库缺乏完全磁盘访问权限提示的资源标识
+const DOC_REVISIONS_RESOURCE_ID: &str = "advisory:document_revisions"; // 系统文档历史版本提示的资源标识
 
 const PHOTOS_FORBIDDEN_COMPONENTS: &[&str] = &[
     // 照片图库绝对禁止触碰的原片与核心数据库目录段
@@ -124,7 +126,7 @@ fn scan_photos_rebuildable_caches(
 
     if let Err(err) = fs::read_dir(&library_root) {
         if err.kind() == ErrorKind::PermissionDenied {
-            return build_photos_fda_restricted_output(&library_root);
+            return build_photos_fda_restricted_output(&library_root, config);
         }
         return MediaVersionsScanOutput::default();
     }
@@ -139,7 +141,7 @@ fn scan_photos_rebuildable_caches(
             PhotosProbeOutcome::Found(item) => items.push(*item),
             PhotosProbeOutcome::PermissionDenied if !reported_fda => {
                 reported_fda = true;
-                let restricted = build_photos_fda_restricted_output(&library_root);
+                let restricted = build_photos_fda_restricted_output(&library_root, config);
                 items.extend(restricted.items);
                 warnings.extend(restricted.warnings);
             }
@@ -261,15 +263,22 @@ fn contains_forbidden_photos_segment(rel: &Path) -> bool {
 }
 
 /// 构造无完全磁盘访问权限读取照片图库时的只读提示与告警记录。
-fn build_photos_fda_restricted_output(library_root: &Path) -> MediaVersionsScanOutput {
+fn build_photos_fda_restricted_output(
+    library_root: &Path,
+    config: &CleanupConfig,
+) -> MediaVersionsScanOutput {
+    let root_str = library_root.to_string_lossy().to_string();
+    if config.is_ignored(PHOTOS_FDA_RESOURCE_ID) || config.is_ignored(&root_str) {
+        return MediaVersionsScanOutput::default();
+    }
     let warning = "无权读取照片图库缓存（~/Pictures/Photos Library.photoslibrary），授予「完全磁盘访问权限」后可扫描可重建衍生缓存".to_string();
     let advisory = CleanupItem {
-        id: "media:photos_fda_required".to_string(),
+        id: PHOTOS_FDA_RESOURCE_ID.to_string(),
         category: CleanupCategory::SystemAndAppCaches,
         subcategory: "照片可重建缓存".to_string(),
         title: "照片图库受完全磁盘访问权限保护".to_string(),
-        target_path: library_root.to_string_lossy().to_string(),
-        resource_id: "media:photos_fda_required".to_string(),
+        target_path: root_str,
+        resource_id: PHOTOS_FDA_RESOURCE_ID.to_string(),
         size_bytes: 0,
         last_modified_epoch_secs: None,
         inactive_days: None,
@@ -297,6 +306,9 @@ fn scan_document_revisions_advisory(
     config: &CleanupConfig,
     min_bytes: u64,
 ) -> Option<CleanupItem> {
+    if config.is_ignored(DOC_REVISIONS_RESOURCE_ID) {
+        return None;
+    }
     for root in doc_revision_roots {
         let Ok(meta) = fs::symlink_metadata(root) else {
             continue;
@@ -316,12 +328,12 @@ fn scan_document_revisions_advisory(
             continue;
         }
         return Some(CleanupItem {
-            id: "advisory:document_revisions".to_string(),
+            id: DOC_REVISIONS_RESOURCE_ID.to_string(),
             category: CleanupCategory::SystemAndAppCaches,
             subcategory: "文档历史版本".to_string(),
             title: "macOS 文档历史版本存储 (.DocumentRevisions-V100)".to_string(),
             target_path: path_str,
-            resource_id: "advisory:document_revisions".to_string(),
+            resource_id: DOC_REVISIONS_RESOURCE_ID.to_string(),
             size_bytes,
             last_modified_epoch_secs: None,
             inactive_days: None,
@@ -362,14 +374,15 @@ fn scan_imovie_render_advisories(
             continue;
         }
         let path_str = render_dir.to_string_lossy().to_string();
-        if config.is_ignored(&path_str) {
+        let event_name = entry.file_name().to_string_lossy().to_string();
+        let resource_id = format!("advisory:imovie_render:{event_name}");
+        if config.is_ignored(&path_str) || config.is_ignored(&resource_id) {
             continue;
         }
         let size_bytes = calculate_path_size_bytes(&render_dir);
         if size_bytes < min_bytes {
             continue;
         }
-        let event_name = entry.file_name().to_string_lossy().to_string();
         let mtime = mtime_epoch_secs(&render_dir);
         items.push(CleanupItem {
             id: format!("advisory:imovie_render:{path_str}"),
@@ -377,7 +390,7 @@ fn scan_imovie_render_advisories(
             subcategory: "媒体渲染缓存提示".to_string(),
             title: format!("iMovie 渲染缓存 · {event_name}"),
             target_path: path_str,
-            resource_id: format!("advisory:imovie_render:{event_name}"),
+            resource_id,
             size_bytes,
             last_modified_epoch_secs: mtime,
             inactive_days: mtime.map(|ts| days_since(ts, now)),
@@ -405,7 +418,7 @@ fn scan_imovie_render_advisories(
 mod tests {
     use super::*;
     use std::error::Error;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -485,6 +498,32 @@ mod tests {
         let cfg = CleanupConfig::default_macos();
         let output = scan_media_and_versions_in(&home, &[], &cfg, 1, 1);
         assert!(output.items.is_empty());
+        Ok(())
+    }
+
+    /// 验证忽略照片权限提示资源标识不会在授权后隐藏真实的可重建缓存目录。
+    #[test]
+    fn photos_fda_advisory_ignore_suppresses_prompt_without_hiding_real_caches() -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let home = fs::canonicalize(tmp.path())?;
+        let photos_lib = home.join("Pictures/Photos Library.photoslibrary");
+        let caches = photos_lib.join("resources/caches");
+        fs::create_dir_all(&caches)?;
+        fs::write(caches.join("thumb.cache"), vec![1u8; 4_096])?;
+        fs::set_permissions(&photos_lib, fs::Permissions::from_mode(0o000))?;
+
+        let mut ignored_cfg = CleanupConfig::default_macos();
+        ignored_cfg
+            .ignored_paths
+            .push(PHOTOS_FDA_RESOURCE_ID.to_string());
+        let suppressed = scan_media_and_versions_in(&home, &[], &ignored_cfg, 1, 1);
+        assert!(suppressed.items.is_empty());
+        assert!(suppressed.warnings.is_empty());
+
+        fs::set_permissions(&photos_lib, fs::Permissions::from_mode(0o755))?;
+        let unlocked = scan_media_and_versions_in(&home, &[], &ignored_cfg, 1, 1);
+        assert_eq!(unlocked.items.len(), 1);
+        assert_eq!(unlocked.items[0].action, CleanupActionKind::MoveToTrash);
         Ok(())
     }
 }

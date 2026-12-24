@@ -1,9 +1,10 @@
 //! Xcode CoreSimulator 不可用设备清理、运行时镜像检测与 simctl 安全执行。
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::process::Command;
-use std::time::Duration;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use omm_domain::{
     CleanupActionKind, CleanupActionOutcome, CleanupActionRequest, CleanupCategory, CleanupConfig,
@@ -14,6 +15,10 @@ use tokio::time::timeout;
 
 const XCRUN_BINARY: &str = "/usr/bin/xcrun"; // 系统 xcrun 命令绝对路径
 const SIMCTL_UNAVAILABLE_RESOURCE_ID: &str = "xcode:simctl_unavailable"; // 不可用模拟器清理动作固定资源标识
+const SIMCTL_UNUSED_RUNTIMES_RESOURCE_ID: &str = "xcode:simctl_unused_runtimes"; // 旧版模拟器运行时只读提示固定资源标识
+const SIMCTL_IMAGES_PATH: &str = "/Library/Developer/CoreSimulator/Images"; // 系统模拟器运行时镜像目录路径
+const SIMCTL_SCAN_TIMEOUT: Duration = Duration::from_secs(12); // 扫描阶段查询 simctl 的最大超时时间
+const SIMCTL_POLL_INTERVAL: Duration = Duration::from_millis(25); // 轮询等待 simctl 退出状态的间隔时长
 const SIMCTL_PRUNE_TIMEOUT: Duration = Duration::from_secs(60); // 执行 simctl delete unavailable 的最大超时时间
 
 /// 描述单个可识别的 CoreSimulator 运行时镜像记录。
@@ -34,14 +39,11 @@ pub(crate) fn build_unavailable_simulators_advisory(
     home: &Path,
     config: &CleanupConfig,
 ) -> Option<CleanupItem> {
-    let output = Command::new(XCRUN_BINARY)
-        .args(["simctl", "list", "devices", "unavailable", "-j"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let (count, estimated_bytes) = parse_unavailable_simulators_json(&output.stdout)?;
+    let stdout = run_xcrun_with_timeout(
+        &["simctl", "list", "devices", "unavailable", "-j"],
+        SIMCTL_SCAN_TIMEOUT,
+    )?;
+    let (count, estimated_bytes) = parse_unavailable_simulators_json(&stdout)?;
     build_unavailable_simulators_item(home, count, estimated_bytes, config)
 }
 
@@ -120,14 +122,13 @@ pub(crate) fn build_unavailable_simulators_item(
 
 /// 检测闲置旧版或不可用状态的 CoreSimulator 运行时镜像并生成只读汇总提示。
 pub(crate) fn build_unused_runtimes_advisory(config: &CleanupConfig) -> Option<CleanupItem> {
-    let output = Command::new(XCRUN_BINARY)
-        .args(["simctl", "runtime", "list", "-j"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
+    if config.is_ignored(SIMCTL_UNUSED_RUNTIMES_RESOURCE_ID)
+        || config.is_ignored(SIMCTL_IMAGES_PATH)
+    {
         return None;
     }
-    let unused = parse_unused_simulator_runtimes_json(&output.stdout)?;
+    let stdout = run_xcrun_with_timeout(&["simctl", "runtime", "list", "-j"], SIMCTL_SCAN_TIMEOUT)?;
+    let unused = parse_unused_simulator_runtimes_json(&stdout)?;
     build_unused_runtimes_item(&unused, config)
 }
 
@@ -185,7 +186,10 @@ pub(crate) fn build_unused_runtimes_item(
     unused: &[SimulatorRuntimeEntry],
     config: &CleanupConfig,
 ) -> Option<CleanupItem> {
-    if unused.is_empty() || config.is_ignored("xcode:simctl_unused_runtimes") {
+    if unused.is_empty()
+        || config.is_ignored(SIMCTL_UNUSED_RUNTIMES_RESOURCE_ID)
+        || config.is_ignored(SIMCTL_IMAGES_PATH)
+    {
         return None;
     }
 
@@ -224,12 +228,12 @@ pub(crate) fn build_unused_runtimes_item(
     notes.push("清理命令：xcrun simctl runtime list / delete <ID>".to_string());
 
     Some(CleanupItem {
-        id: "xcode:simctl_unused_runtimes".to_string(),
+        id: SIMCTL_UNUSED_RUNTIMES_RESOURCE_ID.to_string(),
         category: CleanupCategory::XcodeAppleDev,
         subcategory: "CoreSimulator Runtime".to_string(),
         title: format!("检测到 {} 个旧版或不可用 Simulator Runtime", unused.len()),
-        target_path: "/Library/Developer/CoreSimulator/Images".to_string(),
-        resource_id: "xcode:simctl_unused_runtimes".to_string(),
+        target_path: SIMCTL_IMAGES_PATH.to_string(),
+        resource_id: SIMCTL_UNUSED_RUNTIMES_RESOURCE_ID.to_string(),
         size_bytes: unique_bytes,
         last_modified_epoch_secs: None,
         inactive_days: None,
@@ -271,24 +275,18 @@ pub async fn execute_unavailable_simulators_prune(
         };
     }
 
-    let devices_dir = Path::new(&request.target_path);
-    let before_bytes = if devices_dir.is_dir() {
-        calculate_path_size_bytes(devices_dir)
-    } else {
-        0
-    };
+    let devices_dir = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Developer/CoreSimulator/Devices"));
+    let before_bytes = measure_dir_bytes_blocking(devices_dir.clone()).await;
 
     let fut = tokio::process::Command::new(XCRUN_BINARY)
         .args(["simctl", "delete", "unavailable"])
+        .kill_on_drop(true)
         .output();
 
     match timeout(SIMCTL_PRUNE_TIMEOUT, fut).await {
         Ok(Ok(out)) if out.status.success() => {
-            let after_bytes = if devices_dir.is_dir() {
-                calculate_path_size_bytes(devices_dir)
-            } else {
-                0
-            };
+            let after_bytes = measure_dir_bytes_blocking(devices_dir).await;
             CleanupActionOutcome {
                 item_id: request.item_id.clone(),
                 succeeded: true,
@@ -325,6 +323,63 @@ pub async fn execute_unavailable_simulators_prune(
             reclaimed_bytes: 0,
             message: "执行 xcrun simctl delete unavailable 超时（60 秒）".to_string(),
         },
+    }
+}
+
+/// 在阻塞线程池中统计指定模拟器设备目录的磁盘占用字节数。
+async fn measure_dir_bytes_blocking(dir: Option<PathBuf>) -> u64 {
+    let Some(path) = dir else {
+        return 0;
+    };
+    tokio::task::spawn_blocking(move || {
+        if path.is_dir() {
+            calculate_path_size_bytes(&path)
+        } else {
+            0
+        }
+    })
+    .await
+    .unwrap_or(0)
+}
+
+/// 在严格超时限制下异步排空标准输出并执行只读 xcrun 子命令。
+fn run_xcrun_with_timeout(args: &[&str], limit: Duration) -> Option<Vec<u8>> {
+    let mut child = Command::new(XCRUN_BINARY)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout_pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(SIMCTL_POLL_INTERVAL),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let bytes = reader.join().ok()?;
+    if status.is_some_and(|s| s.success()) {
+        Some(bytes)
+    } else {
+        None
     }
 }
 
@@ -479,6 +534,18 @@ mod tests {
         assert_eq!(item.risk, CleanupRiskLevel::Protected);
         assert!(!item.recommended_selected);
         assert_eq!(item.size_bytes, 7_000_000_000);
+
+        let mut ignored_by_id = cfg.clone();
+        ignored_by_id
+            .ignored_paths
+            .push(SIMCTL_UNUSED_RUNTIMES_RESOURCE_ID.to_string());
+        assert!(build_unused_runtimes_item(&unused, &ignored_by_id).is_none());
+
+        let mut ignored_by_path = cfg;
+        ignored_by_path
+            .ignored_paths
+            .push(SIMCTL_IMAGES_PATH.to_string());
+        assert!(build_unused_runtimes_item(&unused, &ignored_by_path).is_none());
         Ok(())
     }
 

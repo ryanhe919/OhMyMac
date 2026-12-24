@@ -200,3 +200,76 @@ fn scans_system_caches_and_dual_threshold_user_and_system_logs() -> TestResult {
     assert!(sys_log_item.size_bytes > 0);
     Ok(())
 }
+
+/// 验证外层陈旧但内含最新写入日志的目录与运行中应用日志不会被误标为安全默认清理。
+#[test]
+fn active_nested_log_dir_and_running_app_logs_are_not_auto_selected_safe() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let user_logs = home.join("Library/Logs");
+    let user_caches = home.join("Library/Caches");
+    fs::create_dir_all(&user_logs)?;
+    fs::create_dir_all(user_caches.join("ColorSync"))?;
+    fs::write(user_caches.join("ColorSync/profile.icc"), vec![1u8; 8_192])?;
+
+    let active_old_dir = user_logs.join("ActiveAppLogs");
+    fs::create_dir_all(&active_old_dir)?;
+    let nested_log = active_old_dir.join("app.log");
+    fs::write(&nested_log, vec![2u8; 16_384])?;
+    let old_time = SystemTime::now() - Duration::from_secs(65 * 86_400);
+    fs::File::open(&active_old_dir)?.set_modified(old_time)?;
+
+    let small_active_dir = user_logs.join("SmallActiveAppLogs");
+    fs::create_dir_all(&small_active_dir)?;
+    fs::write(small_active_dir.join("live.log"), vec![3u8; 4_096])?;
+    fs::File::open(&small_active_dir)?.set_modified(old_time)?;
+
+    let running_app_log = user_logs.join("RunningWorker");
+    fs::create_dir_all(&running_app_log)?;
+    let running_file = running_app_log.join("worker.log");
+    fs::write(&running_file, vec![4u8; 16_384])?;
+    backdate_days(&running_file, 65)?;
+    fs::File::open(&running_app_log)?.set_modified(old_time)?;
+
+    let self_logs = user_logs.join("OhMyMac");
+    fs::create_dir_all(&self_logs)?;
+    fs::write(self_logs.join("app.log"), vec![5u8; 16_384])?;
+
+    let active_guard =
+        ActiveUsageSnapshot::default().with_running_apps(vec![(None, "RunningWorker".to_string())]);
+    let thresholds = SystemCacheThresholds {
+        app_cache_min_bytes: 4_096,
+        general_cache_min_bytes: 4_096,
+        large_log_min_bytes: 12_000,
+        aged_log_min_bytes: 2_048,
+        aged_log_min_days: 30,
+    };
+    let cfg = CleanupConfig::default_macos();
+    let items =
+        scan_system_and_app_caches_with_context(&home, None, &cfg, &active_guard, thresholds);
+
+    assert!(!items.iter().any(|i| i.target_path.contains("ColorSync")));
+    assert!(!items.iter().any(|i| i.id == "syscache:log:OhMyMac"));
+    assert!(
+        !items
+            .iter()
+            .any(|i| i.id == "syscache:log:SmallActiveAppLogs")
+    );
+
+    let active_dir_item = items
+        .iter()
+        .find(|i| i.id == "syscache:log:ActiveAppLogs")
+        .ok_or("missing large active nested log dir")?;
+    assert_eq!(active_dir_item.risk, CleanupRiskLevel::ReviewRequired);
+    assert!(!active_dir_item.recommended_selected);
+    assert!(active_dir_item.inactive_days.unwrap_or(99) < 30);
+
+    let running_log_item = items
+        .iter()
+        .find(|i| i.id == "syscache:log:RunningWorker")
+        .ok_or("missing running app protected log")?;
+    assert_eq!(running_log_item.risk, CleanupRiskLevel::Protected);
+    assert_eq!(running_log_item.action, CleanupActionKind::AdvisoryOnly);
+    assert!(!running_log_item.recommended_selected);
+    Ok(())
+}

@@ -14,6 +14,8 @@ use omm_scanner::{
 };
 use rayon::prelude::*;
 
+const IOS_BACKUP_FDA_RESOURCE_ID: &str = "ios_backup:fda_required"; // iOS 备份缺乏完全磁盘访问权限提示的资源标识
+
 const FIRMWARE_UPDATE_DIRS: &[(&str, &str)] = &[
     // 本地 iOS 与 iPadOS 固件安装包存储相对路径表
     ("iPhone 固件更新", "Library/iTunes/iPhone Software Updates"),
@@ -67,13 +69,20 @@ pub fn scan_ios_backups_and_firmware_in(
     output
 }
 
+/// 表示单个 iOS 设备备份目录的探测结果。
+enum BackupProbeOutcome {
+    Item(Box<CleanupItem>),
+    PermissionDenied,
+    Skipped,
+}
+
 /// 扫描 MobileSync/Backup 下的设备备份并在缺乏完全磁盘访问权限时优雅降级。
 fn scan_mobile_sync_backups(home: &Path, config: &CleanupConfig, now: i64) -> IosBackupScanOutput {
     let backup_root = home.join("Library/Application Support/MobileSync/Backup");
     let entries = match fs::read_dir(&backup_root) {
         Ok(entries) => entries,
         Err(err) if err.kind() == ErrorKind::PermissionDenied => {
-            return build_fda_restricted_backup_output(&backup_root);
+            return build_fda_restricted_backup_output(&backup_root, config);
         }
         Err(_) => return IosBackupScanOutput::default(),
     };
@@ -94,27 +103,47 @@ fn scan_mobile_sync_backups(home: &Path, config: &CleanupConfig, now: i64) -> Io
         })
         .collect();
 
-    let items = dirs
+    let outcomes: Vec<BackupProbeOutcome> = dirs
         .into_par_iter()
-        .filter_map(|(name, dir)| build_backup_item(&name, &dir, config, now))
+        .map(|(name, dir)| build_backup_item(&name, &dir, config, now))
         .collect();
 
-    IosBackupScanOutput {
-        items,
-        warnings: Vec::new(),
+    let mut items = Vec::new();
+    let mut warnings = Vec::new();
+    let mut reported_fda = false;
+    for outcome in outcomes {
+        match outcome {
+            BackupProbeOutcome::Item(item) => items.push(*item),
+            BackupProbeOutcome::PermissionDenied if !reported_fda => {
+                reported_fda = true;
+                let restricted = build_fda_restricted_backup_output(&backup_root, config);
+                items.extend(restricted.items);
+                warnings.extend(restricted.warnings);
+            }
+            BackupProbeOutcome::PermissionDenied | BackupProbeOutcome::Skipped => {}
+        }
     }
+
+    IosBackupScanOutput { items, warnings }
 }
 
 /// 构造无完全磁盘访问权限读取 iOS 备份目录时的只读提示项与全局警告。
-fn build_fda_restricted_backup_output(backup_root: &Path) -> IosBackupScanOutput {
+fn build_fda_restricted_backup_output(
+    backup_root: &Path,
+    config: &CleanupConfig,
+) -> IosBackupScanOutput {
+    let root_str = backup_root.to_string_lossy().to_string();
+    if config.is_ignored(IOS_BACKUP_FDA_RESOURCE_ID) || config.is_ignored(&root_str) {
+        return IosBackupScanOutput::default();
+    }
     let warning = "无权读取 iOS 设备备份目录（~/Library/Application Support/MobileSync/Backup），授予「完全磁盘访问权限」后可扫描旧设备备份".to_string();
     let advisory = CleanupItem {
-        id: "ios_backup:fda_required".to_string(),
+        id: IOS_BACKUP_FDA_RESOURCE_ID.to_string(),
         category: CleanupCategory::SystemAndAppCaches,
         subcategory: "iOS 设备备份".to_string(),
         title: "iOS 设备备份目录受完全磁盘访问权限保护".to_string(),
-        target_path: backup_root.to_string_lossy().to_string(),
-        resource_id: "ios_backup:fda_required".to_string(),
+        target_path: root_str,
+        resource_id: IOS_BACKUP_FDA_RESOURCE_ID.to_string(),
         size_bytes: 0,
         last_modified_epoch_secs: None,
         inactive_days: None,
@@ -136,16 +165,22 @@ fn build_fda_restricted_backup_output(backup_root: &Path) -> IosBackupScanOutput
     }
 }
 
-/// 解析单个设备备份目录并构建包含设备名与系统版本的清理项。
+/// 解析单个设备备份目录并在无权读取时回退为权限受限状态。
 fn build_backup_item(
     dir_name: &str,
     dir: &Path,
     config: &CleanupConfig,
     now: i64,
-) -> Option<CleanupItem> {
+) -> BackupProbeOutcome {
     let path_str = dir.to_string_lossy().to_string();
     if config.is_ignored(&path_str) || MacOsSafetyGuard.validate_removable(dir).is_err() {
-        return None;
+        return BackupProbeOutcome::Skipped;
+    }
+    if let Err(err) = fs::read_dir(dir) {
+        if err.kind() == ErrorKind::PermissionDenied {
+            return BackupProbeOutcome::PermissionDenied;
+        }
+        return BackupProbeOutcome::Skipped;
     }
     let size_bytes = calculate_path_size_bytes(dir);
     let parsed = parse_backup_info_plist(&dir.join("Info.plist"));
@@ -154,7 +189,7 @@ fn build_backup_item(
     let title = format_backup_title(dir_name, &parsed);
     let metadata_notes = build_backup_notes(dir_name, &parsed, inactive);
 
-    Some(CleanupItem {
+    BackupProbeOutcome::Item(Box::new(CleanupItem {
         id: format!("ios_backup:{dir_name}"),
         category: CleanupCategory::SystemAndAppCaches,
         subcategory: "iOS 设备备份".to_string(),
@@ -175,7 +210,7 @@ fn build_backup_item(
         project_root: None,
         protection_reason: None,
         metadata_notes,
-    })
+    }))
 }
 
 /// 解析设备备份目录中的 Info.plist 提取设备名、系统版本与上次备份时间。
@@ -335,6 +370,7 @@ fn build_firmware_item(
 mod tests {
     use super::*;
     use std::error::Error;
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -405,6 +441,39 @@ mod tests {
         assert_eq!(fw_item.risk, CleanupRiskLevel::Safe);
         assert!(fw_item.recommended_selected);
         assert_eq!(fw_item.action, CleanupActionKind::MoveToTrash);
+        Ok(())
+    }
+
+    /// 验证子备份目录无权限读取时回退为权限受限提示且忽略该提示资源标识可持久生效。
+    #[test]
+    fn child_backup_permission_denied_reports_advisory_and_respects_resource_ignore() -> TestResult
+    {
+        let tmp = tempfile::tempdir()?;
+        let home = fs::canonicalize(tmp.path())?;
+        let child_dir = home.join("Library/Application Support/MobileSync/Backup/LOCKED-UDID");
+        fs::create_dir_all(&child_dir)?;
+        fs::write(child_dir.join("Manifest.db"), vec![1u8; 4096])?;
+        fs::set_permissions(&child_dir, fs::Permissions::from_mode(0o000))?;
+
+        let cfg = CleanupConfig::default_macos();
+        let restricted = scan_ios_backups_and_firmware_in(&home, &cfg);
+        assert!(!restricted.warnings.is_empty());
+        assert_eq!(restricted.items.len(), 1);
+        assert_eq!(restricted.items[0].action, CleanupActionKind::AdvisoryOnly);
+        assert_eq!(restricted.items[0].risk, CleanupRiskLevel::Protected);
+
+        let mut ignored_cfg = cfg.clone();
+        ignored_cfg
+            .ignored_paths
+            .push(IOS_BACKUP_FDA_RESOURCE_ID.to_string());
+        let suppressed = scan_ios_backups_and_firmware_in(&home, &ignored_cfg);
+        assert!(suppressed.items.is_empty());
+        assert!(suppressed.warnings.is_empty());
+
+        fs::set_permissions(&child_dir, fs::Permissions::from_mode(0o755))?;
+        let unlocked = scan_ios_backups_and_firmware_in(&home, &ignored_cfg);
+        assert_eq!(unlocked.items.len(), 1);
+        assert_eq!(unlocked.items[0].action, CleanupActionKind::MoveToTrash);
         Ok(())
     }
 }

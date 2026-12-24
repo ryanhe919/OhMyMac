@@ -14,6 +14,9 @@ use rayon::prelude::*;
 use crate::active_guard::ActiveUsageSnapshot;
 use crate::system_app_caches::SystemCacheThresholds;
 
+const MAX_LOG_WALK_DEPTH: usize = 4; // 计算日志目录最新活跃时间的最大遍历深度
+const MAX_LOG_WALK_ENTRIES: usize = 2000; // 计算日志目录最新活跃时间的最大文件检查上限
+
 const CURATED_CACHE_TOP_ENTRIES: &[&str] = &[
     // 已由专项规则覆盖的 ~/Library/Caches 顶层目录名小写集合
     "google",
@@ -49,6 +52,7 @@ const PROTECTED_CACHE_EXACT: &[&str] = &[
     "calendars",
     "callhistory",
     "cloudkit",
+    "colorsync",
     "contacts",
     "coredata",
     "coreservices",
@@ -293,7 +297,7 @@ fn build_system_cache_item(
     })
 }
 
-/// 按体积与过期天数条件构造单条用户应用日志清理项。
+/// 按体积、嵌套最新活跃时间与运行中应用保护条件构造单条用户应用日志清理项。
 fn build_user_log_item(name: &str, path: &Path, ctx: &CacheScanContext<'_>) -> Option<CleanupItem> {
     if is_apple_core_log_name(name) {
         return None;
@@ -303,16 +307,27 @@ fn build_user_log_item(name: &str, path: &Path, ctx: &CacheScanContext<'_>) -> O
         return None;
     }
     let size_bytes = calculate_path_size_bytes(path);
-    let mtime = mtime_epoch_secs(path);
+    let mtime = latest_entry_mtime_epoch(path);
     let inactive = mtime.map(|ts| days_since(ts, ctx.now));
     let (is_large, is_aged) = evaluate_log_thresholds(size_bytes, inactive, ctx.thresholds);
     if !is_large && !is_aged {
         return None;
     }
-    let (risk, selected, reason) = if is_aged {
+    let active_hit = ctx.active_guard.match_running_app_for_entry(name, path);
+    let (risk, action, selected, protection_reason, reason) = if let Some(hit) = active_hit {
+        (
+            CleanupRiskLevel::Protected,
+            CleanupActionKind::AdvisoryOnly,
+            false,
+            Some(format!("关联应用正在运行（{hit}），暂不清理其日志")),
+            format!("位于 ~/Library/Logs 的应用日志，检测到 {hit}，关闭应用后再清理更安全"),
+        )
+    } else if is_aged {
         (
             CleanupRiskLevel::Safe,
+            CleanupActionKind::MoveToTrash,
             true,
+            None,
             format!(
                 "已 {} 天未更新的历史应用日志（超过 {} 天阈值），可安全移入废纸篓",
                 inactive.unwrap_or(0),
@@ -322,7 +337,9 @@ fn build_user_log_item(name: &str, path: &Path, ctx: &CacheScanContext<'_>) -> O
     } else {
         (
             CleanupRiskLevel::ReviewRequired,
+            CleanupActionKind::MoveToTrash,
             false,
+            None,
             "体积较大的近期应用日志，确认无需排障后可安全清理".to_string(),
         )
     };
@@ -338,7 +355,7 @@ fn build_user_log_item(name: &str, path: &Path, ctx: &CacheScanContext<'_>) -> O
         last_modified_epoch_secs: mtime,
         inactive_days: inactive,
         risk,
-        action: CleanupActionKind::MoveToTrash,
+        action,
         recommended_selected: selected,
         reason,
         rebuild_hint: Some("移入废纸篓可还原；应用继续运行时会自动创建新日志文件".to_string()),
@@ -346,7 +363,7 @@ fn build_user_log_item(name: &str, path: &Path, ctx: &CacheScanContext<'_>) -> O
         group_title: None,
         is_group_primary: false,
         project_root: None,
-        protection_reason: None,
+        protection_reason,
         metadata_notes: vec!["位置：~/Library/Logs".to_string()],
     })
 }
@@ -365,7 +382,7 @@ fn build_system_log_item(
         return None;
     }
     let size_bytes = calculate_path_size_bytes(path);
-    let mtime = mtime_epoch_secs(path);
+    let mtime = latest_entry_mtime_epoch(path);
     let inactive = mtime.map(|ts| days_since(ts, ctx.now));
     let (is_large, is_aged) = evaluate_log_thresholds(size_bytes, inactive, ctx.thresholds);
     if !is_large && !is_aged {
@@ -410,6 +427,48 @@ fn build_system_log_item(
         protection_reason,
         metadata_notes: vec!["位置：/Library/Logs".to_string(), perm_note.to_string()],
     })
+}
+
+/// 迭代计算文件或目录及其嵌套子项中最新的修改时间 Unix 秒级时间戳。
+fn latest_entry_mtime_epoch(path: &Path) -> Option<i64> {
+    let mut latest = mtime_epoch_secs(path);
+    let Ok(root_meta) = fs::symlink_metadata(path) else {
+        return latest;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return latest;
+    }
+
+    let mut stack = vec![(path.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth >= MAX_LOG_WALK_DEPTH || visited >= MAX_LOG_WALK_ENTRIES {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > MAX_LOG_WALK_ENTRIES {
+                break;
+            }
+            let child = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if let Some(ts) = mtime_epoch_secs(&child) {
+                latest = Some(latest.map_or(ts, |prev| prev.max(ts)));
+            }
+            if meta.is_dir() && depth + 1 < MAX_LOG_WALK_DEPTH {
+                stack.push((child, depth + 1));
+            }
+        }
+    }
+    latest
 }
 
 /// 评估日志条目是否命中大体积阈值或过期天数阈值。
@@ -472,12 +531,15 @@ fn is_curated_cache_top(name: &str) -> bool {
     CURATED_CACHE_TOP_ENTRIES.contains(&lower.as_str())
 }
 
-/// 判断日志条目名称是否属于系统核心诊断日志范围。
+/// 判断日志条目名称是否属于系统核心诊断或自身应用日志范围。
 fn is_apple_core_log_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     APPLE_CORE_LOG_EXACT.contains(&lower.as_str())
         || lower.starts_with("com.apple.")
         || lower.starts_with("apple")
+        || lower == "ohmymac"
+        || lower.starts_with("ohmymac.")
+        || lower.starts_with("dev.ohmymac")
 }
 
 /// 判断目标路径是否属于管理员属主、只读属性或无父目录写权限位置。
@@ -488,11 +550,11 @@ pub(crate) fn requires_admin_or_readonly(path: &Path, current_uid: Option<u32>) 
     let Ok(meta) = fs::symlink_metadata(path) else {
         return true;
     };
-    if meta.permissions().readonly() {
+    if meta.permissions().readonly() || (meta.mode() & 0o200) == 0 {
         return true;
     }
     let Some(uid) = current_uid else {
-        return false;
+        return true;
     };
     if meta.uid() != uid {
         return true;

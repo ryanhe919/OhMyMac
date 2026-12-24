@@ -14,12 +14,12 @@ use omm_scanner::{days_since, file_disk_bytes, mtime_epoch_secs, now_epoch_secs}
 use crate::system_cache_scan::requires_admin_or_readonly;
 
 const SYSTEM_EXECUTABLE_PREFIXES: &[&str] = &[
-    // 跳过判定的苹果与系统内置可执行文件路径前缀列表
-    "/System/",
+    // 跳过判定的苹果与系统内置可执行文件小写路径前缀列表
+    "/system/",
     "/usr/",
     "/bin/",
     "/sbin/",
-    "/Library/Apple/",
+    "/library/apple/",
 ];
 
 /// 封装构造单条失效启动项清理记录所需的已解析上下文。
@@ -189,13 +189,21 @@ fn build_broken_launch_item(
         .unwrap_or(0);
     let mtime = mtime_epoch_secs(spec.path);
     let (risk, action, protection_reason) = if requires_admin {
+        let reason = if spec.origin.is_system_scope() {
+            format!(
+                "位于系统目录 {}，移除系统级启动项需要管理员权限",
+                spec.origin.location_label()
+            )
+        } else {
+            format!(
+                "位于 {} 但当前用户无写权限（只读或属主非当前用户），无法直接移入废纸篓",
+                spec.origin.location_label()
+            )
+        };
         (
             CleanupRiskLevel::Protected,
             CleanupActionKind::AdvisoryOnly,
-            Some(format!(
-                "位于系统目录 {}，移除系统级启动项需要管理员权限",
-                spec.origin.location_label()
-            )),
+            Some(reason),
         )
     } else {
         (
@@ -260,11 +268,30 @@ fn is_protected_label_or_name(raw: &str) -> bool {
         || lower.starts_with("dev.ohmymac")
 }
 
-/// 判断目标可执行路径是否位于系统保留目录前缀之下。
+/// 判断规整后的目标可执行路径是否位于系统保留目录前缀之下。
 fn is_system_executable(exec: &str) -> bool {
+    let normalized = collapse_slashes_lower(exec);
     SYSTEM_EXECUTABLE_PREFIXES
         .iter()
-        .any(|prefix| exec.starts_with(prefix))
+        .any(|prefix| normalized.starts_with(prefix))
+}
+
+/// 折叠路径中的重复斜杠并转换为 ASCII 小写以便进行前缀比较。
+fn collapse_slashes_lower(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_slash = false;
+    for ch in raw.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            prev_slash = false;
+        }
+    }
+    out
 }
 
 /// 确认目标可执行文件确实缺失并忽略权限不足导致的误判。
@@ -279,7 +306,7 @@ fn is_missing_executable(exec_path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::error::Error;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -379,6 +406,46 @@ mod tests {
         assert_eq!(sys_item.action, CleanupActionKind::AdvisoryOnly);
         assert_eq!(sys_item.risk, CleanupRiskLevel::Protected);
         assert!(sys_item.protection_reason.is_some());
+        Ok(())
+    }
+
+    /// 验证大小写与重复斜杠系统路径会被跳过且只读用户启动项给出准确的用户作用域提示。
+    #[test]
+    fn launch_items_normalizes_system_paths_and_labels_readonly_user_agents_accurately()
+    -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let home = fs::canonicalize(tmp.path())?;
+        let user_agents = home.join("Library/LaunchAgents");
+        fs::create_dir_all(&user_agents)?;
+
+        write_launch_plist(
+            &user_agents.join("com.example.sysvariant.plist"),
+            "com.example.sysvariant",
+            Some("//SYSTEM/Library/CoreServices/MissingDaemon"),
+            None,
+        )?;
+        let readonly_user = user_agents.join("com.example.readonly.plist");
+        write_launch_plist(
+            &readonly_user,
+            "com.example.readonly",
+            Some("/Applications/DeletedTool.app/Contents/MacOS/Tool"),
+            None,
+        )?;
+        fs::set_permissions(&readonly_user, fs::Permissions::from_mode(0o444))?;
+
+        let cfg = CleanupConfig::default_macos();
+        let items = scan_broken_launch_items_in(&home, None, &cfg);
+        fs::set_permissions(&readonly_user, fs::Permissions::from_mode(0o644))?;
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].action, CleanupActionKind::AdvisoryOnly);
+        assert_eq!(items[0].risk, CleanupRiskLevel::Protected);
+        let reason = items[0]
+            .protection_reason
+            .as_deref()
+            .ok_or("missing protection reason")?;
+        assert!(reason.contains("~/Library/LaunchAgents"));
+        assert!(!reason.contains("系统目录"));
         Ok(())
     }
 }

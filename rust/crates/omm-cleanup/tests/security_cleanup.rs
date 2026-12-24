@@ -497,8 +497,13 @@ async fn system_junk_protects_apple_plists_photos_originals_symlinks_and_simctl_
     );
 
     let canary = root.join("simctl_injection_canary");
+    let canary_semicolon = format!("xcode:simctl_unavailable; touch {}", canary.display());
+    let canary_subshell = format!("$(touch {})", canary.display());
+    let mut payloads: Vec<&str> = MALICIOUS_RESOURCE_IDS.to_vec();
+    payloads.push(&canary_semicolon);
+    payloads.push(&canary_subshell);
     let service = DeepCleanupService::new(Arc::new(MacOsSafetyGuard), cfg);
-    for (idx, payload) in MALICIOUS_RESOURCE_IDS.iter().enumerate() {
+    for (idx, payload) in payloads.iter().enumerate() {
         let req = build_action_request(
             &format!("simctl-sec-{idx}"),
             CleanupActionKind::XcodeUnavailableSimulatorsPrune,
@@ -512,26 +517,38 @@ async fn system_junk_protects_apple_plists_photos_originals_symlinks_and_simctl_
     Ok(())
 }
 
-/// 验证无完全磁盘访问权限时扫描 iOS 备份与照片图库能够优雅降级并返回只读提示。
+/// 验证无完全磁盘访问权限时扫描 iOS 备份、照片图库与不可读偏好能够安全降级且不误删。
 #[test]
 fn system_junk_degrades_gracefully_on_permission_denied() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let home = fs::canonicalize(tmp.path())?;
     let backup_dir = home.join("Library/Application Support/MobileSync/Backup");
     let photos_lib = home.join("Pictures/Photos Library.photoslibrary");
+    let prefs_dir = home.join("Library/Preferences");
     fs::create_dir_all(&backup_dir)?;
     fs::create_dir_all(&photos_lib)?;
+    fs::create_dir_all(&prefs_dir)?;
+
+    let locked_valid_plist = prefs_dir.join("com.vendor.locked.plist");
+    let mut dict = plist::Dictionary::new();
+    dict.insert("Key".to_string(), plist::Value::String("Val".to_string()));
+    plist::Value::Dictionary(dict).to_file_xml(&locked_valid_plist)?;
+    backdate_file(&locked_valid_plist, 2)?;
 
     fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o000))?;
     fs::set_permissions(&photos_lib, fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(&locked_valid_plist, fs::Permissions::from_mode(0o000))?;
 
     let cfg = CleanupConfig::default_macos();
     let ios_out = scan_ios_backups_and_firmware_in(&home, &cfg);
     let media_out = scan_media_and_versions_in(&home, &[], &cfg, 1, 1);
+    let pref_items = scan_broken_preferences_in(&home, &cfg, now_epoch_secs());
 
     fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o755))?;
     fs::set_permissions(&photos_lib, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&locked_valid_plist, fs::Permissions::from_mode(0o644))?;
 
+    assert!(pref_items.is_empty());
     assert!(!ios_out.warnings.is_empty());
     assert_eq!(ios_out.items.len(), 1);
     assert_eq!(ios_out.items[0].risk, CleanupRiskLevel::Protected);

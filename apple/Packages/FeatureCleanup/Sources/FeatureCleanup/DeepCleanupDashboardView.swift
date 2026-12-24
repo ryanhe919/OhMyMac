@@ -419,7 +419,7 @@ public struct DeepCleanupDashboardView: View {
           Text(L10n.tr("cleanup.banner.warningsTitle", warnings.count))
             .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(.primary)
-          ForEach(warnings, id: \.self) { warning in
+          ForEach(Array(warnings.enumerated()), id: \.offset) { _, warning in
             TruncatedTooltipText(
               warning,
               font: .system(size: 11.5),

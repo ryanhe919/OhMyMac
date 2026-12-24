@@ -1,6 +1,8 @@
 //! 扫描用户偏好设置目录中无法解析的非系统损坏 Plist 文件。
 
 use std::fs;
+use std::io::Cursor;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use omm_domain::{
@@ -10,7 +12,10 @@ use omm_domain::{
 use omm_scanner::{days_since, file_disk_bytes, mtime_epoch_secs, now_epoch_secs};
 use rayon::prelude::*;
 
+use crate::system_cache_scan::requires_admin_or_readonly;
+
 const RECENT_WRITE_GRACE_SECS: i64 = 300; // 避开活跃写入者的最近修改保护窗口秒数
+const MIN_BINARY_OR_XML_PLIST_LEN: usize = 8; // 常规 XML 或二进制 Plist 最小字节长度阈值
 
 const PROTECTED_PREF_PREFIXES: &[&str] = &[
     // 严格跳过的苹果系统与自身应用偏好设置前缀列表
@@ -46,6 +51,7 @@ pub fn scan_broken_preferences_in(
     now: i64,
 ) -> Vec<CleanupItem> {
     let prefs_dir = home.join("Library/Preferences");
+    let current_uid = fs::metadata(home).ok().map(|m| m.uid());
     let Ok(entries) = fs::read_dir(&prefs_dir) else {
         return Vec::new();
     };
@@ -56,7 +62,7 @@ pub fn scan_broken_preferences_in(
 
     let mut items: Vec<CleanupItem> = candidates
         .into_par_iter()
-        .filter_map(|(name, path)| evaluate_pref_plist(&name, &path, config, now))
+        .filter_map(|(name, path)| evaluate_pref_plist(&name, &path, config, current_uid, now))
         .collect();
 
     items.sort_by(|a, b| {
@@ -83,15 +89,19 @@ fn extract_candidate_plist(path: PathBuf) -> Option<(String, PathBuf)> {
     Some((name, path))
 }
 
-/// 校验单个偏好设置文件的修改静默窗口与 Plist 语法合法性并构建清理项。
+/// 校验单个偏好设置文件的权限、修改静默窗口与 Plist 语法合法性并构建清理项。
 fn evaluate_pref_plist(
     name: &str,
     path: &Path,
     config: &CleanupConfig,
+    current_uid: Option<u32>,
     now: i64,
 ) -> Option<CleanupItem> {
     let path_str = path.to_string_lossy().to_string();
-    if config.is_ignored(&path_str) || MacOsSafetyGuard.validate_removable(path).is_err() {
+    if config.is_ignored(&path_str)
+        || requires_admin_or_readonly(path, current_uid)
+        || MacOsSafetyGuard.validate_removable(path).is_err()
+    {
         return None;
     }
     let meta = fs::symlink_metadata(path).ok()?;
@@ -100,15 +110,25 @@ fn evaluate_pref_plist(
         return None;
     }
 
-    let Err(parse_err) = plist::Value::from_file(path) else {
-        return None;
+    let bytes = fs::read(path).ok()?;
+    let (reason, parse_note) = if bytes.is_empty() {
+        (
+            "该偏好设置文件为空（0 字节）且已超过 5 分钟未写入，无法解析为有效 Plist".to_string(),
+            "文件内容为空（0 字节）".to_string(),
+        )
+    } else {
+        if bytes.len() < MIN_BINARY_OR_XML_PLIST_LEN && is_minimal_openstep_plist(&bytes) {
+            return None;
+        }
+        let Err(parse_err) = plist::Value::from_reader(Cursor::new(&bytes)) else {
+            return None;
+        };
+        (
+            "该偏好设置文件格式损坏，无法解析为有效的 XML 或二进制 Plist".to_string(),
+            format!("解析异常：{parse_err}"),
+        )
     };
     let size_bytes = file_disk_bytes(&meta);
-    let reason = if meta.len() == 0 {
-        "该偏好设置文件为空（0 字节）且已超过 5 分钟未写入，无法解析为有效 Plist".to_string()
-    } else {
-        "该偏好设置文件格式损坏，无法解析为有效的 XML 或二进制 Plist".to_string()
-    };
 
     Some(CleanupItem {
         id: format!("broken_pref:{path_str}"),
@@ -132,11 +152,17 @@ fn evaluate_pref_plist(
         is_group_primary: false,
         project_root: None,
         protection_reason: None,
-        metadata_notes: vec![
-            "位置：~/Library/Preferences".to_string(),
-            format!("解析异常：{parse_err}"),
-        ],
+        metadata_notes: vec!["位置：~/Library/Preferences".to_string(), parse_note],
     })
+}
+
+/// 判断不足 8 字节的短文件是否属于合法的极简 OpenStep ASCII Plist 语法。
+fn is_minimal_openstep_plist(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let compact: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    matches!(compact.as_str(), "{}" | "()" | "{;}")
 }
 
 /// 判断偏好设置文件名是否属于必须跳过的苹果或自身应用配置文件。
@@ -152,7 +178,7 @@ fn is_protected_pref_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use std::error::Error;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::time::{Duration, SystemTime};
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -228,6 +254,37 @@ mod tests {
             assert_eq!(item.action, CleanupActionKind::MoveToTrash);
             assert!(!item.recommended_selected);
         }
+        Ok(())
+    }
+
+    /// 验证无读取权限的合法 Plist 与极简 OpenStep ASCII Plist 绝不会被误判为损坏文件。
+    #[test]
+    fn broken_prefs_never_flags_unreadable_or_minimal_openstep_plists() -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let home = fs::canonicalize(tmp.path())?;
+        let prefs = home.join("Library/Preferences");
+        fs::create_dir_all(&prefs)?;
+
+        let unreadable_valid = prefs.join("com.example.locked.plist");
+        let mut dict = plist::Dictionary::new();
+        dict.insert("Token".to_string(), plist::Value::String("ok".to_string()));
+        plist::Value::Dictionary(dict).to_file_xml(&unreadable_valid)?;
+        backdate_secs(&unreadable_valid, 900)?;
+        fs::set_permissions(&unreadable_valid, fs::Permissions::from_mode(0o000))?;
+
+        let openstep_dict = prefs.join("com.example.openstep_dict.plist");
+        fs::write(&openstep_dict, b"{}\n")?;
+        backdate_secs(&openstep_dict, 900)?;
+
+        let openstep_arr = prefs.join("com.example.openstep_arr.plist");
+        fs::write(&openstep_arr, b"()\n")?;
+        backdate_secs(&openstep_arr, 900)?;
+
+        let cfg = CleanupConfig::default_macos();
+        let items = scan_broken_preferences_in(&home, &cfg, now_epoch_secs());
+
+        fs::set_permissions(&unreadable_valid, fs::Permissions::from_mode(0o644))?;
+        assert!(items.is_empty(), "expected no false positives: {items:?}");
         Ok(())
     }
 }

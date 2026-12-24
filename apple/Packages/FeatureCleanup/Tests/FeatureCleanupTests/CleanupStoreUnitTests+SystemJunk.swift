@@ -89,5 +89,9 @@ extension CleanupStoreUnitTests {
 
     await store.scan()
     #expect(store.visibleWarnings.count == 1)
+
+    store.ignoreItem(fdaAdvisoryItem)
+    #expect(engine.ignoredKeys == [fdaAdvisoryItem.resourceID])
+    #expect(!engine.ignoredKeys.contains(fdaAdvisoryItem.targetPath))
   }
 }
