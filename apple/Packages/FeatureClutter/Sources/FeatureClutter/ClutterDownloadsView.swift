@@ -25,8 +25,9 @@ struct ClutterDownloadsView: View {
       } else {
         ClutterSelectionBar(
           countText: L10n.tr("clutter.metric.itemsUnit", items.count),
+          isDisabled: store.isTrashing,
           onSelectSafe: { store.selectSafeInCurrentTab() },
-          onClearSelection: { store.clearSelection() }
+          onClearSelection: { store.clearSelectionInCurrentTab() }
         )
 
         GlassSurfaceCard(padding: 0, cornerRadius: 16) {
@@ -113,9 +114,10 @@ struct ClutterDownloadsView: View {
     }
   }
 
-  /// 渲染单条下载文件归类列表行。
+  /// 渲染单条下载文件归类列表行，命中重复主副本锁或系统保护时自动锁定复选框。
   private func downloadRow(_ item: DownloadClutterItem) -> some View {
     let selected = store.selectedIDs.contains(item.id)
+    let lockedPrimary = store.isLockedByDuplicatePrimary(path: item.path)
     return HStack(spacing: 11) {
       ClutterSelectionCheckbox(
         isSelected: selected,
@@ -124,6 +126,7 @@ struct ClutterDownloadsView: View {
       ) {
         store.toggleDownloadSelection(item)
       }
+      .disabled(store.isTrashing)
 
       Image(nsImage: AppIconCache.shared.icon(forPath: item.path))
         .resizable()
@@ -142,9 +145,11 @@ struct ClutterDownloadsView: View {
             systemImage: item.itemKind.systemImage,
             tint: Theme.accentBlue
           )
-          if item.isProtected {
+          if item.isProtected || lockedPrimary {
             StatusBadge(
-              L10n.tr("clutter.dl.protectedBadge"),
+              lockedPrimary
+                ? L10n.tr("clutter.dup.primaryBadge")
+                : L10n.tr("clutter.dl.protectedBadge"),
               systemImage: "lock.fill",
               tint: Theme.safeEmerald
             )
@@ -159,7 +164,7 @@ struct ClutterDownloadsView: View {
             truncationMode: .middle
           )
           if let days = item.inactiveDays, days > 0 {
-            Text(L10n.tr("clutter.large.idleDays", Int(days)))
+            Text(L10n.tr("clutter.dl.downloadedDays", Int(days)))
               .font(.system(size: 11).monospacedDigit())
               .foregroundStyle(Theme.detail)
               .fixedSize()
@@ -170,9 +175,9 @@ struct ClutterDownloadsView: View {
       Spacer(minLength: 8)
 
       ClutterRowTrailingControls(
-        path: item.path,
         sizeBytes: item.sizeBytes,
-        showQuickLook: true,
+        showQuickLook: item.path.hasPrefix("/"),
+        showRevealFinder: item.path.hasPrefix("/"),
         onQuickLook: { store.quickLookFile(at: item.path) },
         onRevealFinder: { store.revealInFinder(path: item.path) }
       )

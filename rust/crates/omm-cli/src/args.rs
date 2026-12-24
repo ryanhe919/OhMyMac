@@ -258,11 +258,11 @@ pub struct ClutterArgs {
     /// Duplicate primary-copy retention policy: newest, oldest, shortest, or documents
     #[arg(long, default_value = "newest")]
     pub policy: String,
-    /// Minimum size in MiB for Large & Old files (default: 100 MiB)
+    /// Minimum size in MB for Large & Old files (default: 100 MB)
     #[arg(long, default_value_t = 100)]
     pub min_mb: u64,
-    /// Minimum inactivity days for Large & Old files (default: 30 days)
-    #[arg(long, default_value_t = 30)]
+    /// Minimum inactivity days for Large & Old files (default: 0 = all ages)
+    #[arg(long, default_value_t = 0)]
     pub min_days: u32,
     /// Maximum rows printed per section in table mode
     #[arg(long, default_value_t = 40)]

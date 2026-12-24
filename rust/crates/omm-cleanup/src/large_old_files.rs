@@ -1,8 +1,9 @@
-//! 长期未修改大文件的目录遍历、多维分档标注与清理项生成。
+//! 长期未修改大文件的目录遍历、多维分档标注、中途取消支持与清理项生成。
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
@@ -13,14 +14,15 @@ use omm_scanner::{
 };
 
 const MAX_LARGE_FILE_RESULTS: usize = 250; // 大文件扫描结果返回的最大条目数
-const BYTES_PER_MIB: u64 = 1_048_576; // 字节与兆字节之间的换算基数
+const BYTES_PER_MB: u64 = 1_000_000; // 十进制兆字节换算基数（与 macOS Finder 对齐）
 
-/// 封装大文件遍历过程中的阈值配置、去重状态与结果集合。
+/// 封装大文件遍历过程中的阈值配置、去重状态、取消信号与结果集合。
 struct LargeFileScanState<'a> {
     config: &'a CleanupConfig,
     min_bytes: u64,
     min_inactive_days: u32,
     now: i64,
+    cancel: Option<&'a AtomicBool>,
     visited_files: HashSet<PathBuf>,
     stack: Vec<PathBuf>,
     items: Vec<CleanupItem>,
@@ -28,11 +30,12 @@ struct LargeFileScanState<'a> {
 
 /// 按深度清理配置阈值扫描指定目录中超出体积且长期未修改的文件。
 pub fn scan_large_old_files(directories: &[PathBuf], config: &CleanupConfig) -> Vec<CleanupItem> {
-    scan_large_old_files_with_thresholds(
+    scan_large_old_files_with_thresholds_and_cancel(
         directories,
         config,
         config.large_file_min_bytes,
         config.large_file_inactive_days,
+        None,
     )
 }
 
@@ -43,23 +46,47 @@ pub fn scan_large_old_files_with_thresholds(
     min_bytes: u64,
     min_inactive_days: u32,
 ) -> Vec<CleanupItem> {
+    scan_large_old_files_with_thresholds_and_cancel(
+        directories,
+        config,
+        min_bytes,
+        min_inactive_days,
+        None,
+    )
+}
+
+/// 支持中途取消信号的自定义阈值大旧文件扫描入口，统一基于真实磁盘占用字节计算分档。
+pub fn scan_large_old_files_with_thresholds_and_cancel(
+    directories: &[PathBuf],
+    config: &CleanupConfig,
+    min_bytes: u64,
+    min_inactive_days: u32,
+    cancel: Option<&AtomicBool>,
+) -> Vec<CleanupItem> {
+    if is_cancelled(cancel) {
+        return Vec::new();
+    }
     let mut visited_dirs = HashSet::new();
     let mut state = LargeFileScanState {
         config,
         min_bytes,
         min_inactive_days,
         now: now_epoch_secs(),
+        cancel,
         visited_files: HashSet::new(),
         stack: directories.to_vec(),
         items: Vec::new(),
     };
 
     while let Some(dir) = state.stack.pop() {
+        if is_cancelled(state.cancel) {
+            return Vec::new();
+        }
         if !dir.is_dir() || config.is_ignored(&dir.to_string_lossy()) {
             continue;
         }
         let canon_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        if !visited_dirs.insert(canon_dir) {
+        if config.is_ignored(&canon_dir.to_string_lossy()) || !visited_dirs.insert(canon_dir) {
             continue;
         }
         scan_single_directory(&dir, &mut state);
@@ -81,6 +108,9 @@ fn scan_single_directory(dir: &Path, state: &mut LargeFileScanState<'_>) {
         return;
     };
     for entry in entries.flatten() {
+        if is_cancelled(state.cancel) {
+            return;
+        }
         let path = entry.path();
         let path_str = path.to_string_lossy().to_string();
         if state.config.is_ignored(&path_str) {
@@ -113,7 +143,7 @@ fn should_skip_directory(name: &str, path: &Path) -> bool {
     matches!(name, ".git" | ".Trash" | "node_modules" | ".venv") || is_macos_package_bundle(path)
 }
 
-/// 评估单个文件是否满足大且陈旧条件并构造带多维分类标注的清理项。
+/// 评估单个文件是否满足真实磁盘占用与不活跃条件并构造带多维分类标注的清理项。
 fn build_large_old_file_item(
     path: &Path,
     name: &str,
@@ -121,9 +151,7 @@ fn build_large_old_file_item(
     state: &mut LargeFileScanState<'_>,
 ) -> Option<CleanupItem> {
     let disk_size = file_disk_bytes(meta);
-    let logical_size = meta.len();
-    let effective_size = disk_size.max(logical_size);
-    if effective_size < state.min_bytes {
+    if disk_size < state.min_bytes {
         return None;
     }
     let mtime = mtime_epoch_secs(path)?;
@@ -132,11 +160,11 @@ fn build_large_old_file_item(
         return None;
     }
     let canon_file = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if !state.visited_files.insert(canon_file) {
+    let canon_str = canon_file.to_string_lossy().to_string();
+    if state.config.is_ignored(&canon_str) || !state.visited_files.insert(canon_file) {
         return None;
     }
 
-    let path_str = path.to_string_lossy().to_string();
     let file_kind = ClutterFileKind::from_path(path);
     let ext = path
         .extension()
@@ -149,7 +177,7 @@ fn build_large_old_file_item(
         format!("文件格式：{ext}"),
         format!("距上次修改：{inactive} 天"),
     ];
-    if let Some(size_bucket) = ClutterSizeBucket::from_bytes(effective_size) {
+    if let Some(size_bucket) = ClutterSizeBucket::from_bytes(disk_size) {
         notes.push(format!("体积分档：{}", format_size_bucket(size_bucket)));
     }
     if let Some(age_bucket) = ClutterAgeBucket::from_days(inactive) {
@@ -157,12 +185,12 @@ fn build_large_old_file_item(
     }
 
     Some(CleanupItem {
-        id: format!("large:{path_str}"),
+        id: format!("large:{canon_str}"),
         category: CleanupCategory::LargeOldFiles,
         subcategory: format!("{} ({ext})", file_kind.display_name()),
         title: name.to_string(),
-        target_path: path_str.clone(),
-        resource_id: path_str,
+        target_path: canon_str.clone(),
+        resource_id: canon_str,
         size_bytes: disk_size,
         last_modified_epoch_secs: Some(mtime),
         inactive_days: Some(inactive),
@@ -170,19 +198,24 @@ fn build_large_old_file_item(
         action: CleanupActionKind::MoveToTrash,
         recommended_selected: false,
         reason: format!(
-            "单个{}文件体积超过 {} MB 且已 {inactive} 天未修改（阈值 {} 天），请按需确认是否归档或移入废纸篓",
+            "单个{}文件实际占用超过 {} MB 且已 {inactive} 天未修改（阈值 {} 天），请按需确认是否归档或移入废纸篓",
             file_kind.display_name(),
-            state.min_bytes / BYTES_PER_MIB,
+            state.min_bytes / BYTES_PER_MB,
             state.min_inactive_days
         ),
         rebuild_hint: Some("移入废纸篓可随时还原；重要视频/镜像建议先备份至外置盘".to_string()),
-        group_id: Some(format!("large:kind:{}", file_kind.id())),
-        group_title: Some(format!("大旧文件 · {}", file_kind.display_name())),
+        group_id: None,
+        group_title: None,
         is_group_primary: false,
         project_root: None,
         protection_reason: None,
         metadata_notes: notes,
     })
+}
+
+/// 判断可选取消标记是否已被触发。
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
 /// 将大旧文件体积分档格式化为简洁中文标签。
@@ -210,7 +243,7 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    /// 验证自定义体积与时间阈值扫描会正确标注文件类型与分档元数据。
+    /// 验证自定义体积与时间阈值扫描会正确标注文件类型且不滥用重复分组字段。
     #[test]
     fn scans_large_old_files_with_configurable_thresholds_and_file_kinds() -> TestResult {
         let tmp = tempfile::tempdir()?;
@@ -243,6 +276,7 @@ mod tests {
             .ok_or("missing old iso")?;
         assert!(iso.subcategory.contains("磁盘镜像"));
         assert!(iso.metadata_notes.iter().any(|n| n.contains("disk_image")));
+        assert!(iso.group_id.is_none());
         assert!(iso.inactive_days.is_some_and(|d| d >= 365));
 
         let video = items
@@ -251,6 +285,7 @@ mod tests {
             .ok_or("missing old video")?;
         assert!(video.subcategory.contains("视频"));
         assert!(video.metadata_notes.iter().any(|n| n.contains("video")));
+        assert!(video.group_id.is_none());
         Ok(())
     }
 }

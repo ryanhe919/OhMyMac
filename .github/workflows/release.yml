@@ -173,6 +173,7 @@ jobs:
           (cd apple/Packages/OhMyMacCore && swift test)
           (cd apple/Packages/FeatureSoftware && swift test)
           (cd apple/Packages/FeatureCleanup && swift test)
+          (cd apple/Packages/FeatureClutter && swift test)
           (cd apple/Packages/FeatureSmartCare && swift test)
           (cd apple/Packages/FeaturePerformance && swift test)
           (cd apple/Packages/FeatureSpaceLens && swift test)

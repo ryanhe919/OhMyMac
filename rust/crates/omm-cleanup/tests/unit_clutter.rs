@@ -1,14 +1,15 @@
-//! 覆盖下载扩展属性解析、四种重复保留策略、大旧文件多维分档、外置卷过滤与 AI 杂乱扩展的集成单元测试。
+//! 覆盖下载扩展属性解析、四种重复保留策略、大旧文件十进制分档、外置卷过滤与 AI 杂乱扩展的集成单元测试。
 
 use std::error::Error;
 use std::fs;
 use std::path::Path;
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use omm_cleanup::ai_caches::scan_ai_models_and_caches_in;
 use omm_cleanup::downloads_clutter::{
     classify_download_item_kind, classify_download_source, parse_quarantine_xattr,
-    parse_where_froms_plist, scan_downloads_clutter_in,
+    parse_where_froms_plist, scan_custom_root_downloads_in_with_cancel, scan_downloads_clutter_in,
 };
 use omm_cleanup::duplicates::scan_duplicate_files_with_policy;
 use omm_cleanup::external_volumes::discover_external_volumes_under;
@@ -20,9 +21,9 @@ use omm_domain::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const BYTES_100_MIB: u64 = 100 * 1_048_576; // 100 MiB 测试体积阈值常量
-const BYTES_500_MIB: u64 = 500 * 1_048_576; // 500 MiB 测试体积阈值常量
-const BYTES_1_GIB: u64 = 1_073_741_824; // 1 GiB 测试体积阈值常量
+const BYTES_100_MB: u64 = 100_000_000; // 100 MB 十进制测试体积阈值常量
+const BYTES_500_MB: u64 = 500_000_000; // 500 MB 十进制测试体积阈值常量
+const BYTES_1_GB: u64 = 1_000_000_000; // 1 GB 十进制测试体积阈值常量
 
 /// 验证二进制属性列表 kMDItemWhereFroms 与隔离属性 com.apple.quarantine 完整解析及来源归类。
 #[test]
@@ -63,6 +64,10 @@ fn unit_where_froms_plist_and_quarantine_parsers_cover_all_sources() -> TestResu
         DownloadItemKind::Installer
     );
     assert_eq!(
+        classify_download_item_kind(Path::new("Suite.mpkg")),
+        DownloadItemKind::Installer
+    );
+    assert_eq!(
         classify_download_item_kind(Path::new("Backup.tar.gz")),
         DownloadItemKind::Archive
     );
@@ -83,27 +88,41 @@ fn unit_where_froms_plist_and_quarantine_parsers_cover_all_sources() -> TestResu
     Ok(())
 }
 
-/// 验证全部四种重复文件主副本保留策略均严格选出唯一受保护主副本。
+/// 验证全部四种重复文件主副本保留策略（含 OldestCreated 具体文件断言）均严格选出唯一受保护主副本。
 #[test]
 fn unit_all_four_duplicate_retention_policies_guarantee_unique_primary() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
     let docs_nested = root.join("Documents/deep/folder");
     let short_dir = root.join("s");
+    let origin_dir = root.join("archive/first");
     let downloads = root.join("Downloads");
     fs::create_dir_all(&docs_nested)?;
     fs::create_dir_all(&short_dir)?;
+    fs::create_dir_all(&origin_dir)?;
     fs::create_dir_all(&downloads)?;
 
     let payload = vec![0x99u8; 24_576];
+    let origin_file = origin_dir.join("origin.bin");
+    fs::write(&origin_file, &payload)?;
+    thread::sleep(Duration::from_millis(25));
+
     let short_file = short_dir.join("f.bin");
-    let docs_file = docs_nested.join("important.bin");
-    let newest_file = downloads.join("fresh.bin");
     fs::write(&short_file, &payload)?;
+    thread::sleep(Duration::from_millis(25));
+
+    let docs_file = docs_nested.join("important.bin");
     fs::write(&docs_file, &payload)?;
+    thread::sleep(Duration::from_millis(25));
+
+    let newest_file = downloads.join("fresh.bin");
     fs::write(&newest_file, &payload)?;
 
     let now = SystemTime::now();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&origin_file)?
+        .set_modified(now - Duration::from_secs(180 * 86_400))?;
     fs::OpenOptions::new()
         .write(true)
         .open(&short_file)?
@@ -123,36 +142,29 @@ fn unit_all_four_duplicate_retention_policies_guarantee_unique_primary() -> Test
 
     let checks = [
         (DuplicateRetentionPolicy::NewestModified, "fresh.bin"),
+        (DuplicateRetentionPolicy::OldestCreated, "origin.bin"),
         (DuplicateRetentionPolicy::ShortestPath, "f.bin"),
         (DuplicateRetentionPolicy::PreferDocuments, "important.bin"),
     ];
     for (policy, expected_title) in checks {
         let items = scan_duplicate_files_with_policy(&roots, &cfg, policy);
-        assert_eq!(items.len(), 3);
+        assert_eq!(items.len(), 4);
         let primaries: Vec<_> = items.iter().filter(|i| i.is_group_primary).collect();
         assert_eq!(primaries.len(), 1);
         assert_eq!(primaries[0].title, expected_title);
         assert!(!primaries[0].recommended_selected);
         assert_eq!(primaries[0].risk, CleanupRiskLevel::Protected);
-        assert_eq!(items.iter().filter(|i| i.recommended_selected).count(), 2);
+        assert_eq!(items.iter().filter(|i| i.recommended_selected).count(), 3);
     }
-
-    let oldest_items =
-        scan_duplicate_files_with_policy(&roots, &cfg, DuplicateRetentionPolicy::OldestCreated);
-    assert_eq!(oldest_items.len(), 3);
-    assert_eq!(
-        oldest_items.iter().filter(|i| i.is_group_primary).count(),
-        1
-    );
     Ok(())
 }
 
-/// 验证大旧文件体积分档、未活跃时间分档及多维阈值扫描准确度。
+/// 验证大旧文件十进制体积分档、未活跃时间分档及零天全年龄段阈值扫描准确度。
 #[test]
 fn unit_large_old_file_buckets_and_threshold_scan() -> TestResult {
-    assert_eq!(ClutterSizeBucket::Over100MB.min_bytes(), BYTES_100_MIB);
-    assert_eq!(ClutterSizeBucket::Over500MB.min_bytes(), BYTES_500_MIB);
-    assert_eq!(ClutterSizeBucket::Over1GB.min_bytes(), BYTES_1_GIB);
+    assert_eq!(ClutterSizeBucket::Over100MB.min_bytes(), BYTES_100_MB);
+    assert_eq!(ClutterSizeBucket::Over500MB.min_bytes(), BYTES_500_MB);
+    assert_eq!(ClutterSizeBucket::Over1GB.min_bytes(), BYTES_1_GB);
     assert_eq!(ClutterAgeBucket::Over1Month.min_days(), 30);
     assert_eq!(ClutterAgeBucket::Over6Months.min_days(), 180);
     assert_eq!(ClutterAgeBucket::Over1Year.min_days(), 365);
@@ -177,6 +189,9 @@ fn unit_large_old_file_buckets_and_threshold_scan() -> TestResult {
         .set_modified(now - Duration::from_secs(45 * 86_400))?;
 
     let cfg = CleanupConfig::default_macos();
+    let all_ages = scan_large_old_files_with_thresholds(std::slice::from_ref(&root), &cfg, 4096, 0);
+    assert_eq!(all_ages.len(), 3);
+
     let over_one_month =
         scan_large_old_files_with_thresholds(std::slice::from_ref(&root), &cfg, 4096, 30);
     assert_eq!(over_one_month.len(), 2);
@@ -185,22 +200,36 @@ fn unit_large_old_file_buckets_and_threshold_scan() -> TestResult {
     assert_eq!(over_one_year.len(), 1);
     assert_eq!(over_one_year[0].title, "clip.mp4");
     assert!(over_one_year[0].subcategory.contains("视频"));
+    assert!(over_one_year[0].group_id.is_none());
     Ok(())
 }
 
-/// 验证外置卷列表发现、下载扫描过滤及 LM Studio / MLX / ComfyUI / AI 编程工具缓存识别。
+/// 验证外置卷列表发现、自定义目录不列举项目文件夹以及 LM Studio / MLX / ComfyUI / AI 编程工具缓存识别。
 #[test]
 fn unit_external_volumes_and_expanded_ai_clutter_detection() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
 
     let volumes_dir = root.join("Volumes");
-    fs::create_dir_all(volumes_dir.join("MediaSSD"))?;
+    let external_ssd = volumes_dir.join("MediaSSD");
+    fs::create_dir_all(external_ssd.join("Projects/BigRepo"))?;
+    fs::write(
+        external_ssd.join("Projects/BigRepo/data.bin"),
+        vec![1u8; 8192],
+    )?;
+    fs::write(external_ssd.join("LegacyTool.dmg"), vec![2u8; 8192])?;
     fs::create_dir_all(volumes_dir.join(".Spotlight-V100"))?;
     fs::create_dir_all(volumes_dir.join("Recovery"))?;
     let discovered = discover_external_volumes_under(&volumes_dir, false);
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].name, "MediaSSD");
+
+    let cfg = CleanupConfig::default_macos();
+    let ext_dl =
+        scan_custom_root_downloads_in_with_cancel(&external_ssd, &cfg, &MacOsSafetyGuard, None);
+    assert_eq!(ext_dl.len(), 1);
+    assert_eq!(ext_dl[0].title, "LegacyTool.dmg");
+    assert!(!ext_dl.iter().any(|item| item.title == "Projects"));
 
     let home = root.join("home");
     let lmstudio = home.join(".lmstudio/models/qwen");
@@ -223,7 +252,6 @@ fn unit_external_volumes_and_expanded_ai_clutter_detection() -> TestResult {
         fs::write(dir.join("blob.bin"), vec![7u8; 8192])?;
     }
 
-    let cfg = CleanupConfig::default_macos();
     let ai_items = scan_ai_models_and_caches_in(&home, &cfg, 1024);
 
     let lm = ai_items

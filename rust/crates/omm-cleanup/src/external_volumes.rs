@@ -1,4 +1,4 @@
-//! 发现本机已挂载外置磁盘卷并严格校验杂乱整理扫描根目录的安全边界。
+//! 发现本机可读写已挂载外置磁盘卷并严格校验杂乱整理扫描根目录的安全边界。
 
 #[cfg(unix)]
 use std::ffi::CString;
@@ -11,8 +11,12 @@ use std::path::{Component, Path, PathBuf};
 
 use omm_domain::{ClutterVolumeOption, DomainError, SafetyGuard};
 
+use crate::ai_agent_caches::is_protected_ai_user_data_path;
+
 const VOLUMES_ROOT: &str = "/Volumes"; // macOS 外置与附加卷默认挂载目录
 const MAX_DISCOVERED_VOLUMES: usize = 32; // 单次扫描最多返回的可选挂载卷上限
+#[cfg(target_os = "macos")]
+const MNT_RDONLY_FLAG: u32 = 0x0000_0001; // macOS sys/mount.h 只读挂载标志位（排除只读 DMG）
 #[cfg(target_os = "macos")]
 const MNT_REMOVABLE_FLAG: u32 = 0x0000_0200; // macOS sys/mount.h 可移除卷挂载标志位
 
@@ -34,11 +38,22 @@ const BLOCKED_SYSTEM_PREFIXES: &[&str] = &[
     "/library/apple/",
     "/library/extensions/",
     "/library/application support/com.apple.tcc/",
+    "/opt/homebrew/",
 ];
 
 const BLOCKED_SYSTEM_EXACT: &[&str] = &[
-    // 禁止作为杂乱整理扫描根目录的系统顶层精确路径列表
+    // 禁止作为杂乱整理扫描根目录的系统与核心应用精确路径列表
     "/",
+    "/applications",
+    "/applications/utilities",
+    "/library",
+    "/library/application support",
+    "/library/caches",
+    "/library/launchagents",
+    "/library/launchdaemons",
+    "/library/preferences",
+    "/library/privilegedhelpertools",
+    "/users",
     "/system",
     "/system/volumes",
     "/volumes",
@@ -51,6 +66,9 @@ const BLOCKED_SYSTEM_EXACT: &[&str] = &[
     "/private/etc",
     "/private/var",
     "/usr",
+    "/usr/local",
+    "/opt",
+    "/opt/homebrew",
 ];
 
 const BLOCKED_VOLUME_NAMES: &[&str] = &[
@@ -64,6 +82,19 @@ const BLOCKED_VOLUME_NAMES: &[&str] = &[
     "hardware",
     "basesystem",
     "macos base system",
+];
+
+const BLOCKED_HOME_EXACT: &[&str] = &[
+    // 禁止整目录扫描的用户主目录自身及核心资源库目录
+    "",
+    "library",
+    "library/application support",
+    "library/caches",
+    "library/containers",
+    "library/group containers",
+    "library/preferences",
+    "library/launchagents",
+    "library/keychains",
 ];
 
 const BLOCKED_HOME_CREDENTIAL_PREFIXES: &[&str] = &[
@@ -80,12 +111,12 @@ const FORBIDDEN_PATH_CHARS: &[char] = &[
     '\0', '\n', '\r',
 ];
 
-/// 发现当前 macOS 挂载在 /Volumes 下可供扫描的真实用户可访问外置卷列表。
+/// 发现当前 macOS 挂载在 /Volumes 下可供读写扫描的真实用户外置卷列表（排除只读 DMG 映像）。
 pub fn discover_external_volumes() -> Vec<ClutterVolumeOption> {
     discover_external_volumes_under(Path::new(VOLUMES_ROOT), true)
 }
 
-/// 在指定卷挂载根目录下枚举可选外置卷并过滤符号链接、隐藏卷与系统保留卷。
+/// 在指定卷挂载根目录下枚举可选外置卷并过滤符号链接、隐藏卷、只读卷与系统保留卷。
 pub fn discover_external_volumes_under(
     volumes_root: &Path,
     require_distinct_mount: bool,
@@ -115,16 +146,23 @@ pub fn discover_external_volumes_under(
     volumes
 }
 
-/// 严格校验 /Volumes 下的单个外置卷路径，拒绝符号链接、尾部斜杠绕过、隐藏卷与 SIP 卷。
+/// 严格校验 /Volumes 下的单个外置卷路径，拒绝大小写/双斜杠绕过、符号链接、隐藏卷与 SIP 卷。
 pub fn validate_external_volume_path_under(
     raw_path: &str,
     volumes_root: &Path,
 ) -> Result<PathBuf, DomainError> {
     let cleaned = sanitize_raw_scan_path(raw_path)?;
-    let candidate = Path::new(cleaned);
+    let collapsed = collapse_slashes(cleaned);
+    let candidate = Path::new(&collapsed);
     ensure_no_hidden_or_system_volume_name(candidate, cleaned)?;
 
-    if candidate.parent() != Some(volumes_root) {
+    let Some(parent) = candidate.parent() else {
+        return Err(DomainError::ProtectedPath {
+            path: PathBuf::from(cleaned),
+            reason: "external volume must have a parent directory".to_string(),
+        });
+    };
+    if !paths_equal_case_folded(parent, volumes_root) {
         return Err(DomainError::ProtectedPath {
             path: PathBuf::from(cleaned),
             reason: format!(
@@ -166,32 +204,26 @@ pub fn validate_external_volume_path_under(
     Ok(canon_target)
 }
 
-/// 校验用户选择的杂乱整理扫描根目录（支持主目录子目录、自定义文件夹与已挂载外置卷）。
+/// 校验用户选择的杂乱整理扫描根目录（支持用户业务目录、自定义文件夹与可读写外置卷）。
 pub fn validate_clutter_scan_root(
     raw_path: &str,
     guard: &dyn SafetyGuard,
 ) -> Result<PathBuf, DomainError> {
-    let cleaned = sanitize_raw_scan_path(raw_path)?;
-    let candidate = Path::new(cleaned);
-    let volumes_root = Path::new(VOLUMES_ROOT);
+    validate_clutter_scan_root_with_volumes_root(raw_path, Path::new(VOLUMES_ROOT), true, guard)
+}
 
-    if candidate.starts_with(volumes_root) {
-        let mut iter = candidate
-            .strip_prefix(volumes_root)
-            .ok()
-            .into_iter()
-            .flat_map(Path::components);
-        if let Some(Component::Normal(first)) = iter.next() {
-            let volume_entry = volumes_root.join(first);
-            let _ =
-                validate_external_volume_path_under(&volume_entry.to_string_lossy(), volumes_root)?;
-        } else {
-            return Err(DomainError::ProtectedPath {
-                path: candidate.to_path_buf(),
-                reason: "scanning /Volumes root directly is not allowed".to_string(),
-            });
-        }
-    }
+/// 在可注入卷挂载根目录下校验杂乱整理扫描根目录，防止符号链接跨卷逃逸与保护目录绕过。
+pub fn validate_clutter_scan_root_with_volumes_root(
+    raw_path: &str,
+    volumes_root: &Path,
+    require_distinct_mount: bool,
+    guard: &dyn SafetyGuard,
+) -> Result<PathBuf, DomainError> {
+    let cleaned = sanitize_raw_scan_path(raw_path)?;
+    let collapsed = collapse_slashes(cleaned);
+    let candidate = Path::new(&collapsed);
+    let canon_volume_bound =
+        validate_volume_prefix_if_applicable(candidate, volumes_root, require_distinct_mount)?;
 
     let meta = fs::symlink_metadata(candidate).map_err(|err| {
         DomainError::InvalidArgument(format!("scan root is inaccessible ({cleaned}): {err}"))
@@ -212,11 +244,73 @@ pub fn validate_clutter_scan_root(
         DomainError::InvalidArgument(format!("failed to canonicalize scan root: {err}"))
     })?;
 
+    if let Some(ref bound) = canon_volume_bound
+        && !canonical.starts_with(bound)
+    {
+        return Err(DomainError::ProtectedPath {
+            path: canonical,
+            reason: "symlink escaped outside mounted external volume boundary".to_string(),
+        });
+    }
+
     ensure_safe_scan_root_path(&canonical, guard)?;
     Ok(canonical)
 }
 
-/// 检验单个 /Volumes 直接子项是否为有效独立外置挂载点并查询其容量指标。
+/// 若路径在大小写不敏感归一后落于 /Volumes 下，校验其卷根合法性、独立挂载点及可写状态。
+fn validate_volume_prefix_if_applicable(
+    candidate: &Path,
+    volumes_root: &Path,
+    require_distinct_mount: bool,
+) -> Result<Option<PathBuf>, DomainError> {
+    let norm_cand = normalize_lower_path(candidate);
+    let norm_root = normalize_lower_path(volumes_root);
+    let root_prefix = format!("{norm_root}/");
+    if norm_cand == norm_root {
+        return Err(DomainError::ProtectedPath {
+            path: candidate.to_path_buf(),
+            reason: "scanning /Volumes root directly is not allowed".to_string(),
+        });
+    }
+    if !norm_cand.starts_with(&root_prefix) {
+        return Ok(None);
+    }
+
+    let root_depth = volumes_root.components().count();
+    let Some(Component::Normal(first_vol)) = candidate.components().nth(root_depth) else {
+        return Err(DomainError::ProtectedPath {
+            path: candidate.to_path_buf(),
+            reason: "invalid external volume path structure".to_string(),
+        });
+    };
+    let volume_entry = volumes_root.join(first_vol);
+    let canon_vol =
+        validate_external_volume_path_under(&volume_entry.to_string_lossy(), volumes_root)?;
+
+    #[cfg(unix)]
+    if require_distinct_mount {
+        let root_dev = fs::metadata(volumes_root).ok().map(|m| m.dev());
+        let vol_dev = fs::symlink_metadata(&canon_vol).ok().map(|m| m.dev());
+        if root_dev.is_none() || vol_dev.is_none() || root_dev == vol_dev {
+            return Err(DomainError::ProtectedPath {
+                path: canon_vol,
+                reason: "target under /Volumes is not an independent mounted volume".to_string(),
+            });
+        }
+        if query_is_readonly_volume(&canon_vol) {
+            return Err(DomainError::ProtectedPath {
+                path: canon_vol,
+                reason: "read-only mounted volume (such as .dmg) cannot be cleaned".to_string(),
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = require_distinct_mount;
+
+    Ok(Some(canon_vol))
+}
+
+/// 检验单个 /Volumes 直接子项是否为有效可读写独立外置挂载点并查询其容量指标。
 fn inspect_volume_entry(
     path: &Path,
     volumes_root: &Path,
@@ -232,7 +326,7 @@ fn inspect_volume_entry(
     if require_distinct_mount {
         let meta = fs::symlink_metadata(&canonical).ok()?;
         let root_dev = parent_dev?;
-        if meta.dev() == root_dev {
+        if meta.dev() == root_dev || query_is_readonly_volume(&canonical) {
             return None;
         }
     }
@@ -325,7 +419,7 @@ fn ensure_no_hidden_or_system_volume_name(path: &Path, raw: &str) -> Result<(), 
     Ok(())
 }
 
-/// 校验规范化后的扫描根目录不属于系统保护目录、仓库元数据或用户敏感凭据目录。
+/// 校验规范化后的扫描根目录不属于系统核心目录、主目录/Library、敏感凭据或 AI 用户数据目录。
 fn ensure_safe_scan_root_path(
     canonical: &Path,
     guard: &dyn SafetyGuard,
@@ -339,7 +433,7 @@ fn ensure_safe_scan_root_path(
     {
         return Err(DomainError::ProtectedPath {
             path: canonical.to_path_buf(),
-            reason: "system or SIP directory cannot be scanned".to_string(),
+            reason: "system, Applications, Library, or SIP directory cannot be scanned".to_string(),
         });
     }
 
@@ -353,8 +447,30 @@ fn ensure_safe_scan_root_path(
         });
     }
 
+    if is_protected_ai_user_data_path(canonical) {
+        return Err(DomainError::ProtectedPath {
+            path: canonical.to_path_buf(),
+            reason: "protected AI user configuration or conversation directory is blocked"
+                .to_string(),
+        });
+    }
+
     if let Some(home) = std::env::var_os("HOME") {
         let home_norm = normalize_lower_path(&PathBuf::from(home));
+        for exact in BLOCKED_HOME_EXACT {
+            let blocked = if exact.is_empty() {
+                home_norm.clone()
+            } else {
+                format!("{home_norm}/{exact}")
+            };
+            if normalized == blocked {
+                return Err(DomainError::ProtectedPath {
+                    path: canonical.to_path_buf(),
+                    reason: "top-level Home or ~/Library root cannot be scanned directly"
+                        .to_string(),
+                });
+            }
+        }
         for cred in BLOCKED_HOME_CREDENTIAL_PREFIXES {
             let blocked = format!("{home_norm}/{cred}");
             if normalized == blocked || normalized.starts_with(&format!("{blocked}/")) {
@@ -396,6 +512,26 @@ fn query_volume_capacity(_path: &Path) -> (u64, u64) {
     (0, 0)
 }
 
+/// 在 macOS 上通过 statfs 标志位检测挂载卷是否处于只读状态（过滤已挂载 .dmg 安装包）。
+#[cfg(target_os = "macos")]
+fn query_is_readonly_volume(path: &Path) -> bool {
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statfs(c_path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return false;
+    }
+    (stat.f_flags & MNT_RDONLY_FLAG) != 0
+}
+
+/// 在非 macOS 平台上返回非只读占位值以保持跨平台编译兼容。
+#[cfg(not(target_os = "macos"))]
+fn query_is_readonly_volume(_path: &Path) -> bool {
+    false
+}
+
 /// 在 macOS 上通过 statfs 标志位检测挂载卷是否属于可弹出移动存储介质。
 #[cfg(target_os = "macos")]
 fn query_is_removable_volume(path: &Path) -> bool {
@@ -417,23 +553,22 @@ fn query_is_removable_volume(_path: &Path) -> bool {
     false
 }
 
-/// 将路径规整为折叠斜杠并去除末尾斜杠的小写字符串。
-fn normalize_lower_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let mut collapsed = String::with_capacity(raw.len());
+/// 折叠路径中连续斜杠并保留原始大小写。
+fn collapse_slashes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
     let mut prev_slash = false;
     for ch in raw.chars() {
         if ch == '/' {
             if !prev_slash {
-                collapsed.push('/');
+                out.push('/');
             }
             prev_slash = true;
         } else {
-            collapsed.push(ch.to_ascii_lowercase());
+            out.push(ch);
             prev_slash = false;
         }
     }
-    let trimmed = collapsed.trim_end_matches('/');
+    let trimmed = out.trim_end_matches('/');
     if trimmed.is_empty() {
         "/".to_string()
     } else {
@@ -441,52 +576,16 @@ fn normalize_lower_path(path: &Path) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use omm_domain::MacOsSafetyGuard;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    /// 验证外置卷发现会排除符号链接、点前缀隐藏卷与系统保留卷名，仅保留真实子卷。
-    #[test]
-    fn external_volume_discovery_filters_symlinks_hidden_and_reserved_names() -> TestResult {
-        let tmp = tempfile::tempdir()?;
-        let root = fs::canonicalize(tmp.path())?;
-        let good_vol = root.join("WorkSSD");
-        let hidden_vol = root.join(".timemachine");
-        let reserved_vol = root.join("Preboot");
-        fs::create_dir_all(&good_vol)?;
-        fs::create_dir_all(&hidden_vol)?;
-        fs::create_dir_all(&reserved_vol)?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(Path::new("/"), root.join("Macintosh HD"))?;
-
-        let discovered = discover_external_volumes_under(&root, false);
-        assert_eq!(discovered.len(), 1);
-        assert_eq!(discovered[0].name, "WorkSSD");
-        assert!(discovered[0].is_external);
-        Ok(())
-    }
-
-    /// 验证外置卷路径校验器拦截路径遍历、尾部斜杠逃逸与 SIP 系统卷路径。
-    #[test]
-    fn volume_validator_blocks_escapes_and_sip_paths() -> TestResult {
-        let tmp = tempfile::tempdir()?;
-        let root = fs::canonicalize(tmp.path())?;
-        let good_vol = root.join("BackupDrive");
-        fs::create_dir_all(&good_vol)?;
-
-        assert!(validate_external_volume_path_under(&good_vol.to_string_lossy(), &root).is_ok());
-        assert!(validate_external_volume_path_under("/", &root).is_err());
-        assert!(validate_external_volume_path_under("///", &root).is_err());
-        assert!(validate_external_volume_path_under("/System/Volumes/Data", &root).is_err());
-        assert!(
-            validate_external_volume_path_under(&format!("{}/../etc", root.display()), &root)
-                .is_err()
-        );
-        assert!(validate_clutter_scan_root("/System/Volumes/Preboot", &MacOsSafetyGuard).is_err());
-        assert!(validate_clutter_scan_root(&good_vol.to_string_lossy(), &MacOsSafetyGuard).is_ok());
-        Ok(())
-    }
+/// 在忽略大小写与冗余斜杠的前提下比较两个路径是否指向同一目录。
+fn paths_equal_case_folded(lhs: &Path, rhs: &Path) -> bool {
+    normalize_lower_path(lhs) == normalize_lower_path(rhs)
 }
+
+/// 将路径规整为折叠斜杠并去除末尾斜杠的小写字符串。
+fn normalize_lower_path(path: &Path) -> String {
+    collapse_slashes(&path.to_string_lossy()).to_ascii_lowercase()
+}
+
+#[cfg(test)]
+#[path = "external_volumes_tests.rs"]
+mod tests;

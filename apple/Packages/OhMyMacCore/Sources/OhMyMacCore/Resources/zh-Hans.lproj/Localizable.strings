@@ -1622,3 +1622,9 @@
 "clutter.activity.title" = "个人杂乱文件整理";
 "clutter.activity.detail" = "成功移入废纸篓 %lld 项，失败 %lld 项";
 "clutter.warnings.title" = "扫描提示 (%lld)";
+"clutter.dl.downloadedDays" = "%lld 天前下载";
+"clutter.ai.cliManagedBadge" = "Ollama CLI 管理";
+"clutter.ai.cliManagedTooltip" = "该 Ollama 模型需通过 Ollama CLI 或深度清理管理，无法直接移入废纸篓。";
+"clutter.common.close" = "关闭";
+"clutter.a11y.selected" = "已勾选";
+"clutter.a11y.unselected" = "未勾选";

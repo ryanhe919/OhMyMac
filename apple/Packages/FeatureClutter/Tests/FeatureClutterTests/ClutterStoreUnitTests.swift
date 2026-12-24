@@ -1,4 +1,4 @@
-// 验证杂乱整理状态容器的下载筛选、四策略重复主副本锁、大旧三维筛选、外置卷切换与后台废纸篓及活动持久化。
+// 验证杂乱整理状态容器的跨标签主副本保护、规范路径去重与剪枝、四策略切换、三维筛选、Ollama 处理及活动持久化。
 
 import FeatureClutter
 import Foundation
@@ -80,15 +80,25 @@ struct ClutterStoreUnitTests {
     #expect(store.guardNotice != nil)
   }
 
-  /// 验证四种重复文件保留策略切换与受保护主副本永不可被勾选或删除的硬护栏。
-  @Test("All 4 duplicate retention policies switch cleanly and primary copies can never be deleted")
-  func duplicateRetentionPoliciesAndPrimaryLock() async {
+  /// 验证四种重复文件保留策略切换能实际改变主副本身份、保留其他标签页选择并锁定唯一主副本。
+  @Test("All 4 duplicate retention policies switch primary identity and lock primary copies")
+  func duplicateRetentionPoliciesAndPrimaryLock() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let store = ClutterStore(engine: engine, initialReport: MockOhMyMacEngine.sampleClutterReport)
+    let dockerID = "dl:dmg-chrome"
+    let dockerItem = try #require(store.report?.downloads.first { $0.id == dockerID })
+    store.toggleDownloadSelection(dockerItem)
+    #expect(store.selectedIDs.contains(dockerID))
 
-    for policy in DuplicateRetentionPolicy.allCases {
+    let expectedTitles: [(DuplicateRetentionPolicy, String)] = [
+      (.newestModified, "Product-Deck (1).pdf"),
+      (.oldestCreated, "deck.pdf"),
+      (.shortestPath, "deck.pdf"),
+      (.preferDocuments, "Product-Deck.pdf"),
+    ]
+    for (policy, expectedPrimaryTitle) in expectedTitles {
       store.duplicatePolicy = policy
-      await store.scanNow()
+      await store.scanNow(preserveOtherTabSelections: true)
 
       let groups = store.filteredDuplicateGroups
       #expect(groups.count == 1)
@@ -98,32 +108,176 @@ struct ClutterStoreUnitTests {
       let primaries = members.filter(\.isGroupPrimary)
       #expect(primaries.count == 1)
       let primary = primaries[0]
+      #expect(primary.title == expectedPrimaryTitle)
       #expect(!store.canSelectCleanupItem(primary))
       #expect(!store.selectedIDs.contains(primary.id))
+      #expect(store.selectedIDs.contains(dockerID))
 
       store.toggleCleanupItemSelection(primary)
       #expect(!store.selectedIDs.contains(primary.id))
       #expect(store.guardNotice != nil)
-
-      let redundant = members.filter { !$0.isGroupPrimary }
-      #expect(redundant.count == 2)
-      for copy in redundant {
-        #expect(store.canSelectCleanupItem(copy))
-        #expect(store.selectedIDs.contains(copy.id))
-      }
     }
 
     let requests = engine.clutterMock.capturedRequests()
     #expect(requests.map(\.duplicatePolicy) == DuplicateRetentionPolicy.allCases)
+    #expect(requests.allSatisfy { $0.largeFileMinDays == 0 })
   }
 
-  /// 验证大旧文件按体积分档、未活跃时间分档与文件类型三维组合筛选准确性。
-  @Test("Large & Old multi-dimensional size, age, and file kind filters compose accurately")
+  /// 验证跨标签主副本保护、规范路径去重与废纸篓全标签剪枝，绝不删除主副本也不重复调用移入废纸篓。
+  @Test(
+    "Cross-tab primary lock, path dedup, and full cross-tab pruning prevent double trash and ghost rows"
+  )
+  func crossTabPrimaryProtectionAndPathDedupPruning() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let probe = TrashThreadProbe()
+    let primaryPath = "/Users/demo/Downloads/SharedPrimary.dmg"
+    let redundantPath = "/Users/demo/Downloads/SharedRedundant.dmg"
+    let report = makeCrossTabReport(primaryPath: primaryPath, redundantPath: redundantPath)
+    let dlPrimary = report.downloads[0]
+    let dlRedundant = report.downloads[1]
+    let dupPrimary = report.duplicates[0]
+    let largePrimary = report.largeOldFiles[0]
+    let largeRedundant = report.largeOldFiles[1]
+    let store = ClutterStore(
+      engine: engine,
+      initialReport: report,
+      trashExecutor: { path in
+        probe.record(path: path, isMainThread: Thread.isMainThread)
+      }
+    )
+
+    #expect(store.totalReclaimableBytes == 600_000_000)
+    #expect(store.totalActionableCount == 1)
+    #expect(!store.canSelectDownload(dlPrimary))
+    #expect(!store.canSelectCleanupItem(largePrimary))
+    #expect(store.canSelectDownload(dlRedundant))
+    #expect(store.canSelectCleanupItem(largeRedundant))
+
+    store.activeTab = .downloads
+    store.selectSafeInCurrentTab()
+    store.activeTab = .largeOld
+    store.selectSafeInCurrentTab()
+    store.selectedIDs.insert(dlPrimary.id)
+    store.selectedIDs.insert(dupPrimary.id)
+    store.selectedIDs.insert(largePrimary.id)
+
+    #expect(store.selectedCount == 1)
+    #expect(store.selectedBytes == 600_000_000)
+
+    let summary = await store.trashSelectedItems()
+    let snapshot = probe.snapshot()
+    #expect(snapshot.allOffMainThread)
+    #expect(snapshot.paths == [redundantPath])
+    #expect(!snapshot.paths.contains(primaryPath))
+    #expect(summary.movedCount == 1)
+    #expect(summary.freedBytes == 600_000_000)
+    #expect(store.report?.downloads.map(\.path) == [primaryPath])
+    #expect(store.report?.largeOldFiles.map(\.targetPath) == [primaryPath])
+    #expect(store.report?.duplicates.isEmpty == true)
+  }
+
+  /// 构造跨 Downloads、Duplicates 与 Large & Old 三标签共享同一路径的测试报告夹具。
+  private func makeCrossTabReport(primaryPath: String, redundantPath: String) -> ClutterScanReport {
+    let dlPrimary = DownloadClutterItem(
+      id: "dl:shared-primary",
+      title: "SharedPrimary.dmg",
+      path: primaryPath,
+      sizeBytes: 600_000_000,
+      sourceKind: .safari,
+      sourceLabel: "Safari",
+      itemKind: .installer,
+      inactiveDays: 90,
+      isProtected: false
+    )
+    let dlRedundant = DownloadClutterItem(
+      id: "dl:shared-redundant",
+      title: "SharedRedundant.dmg",
+      path: redundantPath,
+      sizeBytes: 600_000_000,
+      sourceKind: .chrome,
+      sourceLabel: "Chrome",
+      itemKind: .installer,
+      inactiveDays: 90,
+      isProtected: false
+    )
+    let dupPrimary = CleanupItem(
+      id: "dup:shared-primary",
+      category: .duplicateFiles,
+      subcategory: "受保护主副本",
+      title: "SharedPrimary.dmg",
+      targetPath: primaryPath,
+      resourceID: primaryPath,
+      sizeBytes: 600_000_000,
+      risk: .protected,
+      action: .advisoryOnly,
+      recommendedSelected: false,
+      reason: "主副本",
+      groupID: "dup:shared",
+      groupTitle: "SharedPrimary.dmg",
+      isGroupPrimary: true
+    )
+    let dupRedundant = CleanupItem(
+      id: "dup:shared-redundant",
+      category: .duplicateFiles,
+      subcategory: "完全重复副本",
+      title: "SharedRedundant.dmg",
+      targetPath: redundantPath,
+      resourceID: redundantPath,
+      sizeBytes: 600_000_000,
+      risk: .safe,
+      action: .moveToTrash,
+      recommendedSelected: true,
+      reason: "重复副本",
+      groupID: "dup:shared",
+      groupTitle: "SharedPrimary.dmg",
+      isGroupPrimary: false
+    )
+    let largePrimary = CleanupItem(
+      id: "large:shared-primary",
+      category: .largeOldFiles,
+      subcategory: "磁盘镜像 (.dmg)",
+      title: "SharedPrimary.dmg",
+      targetPath: primaryPath,
+      resourceID: primaryPath,
+      sizeBytes: 600_000_000,
+      inactiveDays: 90,
+      risk: .reviewRequired,
+      action: .moveToTrash,
+      recommendedSelected: false,
+      reason: "大文件"
+    )
+    let largeRedundant = CleanupItem(
+      id: "large:shared-redundant",
+      category: .largeOldFiles,
+      subcategory: "磁盘镜像 (.dmg)",
+      title: "SharedRedundant.dmg",
+      targetPath: redundantPath,
+      resourceID: redundantPath,
+      sizeBytes: 600_000_000,
+      inactiveDays: 90,
+      risk: .reviewRequired,
+      action: .moveToTrash,
+      recommendedSelected: false,
+      reason: "大文件"
+    )
+    return ClutterScanReport(
+      scannedRoots: ["/Users/demo/Downloads"],
+      downloads: [dlPrimary, dlRedundant],
+      duplicates: [dupPrimary, dupRedundant],
+      largeOldFiles: [largePrimary, largeRedundant],
+      aiClutter: [],
+      totalReclaimableBytes: 600_000_000
+    )
+  }
+
+  /// 验证大旧文件按十进制体积分档、未活跃时间分档与文件类型三维组合筛选准确性。
+  @Test("Large & Old multi-dimensional decimal size, age, and file kind filters compose accurately")
   func largeOldMultiDimensionalFiltering() {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let store = ClutterStore(engine: engine, initialReport: MockOhMyMacEngine.sampleClutterReport)
 
     #expect(store.filteredLargeOldFiles.count == 3)
+    #expect(ClutterSizeBucket.over1GB.minBytes == 1_000_000_000)
 
     store.largeSizeFilter = .over500MB
     #expect(store.filteredLargeOldFiles.count == 2)
@@ -169,27 +323,50 @@ struct ClutterStoreUnitTests {
     #expect(store.report?.aiClutter.count == 4)
   }
 
-  /// 验证 AI 杂乱仅默认勾选严格可重建缓存而不自动勾选需审阅大模型权重。
-  @Test("AI clutter auto-selects rebuildable caches only and leaves downloaded models for review")
-  func aiClutterSafetySelectionPolicy() {
+  /// 验证 AI 杂乱仅默认勾选严格可重建缓存、正确隔离 Ollama CLI 托管项并支持分标签页清空。
+  @Test(
+    "AI clutter excludes CLI-managed Ollama models from Trash totals and supports tab-scoped clear")
+  func aiClutterSafetyAndOllamaCliIsolation() {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ClutterStore(engine: engine, initialReport: MockOhMyMacEngine.sampleClutterReport)
+    let ollamaItem = CleanupItem(
+      id: "ai:ollama:llama3",
+      category: .aiModelsAndCaches,
+      subcategory: "Ollama 本地模型",
+      title: "llama3:latest",
+      targetPath: "ollama://llama3:latest",
+      resourceID: "llama3:latest",
+      sizeBytes: 4_700_000_000,
+      risk: .reviewRequired,
+      action: .ollamaModelRemove,
+      recommendedSelected: false,
+      reason: "Ollama 本地部署模型"
+    )
+    let base = MockOhMyMacEngine.sampleClutterReport
+    let report = ClutterScanReport(
+      scannedRoots: base.scannedRoots,
+      availableVolumes: base.availableVolumes,
+      downloads: base.downloads,
+      duplicates: base.duplicates,
+      largeOldFiles: base.largeOldFiles,
+      aiClutter: base.aiClutter + [ollamaItem],
+      totalReclaimableBytes: base.totalReclaimableBytes
+    )
+    let store = ClutterStore(engine: engine, initialReport: report)
 
-    #expect(store.filteredAiClutter.count == 4)
-    #expect(!store.selectedIDs.contains("ai:ext:lmstudio_models"))
-    #expect(!store.selectedIDs.contains("ai:ext:mlx_dot_cache"))
-    #expect(store.selectedIDs.contains("ai:ext:comfyui_temp"))
-    #expect(store.selectedIDs.contains("ai:ext:cursor_gpu_cache"))
+    #expect(!store.canSelectCleanupItem(ollamaItem))
+    store.toggleCleanupItemSelection(ollamaItem)
+    #expect(!store.selectedIDs.contains(ollamaItem.id))
+    #expect(store.guardNotice == L10n.tr("clutter.ai.cliManagedTooltip"))
+    #expect(store.totalReclaimableBytes == base.totalReclaimableBytes)
 
     store.activeTab = .aiClutter
-    store.clearSelection()
-    store.selectSafeInCurrentTab()
-    #expect(store.selectedIDs == ["ai:ext:comfyui_temp", "ai:ext:cursor_gpu_cache"])
+    store.clearSelectionInCurrentTab()
+    #expect(!store.selectedIDs.contains("ai:ext:comfyui_temp"))
+    #expect(store.selectedIDs.contains("dup:clutter:1"))
   }
 
-  /// 验证废纸篓清理脱离主线程执行、剪枝本地报告、绝不删除主副本并持久化写入 clutter 活动历史。
-  @Test(
-    "Detached trash execution prunes report, blocks primaries, and records clutter ActivityEvent")
+  /// 验证废纸篓清理脱离主线程执行、绝不删除主副本并持久化写入 clutter 活动历史。
+  @Test("Detached trash execution blocks exact primary path and records clutter ActivityEvent")
   func detachedTrashExecutionRecordsClutterActivity() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let probe = TrashThreadProbe()
@@ -201,21 +378,18 @@ struct ClutterStoreUnitTests {
       }
     )
 
-    let primaryID = try #require(
-      store.report?.duplicates.first(where: \.isGroupPrimary)?.id
-    )
-    store.selectedIDs.insert(primaryID)
+    let primaryCandidate = store.report?.duplicates.first { $0.isGroupPrimary }
+    let primaryItem = try #require(primaryCandidate)
+    let primaryPath = primaryItem.targetPath
+    store.selectedIDs.insert(primaryItem.id)
 
     let summary = await store.trashSelectedItems()
     let probeResult = probe.snapshot()
     #expect(probeResult.allOffMainThread)
+    #expect(!probeResult.paths.contains(primaryPath))
     #expect(summary.movedCount == 4)
     #expect(summary.failedCount == 0)
     #expect(summary.freedBytes > 0)
-    #expect(
-      !probeResult.paths.contains {
-        $0.contains("Product-Deck (1).pdf") && store.report?.duplicates.isEmpty == false
-      })
     #expect(store.report?.duplicates.isEmpty == true)
     #expect(store.selectedCount == 0)
 

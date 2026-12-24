@@ -25,8 +25,9 @@ struct ClutterLargeOldView: View {
       } else {
         ClutterSelectionBar(
           countText: L10n.tr("clutter.metric.itemsUnit", items.count),
+          isDisabled: store.isTrashing,
           onSelectSafe: { store.selectSafeInCurrentTab() },
-          onClearSelection: { store.clearSelection() }
+          onClearSelection: { store.clearSelectionInCurrentTab() }
         )
 
         GlassSurfaceCard(padding: 0, cornerRadius: 16) {
@@ -141,10 +142,11 @@ struct ClutterLargeOldView: View {
     }
   }
 
-  /// 渲染单条大旧文件列表行并集成 Quick Look 预览与访达定位按钮。
+  /// 渲染单条大旧文件列表行并集成 Quick Look 预览、访达定位与跨标签主副本锁徽章。
   private func largeOldRow(_ item: CleanupItem) -> some View {
     let selected = store.selectedIDs.contains(item.id)
     let fileKind = ClutterFileKind.classify(item: item)
+    let lockedPrimary = store.isLockedByDuplicatePrimary(path: item.targetPath)
     return HStack(spacing: 11) {
       ClutterSelectionCheckbox(
         isSelected: selected,
@@ -153,6 +155,7 @@ struct ClutterLargeOldView: View {
       ) {
         store.toggleCleanupItemSelection(item)
       }
+      .disabled(store.isTrashing)
 
       Image(nsImage: AppIconCache.shared.icon(forPath: item.targetPath))
         .resizable()
@@ -166,7 +169,14 @@ struct ClutterLargeOldView: View {
             systemImage: fileKind.systemImage,
             tint: Theme.storeIndigo
           )
-          if let days = item.inactiveDays {
+          if lockedPrimary || item.risk == .protected {
+            StatusBadge(
+              L10n.tr("clutter.dup.primaryBadge"),
+              systemImage: "lock.fill",
+              tint: Theme.safeEmerald
+            )
+          }
+          if let days = item.inactiveDays, days > 0 {
             StatusBadge(
               L10n.tr("clutter.large.idleDays", Int(days)),
               systemImage: "clock",
@@ -186,9 +196,9 @@ struct ClutterLargeOldView: View {
       Spacer(minLength: 8)
 
       ClutterRowTrailingControls(
-        path: item.targetPath,
         sizeBytes: item.sizeBytes,
-        showQuickLook: true,
+        showQuickLook: item.targetPath.hasPrefix("/"),
+        showRevealFinder: item.targetPath.hasPrefix("/"),
         onQuickLook: { store.quickLookFile(at: item.targetPath) },
         onRevealFinder: { store.revealInFinder(path: item.targetPath) }
       )

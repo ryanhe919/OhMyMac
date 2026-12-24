@@ -1,48 +1,8 @@
-// 提供原生 macOS Quick Look 空格快速预览面板与文件夹选择对话框宿主服务。
+// 提供原生 macOS Quick Look 空格快速预览（含响应链生命周期协调）与文件夹选择对话框宿主服务。
 
 import AppKit
 import Foundation
 @preconcurrency import QuickLookUI
-
-/// 协调系统共享 Quick Look 预览面板数据源与窗口显示状态的主线程协调器。
-@MainActor
-private final class QuickLookPanelCoordinator: NSObject, QLPreviewPanelDataSource,
-  QLPreviewPanelDelegate
-{
-  static let shared = QuickLookPanelCoordinator()  // 全局共享的 Quick Look 面板数据源协调器
-  private var currentURL: URL?
-
-  /// 展示或刷新指定本地路径对应的原生 macOS Quick Look 预览浮窗。
-  func showPreview(for url: URL) -> Bool {
-    currentURL = url
-    guard let panel = QLPreviewPanel.shared() else {
-      return false
-    }
-    panel.dataSource = self
-    panel.delegate = self
-    panel.makeKeyAndOrderFront(nil)
-    panel.dataSource = self
-    panel.delegate = self
-    panel.reloadData()
-    return true
-  }
-
-  /// 返回当前预览面板包含的项目总数。
-  nonisolated func numberOfPreviewItems(in panel: QLPreviewPanel?) -> Int {
-    MainActor.assumeIsolated { currentURL == nil ? 0 : 1 }
-  }
-
-  /// 返回指定索引位置的 Quick Look 预览项。
-  nonisolated func previewPanel(
-    _ panel: QLPreviewPanel?,
-    previewItemAt index: Int
-  ) -> (any QLPreviewItem)? {
-    let url: URL? = MainActor.assumeIsolated {
-      index == 0 ? currentURL : nil
-    }
-    return url as NSURL?
-  }
-}
 
 extension MacOSHostServices {
   /// 为指定绝对路径的文件或目录拉起系统原生 Quick Look 预览面板。
@@ -52,7 +12,7 @@ extension MacOSHostServices {
     guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
       return false
     }
-    return QuickLookPanelCoordinator.shared.showPreview(for: URL(fileURLWithPath: path))
+    return QuickLookPreviewCoordinator.shared.preview(url: URL(fileURLWithPath: path))
   }
 
   /// 打开系统目录选择面板并返回用户确认选取的文件夹绝对路径。
@@ -74,5 +34,79 @@ extension MacOSHostServices {
       return nil
     }
     return url.standardizedFileURL.path
+  }
+}
+
+/// 协调原生 QLPreviewPanel 数据源、代理与响应链重新绑定的主线程单例控制器。
+@MainActor
+private final class QuickLookPreviewCoordinator: NSResponder, QLPreviewPanelDataSource,
+  QLPreviewPanelDelegate
+{
+  static let shared = QuickLookPreviewCoordinator()  // 全局共享的 Quick Look 预览协调器实例
+  private var currentURL: URL?
+
+  /// 更新当前待预览文件并在窗口前置及响应链刷新后稳健绑定数据源与代理。
+  func preview(url: URL) -> Bool {
+    currentURL = url
+    guard let panel = QLPreviewPanel.shared() else {
+      return false
+    }
+    bindPanel(panel)
+    panel.makeKeyAndOrderFront(nil)
+    bindPanel(panel)
+    Task { @MainActor [weak self] in
+      guard let self, let activePanel = QLPreviewPanel.shared(), activePanel.isVisible else {
+        return
+      }
+      self.bindPanel(activePanel)
+    }
+    return true
+  }
+
+  /// 声明当前协调器支持接管 Quick Look 预览面板控制权。
+  override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel?) -> Bool {
+    true
+  }
+
+  /// 在 Quick Look 面板开始受控时绑定数据源与代理。
+  override func beginPreviewPanelControl(_ panel: QLPreviewPanel?) {
+    guard let panel else { return }
+    bindPanel(panel)
+  }
+
+  /// 在 Quick Look 面板结束受控时安全解除自身绑定。
+  override func endPreviewPanelControl(_ panel: QLPreviewPanel?) {
+    guard let panel else { return }
+    if panel.dataSource === self {
+      panel.dataSource = nil
+    }
+    if panel.delegate === self {
+      panel.delegate = nil
+    }
+  }
+
+  /// 返回当前提交给 Quick Look 预览面板的文件条目数量。
+  nonisolated func numberOfPreviewItems(in panel: QLPreviewPanel?) -> Int {
+    MainActor.assumeIsolated {
+      currentURL == nil ? 0 : 1
+    }
+  }
+
+  /// 按索引向 Quick Look 面板返回对应的待预览本地文件对象。
+  nonisolated func previewPanel(_ panel: QLPreviewPanel?, previewItemAt index: Int)
+    -> (any QLPreviewItem)?
+  {
+    let url: URL? = MainActor.assumeIsolated {
+      guard index == 0 else { return nil }
+      return currentURL
+    }
+    return url as NSURL?
+  }
+
+  /// 将当前协调器重新绑定为预览面板的数据源与代理并刷新内容。
+  private func bindPanel(_ panel: QLPreviewPanel) {
+    panel.dataSource = self
+    panel.delegate = self
+    panel.reloadData()
   }
 }

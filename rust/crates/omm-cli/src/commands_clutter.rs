@@ -9,7 +9,7 @@ use crate::args::ClutterArgs;
 use crate::output::{format_bytes, print_json_result, truncate};
 
 const CLUTTER_TABLE_WIDTH: usize = 112; // 杂乱整理命令行表格分隔线宽度
-const BYTES_PER_MIB: u64 = 1_048_576; // 兆字节到字节的换算系数
+const BYTES_PER_MB: u64 = 1_000_000; // 十进制兆字节换算系数（与 macOS Finder 一致）
 
 /// 执行 omm clutter 子命令并按 JSON 或结构化摘要表格输出结果。
 pub async fn run_clutter(engine: &OhMyMacEngine, args: ClutterArgs, json: bool) -> ExitCode {
@@ -33,7 +33,7 @@ pub async fn run_clutter(engine: &OhMyMacEngine, args: ClutterArgs, json: bool) 
         include_large_old: true,
         include_ai_clutter: true,
         duplicate_policy: policy,
-        large_file_min_bytes: args.min_mb.saturating_mul(BYTES_PER_MIB),
+        large_file_min_bytes: args.min_mb.saturating_mul(BYTES_PER_MB),
         large_file_min_days: args.min_days,
         operation_id: None,
     };

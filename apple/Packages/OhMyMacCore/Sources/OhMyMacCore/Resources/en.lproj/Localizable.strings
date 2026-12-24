@@ -1622,3 +1622,9 @@
 "clutter.activity.title" = "My Clutter Cleanup";
 "clutter.activity.detail" = "Moved %lld items to Trash, %lld failed";
 "clutter.warnings.title" = "Scan Notices (%lld)";
+"clutter.dl.downloadedDays" = "Downloaded %lldd ago";
+"clutter.ai.cliManagedBadge" = "Ollama CLI";
+"clutter.ai.cliManagedTooltip" = "Managed via Ollama CLI or Deep Cleanup; cannot be moved to Trash directly.";
+"clutter.common.close" = "Close";
+"clutter.a11y.selected" = "Selected";
+"clutter.a11y.unselected" = "Unselected";

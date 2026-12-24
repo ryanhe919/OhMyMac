@@ -25,8 +25,9 @@ struct ClutterAiView: View {
       } else {
         ClutterSelectionBar(
           countText: L10n.tr("clutter.metric.itemsUnit", items.count),
+          isDisabled: store.isTrashing,
           onSelectSafe: { store.selectSafeInCurrentTab() },
-          onClearSelection: { store.clearSelection() }
+          onClearSelection: { store.clearSelectionInCurrentTab() }
         )
 
         GlassSurfaceCard(padding: 0, cornerRadius: 16) {
@@ -59,18 +60,23 @@ struct ClutterAiView: View {
     }
   }
 
-  /// 渲染单条 AI 模型或可重建缓存列表行。
+  /// 渲染单条 AI 模型或可重建缓存列表行，对 Ollama CLI 托管项展示专属徽章并隐藏无效访达按钮。
   private func aiRow(_ item: CleanupItem) -> some View {
     let selected = store.selectedIDs.contains(item.id)
-    let isSafe = item.risk == .safe
+    let isCliManaged = item.action == .ollamaModelRemove || !item.targetPath.hasPrefix("/")
+    let isSafe = item.risk == .safe && !isCliManaged
     return HStack(spacing: 11) {
       ClutterSelectionCheckbox(
         isSelected: selected,
         isEnabled: store.canSelectCleanupItem(item),
-        lockedTooltip: L10n.tr("clutter.guard.primaryBlocked")
+        lockedTooltip: isCliManaged
+          ? L10n.tr("clutter.ai.cliManagedTooltip")
+          : L10n.tr("clutter.guard.primaryBlocked"),
+        lockedTint: isCliManaged ? Theme.detail : Theme.safeEmerald
       ) {
         store.toggleCleanupItemSelection(item)
       }
+      .disabled(store.isTrashing)
 
       Image(systemName: isSafe ? "bolt.shield.fill" : "cpu.fill")
         .font(.system(size: 15, weight: .semibold))
@@ -85,10 +91,18 @@ struct ClutterAiView: View {
         HStack(spacing: 6) {
           TruncatedTooltipText(item.title, font: .system(size: 13, weight: .semibold))
           StatusBadge(item.subcategory, tint: Theme.caskViolet)
-          StatusBadge(
-            isSafe ? L10n.tr("clutter.ai.safeBadge") : L10n.tr("clutter.ai.reviewBadge"),
-            tint: isSafe ? Theme.safeEmerald : Theme.brewAmber
-          )
+          if isCliManaged {
+            StatusBadge(
+              L10n.tr("clutter.ai.cliManagedBadge"),
+              systemImage: "terminal",
+              tint: Theme.detail
+            )
+          } else {
+            StatusBadge(
+              isSafe ? L10n.tr("clutter.ai.safeBadge") : L10n.tr("clutter.ai.reviewBadge"),
+              tint: isSafe ? Theme.safeEmerald : Theme.brewAmber
+            )
+          }
         }
         TruncatedTooltipText(
           item.rebuildHint ?? ClutterFormatting.compactPath(item.targetPath),
@@ -100,9 +114,9 @@ struct ClutterAiView: View {
       Spacer(minLength: 8)
 
       ClutterRowTrailingControls(
-        path: item.targetPath,
         sizeBytes: item.sizeBytes,
         showQuickLook: false,
+        showRevealFinder: item.targetPath.hasPrefix("/"),
         onQuickLook: {},
         onRevealFinder: { store.revealInFinder(path: item.targetPath) }
       )

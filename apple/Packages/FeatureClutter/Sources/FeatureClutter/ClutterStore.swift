@@ -1,4 +1,4 @@
-// 管理个人杂乱文件整理工作区的四维扫描、外置卷切换、多维筛选与取消状态。
+// 管理个人杂乱文件整理工作区的四维扫描、跨标签主副本锁定、路径去重与并发取消状态。
 
 import Foundation
 import Observation
@@ -12,7 +12,11 @@ public final class ClutterStore {
   public var activeTab: ClutterTab
   public var scope: ClutterScanScope
   public var availableVolumes: [ClutterVolumeOption]
-  public var report: ClutterScanReport?
+  public var report: ClutterScanReport? {
+    didSet {
+      cachedLockedPrimaryPaths = Self.buildLockedPrimaryPaths(from: report)
+    }
+  }
   public var isScanning = false
   public var isTrashing = false
   public var scanProgress: ScanProgressEvent?
@@ -27,8 +31,11 @@ public final class ClutterStore {
   public var largeSizeFilter: ClutterSizeBucket?
   public var largeAgeFilter: ClutterAgeBucket?
   public var largeKindFilter: ClutterFileKind?
+  public var previewURL: URL?
 
   let trashExecutor: (@Sendable (String) throws -> Void)?
+  private var cachedLockedPrimaryPaths: Set<String>
+  private var appliedDuplicatePolicy: DuplicateRetentionPolicy
   private var scanGeneration: UInt64 = 0
   private var activeScanTask: Task<Void, Never>?
   private var activeOperationID: String?
@@ -44,10 +51,12 @@ public final class ClutterStore {
   ) {
     self.engine = engine
     self.report = initialReport
+    self.cachedLockedPrimaryPaths = Self.buildLockedPrimaryPaths(from: initialReport)
     self.activeTab = initialTab
     self.scope = initialScope
     self.availableVolumes = initialVolumes ?? initialReport?.availableVolumes ?? []
     self.duplicatePolicy = .newestModified
+    self.appliedDuplicatePolicy = .newestModified
     self.selectedIDs = Self.defaultSelectedIDs(from: initialReport)
     self.trashExecutor = trashExecutor
   }
@@ -57,19 +66,21 @@ public final class ClutterStore {
     isScanning || isTrashing
   }
 
-  /// 返回当前报告估算可安全回收的总字节数。
-  public var totalReclaimableBytes: UInt64 {
-    report?.totalReclaimableBytes ?? 0
+  /// 返回被重复文件保留策略锁定的唯一主副本规范路径集合，跨标签页禁止删除。
+  public var lockedPrimaryPaths: Set<String> {
+    cachedLockedPrimaryPaths
   }
 
-  /// 返回当前全部四个子维度中可清理条目的总数量。
+  /// 返回当前报告按规范路径去重后的可安全回收字节总数。
+  public var totalReclaimableBytes: UInt64 {
+    guard let report else { return 0 }
+    return Self.computeReclaimableBytes(for: report)
+  }
+
+  /// 返回当前四个子维度按规范路径去重后的可移入废纸篓条目总数。
   public var totalActionableCount: Int {
     guard let report else { return 0 }
-    let dlCount = report.downloads.filter { !$0.isProtected }.count
-    let dupCount = report.duplicates.filter { !$0.isGroupPrimary && $0.isSelectable }.count
-    let largeCount = report.largeOldFiles.filter(\.isSelectable).count
-    let aiCount = report.aiClutter.filter(\.isSelectable).count
-    return dlCount + dupCount + largeCount + aiCount
+    return Self.deduplicateTrashTargets(allActionableTargets(in: report)).count
   }
 
   /// 返回当前已发现的下载来源种类集合（按数量降序排列）。
@@ -122,7 +133,7 @@ public final class ClutterStore {
       grouped[key, default: []].append(item)
     }
     return order.compactMap { groupID -> ClutterDuplicateGroup? in
-      guard let members = grouped[groupID], !members.isEmpty else { return nil }
+      guard let members = grouped[groupID], members.count >= 2 else { return nil }
       if !query.isEmpty {
         let matched = members.contains {
           $0.title.localizedCaseInsensitiveContains(query)
@@ -145,6 +156,13 @@ public final class ClutterStore {
         items: sortedMembers,
         redundantBytes: redundantBytes
       )
+    }
+  }
+
+  /// 返回当前筛选视图下可清理的冗余重复副本数量。
+  public var filteredRedundantDuplicateCount: Int {
+    filteredDuplicateGroups.reduce(0) { partial, group in
+      partial + group.items.filter { !$0.isGroupPrimary && $0.isSelectable }.count
     }
   }
 
@@ -183,41 +201,42 @@ public final class ClutterStore {
     }
   }
 
-  /// 返回当前工作区中全部已勾选且符合安全约束的待移入废纸篓目标集合。
+  /// 返回当前工作区中按规范路径与父子目录去重后的已勾选待移入废纸篓目标集合。
   var selectedTrashTargets: [ClutterTrashTarget] {
     guard let report else { return [] }
-    var targets: [ClutterTrashTarget] = []
-    for item in report.downloads where selectedIDs.contains(item.id) && !item.isProtected {
-      targets.append(
-        ClutterTrashTarget(
-          id: item.id, title: item.title, path: item.path, sizeBytes: item.sizeBytes)
+    let locked = lockedPrimaryPaths
+    var raw: [ClutterTrashTarget] = []
+    for item in report.downloads where selectedIDs.contains(item.id) {
+      let canon = Self.canonicalPath(item.path)
+      guard !item.isProtected, !locked.contains(canon) else { continue }
+      raw.append(
+        ClutterTrashTarget(id: item.id, title: item.title, path: canon, sizeBytes: item.sizeBytes)
       )
     }
     let cleanupItems = report.duplicates + report.largeOldFiles + report.aiClutter
-    for item in cleanupItems where selectedIDs.contains(item.id) && canSelectCleanupItem(item) {
-      targets.append(
-        ClutterTrashTarget(
-          id: item.id,
-          title: item.title,
-          path: item.targetPath,
-          sizeBytes: item.sizeBytes
-        )
+    for item in cleanupItems where selectedIDs.contains(item.id) {
+      let canon = Self.canonicalPath(item.targetPath)
+      guard !item.isGroupPrimary, item.isSelectable, item.action == .moveToTrash,
+        !locked.contains(canon)
+      else { continue }
+      raw.append(
+        ClutterTrashTarget(id: item.id, title: item.title, path: canon, sizeBytes: item.sizeBytes)
       )
     }
-    return targets
+    return Self.deduplicateTrashTargets(raw)
   }
 
-  /// 返回当前已勾选待清理条目的总数量。
+  /// 返回当前去重后已勾选待清理条目的总数量。
   public var selectedCount: Int {
     selectedTrashTargets.count
   }
 
-  /// 返回当前已勾选待清理条目的预计释放字节总数。
+  /// 返回当前去重后已勾选待清理条目的预计释放字节总数。
   public var selectedBytes: UInt64 {
     selectedTrashTargets.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
   }
 
-  /// 返回可清理冗余重复副本的数量（不含受保护主副本）。
+  /// 返回可清理冗余重复副本的总数量（不含受保护主副本）。
   public var redundantDuplicateCount: Int {
     guard let report else { return 0 }
     return report.duplicates.filter { !$0.isGroupPrimary && $0.isSelectable }.count
@@ -237,38 +256,48 @@ public final class ClutterStore {
     availableVolumes = volumes
   }
 
-  /// 切换扫描范围并在已有报告或主动触发时重新扫描目标范围。
+  /// 切换扫描范围并在非清理态且需重扫时启动目标范围扫描。
   public func selectScope(_ nextScope: ClutterScanScope, rescan: Bool = true) {
+    guard !isTrashing else { return }
     scope = nextScope
     if rescan {
       startScan()
     }
   }
 
-  /// 切换重复文件主副本保留策略并在已有报告时自动重新计算主副本分配。
+  /// 切换重复文件主副本保留策略并仅重算重复副本选择，失败或取消时回滚策略显示。
   public func selectDuplicatePolicy(_ policy: DuplicateRetentionPolicy) {
-    guard duplicatePolicy != policy else { return }
+    guard !isTrashing, duplicatePolicy != policy else { return }
     duplicatePolicy = policy
     if report != nil {
-      startScan()
+      startScan(preserveOtherTabSelections: true)
+    } else {
+      appliedDuplicatePolicy = policy
     }
   }
 
   /// 启动新的异步杂乱整理扫描任务并自动取消上一轮未完成的扫描。
-  public func startScan() {
-    cancelScan()
+  public func startScan(preserveOtherTabSelections: Bool = false) {
+    guard !isTrashing else { return }
+    cancelScan(revertPendingPolicy: false)
     let task = Task { [weak self] in
       guard let self else { return }
-      await self.scanNow()
+      await self.scanNow(preserveOtherTabSelections: preserveOtherTabSelections)
     }
     activeScanTask = task
   }
 
-  /// 立即执行个人杂乱文件四维异步扫描并响应任务取消与代际防竞态保护。
-  public func scanNow() async {
+  /// 立即执行个人杂乱文件四维异步扫描（全年龄段大文件）并响应任务取消与代际防竞态保护。
+  public func scanNow(preserveOtherTabSelections: Bool = false) async {
+    guard !isTrashing else { return }
+    if let previousOpID = activeOperationID {
+      _ = engine.cancelOperation(operationID: previousOpID)
+    }
     scanGeneration &+= 1
     let currentGen = scanGeneration
     let opID = "clutter-ui-\(currentGen)-\(UUID().uuidString.prefix(8))"
+    let requestedPolicy = duplicatePolicy
+    let previousSelection = selectedIDs
     activeOperationID = opID
     isScanning = true
     lastError = nil
@@ -287,9 +316,9 @@ public final class ClutterStore {
       includeDuplicates: true,
       includeLargeOld: true,
       includeAiClutter: scope == .home,
-      duplicatePolicy: duplicatePolicy,
+      duplicatePolicy: requestedPolicy,
       largeFileMinBytes: ClutterScanRequest.defaultLargeMinBytes,
-      largeFileMinDays: ClutterScanRequest.defaultLargeMinDays,
+      largeFileMinDays: 0,
       operationID: opID
     )
     let engineRef = engine
@@ -306,10 +335,17 @@ public final class ClutterStore {
         _ = engineRef.cancelOperation(operationID: opID)
       }
 
-      guard scanGeneration == currentGen, !Task.isCancelled else { return }
+      guard scanGeneration == currentGen, !Task.isCancelled else {
+        revertPolicyIfNeeded(generation: currentGen)
+        return
+      }
       report = result
+      appliedDuplicatePolicy = requestedPolicy
       availableVolumes = result.availableVolumes
-      selectedIDs = Self.defaultSelectedIDs(from: result)
+      selectedIDs =
+        preserveOtherTabSelections
+        ? Self.mergeSelectionAfterPolicySwitch(previous: previousSelection, report: result)
+        : Self.defaultSelectedIDs(from: result)
       scanProgress = nil
       isScanning = false
       activeOperationID = nil
@@ -317,6 +353,7 @@ public final class ClutterStore {
       finishScanAfterCancel(generation: currentGen)
     } catch {
       guard scanGeneration == currentGen else { return }
+      duplicatePolicy = appliedDuplicatePolicy
       if !Task.isCancelled {
         lastError = error.localizedDescription
       }
@@ -326,8 +363,8 @@ public final class ClutterStore {
     }
   }
 
-  /// 取消当前正在运行的杂乱整理扫描任务。
-  public func cancelScan() {
+  /// 取消当前正在运行的杂乱整理扫描任务并按需恢复与已展示报告一致的保留策略。
+  public func cancelScan(revertPendingPolicy: Bool = true) {
     scanGeneration &+= 1
     if let opID = activeOperationID {
       _ = engine.cancelOperation(operationID: opID)
@@ -337,6 +374,9 @@ public final class ClutterStore {
     activeOperationID = nil
     isScanning = false
     scanProgress = nil
+    if revertPendingPolicy {
+      duplicatePolicy = appliedDuplicatePolicy
+    }
   }
 
   /// 返回去空白后的当前搜索词。
@@ -344,21 +384,173 @@ public final class ClutterStore {
     searchText.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  /// 在检测到取消中止时按代际安全复位扫描运行态。
+  /// 在检测到取消中止时按代际安全复位扫描运行态并恢复策略状态。
   private func finishScanAfterCancel(generation: UInt64) {
     guard scanGeneration == generation else { return }
+    duplicatePolicy = appliedDuplicatePolicy
     scanProgress = nil
     isScanning = false
     activeOperationID = nil
   }
 
-  /// 提取报告中默认建议勾选且受安全护栏允许的初始条目集合（严禁包含重复主副本）。
+  /// 若当前代际仍生效则回滚未成功应用的重复保留策略。
+  private func revertPolicyIfNeeded(generation: UInt64) {
+    guard scanGeneration == generation else { return }
+    duplicatePolicy = appliedDuplicatePolicy
+  }
+
+  /// 收集报告中全部可经废纸篓安全清理的目标条目用于去重统计。
+  private func allActionableTargets(in report: ClutterScanReport) -> [ClutterTrashTarget] {
+    Self.collectActionableTargets(in: report, locked: cachedLockedPrimaryPaths)
+  }
+
+  /// 构建重复文件受保护主副本的规范化路径集合供 O(1) 跨标签查表使用。
+  static func buildLockedPrimaryPaths(from report: ClutterScanReport?) -> Set<String> {
+    guard let report else { return [] }
+    var set = Set<String>()
+    for item in report.duplicates where item.isGroupPrimary {
+      set.insert(canonicalPath(item.targetPath))
+    }
+    return set
+  }
+
+  /// 收集报告中全部可经废纸篓安全清理的候选目标条目。
+  static func collectActionableTargets(
+    in report: ClutterScanReport,
+    locked: Set<String>
+  ) -> [ClutterTrashTarget] {
+    var targets: [ClutterTrashTarget] = []
+    for item in report.downloads where !item.isProtected {
+      let canon = canonicalPath(item.path)
+      if !locked.contains(canon) {
+        targets.append(
+          ClutterTrashTarget(id: item.id, title: item.title, path: canon, sizeBytes: item.sizeBytes)
+        )
+      }
+    }
+    for item in report.duplicates + report.largeOldFiles + report.aiClutter {
+      guard !item.isGroupPrimary, item.isSelectable, item.action == .moveToTrash else { continue }
+      let canon = canonicalPath(item.targetPath)
+      if !locked.contains(canon) {
+        targets.append(
+          ClutterTrashTarget(id: item.id, title: item.title, path: canon, sizeBytes: item.sizeBytes)
+        )
+      }
+    }
+    return targets
+  }
+
+  /// 以纯词法方式规整绝对路径（折叠斜杠、消解相对段并去除末尾斜杠），避免主线程磁盘系统调用。
+  static func canonicalPath(_ raw: String) -> String {
+    guard !raw.isEmpty else { return raw }
+    let isAbsolute = raw.hasPrefix("/")
+    var parts: [Substring] = []
+    for segment in raw.split(separator: "/", omittingEmptySubsequences: true) {
+      if segment == "." {
+        continue
+      }
+      if segment == ".." {
+        if !parts.isEmpty { parts.removeLast() }
+      } else {
+        parts.append(segment)
+      }
+    }
+    if parts.isEmpty {
+      return isAbsolute ? "/" : ""
+    }
+    return (isAbsolute ? "/" : "") + parts.joined(separator: "/")
+  }
+
+  /// 按路径长度排序并利用祖先哈希表以近线性复杂度去重，防止重复统计与父子目录重复移入废纸篓。
+  static func deduplicateTrashTargets(_ targets: [ClutterTrashTarget]) -> [ClutterTrashTarget] {
+    let sorted = targets.sorted { lhs, rhs in
+      if lhs.path.utf8.count != rhs.path.utf8.count {
+        return lhs.path.utf8.count < rhs.path.utf8.count
+      }
+      if lhs.path != rhs.path { return lhs.path < rhs.path }
+      return lhs.sizeBytes > rhs.sizeBytes
+    }
+    var acceptedPaths = Set<String>()
+    acceptedPaths.reserveCapacity(sorted.count)
+    var accepted: [ClutterTrashTarget] = []
+    accepted.reserveCapacity(sorted.count)
+
+    for target in sorted {
+      if acceptedPaths.contains(target.path) || hasAncestor(in: acceptedPaths, for: target.path) {
+        continue
+      }
+      acceptedPaths.insert(target.path)
+      accepted.append(target)
+    }
+    return accepted
+  }
+
+  /// 检查目标路径的任意父目录前缀是否已存在于已接受集合中。
+  private static func hasAncestor(in accepted: Set<String>, for path: String) -> Bool {
+    guard !accepted.isEmpty else { return false }
+    var idx = path.startIndex
+    while idx < path.endIndex {
+      if path[idx] == "/" && idx > path.startIndex {
+        if accepted.contains(String(path[..<idx])) {
+          return true
+        }
+      }
+      idx = path.index(after: idx)
+    }
+    return false
+  }
+
+  /// 基于报告内去重后的可废纸篓路径集合重算总可回收字节数。
+  static func computeReclaimableBytes(for report: ClutterScanReport) -> UInt64 {
+    let locked = buildLockedPrimaryPaths(from: report)
+    let targets = collectActionableTargets(in: report, locked: locked)
+    return deduplicateTrashTargets(targets).reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+  }
+
+  /// 切换重复文件策略后保留非重复标签页勾选，同时过滤掉新锁定主副本路径并刷新重复副本推荐选择。
+  static func mergeSelectionAfterPolicySwitch(
+    previous: Set<String>,
+    report: ClutterScanReport
+  ) -> Set<String> {
+    let locked = Set(
+      report.duplicates
+        .filter(\.isGroupPrimary)
+        .map { canonicalPath($0.targetPath) }
+    )
+    var next = Set<String>()
+    for item in report.downloads where previous.contains(item.id) {
+      if !item.isProtected && !locked.contains(canonicalPath(item.path)) {
+        next.insert(item.id)
+      }
+    }
+    for item in report.largeOldFiles + report.aiClutter where previous.contains(item.id) {
+      if !item.isGroupPrimary && item.isSelectable && item.action == .moveToTrash
+        && !locked.contains(canonicalPath(item.targetPath))
+      {
+        next.insert(item.id)
+      }
+    }
+    for item in report.duplicates
+    where item.recommendedSelected && !item.isGroupPrimary
+      && item.isSelectable && item.action == .moveToTrash
+    {
+      next.insert(item.id)
+    }
+    return next
+  }
+
+  /// 提取报告中默认建议勾选且受安全护栏允许的初始条目集合（严禁包含重复主副本与非废纸篓项）。
   static func defaultSelectedIDs(from report: ClutterScanReport?) -> Set<String> {
     guard let report else { return [] }
+    let locked = Set(
+      report.duplicates
+        .filter(\.isGroupPrimary)
+        .map { canonicalPath($0.targetPath) }
+    )
     var ids = Set<String>()
     for item in report.duplicates + report.aiClutter {
       if item.recommendedSelected && !item.isGroupPrimary && item.isSelectable
-        && item.action == .moveToTrash
+        && item.action == .moveToTrash && !locked.contains(canonicalPath(item.targetPath))
       {
         ids.insert(item.id)
       }

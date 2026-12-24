@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::cleanup::CleanupItem;
 
-const DEFAULT_CLUTTER_LARGE_MIN_BYTES: u64 = 100 * 1_048_576; // 杂乱整理默认大文件最小体积阈值（100 MiB）
-const DEFAULT_CLUTTER_LARGE_MIN_DAYS: u32 = 30; // 杂乱整理默认大旧文件最小未活跃天数（30 天）
-const BYTES_100_MIB: u64 = 100 * 1_048_576; // 100 MiB 体积分档阈值
-const BYTES_500_MIB: u64 = 500 * 1_048_576; // 500 MiB 体积分档阈值
-const BYTES_1_GIB: u64 = 1_073_741_824; // 1 GiB 体积分档阈值
+const DEFAULT_CLUTTER_LARGE_MIN_BYTES: u64 = 100_000_000; // 杂乱整理默认大文件最小体积阈值（100 MB 十进制）
+const DEFAULT_CLUTTER_LARGE_MIN_DAYS: u32 = 0; // 杂乱整理默认大旧文件最小未活跃天数（全部时长）
+const BYTES_100_MB: u64 = 100_000_000; // 100 MB 十进制体积分档阈值（与 Finder 一致）
+const BYTES_500_MB: u64 = 500_000_000; // 500 MB 十进制体积分档阈值（与 Finder 一致）
+const BYTES_1_GB: u64 = 1_000_000_000; // 1 GB 十进制体积分档阈值（与 Finder 一致）
 const DAYS_1_MONTH: u32 = 30; // 1 个月未访问时间分档阈值
 const DAYS_6_MONTHS: u32 = 180; // 6 个月未访问时间分档阈值
 const DAYS_1_YEAR: u32 = 365; // 1 年以上未访问时间分档阈值
@@ -193,19 +193,19 @@ impl ClutterSizeBucket {
     /// 返回当前体积分档对应的最小字节阈值。
     pub fn min_bytes(self) -> u64 {
         match self {
-            Self::Over100MB => BYTES_100_MIB,
-            Self::Over500MB => BYTES_500_MIB,
-            Self::Over1GB => BYTES_1_GIB,
+            Self::Over100MB => BYTES_100_MB,
+            Self::Over500MB => BYTES_500_MB,
+            Self::Over1GB => BYTES_1_GB,
         }
     }
 
     /// 返回字节体积命中的最高体积分档（低于 100 MB 返回空）。
     pub fn from_bytes(size_bytes: u64) -> Option<Self> {
-        if size_bytes >= BYTES_1_GIB {
+        if size_bytes >= BYTES_1_GB {
             Some(Self::Over1GB)
-        } else if size_bytes >= BYTES_500_MIB {
+        } else if size_bytes >= BYTES_500_MB {
             Some(Self::Over500MB)
-        } else if size_bytes >= BYTES_100_MIB {
+        } else if size_bytes >= BYTES_100_MB {
             Some(Self::Over100MB)
         } else {
             None
@@ -465,17 +465,17 @@ mod tests {
     /// 验证大旧文件体积分档、时间分档与扩展名分类逻辑。
     #[test]
     fn clutter_buckets_and_file_kinds_classify_accurately() {
-        assert_eq!(ClutterSizeBucket::from_bytes(50 * 1_048_576), None);
+        assert_eq!(ClutterSizeBucket::from_bytes(50_000_000), None);
         assert_eq!(
-            ClutterSizeBucket::from_bytes(150 * 1_048_576),
+            ClutterSizeBucket::from_bytes(105_000_000),
             Some(ClutterSizeBucket::Over100MB)
         );
         assert_eq!(
-            ClutterSizeBucket::from_bytes(600 * 1_048_576),
+            ClutterSizeBucket::from_bytes(520_000_000),
             Some(ClutterSizeBucket::Over500MB)
         );
         assert_eq!(
-            ClutterSizeBucket::from_bytes(2 * 1_073_741_824),
+            ClutterSizeBucket::from_bytes(1_050_000_000),
             Some(ClutterSizeBucket::Over1GB)
         );
 

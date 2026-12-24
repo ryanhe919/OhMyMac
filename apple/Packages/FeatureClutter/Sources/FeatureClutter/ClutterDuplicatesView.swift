@@ -24,9 +24,10 @@ struct ClutterDuplicatesView: View {
         )
       } else {
         ClutterSelectionBar(
-          countText: L10n.tr("clutter.metric.itemsUnit", store.redundantDuplicateCount),
+          countText: L10n.tr("clutter.metric.itemsUnit", store.filteredRedundantDuplicateCount),
+          isDisabled: store.isTrashing,
           onSelectSafe: { store.selectSafeInCurrentTab() },
-          onClearSelection: { store.clearSelection() }
+          onClearSelection: { store.clearSelectionInCurrentTab() }
         )
 
         LazyVStack(spacing: 12) {
@@ -59,6 +60,7 @@ struct ClutterDuplicatesView: View {
                 policy.displayName,
                 systemImage: policy.systemImage,
                 isSelected: store.duplicatePolicy == policy,
+                isDisabled: store.isTrashing,
                 tint: Theme.caskViolet
               ) {
                 store.selectDuplicatePolicy(policy)
@@ -113,6 +115,7 @@ struct ClutterDuplicatesView: View {
       ) {
         store.toggleCleanupItemSelection(item)
       }
+      .disabled(store.isTrashing)
 
       Image(nsImage: AppIconCache.shared.icon(forPath: item.targetPath))
         .resizable()
@@ -145,9 +148,9 @@ struct ClutterDuplicatesView: View {
       Spacer(minLength: 8)
 
       ClutterRowTrailingControls(
-        path: item.targetPath,
         sizeBytes: item.sizeBytes,
-        showQuickLook: true,
+        showQuickLook: item.targetPath.hasPrefix("/"),
+        showRevealFinder: item.targetPath.hasPrefix("/"),
         onQuickLook: { store.quickLookFile(at: item.targetPath) },
         onRevealFinder: { store.revealInFinder(path: item.targetPath) }
       )

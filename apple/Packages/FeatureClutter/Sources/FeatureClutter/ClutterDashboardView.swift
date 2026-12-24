@@ -1,8 +1,9 @@
-// 个人杂乱文件整理主工作区视图，集成外置卷切换、四维标签页、指标卡与废纸篓清理入口。
+// 个人杂乱文件整理主工作区视图，集成外置卷切换、四维标签页、Quick Look 预览、指标卡与废纸篓清理入口。
 
 import AppKit
 import OhMyMacCore
 import OhMyMacUI
+import QuickLook
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
@@ -36,6 +37,7 @@ public struct ClutterDashboardView: View {
       }
       .ohMyMacSoftScrollEdge()
     }
+    .quickLookPreview($store.previewURL)
     .task {
       if store.availableVolumes.isEmpty {
         await store.refreshVolumes()
@@ -98,6 +100,7 @@ public struct ClutterDashboardView: View {
       Spacer(minLength: 4)
 
       scopeMenu
+        .disabled(store.isTrashing)
 
       GlassSearchField(
         text: $store.searchText,
@@ -118,6 +121,7 @@ public struct ClutterDashboardView: View {
       } label: {
         Label(L10n.tr("clutter.scope.home"), systemImage: "house.fill")
       }
+      .disabled(store.isTrashing)
 
       if !store.availableVolumes.isEmpty {
         Divider()
@@ -130,6 +134,7 @@ public struct ClutterDashboardView: View {
               systemImage: volume.isRemovable ? "externaldrive.fill.badge.eject" : "externaldrive"
             )
           }
+          .disabled(store.isTrashing)
         }
       }
 
@@ -139,6 +144,7 @@ public struct ClutterDashboardView: View {
       } label: {
         Label(L10n.tr("clutter.scope.chooseFolder"), systemImage: "folder.badge.plus")
       }
+      .disabled(store.isTrashing)
     }
   }
 
@@ -170,7 +176,7 @@ public struct ClutterDashboardView: View {
           )
           .font(.system(size: 12.5, weight: .medium))
           Spacer()
-          MacIconButton("Close", symbol: "xmark", style: .close) {
+          MacIconButton(L10n.tr("clutter.common.close"), symbol: "xmark", style: .close) {
             store.lastTrashSummary = nil
           }
         }
@@ -185,7 +191,7 @@ public struct ClutterDashboardView: View {
           Text(notice)
             .font(.system(size: 12, weight: .medium))
           Spacer()
-          MacIconButton("Close", symbol: "xmark", style: .close) {
+          MacIconButton(L10n.tr("clutter.common.close"), symbol: "xmark", style: .close) {
             store.guardNotice = nil
           }
         }
@@ -262,6 +268,7 @@ public struct ClutterDashboardView: View {
           L10n.tr("clutter.scope.home"),
           systemImage: "house.fill",
           isSelected: store.scope == .home,
+          isDisabled: store.isTrashing,
           tint: Theme.accentBlue
         ) {
           store.selectScope(.home)
@@ -274,6 +281,7 @@ public struct ClutterDashboardView: View {
             systemImage: volume.isRemovable
               ? "externaldrive.fill.badge.eject" : "externaldrive.fill",
             isSelected: selected,
+            isDisabled: store.isTrashing,
             tint: Theme.caskViolet
           ) {
             store.selectScope(.externalVolume(volume))
@@ -358,6 +366,7 @@ public struct ClutterDashboardView: View {
 
   /// 通过原生目录选择面板选取自定义扫描根目录并切换扫描范围。
   private func chooseCustomFolder() {
+    guard !store.isTrashing else { return }
     let panel = NSOpenPanel()
     panel.title = L10n.tr("clutter.scope.panelTitle")
     panel.canChooseDirectories = true

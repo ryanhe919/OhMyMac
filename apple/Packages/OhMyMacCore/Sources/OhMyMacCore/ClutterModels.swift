@@ -121,12 +121,12 @@ public enum ClutterSizeBucket: String, CaseIterable, Identifiable, Hashable, Sen
 
   public var id: String { rawValue }
 
-  /// 返回当前体积分档对应的最小字节数阈值。
+  /// 返回当前体积分档对应的最小十进制字节数阈值（与 Finder 及文件大小格式一致）。
   public var minBytes: UInt64 {
     switch self {
-    case .over100MB: 100 * 1_048_576
-    case .over500MB: 500 * 1_048_576
-    case .over1GB: 1_073_741_824
+    case .over100MB: 100_000_000
+    case .over500MB: 500_000_000
+    case .over1GB: 1_000_000_000
     }
   }
 
@@ -207,8 +207,8 @@ public enum ClutterFileKind: String, CaseIterable, Identifiable, Hashable, Senda
 
   /// 结合条目元数据备注与文件扩展名归类大旧文件类型。
   public static func classify(item: CleanupItem) -> ClutterFileKind {
-    if let groupID = item.groupID, groupID.hasPrefix("large:kind:") {
-      let raw = String(groupID.dropFirst("large:kind:".count))
+    for note in item.metadataNotes where note.hasPrefix("类型标识：") {
+      let raw = String(note.dropFirst("类型标识：".count)).trimmingCharacters(in: .whitespaces)
       if let kind = ClutterFileKind(rawValue: raw) {
         return kind
       }
@@ -307,8 +307,8 @@ public struct DownloadClutterItem: Identifiable, Hashable, Sendable {
 
 /// 描述发起一次个人杂乱文件四维扫描的请求参数。
 public struct ClutterScanRequest: Equatable, Sendable {
-  public static let defaultLargeMinBytes: UInt64 = 100 * 1_048_576  // 默认大旧文件最小体积阈值（100 MiB）
-  public static let defaultLargeMinDays: UInt32 = 30  // 默认大旧文件最小未活跃天数阈值（30 天）
+  public static let defaultLargeMinBytes: UInt64 = 100_000_000  // 默认大旧文件最小十进制体积阈值（100 MB）
+  public static let defaultLargeMinDays: UInt32 = 0  // 默认大旧文件最小未活跃天数阈值（全部时长）
 
   public var scanRoots: [String]
   public var includeDownloads: Bool

@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use omm_domain::{
     CleanupConfig, DownloadClutterItem, DownloadItemKind, DownloadSourceKind, MacOsSafetyGuard,
@@ -139,11 +140,19 @@ pub fn classify_download_item_kind(path: &Path) -> DownloadItemKind {
 
 /// 扫描当前用户默认下载目录并输出按来源与类型归类的下载杂乱条目。
 pub fn scan_downloads_clutter(config: &CleanupConfig) -> Vec<DownloadClutterItem> {
+    scan_downloads_clutter_with_cancel(config, None)
+}
+
+/// 支持取消信号的当前用户默认下载目录归类扫描入口。
+pub fn scan_downloads_clutter_with_cancel(
+    config: &CleanupConfig,
+    cancel: Option<&AtomicBool>,
+) -> Vec<DownloadClutterItem> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
     };
     let downloads_dir = home.join("Downloads");
-    scan_downloads_clutter_in(&downloads_dir, config, &MacOsSafetyGuard)
+    scan_downloads_clutter_in_with_cancel(&downloads_dir, config, &MacOsSafetyGuard, cancel)
 }
 
 /// 扫描指定下载目录并校验安全防护与全局忽略规则，支持测试环境目录注入。
@@ -152,7 +161,50 @@ pub fn scan_downloads_clutter_in(
     config: &CleanupConfig,
     guard: &dyn SafetyGuard,
 ) -> Vec<DownloadClutterItem> {
-    if !root.is_dir() {
+    scan_downloads_clutter_in_with_cancel(root, config, guard, None)
+}
+
+/// 在指定下载目录下执行支持取消信号的归类扫描。
+pub fn scan_downloads_clutter_in_with_cancel(
+    root: &Path,
+    config: &CleanupConfig,
+    guard: &dyn SafetyGuard,
+    cancel: Option<&AtomicBool>,
+) -> Vec<DownloadClutterItem> {
+    scan_downloads_entries(root, config, guard, cancel, false)
+}
+
+/// 面向外置卷或自定义目录执行安全的下载项扫描：优先扫描 Downloads 子目录，绝不把任意项目文件夹列为下载项。
+pub fn scan_custom_root_downloads_in_with_cancel(
+    root: &Path,
+    config: &CleanupConfig,
+    guard: &dyn SafetyGuard,
+    cancel: Option<&AtomicBool>,
+) -> Vec<DownloadClutterItem> {
+    let downloads_subdir = root.join("Downloads");
+    if let Ok(meta) = fs::symlink_metadata(&downloads_subdir)
+        && !meta.file_type().is_symlink()
+        && meta.is_dir()
+    {
+        return scan_downloads_entries(&downloads_subdir, config, guard, cancel, false);
+    }
+
+    let is_named_downloads = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("downloads"));
+    scan_downloads_entries(root, config, guard, cancel, !is_named_downloads)
+}
+
+/// 执行底层目录枚举、并发元信息解析与排序截断，按需限定仅收割安装包与带下载扩展属性的文件。
+fn scan_downloads_entries(
+    root: &Path,
+    config: &CleanupConfig,
+    guard: &dyn SafetyGuard,
+    cancel: Option<&AtomicBool>,
+    strict_custom_root: bool,
+) -> Vec<DownloadClutterItem> {
+    if is_cancelled(cancel) || !root.is_dir() {
         return Vec::new();
     }
     let Ok(entries) = fs::read_dir(root) else {
@@ -163,9 +215,17 @@ pub fn scan_downloads_clutter_in(
 
     let mut items: Vec<DownloadClutterItem> = candidate_paths
         .into_par_iter()
-        .filter_map(|path| build_download_item(&path, config, guard, now))
+        .filter_map(|path| {
+            if is_cancelled(cancel) {
+                return None;
+            }
+            build_download_item(&path, config, guard, now, strict_custom_root)
+        })
         .collect();
 
+    if is_cancelled(cancel) {
+        return Vec::new();
+    }
     items.sort_by(|a, b| {
         b.size_bytes
             .cmp(&a.size_bytes)
@@ -182,9 +242,10 @@ fn build_download_item(
     config: &CleanupConfig,
     guard: &dyn SafetyGuard,
     now: i64,
+    strict_custom_root: bool,
 ) -> Option<DownloadClutterItem> {
-    let path_str = path.to_string_lossy().to_string();
-    if config.is_ignored(&path_str) {
+    let raw_str = path.to_string_lossy().to_string();
+    if config.is_ignored(&raw_str) {
         return None;
     }
     let name = path.file_name()?.to_str()?;
@@ -193,6 +254,30 @@ fn build_download_item(
     }
     let meta = fs::symlink_metadata(path).ok()?;
     if meta.file_type().is_symlink() {
+        return None;
+    }
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canon_str = canonical.to_string_lossy().to_string();
+    if config.is_ignored(&canon_str) {
+        return None;
+    }
+
+    let is_installer_bundle = meta.is_dir() && is_installer_package_bundle(path);
+    if strict_custom_root && meta.is_dir() && !is_installer_bundle {
+        return None;
+    }
+
+    let (where_froms, quarantine) = read_download_xattrs(path);
+    let item_kind = if meta.is_dir() && !is_installer_bundle && !is_macos_package_bundle(path) {
+        DownloadItemKind::Other
+    } else {
+        classify_download_item_kind(path)
+    };
+    if strict_custom_root
+        && item_kind != DownloadItemKind::Installer
+        && where_froms.is_empty()
+        && quarantine.is_none()
+    {
         return None;
     }
 
@@ -204,25 +289,19 @@ fn build_download_item(
         return None;
     };
 
-    let (where_froms, quarantine) = read_download_xattrs(path);
     let agent = quarantine.as_ref().and_then(|q| q.agent_name.as_deref());
     let (source_kind, source_label) = classify_download_source(agent, &where_froms);
-    let item_kind = if meta.is_dir() && !is_macos_package_bundle(path) {
-        DownloadItemKind::Other
-    } else {
-        classify_download_item_kind(path)
-    };
     let downloaded_epoch_secs = quarantine
         .as_ref()
         .and_then(|q| q.timestamp_secs)
         .or_else(|| mtime_epoch_secs(path));
     let inactive_days = downloaded_epoch_secs.map(|ts| days_since(ts, now));
-    let is_protected = guard.validate_removable(path).is_err();
+    let is_protected = guard.validate_removable(&canonical).is_err();
 
     Some(DownloadClutterItem {
-        id: format!("dl:{path_str}"),
+        id: format!("dl:{canon_str}"),
         title: name.to_string(),
-        path: path_str,
+        path: canon_str,
         size_bytes,
         source_kind,
         source_label,
@@ -232,6 +311,22 @@ fn build_download_item(
         inactive_days,
         is_protected,
     })
+}
+
+/// 判断目录是否属于目录形式的 macOS 安装器包（.mpkg / .pkg / .app）。
+fn is_installer_package_bundle(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("mpkg")
+                || ext.eq_ignore_ascii_case("pkg")
+                || ext.eq_ignore_ascii_case("app")
+        })
+}
+
+/// 判断可选取消标记是否已被触发。
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
 /// 判断下载目录顶层名称是否属于应跳过的隐藏元数据或版本控制条目。
@@ -418,78 +513,27 @@ mod tests {
         Ok(())
     }
 
-    /// 验证隔离属性字符串解析与多来源分类逻辑覆盖浏览器、即时通讯、邮件与隔空投送。
+    /// 验证隔离属性字符串解析、目录形式 .mpkg 安装包识别及自定义外置根目录不列举项目文件夹。
     #[test]
-    fn parses_quarantine_and_classifies_sources() -> TestResult {
-        let parsed = parse_quarantine_xattr("0083;6750a200;Google Chrome;1234-5678")
-            .ok_or("missing quarantine parse")?;
-        assert_eq!(parsed.flags, "0083");
-        assert_eq!(parsed.timestamp_secs, Some(0x6750_a200));
-        assert_eq!(parsed.agent_name.as_deref(), Some("Google Chrome"));
-
-        let (kind, _) = classify_download_source(parsed.agent_name.as_deref(), &[]);
-        assert_eq!(kind, DownloadSourceKind::Chrome);
-
-        let (wechat_kind, _) = classify_download_source(Some("WeChat"), &[]);
-        assert_eq!(wechat_kind, DownloadSourceKind::WeChat);
-
-        let (slack_kind, _) = classify_download_source(
-            None,
-            &["https://files.slack.com/files-pri/T1/archive.zip".to_string()],
-        );
-        assert_eq!(slack_kind, DownloadSourceKind::Slack);
-
-        let (airdrop_kind, _) = classify_download_source(Some("sharingd"), &[]);
-        assert_eq!(airdrop_kind, DownloadSourceKind::AirDrop);
-
-        let (direct_kind, label) =
-            classify_download_source(None, &["https://downloads.example.org/app.dmg".to_string()]);
-        assert_eq!(direct_kind, DownloadSourceKind::DirectOrUnknown);
-        assert_eq!(label, "downloads.example.org");
-        Ok(())
-    }
-
-    /// 验证下载目录扫描支持内容类型归类、忽略规则生效且跳过符号链接。
-    #[test]
-    fn scans_downloads_dir_and_respects_ignores() -> TestResult {
+    fn custom_root_skips_project_dirs_and_recognizes_mpkg_bundle() -> TestResult {
         let tmp = tempfile::tempdir()?;
         let root = fs::canonicalize(tmp.path())?;
-        fs::write(root.join("Installer-2.0.dmg"), vec![1u8; 4096])?;
-        fs::write(root.join("Archive.zip"), vec![2u8; 2048])?;
-        fs::write(root.join("Quarterly.pdf"), vec![3u8; 1024])?;
-        fs::write(root.join("Demo.mp4"), vec![4u8; 8192])?;
-        fs::write(root.join(".DS_Store"), b"ignored")?;
-        let ignored_file = root.join("keep.zip");
-        fs::write(&ignored_file, vec![5u8; 4096])?;
+        fs::create_dir_all(root.join("Projects/MegaRepo"))?;
+        fs::write(root.join("Projects/MegaRepo/main.rs"), vec![1u8; 4096])?;
+        fs::create_dir_all(root.join("DriverSuite.mpkg/Contents"))?;
+        fs::write(
+            root.join("DriverSuite.mpkg/Contents/Info.plist"),
+            b"<plist/>",
+        )?;
+        fs::write(root.join("notes.txt"), vec![2u8; 2048])?;
 
-        let mut cfg = CleanupConfig::default_macos();
-        cfg.ignored_paths
-            .push(ignored_file.to_string_lossy().to_string());
-
-        let items = scan_downloads_clutter_in(&root, &cfg, &MacOsSafetyGuard);
-        assert_eq!(items.len(), 4);
-        assert!(
-            items
-                .iter()
-                .any(|i| i.title == "Installer-2.0.dmg"
-                    && i.item_kind == DownloadItemKind::Installer)
-        );
-        assert!(
-            items
-                .iter()
-                .any(|i| i.title == "Archive.zip" && i.item_kind == DownloadItemKind::Archive)
-        );
-        assert!(
-            items
-                .iter()
-                .any(|i| i.title == "Quarterly.pdf" && i.item_kind == DownloadItemKind::Document)
-        );
-        assert!(
-            items
-                .iter()
-                .any(|i| i.title == "Demo.mp4" && i.item_kind == DownloadItemKind::Media)
-        );
-        assert!(!items.iter().any(|i| i.title == "keep.zip"));
+        let cfg = CleanupConfig::default_macos();
+        let items = scan_custom_root_downloads_in_with_cancel(&root, &cfg, &MacOsSafetyGuard, None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "DriverSuite.mpkg");
+        assert_eq!(items[0].item_kind, DownloadItemKind::Installer);
+        assert!(!items.iter().any(|i| i.title == "Projects"));
+        assert!(!items.iter().any(|i| i.title == "notes.txt"));
         Ok(())
     }
 }

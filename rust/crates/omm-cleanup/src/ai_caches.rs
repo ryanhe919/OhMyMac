@@ -7,13 +7,16 @@ use std::time::Duration;
 
 use omm_domain::{
     CleanupActionKind, CleanupActionOutcome, CleanupActionRequest, CleanupCategory, CleanupConfig,
-    CleanupItem, CleanupRiskLevel,
+    CleanupItem, CleanupRiskLevel, MacOsSafetyGuard, SafetyGuard,
 };
 use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs, now_epoch_secs};
 use rayon::prelude::*;
 use tokio::time::timeout;
 
-use crate::ai_agent_caches::scan_extended_ai_clutter_in;
+use crate::ai_agent_caches::{
+    filter_safe_ai_items, has_symlink_between, is_protected_ai_user_data_path_in,
+    scan_extended_ai_clutter_in,
+};
 use crate::docker::parse_human_size;
 
 const MIN_AI_BYTES: u64 = 50 * 1_048_576; // 模型与相关缓存纳入扫描的最小体积阈值
@@ -92,23 +95,30 @@ pub fn scan_ai_models_and_caches_in(
     items.extend(scan_extra_ai_caches(home, config, min_bytes, now));
     items.extend(scan_extended_ai_clutter_in(home, config, min_bytes, now));
 
-    items.sort_by(|a, b| {
+    let mut safe_items = filter_safe_ai_items(items, Some(home));
+    safe_items.sort_by(|a, b| {
         b.size_bytes
             .cmp(&a.size_bytes)
             .then_with(|| a.title.cmp(&b.title))
     });
-    items
+    safe_items
 }
 
-/// 扫描本地 Hugging Face 仓库模型与数据集缓存目录。
+/// 扫描本地 Hugging Face 仓库模型与数据集缓存目录（严禁跟随符号链接）。
 fn scan_huggingface_cache(
     home: &Path,
     config: &CleanupConfig,
     min_bytes: u64,
     now: i64,
 ) -> Vec<CleanupItem> {
+    if has_symlink_between(home, ".cache/huggingface/hub") {
+        return Vec::new();
+    }
     let hf_hub = home.join(".cache/huggingface/hub");
-    if !hf_hub.is_dir() {
+    let Ok(hub_meta) = fs::symlink_metadata(&hf_hub) else {
+        return Vec::new();
+    };
+    if hub_meta.file_type().is_symlink() || !hub_meta.is_dir() {
         return Vec::new();
     }
     let Ok(entries) = fs::read_dir(&hf_hub) else {
@@ -118,7 +128,11 @@ fn scan_huggingface_cache(
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
-            p.is_dir()
+            let Ok(meta) = fs::symlink_metadata(p) else {
+                return false;
+            };
+            !meta.file_type().is_symlink()
+                && meta.is_dir()
                 && p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with("models--") || n.starts_with("datasets--"))
@@ -126,28 +140,38 @@ fn scan_huggingface_cache(
         .collect();
 
     dirs.into_par_iter()
-        .filter_map(|dir| build_hf_cache_item(dir, config, min_bytes, now))
+        .filter_map(|dir| build_hf_cache_item(home, dir, config, min_bytes, now))
         .collect()
 }
 
-/// 为单个 Hugging Face 缓存目录构建清理项。
+/// 为单个 Hugging Face 缓存目录构建清理项并校验规范路径与硬安全护栏。
 fn build_hf_cache_item(
+    home: &Path,
     dir: PathBuf,
     config: &CleanupConfig,
     min_bytes: u64,
     now: i64,
 ) -> Option<CleanupItem> {
-    let path_str = dir.to_string_lossy().to_string();
-    if config.is_ignored(&path_str) {
+    let raw_str = dir.to_string_lossy().to_string();
+    if config.is_ignored(&raw_str) {
         return None;
     }
-    let size_bytes = calculate_path_size_bytes(&dir);
+    let canonical = fs::canonicalize(&dir).ok()?;
+    let canon_str = canonical.to_string_lossy().to_string();
+    let guard = MacOsSafetyGuard;
+    if config.is_ignored(&canon_str)
+        || is_protected_ai_user_data_path_in(&canonical, Some(home))
+        || guard.validate_removable(&canonical).is_err()
+    {
+        return None;
+    }
+    let size_bytes = calculate_path_size_bytes(&canonical);
     if size_bytes < min_bytes {
         return None;
     }
     let raw_name = dir.file_name()?.to_str()?;
     let (kind_label, pretty_name) = format_hf_cache_name(raw_name);
-    let mtime = mtime_epoch_secs(&dir);
+    let mtime = mtime_epoch_secs(&canonical);
     let inactive = mtime.map(|ts| days_since(ts, now));
 
     Some(CleanupItem {
@@ -155,8 +179,8 @@ fn build_hf_cache_item(
         category: CleanupCategory::AiModelsAndCaches,
         subcategory: format!("Hugging Face {kind_label}"),
         title: pretty_name.clone(),
-        target_path: path_str.clone(),
-        resource_id: path_str,
+        target_path: canon_str.clone(),
+        resource_id: canon_str,
         size_bytes,
         last_modified_epoch_secs: mtime,
         inactive_days: inactive,
@@ -181,32 +205,52 @@ fn build_hf_cache_item(
     })
 }
 
-/// 扫描其他常见框架权重及自动化浏览器内核缓存。
+/// 扫描其他常见框架权重及自动化浏览器内核缓存（严格拒绝符号链接逃逸）。
 fn scan_extra_ai_caches(
     home: &Path,
     config: &CleanupConfig,
     min_bytes: u64,
     now: i64,
 ) -> Vec<CleanupItem> {
+    let guard = MacOsSafetyGuard;
     let mut items = Vec::new();
     for rule in EXTRA_AI_CACHE_RULES {
-        let path = home.join(rule.rel_path);
-        let path_str = path.to_string_lossy().to_string();
-        if !path.is_dir() || config.is_ignored(&path_str) {
+        if has_symlink_between(home, rule.rel_path) {
             continue;
         }
-        let size_bytes = calculate_path_size_bytes(&path);
+        let path = home.join(rule.rel_path);
+        let raw_str = path.to_string_lossy().to_string();
+        if config.is_ignored(&raw_str) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let Ok(canonical) = fs::canonicalize(&path) else {
+            continue;
+        };
+        let canon_str = canonical.to_string_lossy().to_string();
+        if config.is_ignored(&canon_str)
+            || is_protected_ai_user_data_path_in(&canonical, Some(home))
+            || guard.validate_removable(&canonical).is_err()
+        {
+            continue;
+        }
+        let size_bytes = calculate_path_size_bytes(&canonical);
         if size_bytes < min_bytes {
             continue;
         }
-        let mtime = mtime_epoch_secs(&path);
+        let mtime = mtime_epoch_secs(&canonical);
         items.push(CleanupItem {
             id: format!("ai:{}", rule.id),
             category: CleanupCategory::AiModelsAndCaches,
             subcategory: rule.subcategory.to_string(),
             title: rule.title.to_string(),
-            target_path: path_str.clone(),
-            resource_id: path_str,
+            target_path: canon_str.clone(),
+            resource_id: canon_str,
             size_bytes,
             last_modified_epoch_secs: mtime,
             inactive_days: mtime.map(|ts| days_since(ts, now)),

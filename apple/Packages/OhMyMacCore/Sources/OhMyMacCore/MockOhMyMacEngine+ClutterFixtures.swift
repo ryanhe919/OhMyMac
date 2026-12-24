@@ -102,11 +102,12 @@ extension MockOhMyMacEngine {
     let largeOld = makeSampleLargeOldFiles(basePath: basePath)
     let aiClutter = scanRoots.isEmpty ? makeSampleAiClutter() : []
 
-    let dlBytes = downloads.filter { !$0.isProtected }.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-    let dupBytes = duplicates.filter { !$0.isGroupPrimary && $0.isSelectable }
-      .reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-    let largeBytes = largeOld.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-    let aiBytes = aiClutter.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+    let totalBytes = computeMockClutterReclaimableBytes(
+      downloads: downloads,
+      duplicates: duplicates,
+      largeOldFiles: largeOld,
+      aiClutter: aiClutter
+    )
 
     return ClutterScanReport(
       scannedRoots: scanRoots.isEmpty
@@ -116,7 +117,7 @@ extension MockOhMyMacEngine {
       duplicates: duplicates,
       largeOldFiles: largeOld,
       aiClutter: aiClutter,
-      totalReclaimableBytes: dlBytes &+ dupBytes &+ largeBytes &+ aiBytes,
+      totalReclaimableBytes: totalBytes,
       warnings: [],
       durationMs: 128,
       scannedAtEpochSecs: 1_766_550_000
@@ -174,19 +175,30 @@ extension MockOhMyMacEngine {
         policy: request.duplicatePolicy,
         scanRoots: request.scanRoots
       )
+      let downloads = request.includeDownloads ? rebuilt.downloads : []
+      let duplicates = request.includeDuplicates ? rebuilt.duplicates : []
+      let largeOld =
+        request.includeLargeOld
+        ? rebuilt.largeOldFiles.filter {
+          $0.sizeBytes >= request.largeFileMinBytes
+            && ($0.inactiveDays ?? 0) >= request.largeFileMinDays
+        }
+        : []
+      let aiClutter = request.includeAiClutter ? rebuilt.aiClutter : []
+      let totalBytes = Self.computeMockClutterReclaimableBytes(
+        downloads: downloads,
+        duplicates: duplicates,
+        largeOldFiles: largeOld,
+        aiClutter: aiClutter
+      )
       generated = ClutterScanReport(
         scannedRoots: rebuilt.scannedRoots,
         availableVolumes: clutterMock.currentVolumes(),
-        downloads: request.includeDownloads ? rebuilt.downloads : [],
-        duplicates: request.includeDuplicates ? rebuilt.duplicates : [],
-        largeOldFiles: request.includeLargeOld
-          ? rebuilt.largeOldFiles.filter {
-            $0.sizeBytes >= request.largeFileMinBytes
-              && ($0.inactiveDays ?? 0) >= request.largeFileMinDays
-          }
-          : [],
-        aiClutter: request.includeAiClutter ? rebuilt.aiClutter : [],
-        totalReclaimableBytes: rebuilt.totalReclaimableBytes,
+        downloads: downloads,
+        duplicates: duplicates,
+        largeOldFiles: largeOld,
+        aiClutter: aiClutter,
+        totalReclaimableBytes: totalBytes,
         warnings: rebuilt.warnings,
         durationMs: rebuilt.durationMs,
         scannedAtEpochSecs: rebuilt.scannedAtEpochSecs
@@ -348,8 +360,6 @@ extension MockOhMyMacEngine {
         recommendedSelected: false,
         reason: "单个视频文件超过 1 GB 且已超过 1 年未修改",
         rebuildHint: "建议快速预览确认后再移入废纸篓",
-        groupID: "large:kind:video",
-        groupTitle: "大旧文件 · 视频",
         metadataNotes: ["类型标识：video", "体积分档：>1GB", "时间分档：超过 1 年"]
       ),
       CleanupItem(
@@ -367,8 +377,6 @@ extension MockOhMyMacEngine {
         recommendedSelected: false,
         reason: "单个磁盘镜像超过 500 MB 且已超过 6 个月未修改",
         rebuildHint: "需要时可从官网重新下载",
-        groupID: "large:kind:disk_image",
-        groupTitle: "大旧文件 · 磁盘镜像",
         metadataNotes: ["类型标识：disk_image", "体积分档：>500MB", "时间分档：超过 6 个月"]
       ),
       CleanupItem(
@@ -386,8 +394,6 @@ extension MockOhMyMacEngine {
         recommendedSelected: false,
         reason: "单个压缩包超过 100 MB 且已超过 1 个月未修改",
         rebuildHint: "移入废纸篓可随时还原",
-        groupID: "large:kind:archive",
-        groupTitle: "大旧文件 · 压缩包",
         metadataNotes: ["类型标识：archive", "体积分档：>100MB", "时间分档：超过 1 个月"]
       ),
     ]
@@ -465,5 +471,53 @@ extension MockOhMyMacEngine {
         metadataNotes: ["分类：AI 编程缓存", "严格可重建缓存（已排除用户配置与会话）"]
       ),
     ]
+  }
+
+  /// 按规范路径去重并排除重复主副本与非废纸篓项地计算模拟杂乱报告可回收字节总数。
+  private static func computeMockClutterReclaimableBytes(
+    downloads: [DownloadClutterItem],
+    duplicates: [CleanupItem],
+    largeOldFiles: [CleanupItem],
+    aiClutter: [CleanupItem]
+  ) -> UInt64 {
+    let lockedPrimaries = Set(
+      duplicates
+        .filter(\.isGroupPrimary)
+        .map { URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path }
+    )
+    var candidates: [(path: String, size: UInt64)] = []
+    for item in downloads where !item.isProtected {
+      let norm = URL(fileURLWithPath: item.path).standardizedFileURL.path
+      if !lockedPrimaries.contains(norm) {
+        candidates.append((norm, item.sizeBytes))
+      }
+    }
+    for item in duplicates + largeOldFiles + aiClutter {
+      guard !item.isGroupPrimary, item.isSelectable, item.action == .moveToTrash else {
+        continue
+      }
+      let norm = URL(fileURLWithPath: item.targetPath).standardizedFileURL.path
+      if !lockedPrimaries.contains(norm) {
+        candidates.append((norm, item.sizeBytes))
+      }
+    }
+    candidates.sort { lhs, rhs in
+      let lhsDepth = lhs.path.split(separator: "/").count
+      let rhsDepth = rhs.path.split(separator: "/").count
+      if lhsDepth != rhsDepth { return lhsDepth < rhsDepth }
+      return lhs.path < rhs.path
+    }
+    var counted: [String] = []
+    var total: UInt64 = 0
+    for entry in candidates {
+      let covered = counted.contains { existing in
+        entry.path == existing || entry.path.hasPrefix(existing + "/")
+      }
+      if !covered {
+        total = total &+ entry.size
+        counted.append(entry.path)
+      }
+    }
+    return total
   }
 }

@@ -6,21 +6,23 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// 呈现支持选中态高亮与可选计数徽标的紧凑玻璃筛选胶囊按钮。
+/// 呈现支持选中态高亮、禁用态与可选计数徽标的紧凑玻璃筛选胶囊按钮。
 struct ClutterFilterChip: View {
   let title: String
   let systemImage: String?
   let count: Int?
   let isSelected: Bool
+  let isDisabled: Bool
   let tint: Color
   let action: () -> Void
 
-  /// 初始化筛选胶囊按钮的文案、图标、计数、选中态、着色与点击回调。
+  /// 初始化筛选胶囊按钮的文案、图标、计数、选中态、禁用态、着色与点击回调。
   init(
     _ title: String,
     systemImage: String? = nil,
     count: Int? = nil,
     isSelected: Bool,
+    isDisabled: Bool = false,
     tint: Color = Theme.accentBlue,
     action: @escaping () -> Void
   ) {
@@ -28,6 +30,7 @@ struct ClutterFilterChip: View {
     self.systemImage = systemImage
     self.count = count
     self.isSelected = isSelected
+    self.isDisabled = isDisabled
     self.tint = tint
     self.action = action
   }
@@ -62,18 +65,36 @@ struct ClutterFilterChip: View {
         )
       }
       .contentShape(Capsule())
+      .opacity(isDisabled ? 0.52 : 1.0)
     }
     .buttonStyle(.plain)
+    .disabled(isDisabled)
     .fixedSize()
   }
 }
 
-/// 呈现带受保护锁定状态支持的勾选复选按钮。
+/// 呈现带受保护锁定状态与本地化无障碍语义的勾选复选按钮。
 struct ClutterSelectionCheckbox: View {
   let isSelected: Bool
   let isEnabled: Bool
   let lockedTooltip: String
+  let lockedTint: Color
   let action: () -> Void
+
+  /// 初始化选择复选框的选中态、可勾选态、锁定提示文案、锁定着色与点击动作。
+  init(
+    isSelected: Bool,
+    isEnabled: Bool,
+    lockedTooltip: String,
+    lockedTint: Color = Theme.safeEmerald,
+    action: @escaping () -> Void
+  ) {
+    self.isSelected = isSelected
+    self.isEnabled = isEnabled
+    self.lockedTooltip = lockedTooltip
+    self.lockedTint = lockedTint
+    self.action = action
+  }
 
   var body: some View {
     Button(action: action) {
@@ -85,7 +106,14 @@ struct ClutterSelectionCheckbox: View {
     }
     .buttonStyle(.plain)
     .help(isEnabled ? "" : lockedTooltip)
-    .accessibilityLabel(isEnabled ? (isSelected ? "Selected" : "Unselected") : lockedTooltip)
+    .accessibilityLabel(accessibilityText)
+  }
+
+  private var accessibilityText: String {
+    if !isEnabled {
+      return lockedTooltip
+    }
+    return isSelected ? L10n.tr("clutter.a11y.selected") : L10n.tr("clutter.a11y.unselected")
   }
 
   private var iconName: String {
@@ -97,7 +125,7 @@ struct ClutterSelectionCheckbox: View {
 
   private var iconColor: Color {
     if !isEnabled {
-      return Theme.safeEmerald
+      return lockedTint
     }
     return isSelected ? Theme.accentBlue : Theme.detail.opacity(0.55)
   }
@@ -105,9 +133,9 @@ struct ClutterSelectionCheckbox: View {
 
 /// 呈现单条杂乱文件右侧的快速预览、访达定位与体积展示组合控件。
 struct ClutterRowTrailingControls: View {
-  let path: String
   let sizeBytes: UInt64
   let showQuickLook: Bool
+  let showRevealFinder: Bool
   let onQuickLook: () -> Void
   let onRevealFinder: () -> Void
 
@@ -127,19 +155,22 @@ struct ClutterRowTrailingControls: View {
         )
       }
 
-      MacIconButton(
-        L10n.tr("clutter.action.revealFinder"),
-        symbol: "folder",
-        style: .quiet,
-        action: onRevealFinder
-      )
+      if showRevealFinder {
+        MacIconButton(
+          L10n.tr("clutter.action.revealFinder"),
+          symbol: "folder",
+          style: .quiet,
+          action: onRevealFinder
+        )
+      }
     }
   }
 }
 
-/// 呈现当前列表顶部的快捷批量勾选与清空操作栏。
+/// 呈现当前列表顶部的快捷批量勾选与清空当前标签页选择操作栏。
 struct ClutterSelectionBar: View {
   let countText: String
+  let isDisabled: Bool
   let onSelectSafe: () -> Void
   let onClearSelection: () -> Void
 
@@ -151,8 +182,10 @@ struct ClutterSelectionBar: View {
       Spacer(minLength: 8)
       Button(L10n.tr("clutter.action.selectSafe"), action: onSelectSafe)
         .buttonStyle(MacButtonStyle(.link))
+        .disabled(isDisabled)
       Button(L10n.tr("clutter.action.clearSelection"), action: onClearSelection)
         .buttonStyle(MacButtonStyle(.quiet))
+        .disabled(isDisabled)
     }
     .padding(.horizontal, 4)
   }

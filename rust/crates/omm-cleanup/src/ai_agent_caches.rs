@@ -1,7 +1,7 @@
 //! 扩展扫描 LM Studio、MLX、ComfyUI 与主流 AI 编程工具的严格可重建缓存，并硬性隔离用户对话与配置数据。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
@@ -281,15 +281,36 @@ const PROTECTED_AI_DOTDIRS: &[&str] = &[
     ".anthropic",
 ];
 
-const PROTECTED_AI_SEGMENTS: &[&str] = &[
-    // 严禁纳入清理候选的用户会话、状态数据库、配置与密钥路径关键词
+const PROTECTED_AI_APP_USER_PREFIXES: &[&str] = &[
+    // 严禁纳入清理或自定义扫描的 AI 桌面应用用户数据目录前缀
+    "library/application support/cursor/user",
+    "library/application support/windsurf/user",
+    "library/application support/claude/local storage",
+    "library/application support/claude/indexeddb",
+    "library/application support/claude/session storage",
+    "library/application support/antigravity/user",
+];
+
+const PROTECTED_AI_EXACT_SEGMENTS: &[&str] = &[
+    // 严禁纳入清理候选的用户会话、状态数据库、配置与存储目录精确名称
     "settings.json",
     "config.json",
     "auth.json",
     "credentials",
+    ".env",
+    "local storage",
+    "indexeddb",
+    "cookies",
+    "globalstorage",
+    "workspacestorage",
+    "state.vscdb",
+];
+
+const PROTECTED_AI_SEGMENT_TOKENS: &[&str] = &[
+    // 按词边界切分后严禁命中的用户会话、历史与密钥词元（避免误伤 chatterjee/wechat 等普通词）
     "token",
     "secret",
-    ".env",
+    "credentials",
     "history",
     "conversation",
     "conversations",
@@ -299,12 +320,6 @@ const PROTECTED_AI_SEGMENTS: &[&str] = &[
     "chats",
     "transcript",
     "transcripts",
-    "local storage",
-    "indexeddb",
-    "cookies",
-    "globalstorage",
-    "workspacestorage",
-    "state.vscdb",
 ];
 
 const PROTECTED_AI_EXTENSIONS: &[&str] = &[
@@ -312,22 +327,27 @@ const PROTECTED_AI_EXTENSIONS: &[&str] = &[
     "sqlite", "sqlite3", "db", "vscdb", "keychain", "pem", "key", "env",
 ];
 
-/// 判断目标路径是否触碰受保护的 AI 用户对话记录、配置文件、数据库或 API 密钥。
+/// 判断目标路径是否触碰受保护的 AI 用户对话记录、配置文件、数据库或 API 密钥（跳过 /Users/<用户名> 段防误伤）。
 pub fn is_protected_ai_user_data_path(path: &Path) -> bool {
-    let lower_full = path.to_string_lossy().to_ascii_lowercase();
-    for dotdir in PROTECTED_AI_DOTDIRS {
-        let needle = format!("/{dotdir}");
-        if lower_full.ends_with(&needle) || lower_full.contains(&format!("{needle}/")) {
-            return true;
-        }
+    let env_home = std::env::var_os("HOME").map(PathBuf::from);
+    is_protected_ai_user_data_path_in(path, env_home.as_deref())
+}
+
+/// 在指定主目录基准下判断目标路径是否触碰受保护的 AI 用户数据目录、会话库或密钥文件。
+pub fn is_protected_ai_user_data_path_in(path: &Path, home: Option<&Path>) -> bool {
+    let relative_segments = extract_user_relative_segments(path, home);
+    if relative_segments.is_empty() {
+        return false;
     }
 
-    for component in path.components() {
-        let seg = component.as_os_str().to_string_lossy().to_ascii_lowercase();
-        if PROTECTED_AI_SEGMENTS
-            .iter()
-            .any(|blocked| seg == *blocked || seg.contains(blocked))
-        {
+    if matches_protected_sequence(&relative_segments, PROTECTED_AI_DOTDIRS)
+        || matches_protected_sequence(&relative_segments, PROTECTED_AI_APP_USER_PREFIXES)
+    {
+        return true;
+    }
+
+    for seg in &relative_segments {
+        if is_protected_segment_name(seg) {
             return true;
         }
     }
@@ -338,6 +358,46 @@ pub fn is_protected_ai_user_data_path(path: &Path) -> bool {
         return true;
     }
 
+    false
+}
+
+/// 判断相对路径分段列表中是否包含任意受保护的连续路径前缀序列。
+fn matches_protected_sequence(segments: &[String], sequences: &[&str]) -> bool {
+    for pattern in sequences {
+        let parts: Vec<&str> = pattern.split('/').collect();
+        if parts.is_empty() || parts.len() > segments.len() {
+            continue;
+        }
+        if segments
+            .windows(parts.len())
+            .any(|window| window.iter().zip(parts.iter()).all(|(a, b)| a == b))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 判断单个路径分段是否命中受保护的配置文件名、.env 变体或敏感词元。
+fn is_protected_segment_name(seg: &str) -> bool {
+    if seg.starts_with(".env.") || PROTECTED_AI_EXACT_SEGMENTS.contains(&seg) {
+        return true;
+    }
+    seg.split(['_', '-', '.', ' '])
+        .any(|token| !token.is_empty() && PROTECTED_AI_SEGMENT_TOKENS.contains(&token))
+}
+
+/// 校验从基准目录到目标相对路径之间的所有中间目录与末级路径均非符号链接。
+pub(crate) fn has_symlink_between(base: &Path, rel_path: &str) -> bool {
+    let mut cursor = base.to_path_buf();
+    for comp in Path::new(rel_path).components() {
+        cursor.push(comp);
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
     false
 }
 
@@ -361,7 +421,7 @@ pub fn scan_extended_ai_clutter_in(
     items
 }
 
-/// 按单条扩展 AI 规则安全检查目录边界、符号链接与硬保护清单并构造清理候选项。
+/// 按单条扩展 AI 规则安全检查目录边界、中间符号链接与硬保护清单并构造清理候选项。
 fn evaluate_ai_extended_rule(
     home: &Path,
     rule: &AiExtendedRule,
@@ -370,9 +430,12 @@ fn evaluate_ai_extended_rule(
     min_bytes: u64,
     now: i64,
 ) -> Option<CleanupItem> {
+    if has_symlink_between(home, rule.rel_path) {
+        return None;
+    }
     let path = home.join(rule.rel_path);
     let path_str = path.to_string_lossy().to_string();
-    if config.is_ignored(&path_str) || is_protected_ai_user_data_path(&path) {
+    if config.is_ignored(&path_str) || is_protected_ai_user_data_path_in(&path, Some(home)) {
         return None;
     }
 
@@ -382,7 +445,11 @@ fn evaluate_ai_extended_rule(
     }
 
     let canonical = fs::canonicalize(&path).ok()?;
-    if is_protected_ai_user_data_path(&canonical) || guard.validate_removable(&canonical).is_err() {
+    let canon_str = canonical.to_string_lossy().to_string();
+    if config.is_ignored(&canon_str)
+        || is_protected_ai_user_data_path_in(&canonical, Some(home))
+        || guard.validate_removable(&canonical).is_err()
+    {
         return None;
     }
 
@@ -392,7 +459,6 @@ fn evaluate_ai_extended_rule(
     }
 
     let mtime = mtime_epoch_secs(&canonical);
-    let canon_str = canonical.to_string_lossy().to_string();
 
     Some(CleanupItem {
         id: format!("ai:ext:{}", rule.id),
@@ -432,30 +498,52 @@ fn evaluate_ai_extended_rule(
     })
 }
 
-/// 校验主目录路径下不存在通过符号链接绕过保护规则的风险（专供测试与安全核验调用）。
-pub fn filter_safe_ai_items(items: Vec<CleanupItem>) -> Vec<CleanupItem> {
+/// 过滤 AI 清理候选列表，确保任意文件系统路径均不命中受保护用户对话、配置或密钥规则。
+pub fn filter_safe_ai_items(items: Vec<CleanupItem>, home: Option<&Path>) -> Vec<CleanupItem> {
+    let env_home = if home.is_none() {
+        std::env::var_os("HOME").map(PathBuf::from)
+    } else {
+        None
+    };
+    let effective_home = home.or(env_home.as_deref());
     items
         .into_iter()
         .filter(|item| {
-            !item.target_path.starts_with('/')
-                || !is_protected_ai_user_data_path(Path::new(&item.target_path))
+            if !item.target_path.starts_with('/') {
+                return true;
+            }
+            let target = Path::new(&item.target_path);
+            !is_protected_ai_user_data_path_in(target, effective_home)
         })
         .collect()
 }
 
-/// 返回受保护 AI 配置目录列表用于安全测试断言。
-pub fn protected_ai_dotdirs() -> &'static [&'static str] {
-    PROTECTED_AI_DOTDIRS
+/// 提取剔除主目录或 /Users/<用户名> 前缀后的小写相对路径分段列表。
+fn extract_user_relative_segments(path: &Path, home: Option<&Path>) -> Vec<String> {
+    if let Some(home_dir) = home {
+        if let Ok(rel) = path.strip_prefix(home_dir) {
+            return normal_segments_lower(rel);
+        }
+        if let Ok(canon_home) = fs::canonicalize(home_dir)
+            && let Ok(rel) = path.strip_prefix(&canon_home)
+        {
+            return normal_segments_lower(rel);
+        }
+    }
+
+    let all = normal_segments_lower(path);
+    if all.len() >= 2 && (all[0] == "users" || all[0] == "home") {
+        return all[2..].to_vec();
+    }
+    all
 }
 
-/// 构造指向主目录下测试相对路径的辅助路径列表。
-pub fn sample_protected_ai_paths(home: &Path) -> Vec<PathBuf> {
-    vec![
-        home.join(".claude/settings.json"),
-        home.join(".codex/history.jsonl"),
-        home.join(".gemini/antigravity/conversations"),
-        home.join(".env"),
-        home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb"),
-        home.join("Library/Application Support/Claude/Local Storage/leveldb"),
-    ]
+/// 提取路径中全部普通目录与文件分段并规整为小写字符串。
+fn normal_segments_lower(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|comp| match comp {
+            Component::Normal(seg) => Some(seg.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect()
 }
