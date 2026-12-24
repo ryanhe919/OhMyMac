@@ -172,7 +172,7 @@ extension OhMyMacVisualTests {
     store.requestToggleLaunchItem(app: app, record: launchRec, enabled: false)
     #expect(store.pendingHighRiskAction != nil)
     store.confirmPendingHighRiskAction()
-    try await Task.sleep(for: .milliseconds(50))
+    try await Self.waitForGovernanceCompletion(store) { engine.launchToggleCalls.count == 1 }
     #expect(engine.launchToggleCalls.count == 1)
     #expect(engine.launchToggleCalls.first?.0 == "com.docker.helper")
     #expect(engine.launchToggleCalls.first?.1 == false)
@@ -185,7 +185,7 @@ extension OhMyMacVisualTests {
       store.pendingHighRiskAction?.copyableCommand
         == "/usr/bin/tccutil reset ScreenCapture com.docker.docker")
     store.confirmPendingHighRiskAction()
-    try await Task.sleep(for: .milliseconds(50))
+    try await Self.waitForGovernanceCompletion(store) { engine.tccResetCalls.count == 1 }
     #expect(engine.tccResetCalls.count == 1)
     #expect(engine.tccResetCalls.first?.0 == "ScreenCapture")
 
@@ -201,5 +201,18 @@ extension OhMyMacVisualTests {
     store.selectedFilter = .brewFormula
     store.reconcileSelection()
     #expect(store.batchSelectedAppIDs == [formula.id])
+  }
+
+  /// 等待治理异步任务完全结束并满足预期调用条件。
+  private static func waitForGovernanceCompletion(
+    _ store: SoftwareStore,
+    condition: () -> Bool
+  ) async throws {
+    for _ in 0..<250 {
+      if condition() && !store.isExecutingGovernanceAction {
+        return
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
   }
 }

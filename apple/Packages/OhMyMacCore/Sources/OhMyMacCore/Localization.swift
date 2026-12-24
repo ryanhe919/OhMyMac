@@ -150,8 +150,7 @@ public enum L10n {
   /// 读取指定语言代码对应的原始本地化键值字典
   public static func stringsTable(forLanguageCode code: String) -> [String: String]? {
     guard
-      let lprojPath = Bundle.module.path(forResource: code, ofType: "lproj"),
-      let lprojBundle = Bundle(path: lprojPath),
+      let lprojBundle = bundle(forCode: code),
       let tableURL = lprojBundle.url(forResource: "Localizable", withExtension: "strings"),
       let dict = NSDictionary(contentsOf: tableURL) as? [String: String]
     else {
@@ -185,13 +184,52 @@ public enum L10n {
     if let cached = bundleCache.withLock({ $0[code] }) {
       return cached
     }
-    guard
-      let path = Bundle.module.path(forResource: code, ofType: "lproj"),
-      let loaded = Bundle(path: path)
-    else {
+    guard let loaded = locateLprojBundle(forCode: code) else {
       return nil
     }
     bundleCache.withLock { $0[code] = loaded }
     return loaded
+  }
+
+  /// 在资源包内兼容大小写与扁平结构查找目标语言目录包
+  private static func locateLprojBundle(forCode code: String) -> Bundle? {
+    for candidate in [code, code.lowercased(), code.replacingOccurrences(of: "-", with: "_")] {
+      if let tableURL = Bundle.module.url(
+        forResource: "Localizable",
+        withExtension: "strings",
+        subdirectory: nil,
+        localization: candidate
+      ), let loaded = Bundle(url: tableURL.deletingLastPathComponent()) {
+        return loaded
+      }
+      if let path = Bundle.module.path(forResource: candidate, ofType: "lproj"),
+        let loaded = Bundle(path: path)
+      {
+        return loaded
+      }
+    }
+    return scanLprojDirectory(matching: code)
+  }
+
+  /// 遍历资源目录按大小写不敏感方式匹配语言包目录
+  private static func scanLprojDirectory(matching code: String) -> Bundle? {
+    let normalized = code.replacingOccurrences(of: "_", with: "-").lowercased()
+    let expected = "\(normalized).lproj"
+    let roots = [
+      Bundle.module.resourceURL,
+      Bundle.module.bundleURL,
+      Bundle.module.bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true),
+    ].compactMap { $0 }
+    for root in roots {
+      let entries =
+        (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))
+        ?? []
+      if let match = entries.first(where: {
+        $0.lastPathComponent.replacingOccurrences(of: "_", with: "-").lowercased() == expected
+      }), let loaded = Bundle(url: match) {
+        return loaded
+      }
+    }
+    return nil
   }
 }

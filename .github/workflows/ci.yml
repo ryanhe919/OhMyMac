@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   # ============================================================================
-  # Stage 1: Linux 20-concurrency instant gates + 2 warm macOS runners (<=5 cap)
+  # Stage 1: Linux 20-concurrency instant gates + 1 warm macOS Rust/FFI runner
   # ============================================================================
 
   static-quality-gate:
@@ -87,49 +87,6 @@ jobs:
             -D clippy::too_many_lines \
             -D clippy::unwrap_used \
             -D clippy::expect_used
-
-  swift-style-and-ui:
-    name: Swift Strict Style & OhMyMacUI Unit Tests
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Run swift-format strict lint and formatting check
-        run: |
-          swift_files=()
-          while IFS= read -r f; do swift_files+=("$f"); done < <(
-            find apple -type f -name '*.swift' \
-              -not -path '*/.build/*' \
-              -not -path '*/.swiftpm/*' \
-              -not -path '*/Generated/*' \
-              -not -path '*/Frameworks/*' | sort
-          )
-          swift format lint --strict --configuration .swift-format "${swift_files[@]}"
-          printf '%s\0' "${swift_files[@]}" | xargs -0 -n 1 -P 4 bash -euo pipefail -c '
-            file="$1"
-            tmp="$(mktemp)"
-            swift format format --configuration .swift-format "$file" > "$tmp"
-            if ! cmp -s "$file" "$tmp"; then
-              echo "Formatting mismatch: $file" >&2
-              diff -u "$file" "$tmp" | head -n 40 >&2 || true
-              rm -f "$tmp"
-              exit 1
-            fi
-            rm -f "$tmp"
-          ' _
-
-      - name: Cache SwiftPM build artifacts (OhMyMacUI)
-        uses: actions/cache@v4
-        with:
-          path: apple/Packages/OhMyMacUI/.build
-          key: ${{ runner.os }}-spm-ui-${{ hashFiles('apple/Packages/OhMyMacUI/**') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-ui-
-
-      - name: Run OhMyMacUI unit tests with coverage
-        working-directory: apple/Packages/OhMyMacUI
-        run: swift test --enable-code-coverage
 
   rust-macos-tests-and-ffi:
     name: Rust macOS Tests (Unit/Sec/Stress/E2E) & FFI Build
@@ -217,7 +174,7 @@ jobs:
           swift test --filter "CoreStressTests"
 
   swift-features-tests:
-    name: Swift Feature Tests (Software & Cleanup Unit/Stress)
+    name: Swift Style, UI & Feature Tests (Software & Cleanup)
     needs: [rust-macos-tests-and-ffi]
     runs-on: macos-26
     steps:
@@ -229,6 +186,34 @@ jobs:
         with:
           name: ohmymac-rust-ffi
           path: apple/Packages/OhMyMacCore
+
+      - name: Run swift-format strict lint and parallel formatting check
+        run: |
+          swift_files=()
+          while IFS= read -r f; do swift_files+=("$f"); done < <(
+            find apple -type f -name '*.swift' \
+              -not -path '*/.build/*' \
+              -not -path '*/.swiftpm/*' \
+              -not -path '*/Generated/*' \
+              -not -path '*/Frameworks/*' | sort
+          )
+          swift format lint --strict --configuration .swift-format "${swift_files[@]}"
+          printf '%s\0' "${swift_files[@]}" | xargs -0 -n 1 -P 4 bash -euo pipefail -c '
+            file="$1"
+            tmp="$(mktemp)"
+            swift format format --configuration .swift-format "$file" > "$tmp"
+            if ! cmp -s "$file" "$tmp"; then
+              echo "Formatting mismatch: $file" >&2
+              diff -u "$file" "$tmp" | head -n 40 >&2 || true
+              rm -f "$tmp"
+              exit 1
+            fi
+            rm -f "$tmp"
+          ' _
+
+      - name: Run OhMyMacUI unit tests with coverage
+        working-directory: apple/Packages/OhMyMacUI
+        run: swift test --enable-code-coverage
 
       - name: Run FeatureSoftware unit & stress tests
         working-directory: apple/Packages/FeatureSoftware
@@ -310,7 +295,6 @@ jobs:
       - static-quality-gate
       - rust-supply-chain-audit
       - rust-clippy-linux
-      - swift-style-and-ui
       - rust-macos-tests-and-ffi
       - swift-core-tests
       - swift-features-tests

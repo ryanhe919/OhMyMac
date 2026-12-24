@@ -7,7 +7,7 @@
 - **UI 与 macOS 集成**：SwiftUI + Swift 6（`@Observable`、`Swift Concurrency`、`NSWorkspace`、Local Swift Packages）
 - **高性能核心引擎**：Rust Workspace（`tokio`、`rayon`、`plist`、`blake3`，全部能力复用于 `omm-cli`）
 - **跨语言桥接**：Mozilla UniFFI → `OhMyMacCoreFFI.xcframework`
-- **工程、规范与构建**：XcodeGen（`project.yml`）+ `justfile` + 企业级静态质量/安全门禁 + 15 路并行 GitHub Actions CI
+- **工程、规范与构建**：XcodeGen（`project.yml`）+ `justfile` + 企业级静态质量/安全门禁 + 高并发三阶段 GitHub Actions CI
 
 ## 文档
 
