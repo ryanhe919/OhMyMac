@@ -401,8 +401,9 @@ mod tests {
     #[tokio::test]
     async fn full_service_scans_custom_dirs_and_respects_safety_guard() {
         let tmp = tempfile::tempdir().unwrap();
-        let docs = tmp.path().join("Documents");
-        let dl = tmp.path().join("Downloads");
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let docs = root.join("Documents");
+        let dl = root.join("Downloads");
         fs::create_dir_all(&docs).unwrap();
         fs::create_dir_all(&dl).unwrap();
 

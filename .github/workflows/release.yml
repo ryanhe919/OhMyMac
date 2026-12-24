@@ -153,15 +153,6 @@ jobs:
         run: |
           security delete-keychain "${{ steps.signing.outputs.keychain_path }}" || true
 
-      - name: Upload DMG build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: OhMyMac-${{ steps.meta.outputs.version }}-arm64
-          path: |
-            dist/${{ steps.meta.outputs.dmg_name }}
-            dist/${{ steps.meta.outputs.dmg_name }}.sha256
-          retention-days: 30
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -210,3 +201,13 @@ jobs:
               --notes-file "$NOTES_FILE" \
               ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
           fi
+
+      - name: Upload DMG build artifacts (optional)
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: OhMyMac-${{ steps.meta.outputs.version }}-arm64
+          path: |
+            dist/${{ steps.meta.outputs.dmg_name }}
+            dist/${{ steps.meta.outputs.dmg_name }}.sha256
+          retention-days: 30

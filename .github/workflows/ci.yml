@@ -107,15 +107,6 @@ jobs:
         working-directory: apple/Packages/OhMyMacShell
         run: swift test
 
-      - name: Upload visual test snapshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: visual-test-snapshots
-          path: build/visual-tests
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: Generate Xcode project and build OhMyMac.app
         run: |
           xcodegen generate --spec project.yml
@@ -127,3 +118,13 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
+
+      - name: Upload visual test snapshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-test-snapshots
+          path: build/visual-tests
+          if-no-files-found: ignore
+          retention-days: 7
