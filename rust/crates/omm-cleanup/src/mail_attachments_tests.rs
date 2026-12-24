@@ -103,6 +103,40 @@ fn handles_permission_denied_gracefully_with_fda_warning() -> TestResult {
         i.id == "advisory:mail_fda_restricted"
             && i.action == CleanupActionKind::AdvisoryOnly
             && i.risk == CleanupRiskLevel::Protected
+            && !i.target_path.starts_with('/')
     }));
+    Ok(())
+}
+
+/// 验证忽略邮件权限提示条目仅隐藏该提示本身，不会前缀屏蔽真实邮件附件的后续扫描。
+#[test]
+fn ignoring_mail_fda_advisory_does_not_suppress_real_mailbox_attachments() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let locked_downloads = home.join(MAIL_DOWNLOADS_FIXTURE_REL);
+    let attachments = home.join("Library/Mail/V10/Acc1/INBOX.mbox/Hash/Data/0/Attachments/1/2");
+    fs::create_dir_all(&locked_downloads)?;
+    fs::create_dir_all(&attachments)?;
+    fs::write(attachments.join("contract.pdf"), vec![7u8; 8192])?;
+    fs::set_permissions(&locked_downloads, fs::Permissions::from_mode(0o000))?;
+
+    let mut cfg = CleanupConfig::default_macos();
+    cfg.ignored_paths
+        .push("advisory:mail_fda_restricted".to_string());
+    let result = scan_mail_attachments_in(home, &cfg, 0);
+    let _ = fs::set_permissions(&locked_downloads, fs::Permissions::from_mode(0o700));
+
+    assert!(
+        !result
+            .items
+            .iter()
+            .any(|i| i.id == "advisory:mail_fda_restricted")
+    );
+    assert!(
+        result
+            .items
+            .iter()
+            .any(|i| i.title.contains("contract.pdf"))
+    );
     Ok(())
 }

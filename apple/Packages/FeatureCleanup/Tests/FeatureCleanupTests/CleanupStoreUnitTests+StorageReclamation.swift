@@ -141,6 +141,115 @@ extension CleanupStoreUnitTests {
     #expect(persisted[0].status == .succeeded)
   }
 
+  /// 验证已为空的废纸篓返回零释放字节且绝不回退至过期的扫描估算体积，局部受阻释放时活动状态记为部分完成。
+  @Test(
+    "EmptyTrashVolume preserves exact zero reclaimed bytes and marks partial reclaim as partial")
+  func emptyTrashExactBytesAndPartialActivityStatus() async {
+    let alreadyEmptyTrash = makeEmptyTrashItem(sizeBytes: 99_000_000)
+    let emptyReport = MockOhMyMacEngine.makeReport(
+      items: [alreadyEmptyTrash],
+      dockerRuntime: nil,
+      dockerAvailable: false
+    )
+    let zeroEngine = StubCleanupEngine(reclaimedBytesByItemID: [alreadyEmptyTrash.id: 0])
+    let zeroStore = CleanupStore(engine: zeroEngine, initialReport: emptyReport)
+    zeroStore.toggleSelection(for: alreadyEmptyTrash)
+
+    let zeroSummary = await zeroStore.executeSelectedCleanup(confirmedIrreversible: true)
+    #expect(zeroSummary.succeededCount == 1)
+    #expect(zeroSummary.failedCount == 0)
+    #expect(zeroSummary.freedBytes == 0)
+    #expect(zeroEngine.recordedActivities.count == 1)
+    #expect(zeroEngine.recordedActivities[0].reclaimedBytes == 0)
+    #expect(zeroEngine.recordedActivities[0].status == .succeeded)
+
+    let partialTrash = makeEmptyTrashItem(sizeBytes: 50_000_000)
+    let partialReport = MockOhMyMacEngine.makeReport(
+      items: [partialTrash],
+      dockerRuntime: nil,
+      dockerAvailable: false
+    )
+    let partialEngine = StubCleanupEngine(
+      failedCLIItemIDs: [partialTrash.id],
+      reclaimedBytesByItemID: [partialTrash.id: 12_345]
+    )
+    let partialStore = CleanupStore(engine: partialEngine, initialReport: partialReport)
+    partialStore.toggleSelection(for: partialTrash)
+
+    let partialSummary = await partialStore.executeSelectedCleanup(confirmedIrreversible: true)
+    #expect(partialSummary.succeededCount == 0)
+    #expect(partialSummary.failedCount == 1)
+    #expect(partialSummary.freedBytes == 12_345)
+    #expect(partialEngine.recordedActivities.count == 1)
+    #expect(partialEngine.recordedActivities[0].reclaimedBytes == 12_345)
+    #expect(partialEngine.recordedActivities[0].status == .partial)
+  }
+
+  /// 验证纵深防御阻止畸形报告将不可逆系统清理动作自动预选或纳入安全全选，且忽略只读提示不会前缀屏蔽真实目录。
+  @Test(
+    "Malformed reports never auto-select destructive actions, advisory ignores use resourceID, and zero-byte TM renders purgeable"
+  )
+  func defenseInDepthSelectionAdvisoryIgnoreAndZeroByteFormatting() {
+    let malformedTrash = CleanupItem(
+      id: "trash:malformed",
+      category: .systemAndAppCaches,
+      subcategory: "废纸篓清理",
+      title: "Malformed Safe Trash",
+      targetPath: "/Users/test/.Trash",
+      resourceID: "/Users/test/.Trash",
+      sizeBytes: 10_000,
+      risk: .safe,
+      action: .emptyTrashVolume,
+      recommendedSelected: true,
+      reason: "Malformed report probe"
+    )
+    let malformedTM = CleanupItem(
+      id: "tm:malformed",
+      category: .systemAndAppCaches,
+      subcategory: "Time Machine 本地快照",
+      title: "Malformed Safe TM",
+      targetPath: "timemachine://thin/default",
+      resourceID: "tm:thin:default",
+      sizeBytes: 0,
+      risk: .safe,
+      action: .timeMachineThinSnapshots,
+      recommendedSelected: true,
+      reason: "Malformed report probe"
+    )
+    let fdaAdvisory = CleanupItem(
+      id: "advisory:mail_fda_restricted",
+      category: .systemAndAppCaches,
+      subcategory: "Apple Mail 附件",
+      title: "Apple Mail 附件目录访问受限",
+      targetPath: "/Users/test/Library/Mail",
+      resourceID: "advisory:mail_fda_restricted",
+      sizeBytes: 0,
+      risk: .protected,
+      action: .advisoryOnly,
+      recommendedSelected: false,
+      reason: "FDA required"
+    )
+    let report = MockOhMyMacEngine.makeReport(
+      items: [malformedTrash, malformedTM, fdaAdvisory],
+      dockerRuntime: nil,
+      dockerAvailable: false
+    )
+    let engine = StubCleanupEngine()
+    let store = CleanupStore(engine: engine, initialReport: report)
+
+    #expect(store.selectedIDs.isEmpty)
+    store.selectAllSafeInCurrentFilter()
+    #expect(store.selectedIDs.isEmpty)
+
+    store.ignoreItem(fdaAdvisory)
+    #expect(engine.ignoredKeys == ["advisory:mail_fda_restricted"])
+    #expect(!store.config.ignoredPaths.contains("/Users/test/Library/Mail"))
+
+    let tmDisplay = formattedItemSize(malformedTM, zeroByteFallbackKey: "cleanup.row.advisory")
+    #expect(tmDisplay == L10n.tr("cleanup.row.purgeable"))
+    #expect(tmDisplay != formatBytes(0))
+  }
+
   /// 构造单卷废纸篓清倒测试候选项。
   private func makeEmptyTrashItem(sizeBytes: UInt64) -> CleanupItem {
     CleanupItem(

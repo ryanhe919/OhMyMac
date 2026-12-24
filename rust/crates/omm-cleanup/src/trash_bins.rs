@@ -12,6 +12,8 @@ use omm_scanner::{
     calculate_path_size_bytes, days_since, file_disk_bytes, mtime_epoch_secs, now_epoch_secs,
 };
 
+use crate::trash_fd::empty_pinned_dir_contents;
+
 const VOLUMES_ROOT_PATH: &str = "/Volumes"; // macOS 已挂载外置卷根目录路径
 const MAX_FAILED_PREVIEW_ITEMS: usize = 3; // 错误提示中最多展开的受阻条目数量
 
@@ -124,20 +126,7 @@ pub fn allowed_trash_roots(home: &Path, volumes_root: &Path, uid: u32) -> Vec<Pa
         roots.push(canon);
     }
 
-    let Ok(entries) = fs::read_dir(volumes_root) else {
-        return roots;
-    };
-    let uid_str = uid.to_string();
-    for entry in entries.flatten() {
-        let vol_path = entry.path();
-        if !is_external_volume_dir(&vol_path) {
-            continue;
-        }
-        let trashes_dir = vol_path.join(".Trashes");
-        if canonical_real_dir(&trashes_dir).is_none() {
-            continue;
-        }
-        let user_trash = trashes_dir.join(&uid_str);
+    for (_, user_trash) in discover_external_volume_trashes(volumes_root, uid) {
         if let Some(canon) = canonical_real_dir(&user_trash) {
             roots.push(canon);
         }
@@ -172,22 +161,8 @@ pub fn empty_trash_dir_checked(
     trash_dir: &Path,
     allowed_roots: &[PathBuf],
 ) -> Result<EmptyTrashResult, String> {
-    validate_trash_target_against_roots(trash_dir, allowed_roots)?;
-    let canon_target =
-        fs::canonicalize(trash_dir).map_err(|err| format!("无法规范化废纸篓路径：{err}"))?;
-    let entries =
-        fs::read_dir(&canon_target).map_err(|err| format!("无法读取废纸篓目录内容：{err}"))?;
-
-    let mut report = EmptyTrashResult::default();
-    for entry in entries {
-        match entry {
-            Ok(dir_entry) => remove_entry_best_effort(&dir_entry.path(), &mut report),
-            Err(err) => report
-                .failed_entries
-                .push(format!("读取废纸篓条目失败：{err}")),
-        }
-    }
-    Ok(report)
+    let canon_target = validate_trash_target_against_roots(trash_dir, allowed_roots)?;
+    empty_pinned_dir_contents(&canon_target)
 }
 
 /// 同步校验当前用户环境的废纸篓合法性并执行清倒。
@@ -219,10 +194,29 @@ fn scan_external_volume_trashes(
     now: i64,
     result: &mut TrashBinScanResult,
 ) {
+    for (vol_name, user_trash) in discover_external_volume_trashes(volumes_root, uid) {
+        let id = format!("trash:volume:{vol_name}");
+        let title_prefix = format!("外置卷废纸篓 · {vol_name}");
+        let spec = TrashBinSpec {
+            item_id: &id,
+            volume_label: &vol_name,
+            title_prefix: &title_prefix,
+        };
+        if let Some(item) =
+            inspect_trash_bin(&user_trash, &spec, config, now, &mut result.restricted_dirs)
+        {
+            result.items.push(item);
+        }
+    }
+}
+
+/// 统一发现外置挂载卷下符合结构要求的当前用户废纸篓候选路径列表。
+fn discover_external_volume_trashes(volumes_root: &Path, uid: u32) -> Vec<(String, PathBuf)> {
     let Ok(entries) = fs::read_dir(volumes_root) else {
-        return;
+        return Vec::new();
     };
     let uid_str = uid.to_string();
+    let mut discovered = Vec::new();
     for entry in entries.flatten() {
         let vol_path = entry.path();
         if !is_external_volume_dir(&vol_path) {
@@ -235,20 +229,9 @@ fn scan_external_volume_trashes(
         if canonical_real_dir(&trashes_dir).is_none() {
             continue;
         }
-        let user_trash = trashes_dir.join(&uid_str);
-        let id = format!("trash:volume:{vol_name}");
-        let title_prefix = format!("外置卷废纸篓 · {vol_name}");
-        let spec = TrashBinSpec {
-            item_id: &id,
-            volume_label: vol_name,
-            title_prefix: &title_prefix,
-        };
-        if let Some(item) =
-            inspect_trash_bin(&user_trash, &spec, config, now, &mut result.restricted_dirs)
-        {
-            result.items.push(item);
-        }
+        discovered.push((vol_name.to_string(), trashes_dir.join(&uid_str)));
     }
+    discovered
 }
 
 /// 检查单个废纸篓目录的条目数与磁盘占用并构造对应的清理候选项。
@@ -356,11 +339,11 @@ fn measure_trash_bin(trash_dir: &Path, restricted_dirs: &mut u32) -> Option<Tras
     })
 }
 
-/// 校验废纸篓清倒目标是否存在路径穿越、符号链接伪造或越出白名单根目录。
+/// 校验废纸篓清倒目标是否存在路径穿越、符号链接伪造或越出白名单根目录并返回规范路径。
 fn validate_trash_target_against_roots(
     trash_dir: &Path,
     allowed_roots: &[PathBuf],
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     if has_unsafe_path_syntax(trash_dir) {
         return Err(format!(
             "安全护栏拦截：废纸篓路径非法或包含路径穿越（{}）",
@@ -387,7 +370,7 @@ fn validate_trash_target_against_roots(
             trash_dir.display()
         ));
     }
-    Ok(())
+    Ok(canon_target)
 }
 
 /// 检查路径是否存在空串、空字节、相对路径或点号目录穿越片段。
@@ -456,100 +439,6 @@ fn canonical_real_dir(path: &Path) -> Option<PathBuf> {
         return None;
     }
     fs::canonicalize(path).ok()
-}
-
-/// 尽最大努力移除废纸篓内单个文件、符号链接或目录树并汇总失败项。
-fn remove_entry_best_effort(entry: &Path, report: &mut EmptyTrashResult) {
-    let meta = match fs::symlink_metadata(entry) {
-        Ok(m) => m,
-        Err(err) => {
-            report
-                .failed_entries
-                .push(format!("{}: {err}", entry.display()));
-            return;
-        }
-    };
-    if meta.file_type().is_symlink() {
-        remove_file_recorded(entry, 0, report);
-        return;
-    }
-    if meta.is_dir() {
-        remove_dir_tree_best_effort(entry, report);
-        return;
-    }
-    remove_file_recorded(entry, file_disk_bytes(&meta), report);
-}
-
-/// 以迭代后序方式安全删除目录树而不跟随内部任何符号链接。
-fn remove_dir_tree_best_effort(root: &Path, report: &mut EmptyTrashResult) {
-    let mut stack = vec![(root.to_path_buf(), false)];
-    while let Some((dir, visited)) = stack.pop() {
-        if visited {
-            if let Err(err) = fs::remove_dir(&dir) {
-                report
-                    .failed_entries
-                    .push(format!("{}: {err}", dir.display()));
-            }
-            continue;
-        }
-        let entries = match fs::read_dir(&dir) {
-            Ok(rd) => rd,
-            Err(err) => {
-                report
-                    .failed_entries
-                    .push(format!("{}: {err}", dir.display()));
-                continue;
-            }
-        };
-        stack.push((dir, true));
-        for entry in entries {
-            match entry {
-                Ok(child_entry) => process_dir_child(&child_entry.path(), &mut stack, report),
-                Err(err) => report
-                    .failed_entries
-                    .push(format!("读取子目录条目失败：{err}")),
-            }
-        }
-    }
-}
-
-/// 处理废纸篓子目录中的单个节点以决定直接删除还是继续下钻。
-fn process_dir_child(
-    child: &Path,
-    stack: &mut Vec<(PathBuf, bool)>,
-    report: &mut EmptyTrashResult,
-) {
-    let meta = match fs::symlink_metadata(child) {
-        Ok(m) => m,
-        Err(err) => {
-            report
-                .failed_entries
-                .push(format!("{}: {err}", child.display()));
-            return;
-        }
-    };
-    if meta.file_type().is_symlink() {
-        remove_file_recorded(child, 0, report);
-    } else if meta.is_dir() {
-        stack.push((child.to_path_buf(), false));
-    } else {
-        remove_file_recorded(child, file_disk_bytes(&meta), report);
-    }
-}
-
-/// 移除单个文件或符号链接并累加成功计数与实际释放字节。
-fn remove_file_recorded(path: &Path, bytes: u64, report: &mut EmptyTrashResult) {
-    match fs::remove_file(path) {
-        Ok(()) => {
-            report.removed_count = report.removed_count.saturating_add(1);
-            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
-        }
-        Err(err) => {
-            report
-                .failed_entries
-                .push(format!("{}: {err}", path.display()));
-        }
-    }
 }
 
 /// 将废纸篓清倒内部统计结果格式化为面向引擎与界面的标准输出。

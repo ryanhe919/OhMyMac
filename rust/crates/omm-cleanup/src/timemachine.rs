@@ -1,6 +1,7 @@
 //! Time Machine 本地 APFS 快照解析、严格参数白名单校验与瘦身清理执行。
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,7 @@ const PRIVILEGE_ERROR_MARKERS: &[&str] = &[
     // 识别 tmutil 权限或提权不足错误的关键特征片段
     "operation not permitted",
     "permission denied",
+    "full disk access",
     "root privileges",
     "requires root",
     "must be run as root",
@@ -165,9 +167,9 @@ pub async fn execute_timemachine_action(request: &CleanupActionRequest) -> Clean
     };
 
     let args = build_tmutil_args(&command);
-    let fut = tokio::process::Command::new(TMUTIL_BIN)
-        .args(&args)
-        .output();
+    let mut cmd = tokio::process::Command::new(TMUTIL_BIN);
+    cmd.args(&args).kill_on_drop(true);
+    let fut = cmd.output();
 
     match timeout(TMUTIL_ACTION_TIMEOUT, fut).await {
         Ok(Ok(output)) => format_tmutil_outcome(&request.item_id, &command, &args, output),
@@ -188,31 +190,47 @@ pub async fn execute_timemachine_action(request: &CleanupActionRequest) -> Clean
 
 /// 在严格超时限制下同步调用 tmutil 列举根目录上的本地快照。
 fn run_tmutil_list_snapshots() -> Option<String> {
-    let mut child = Command::new(TMUTIL_BIN)
-        .args(["listlocalsnapshots", "/"])
+    let mut cmd = Command::new(TMUTIL_BIN);
+    cmd.args(["listlocalsnapshots", "/"]);
+    run_command_capture_stdout_with_timeout(&mut cmd, TMUTIL_LIST_TIMEOUT)
+}
+
+/// 并发排空子进程标准输出并在超时后强行终止子进程，防止管道缓冲区阻塞死锁。
+pub(crate) fn run_command_capture_stdout_with_timeout(
+    cmd: &mut Command,
+    limit: Duration,
+) -> Option<String> {
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + TMUTIL_LIST_TIMEOUT;
-    loop {
+    let mut stdout_pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + limit;
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(POLL_SLEEP_MILLIS));
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = reader.join();
                 return None;
             }
         }
-    }
-    let output = child.wait_with_output().ok()?;
-    if !output.status.success() {
+    };
+    let stdout_bytes = reader.join().ok()?;
+    if !status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&output.stdout).to_string())
+    Some(String::from_utf8_lossy(&stdout_bytes).to_string())
 }
 
 /// 构造瘦身全部本地 APFS 快照的清理候选项。
@@ -312,7 +330,7 @@ fn build_tmutil_args(command: &TimeMachineCommand) -> Vec<&str> {
 }
 
 /// 将 tmutil 子进程输出格式化为标准清理动作回执并识别提权失败场景。
-fn format_tmutil_outcome(
+pub(crate) fn format_tmutil_outcome(
     item_id: &str,
     command: &TimeMachineCommand,
     args: &[&str],
@@ -372,7 +390,7 @@ fn format_tmutil_outcome(
 }
 
 /// 判断命令错误输出是否属于权限不足或需要管理员提权。
-fn is_privilege_error(text: &str) -> bool {
+pub(crate) fn is_privilege_error(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     PRIVILEGE_ERROR_MARKERS
         .iter()
@@ -430,71 +448,4 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 验证 tmutil 本地快照输出解析能提取有效记录、忽略杂项行并按最新时间倒序排列。
-    #[test]
-    fn parses_tmutil_local_snapshots_output_cleanly() {
-        let sample = "\
-Snapshots for disk /:
-com.apple.TimeMachine.2026-12-22-101500.local
-com.apple.TimeMachine.2026-12-24-083045.local
-com.apple.TimeMachine.2026-12-24-083045.local
-com.apple.os.update-123456789
-com.apple.TimeMachine.2026-99-99-999999.local
-com.apple.TimeMachine.2026-12-24-083045; rm -rf /.local
-";
-        let snaps = parse_local_snapshots_output(sample);
-        assert_eq!(snaps.len(), 2);
-        assert_eq!(snaps[0].date_token, "2026-12-24-083045");
-        assert_eq!(snaps[1].date_token, "2026-12-22-101500");
-        assert!(snaps[0].created_epoch_secs.is_some());
-    }
-
-    /// 验证快照日期与资源标识校验器放行合法参数并严格拒绝异常与注入输入。
-    #[test]
-    fn validates_snapshot_date_and_resource_id_strictly() {
-        assert!(is_valid_snapshot_date("2026-12-24-213045"));
-        assert!(!is_valid_snapshot_date("2026-13-01-000000"));
-        assert!(!is_valid_snapshot_date("2026-12-24-240000"));
-        assert!(!is_valid_snapshot_date("2026-12-24-213045; id"));
-        assert!(!is_valid_snapshot_date(""));
-
-        assert_eq!(
-            parse_timemachine_resource_id("tm:thin:default"),
-            Ok(TimeMachineCommand::ThinAllDefault)
-        );
-        assert_eq!(
-            parse_timemachine_resource_id("tm:delete:2026-12-24-213045"),
-            Ok(TimeMachineCommand::DeleteSnapshot(
-                "2026-12-24-213045".to_string()
-            ))
-        );
-        assert!(parse_timemachine_resource_id("tm:delete:--flag").is_err());
-        assert!(parse_timemachine_resource_id("tm:thin:custom").is_err());
-    }
-
-    /// 验证基于快照列表构造的清理项均具备需复核且不默认勾选的安全属性。
-    #[test]
-    fn builds_review_required_unselected_timemachine_items() {
-        let snaps = parse_local_snapshots_output(
-            "Snapshots for disk /:\ncom.apple.TimeMachine.2026-12-23-120000.local\n",
-        );
-        let cfg = CleanupConfig::default_macos();
-        let items = build_timemachine_items(&snaps, &cfg, now_epoch_secs());
-
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].resource_id, "tm:thin:default");
-        assert_eq!(items[1].resource_id, "tm:delete:2026-12-23-120000");
-        for item in &items {
-            assert_eq!(item.subcategory, "Time Machine 本地快照");
-            assert_eq!(item.action, CleanupActionKind::TimeMachineThinSnapshots);
-            assert_eq!(item.risk, CleanupRiskLevel::ReviewRequired);
-            assert!(!item.recommended_selected);
-        }
-    }
 }

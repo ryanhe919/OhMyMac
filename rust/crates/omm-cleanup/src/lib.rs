@@ -20,9 +20,12 @@ pub mod stale_projects;
 pub mod system_app_caches;
 mod system_cache_scan;
 pub mod timemachine;
+#[cfg(test)]
+mod timemachine_tests;
 pub mod trash_bins;
 #[cfg(test)]
 mod trash_bins_tests;
+mod trash_fd;
 pub mod xcode_apple;
 mod xcode_simctl;
 

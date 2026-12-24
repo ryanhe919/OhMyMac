@@ -124,9 +124,11 @@ public struct CleanupConfirmSheet: View {
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(OhMyMacTheme.dangerCoral)
                 Spacer()
-                Text("\(L10n.tr("common.itemsCount", cliItems.count)) · \(formatBytes(cliBytes))")
-                  .font(.system(size: 12, weight: .semibold))
-                  .monospacedDigit()
+                Text(
+                  "\(L10n.tr("common.itemsCount", cliItems.count)) · \(formattedIrreversibleTotal(cliItems, bytes: cliBytes))"
+                )
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
               }
 
               Text(L10n.tr("cleanup.confirm.cliHint"))
@@ -286,7 +288,7 @@ public struct CleanupConfirmSheet: View {
         .frame(width: 16)
       TruncatedTooltipText(item.title, font: .system(size: 12, weight: .medium))
       Spacer(minLength: 6)
-      Text(item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : item.subcategory)
+      Text(formattedItemSize(item, zeroByteFallbackText: item.subcategory))
         .font(.system(size: 11.5, weight: .medium))
         .monospacedDigit()
         .foregroundStyle(.secondary)
@@ -296,5 +298,16 @@ public struct CleanupConfirmSheet: View {
     .padding(.vertical, 5)
     .background(
       Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+  }
+
+  /// 计算不可逆清理分组标题右侧展示的总容量或可清除空间文案。
+  private func formattedIrreversibleTotal(_ items: [CleanupItem], bytes: UInt64) -> String {
+    if bytes > 0 {
+      return formatBytes(bytes)
+    }
+    if items.allSatisfy({ $0.action == .timeMachineThinSnapshots }) {
+      return L10n.tr("cleanup.row.purgeable")
+    }
+    return formatBytes(bytes)
   }
 }

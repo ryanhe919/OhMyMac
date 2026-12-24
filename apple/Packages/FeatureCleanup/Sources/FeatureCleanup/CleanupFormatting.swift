@@ -9,6 +9,22 @@ func formatBytes(_ bytes: UInt64) -> String {
   ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
 }
 
+/// 返回清理条目面向用户展示的容量或零字节空间类型文案。
+func formattedItemSize(_ item: CleanupItem, zeroByteFallbackKey: String) -> String {
+  formattedItemSize(item, zeroByteFallbackText: L10n.tr(zeroByteFallbackKey))
+}
+
+/// 返回清理条目面向用户展示的容量或自定义零字节兜底文本。
+func formattedItemSize(_ item: CleanupItem, zeroByteFallbackText: String) -> String {
+  if item.sizeBytes > 0 {
+    return formatBytes(item.sizeBytes)
+  }
+  if item.action == .timeMachineThinSnapshots {
+    return L10n.tr("cleanup.row.purgeable")
+  }
+  return zeroByteFallbackText
+}
+
 /// 返回指定清理分类对应的语义强调色。
 func cleanupCategoryTint(_ category: CleanupCategory) -> Color {
   switch category {

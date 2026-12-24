@@ -90,7 +90,27 @@ fn empty_trash_dir_checked_keeps_trash_dir_and_reports_partial_failures() -> Tes
     let second = empty_trash_dir_checked(&trash_dir, &allowed)?;
     assert!(trash_dir.is_dir());
     assert!(second.failed_entries.is_empty());
-    assert_eq!(second.removed_count, 1);
+    assert_eq!(second.removed_count, 2);
     assert!(second.reclaimed_bytes >= 4096);
+    Ok(())
+}
+
+/// 验证仅包含空子目录的废纸篓在清倒后会准确计入被移除目录数且保留废纸篓目录自身。
+#[test]
+fn empty_trash_dir_checked_counts_removed_empty_subdirectories() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let trash_dir = root.join(".Trash");
+    fs::create_dir_all(trash_dir.join("empty_a/nested_empty"))?;
+    fs::create_dir_all(trash_dir.join("empty_b"))?;
+
+    let allowed = vec![trash_dir.clone()];
+    let report = empty_trash_dir_checked(&trash_dir, &allowed)?;
+
+    assert!(trash_dir.is_dir());
+    assert!(report.failed_entries.is_empty());
+    assert_eq!(report.removed_count, 3);
+    assert_eq!(report.reclaimed_bytes, 0);
+    assert!(fs::read_dir(&trash_dir)?.next().is_none());
     Ok(())
 }

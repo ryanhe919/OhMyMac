@@ -14,6 +14,7 @@ const MAX_MAIL_WALK_DEPTH: usize = 12; // 邮箱目录遍历允许的最大递�
 const MAX_MAIL_ITEMS_PER_SOURCE: usize = 200; // 单类邮件附件来源最多返回的条目上限
 const MAIL_DOWNLOADS_REL_PATH: &str =
     "Library/Containers/com.apple.mail/Data/Library/Mail Downloads"; // Apple Mail 下载附件缓存相对路径
+const MAIL_FDA_ADVISORY_ID: &str = "advisory:mail_fda_restricted"; // 缺少完全磁盘访问权限提示条目的稳定标识
 const MAIL_ROOT_REL_PATH: &str = "Library/Mail"; // Apple Mail 本地邮箱数据根目录相对路径
 
 const PROTECTED_MAIL_DIRS: &[&str] = &[
@@ -111,9 +112,11 @@ pub fn scan_mail_attachments_in(
             result.restricted_dirs
         );
         result.warnings.push(warning);
-        result
-            .items
-            .push(build_fda_advisory_item(home, result.restricted_dirs));
+        if !config.is_ignored(MAIL_FDA_ADVISORY_ID) {
+            result
+                .items
+                .push(build_fda_advisory_item(result.restricted_dirs));
+        }
     }
 
     result
@@ -404,15 +407,14 @@ fn build_mailbox_attachment_item(
 }
 
 /// 构造缺少完全磁盘访问权限时的只读引导提示条目。
-fn build_fda_advisory_item(home: &Path, restricted_dirs: u32) -> CleanupItem {
-    let mail_root = home.join(MAIL_ROOT_REL_PATH);
+fn build_fda_advisory_item(restricted_dirs: u32) -> CleanupItem {
     CleanupItem {
-        id: "advisory:mail_fda_restricted".to_string(),
+        id: MAIL_FDA_ADVISORY_ID.to_string(),
         category: CleanupCategory::SystemAndAppCaches,
         subcategory: "Apple Mail 附件".to_string(),
         title: "Apple Mail 附件目录访问受限".to_string(),
-        target_path: mail_root.to_string_lossy().to_string(),
-        resource_id: "advisory:mail_fda_restricted".to_string(),
+        target_path: "advisory://mail-fda-restricted".to_string(),
+        resource_id: MAIL_FDA_ADVISORY_ID.to_string(),
         size_bytes: 0,
         last_modified_epoch_secs: None,
         inactive_days: None,
