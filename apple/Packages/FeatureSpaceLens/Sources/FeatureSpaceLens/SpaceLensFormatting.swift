@@ -5,6 +5,30 @@ import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
+/// 标识空间透镜模块内顶层工作区切换模式（空间透镜目录分析 vs 敏感文件粉碎机）。
+public enum SpaceLensWorkspaceMode: String, CaseIterable, Identifiable, Hashable, Sendable {
+  case spaceLens
+  case shredder
+
+  public var id: String { rawValue }
+
+  /// 返回顶层工作区模式的本地化标题。
+  public var displayName: String {
+    switch self {
+    case .spaceLens: L10n.tr("spaceLens.workspace.lens")
+    case .shredder: L10n.tr("spaceLens.workspace.shredder")
+    }
+  }
+
+  /// 返回顶层工作区模式对应的 SF Symbols 图标名。
+  public var systemImage: String {
+    switch self {
+    case .spaceLens: "circle.hexagongrid.fill"
+    case .shredder: "flame.fill"
+    }
+  }
+}
+
 /// 标识空间透镜主工作区支持的可视化视图切换模式。
 public enum SpaceLensViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
   case bubbleMap

@@ -87,6 +87,8 @@ pub enum Command {
     },
     /// Analyze directory disk usage with hardlink deduplication and Top-N level breakdown
     SpaceLens(SpaceLensArgs),
+    /// Irreversibly overwrite and unlink sensitive or uchg-locked files (dry-run by default; requires --force)
+    Shred(ShredArgs),
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -267,4 +269,18 @@ pub struct ClutterArgs {
     /// Maximum rows printed per section in table mode
     #[arg(long, default_value_t = 40)]
     pub limit: usize,
+}
+
+/// 敏感文件粉碎子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct ShredArgs {
+    /// Absolute file or directory paths to inspect or irreversibly shred
+    #[arg(required = true)]
+    pub paths: Vec<PathBuf>,
+    /// Number of overwrite passes before truncation and unlink (1 or 3)
+    #[arg(long, default_value_t = 1)]
+    pub passes: u8,
+    /// Explicitly execute irreversible overwrite and unlink (omit for safe dry-run)
+    #[arg(long)]
+    pub force: bool,
 }

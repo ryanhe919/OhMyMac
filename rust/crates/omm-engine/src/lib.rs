@@ -13,6 +13,7 @@ mod maintenance;
 mod mas;
 mod persistence;
 mod process_exec;
+mod shredder;
 mod smart_care;
 mod smart_care_cards;
 mod smart_care_prune;
