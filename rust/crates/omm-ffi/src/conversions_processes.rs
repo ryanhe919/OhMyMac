@@ -70,6 +70,7 @@ impl From<ProcessSample> for FfiProcessSample {
         Self {
             pid: value.pid,
             ppid: value.ppid,
+            uid: value.uid,
             name: value.name,
             executable_path: value.executable_path,
             bundle_id: value.bundle_id,

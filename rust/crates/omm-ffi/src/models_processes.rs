@@ -50,6 +50,7 @@ pub struct FfiGlobalStartupInventory {
 pub struct FfiProcessSample {
     pub pid: u32,
     pub ppid: u32,
+    pub uid: Option<u32>,
     pub name: String,
     pub executable_path: Option<String>,
     pub bundle_id: Option<String>,

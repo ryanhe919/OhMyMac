@@ -1,4 +1,4 @@
-// 验证全局登录与后台项筛选、孤立标注、启停、废纸篓安全护栏、无响应进程排序与高容量压力性能。
+// 验证全局登录与后台项治理、提权弹窗防死锁、无响应进程排序、去重高负载计数、跨标签错误隔离与高容量压测。
 
 import Foundation
 import OhMyMacCore
@@ -7,7 +7,7 @@ import Testing
 @testable import FeaturePerformance
 
 extension PerformanceStoreUnitTests {
-  /// 验证全局登录与后台项筛选芯片、搜索、孤立徽章计数以及 Apple 系统只读项的启停与移除拒绝。
+  /// 验证全局登录与后台项筛选芯片、搜索、孤立徽章计数、Apple 只读拒绝以及跨标签错误隔离。
   @Test("Startup items filtering, orphan badge, inline toggle, and read-only trash/Apple guards")
   func startupItemsFilteringToggleAndSafetyGuards() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
@@ -50,25 +50,92 @@ extension PerformanceStoreUnitTests {
       store.startupInventory.backgroundItems.first { $0.isAppleSystem }
     )
     await store.toggleStartupItem(appleItem, enabled: false)
-    #expect(store.lastError != nil)
-    store.lastError = nil
+    #expect(store.startupError != nil)
+    #expect(store.lastError == nil)
+    #expect(store.processError == nil)
+
+    store.dismissStartupError()
+    #expect(store.startupError == nil)
+
     store.requestTrashStartupItem(appleItem)
     #expect(store.pendingTrashStartupItem == nil)
-    #expect(store.lastError != nil)
+    #expect(store.startupError != nil)
+
+    await store.refreshStartupItems()
+    #expect(store.startupError == nil)
 
     let daemonItem = try #require(
       store.startupInventory.backgroundItems.first {
         $0.kind == .globalLaunchDaemon && !$0.isAppleSystem
       }
     )
-    store.lastError = nil
     store.requestTrashStartupItem(daemonItem)
     #expect(store.pendingTrashStartupItem == nil)
-    #expect(store.lastError != nil)
+    #expect(store.startupError != nil)
   }
 
-  /// 验证用户可写孤立启动项 plist 可通过 MacOsSafetyGuard 与 FileManager.trashItem 安全移入废纸篓。
-  @Test("User-writable orphaned launch agent plist moves safely to Trash with activity record")
+  /// 验证全局后台守护进程提权弹窗的提交校验、取消释放防死锁与错误密码重输流程。
+  @Test("Sudo askpass sheet submit/cancel resolves blocking continuation cleanly without deadlock")
+  func startupSudoPromptSubmitAndCancelFlow() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let store = PerformanceStore(
+      engine: engine,
+      sudoPasswordValidator: { password in
+        if password == "valid-secret" { return .valid }
+        if password == "non-admin" { return .notAdminAccount }
+        return .incorrectPassword
+      }
+    )
+    await store.loadStartupItemsIfNeeded()
+
+    let daemon = try #require(
+      store.startupInventory.backgroundItems.first {
+        $0.kind == .globalLaunchDaemon && !$0.isAppleSystem
+      }
+    )
+
+    let toggleTask = Task {
+      await store.toggleStartupItem(daemon, enabled: false)
+    }
+    for _ in 0..<50 where store.pendingSudoPrompt == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let prompt = try #require(store.pendingSudoPrompt)
+    #expect(prompt.label == daemon.label)
+
+    let wrongRes = await store.submitSudoPassword("wrong")
+    #expect(wrongRes == .incorrectPassword)
+    #expect(store.pendingSudoPrompt != nil)
+
+    let nonAdminRes = await store.submitSudoPassword("non-admin")
+    #expect(nonAdminRes == .notAdminAccount)
+    #expect(store.pendingSudoPrompt != nil)
+
+    let validRes = await store.submitSudoPassword("valid-secret")
+    #expect(validRes == .valid)
+    #expect(store.pendingSudoPrompt == nil)
+
+    await toggleTask.value
+    let updatedDaemon = try #require(
+      store.startupInventory.backgroundItems.first { $0.id == daemon.id }
+    )
+    #expect(!updatedDaemon.isEnabled)
+
+    let cancelToggleTask = Task {
+      await store.toggleStartupItem(updatedDaemon, enabled: true)
+    }
+    for _ in 0..<50 where store.pendingSudoPrompt == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(store.pendingSudoPrompt != nil)
+    store.cancelSudoPrompt()
+    #expect(store.pendingSudoPrompt == nil)
+    await cancelToggleTask.value
+    #expect(store.startupError != nil)
+  }
+
+  /// 验证用户可写孤立启动项 plist 可在后台线程通过 MacOsSafetyGuard 与 FileManager.trashItem 安全移入废纸篓。
+  @Test("User-writable orphaned launch agent plist moves safely to Trash off MainActor")
   func userWritableOrphanedPlistMovesToTrashSafely() async throws {
     let tempDir = FileManager.default.temporaryDirectory
       .appendingPathComponent("omm-perf-trash-\(UUID().uuidString)", isDirectory: true)
@@ -119,8 +186,8 @@ extension PerformanceStoreUnitTests {
     #expect(store.startupNotice != nil)
   }
 
-  /// 验证实时进程排序、无响应应用叠加高亮、受保护进程拒绝退出与普通用户进程确认退出流程。
-  @Test("Process sorting, hung app overlay, protected quit refusal, and safe termination work")
+  /// 验证实时进程排序、去重高负载计数、无响应叠加高亮、受保护与自身 PID 拒绝及优雅退出重采样。
+  @Test("Process sorting, distinct heavy count, hung overlay, and protected/self quit guards work")
   func processSortingHungOverlayAndProtectedQuitRefusal() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let store = PerformanceStore(
@@ -142,6 +209,9 @@ extension PerformanceStoreUnitTests {
     #expect(store.hasLoadedProcesses)
     #expect(store.processSnapshot.totalProcessCount == 6)
     #expect(store.hungProcessCount == 2)
+    #expect(store.heavyCPUProcessCount == 2)
+    #expect(store.heavyMemoryProcessCount == 3)
+    #expect(store.heavyDistinctProcessCount == 3)
 
     store.processSortOrder = .cpu
     #expect(store.filteredProcesses.first?.pid == 9102)
@@ -157,26 +227,42 @@ extension PerformanceStoreUnitTests {
     )
     store.requestTerminateProcess(windowServer, signal: .forceKill)
     #expect(store.pendingQuitRequest == nil)
-    #expect(store.lastError != nil)
+    #expect(store.processError != nil)
+    #expect(store.lastError == nil)
 
-    let selfProc = try #require(
-      store.processSnapshot.processes.first { $0.isSelfProcess }
+    let currentHostPID = UInt32(ProcessInfo.processInfo.processIdentifier)
+    let disguisedSelf = ProcessSample(
+      pid: currentHostPID,
+      ppid: 1,
+      name: "DisguisedSelf",
+      userName: "demo",
+      cpuPercentTenths: 50,
+      memoryBytes: 64_000_000,
+      cpuTimeSecs: 5,
+      isSystemProtected: false,
+      isSelfProcess: false
     )
-    store.lastError = nil
-    store.requestTerminateProcess(selfProc, signal: .gracefulTerminate)
+    store.dismissProcessError()
+    store.requestTerminateProcess(disguisedSelf, signal: .gracefulTerminate)
     #expect(store.pendingQuitRequest == nil)
-    #expect(store.lastError != nil)
+    #expect(store.processError != nil)
 
     let hungApp = try #require(
       store.processSnapshot.processes.first { $0.pid == 9308 }
     )
-    store.lastError = nil
     store.requestTerminateProcess(hungApp, signal: .forceKill)
     #expect(store.pendingQuitRequest?.process.pid == 9308)
     await store.confirmTerminateProcess()
     #expect(store.pendingQuitRequest == nil)
     #expect(!store.processSnapshot.processes.contains { $0.pid == 9308 })
     #expect(store.processNotice != nil)
+
+    let xcodeWorker = try #require(
+      store.processSnapshot.processes.first { $0.pid == 9102 }
+    )
+    store.requestTerminateProcess(xcodeWorker, signal: .gracefulTerminate)
+    await store.confirmTerminateProcess()
+    #expect(!store.processSnapshot.processes.contains { $0.pid == 9102 })
 
     store.showProtectedProcesses = false
     #expect(store.filteredProcesses.allSatisfy { !$0.isSystemProtected && !$0.isSelfProcess })
@@ -223,6 +309,7 @@ extension PerformanceStoreStressTests {
       ProcessSample(
         pid: UInt32(10_000 + idx),
         ppid: 1,
+        uid: idx.isMultiple(of: 7) ? 0 : 501,
         name: "StressWorker-\(idx)",
         executablePath: "/Applications/StressSuite.app/Contents/MacOS/Worker\(idx)",
         bundleID: "com.stress.worker.\(idx)",

@@ -7,6 +7,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
+use tokio::io::AsyncReadExt;
+#[cfg(target_os = "macos")]
 use tokio::process::Command;
 
 #[cfg(target_os = "macos")]
@@ -17,6 +19,8 @@ const SFLTOOL_BINARY: &str = "/usr/bin/sfltool"; // 只读导出 macOS 13+ BTM �
 const LAUNCHCTL_TIMEOUT_MS: u64 = 1500; // 单次 launchctl 只读查询的最大等待毫秒数
 #[cfg(target_os = "macos")]
 const SFLTOOL_TIMEOUT_MS: u64 = 800; // 单次 sfltool dumpbtm 只读导出的最大等待毫秒数
+#[cfg(target_os = "macos")]
+const READONLY_DRAIN_MS: u64 = 150; // 只读子进程退出后等待输出排空的最大毫秒数
 
 /// 汇总当前用户域与系统域 launchd 的已加载服务、活跃 PID 与禁用覆写状态快照。
 #[derive(Debug, Default, Clone)]
@@ -307,7 +311,7 @@ fn parse_launchctl_disabled_line(trimmed: &str, snapshot: &mut LaunchctlSnapshot
         .insert(label, state == "disabled" || state == "true");
 }
 
-/// 以有界超时和空标准输入运行只读系统命令并在超时时强杀回收。
+/// 以显式并发管道排空与超时强杀回收子进程方式执行只读系统命令。
 #[cfg(target_os = "macos")]
 async fn run_bounded_readonly_cmd(
     program: &str,
@@ -320,14 +324,34 @@ async fn run_bounded_readonly_cmd(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    if !output.status.success() {
+
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout_pipe = child.stdout.take()?;
+    let reader_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf).await;
+        buf
+    });
+
+    let status = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => status,
+        _ => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            reader_task.abort();
+            return None;
+        }
+    };
+
+    let bytes =
+        match tokio::time::timeout(Duration::from_millis(READONLY_DRAIN_MS), reader_task).await {
+            Ok(Ok(buf)) => buf,
+            _ => Vec::new(),
+        };
+    if !status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]

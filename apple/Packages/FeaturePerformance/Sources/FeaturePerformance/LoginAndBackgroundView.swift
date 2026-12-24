@@ -21,7 +21,7 @@ struct LoginAndBackgroundView: View {
           noticeBanner(notice)
         }
 
-        if let error = store.lastError {
+        if let error = store.startupError {
           errorBanner(error)
         }
 
@@ -196,6 +196,10 @@ struct LoginAndBackgroundView: View {
           .foregroundStyle(Theme.ink)
           .lineLimit(2)
         Spacer()
+        Button(L10n.tr("common.close")) {
+          store.dismissStartupError()
+        }
+        .buttonStyle(MacButtonStyle(.link))
       }
     }
   }

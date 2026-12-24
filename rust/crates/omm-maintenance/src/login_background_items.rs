@@ -1,6 +1,6 @@
 //! 全机登录项与后台启动项并行扫描、孤立残留交叉核验与 BTM 清单聚合模块。
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,8 @@ use crate::process_guard::normalize_lower_path;
 use crate::process_monitor::{extract_enclosing_app_bundle, sample_running_processes_async};
 use crate::startup_app_index::{
     InstalledAppIndex, ProcessIndex, derive_display_name, extract_program_args,
-    is_apple_or_self_startup_item, is_generic_interpreter, is_plist_path, scan_embedded_app_items,
+    is_apple_or_self_startup_item, is_generic_interpreter, is_plist_path,
+    resolve_plist_program_path, scan_embedded_app_items,
 };
 
 /// 描述可注入的全局启动项与后台项扫描目录及快照配置（支持测试完全隔离）。
@@ -49,8 +50,11 @@ pub async fn scan_global_startup_items_async() -> GlobalStartupInventory {
         sampled_at_epoch_secs: now_epoch_secs(),
         ..ProcessSnapshot::default()
     });
-    let config = default_startup_scan_config(launchctl, processes, btm_records);
-    match tokio::task::spawn_blocking(move || scan_global_startup_items_with_config(&config)).await
+    match tokio::task::spawn_blocking(move || {
+        let config = default_startup_scan_config(launchctl, processes, btm_records);
+        scan_global_startup_items_with_config(&config)
+    })
+    .await
     {
         Ok(inventory) => inventory,
         Err(_) => GlobalStartupInventory {
@@ -190,7 +194,7 @@ fn parse_launch_plist_item(
                 .to_string()
         });
     let program_args = extract_program_args(&dict);
-    let program_path = program_args.first().cloned();
+    let program_path = resolve_plist_program_path(&dict, path, &program_args);
     let assoc_bundles = extract_associated_bundles(&dict);
     let plist_str = path.to_string_lossy().to_string();
 
@@ -221,6 +225,7 @@ fn parse_launch_plist_item(
         detect_orphan_status(
             enclosing_app.as_deref(),
             program_path.as_deref(),
+            &assoc_bundles,
             installed_apps,
         )
     };
@@ -260,7 +265,7 @@ fn parse_launch_plist_item(
     })
 }
 
-/// 将 sfltool dumpbtm 解析的 BTM 条目去重后合并至全局启动项列表。
+/// 将 sfltool dumpbtm 解析的 BTM 条目合并至全局启动项，并用 BTM 权威状态同步已有条目。
 fn merge_btm_records(
     btm_records: &[BtmRecord],
     installed_apps: &InstalledAppIndex,
@@ -268,13 +273,14 @@ fn merge_btm_records(
     proc_index: &ProcessIndex<'_>,
     items: &mut Vec<GlobalStartupItem>,
 ) {
-    let mut existing_labels: HashSet<String> =
-        items.iter().map(|i| i.label.to_ascii_lowercase()).collect();
-    let mut existing_paths: HashSet<String> = items
-        .iter()
-        .filter_map(|i| i.plist_path.as_deref())
-        .map(|p| normalize_lower_path(Path::new(p)))
-        .collect();
+    let mut index_by_label: HashMap<String, usize> = HashMap::with_capacity(items.len());
+    let mut index_by_path: HashMap<String, usize> = HashMap::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        index_by_label.insert(item.label.to_ascii_lowercase(), idx);
+        if let Some(ref plist_path) = item.plist_path {
+            index_by_path.insert(normalize_lower_path(Path::new(plist_path)), idx);
+        }
+    }
 
     for record in btm_records {
         let id_lower = record.identifier.to_ascii_lowercase();
@@ -282,23 +288,26 @@ fn merge_btm_records(
             .url_path
             .as_deref()
             .map(|p| normalize_lower_path(Path::new(p)));
-        if existing_labels.contains(&id_lower)
-            || path_lower
+        let existing_idx = index_by_label.get(&id_lower).copied().or_else(|| {
+            path_lower
                 .as_ref()
-                .is_some_and(|p| existing_paths.contains(p))
-        {
+                .and_then(|p| index_by_path.get(p).copied())
+        });
+        if let Some(idx) = existing_idx {
+            items[idx].is_enabled = record.is_enabled;
             continue;
         }
-        existing_labels.insert(id_lower);
-        if let Some(p) = path_lower {
-            existing_paths.insert(p);
-        }
+        let new_idx = items.len();
         items.push(build_btm_startup_item(
             record,
             installed_apps,
             launchctl,
             proc_index,
         ));
+        index_by_label.insert(id_lower, new_idx);
+        if let Some(p) = path_lower {
+            index_by_path.insert(p, new_idx);
+        }
     }
 }
 
@@ -347,6 +356,7 @@ fn build_btm_startup_item(
         detect_orphan_status(
             enclosing_app.as_deref(),
             resolved_program.as_deref(),
+            &[],
             installed_apps,
         )
     };
@@ -378,10 +388,11 @@ fn build_btm_startup_item(
     }
 }
 
-/// 检测目标启动项关联的宿主应用包或可执行文件是否已丢失以识别孤立残留项。
+/// 检测目标启动项关联的宿主应用包、关联 Bundle ID 或可执行文件是否已丢失以识别孤立残留项。
 fn detect_orphan_status(
     enclosing_app: Option<&Path>,
     program_path: Option<&str>,
+    assoc_bundles: &[String],
     installed_apps: &InstalledAppIndex,
 ) -> (bool, Option<String>) {
     if let Some(app_path) = enclosing_app {
@@ -397,6 +408,20 @@ fn detect_orphan_status(
             );
         }
         return (false, None);
+    }
+    if !assoc_bundles.is_empty() {
+        let any_installed = assoc_bundles
+            .iter()
+            .any(|bid| installed_apps.by_bundle_id.contains_key(bid));
+        if !any_installed {
+            return (
+                true,
+                Some(format!(
+                    "关联宿主应用已卸载或未安装：{}",
+                    assoc_bundles.join(", ")
+                )),
+            );
+        }
     }
     if let Some(exe) = program_path {
         let norm = normalize_lower_path(Path::new(exe));

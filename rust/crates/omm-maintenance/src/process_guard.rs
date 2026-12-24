@@ -1,6 +1,7 @@
-//! 不可绕过的核心系统进程、系统路径前缀、特权属主及 OhMyMac 自身进程终止防护护栏。
+//! 不可绕过的核心系统进程、系统路径前缀、数值 UID 属主、祖先链及自身进程终止防护护栏。
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 use omm_domain::{DomainError, ProcessSample};
 
@@ -56,33 +57,70 @@ const PROTECTED_EXEC_PREFIXES: &[&str] = &[
     "/library/apple/",
 ];
 
-/// 描述当前运行中 OhMyMac 进程及宿主用户上下文以便判定自保护边界。
+/// 描述当前运行中 OhMyMac 进程、父祖先链及宿主有效 UID 上下文以便判定自保护边界。
 #[derive(Debug, Clone)]
 pub struct SelfProcessContext {
     /// 当前进程编号。
     pub current_pid: u32,
+    /// 当前进程的直接父进程编号。
+    pub parent_pid: u32,
+    /// 当前进程向上追溯得到的全部祖先进程编号集合。
+    pub ancestor_pids: HashSet<u32>,
     /// 当前有效用户编号。
     pub effective_uid: u32,
-    /// 当前登录用户名（若可解析）。
+    /// 当前有效 UID 对应的系统账户名（通过 passwd 解析，不依赖可伪造环境变量）。
     pub current_user: Option<String>,
     /// 当前运行中的 OhMyMac 应用包根路径小写表示（若位于 .app 内）。
     pub self_bundle_lower: Option<String>,
 }
 
 impl SelfProcessContext {
-    /// 采集当前宿主机进程编号、有效用户与 OhMyMac 自身应用包路径上下文。
+    /// 采集当前宿主机进程编号、直接父 PID、有效 UID 与 OhMyMac 自身应用包路径上下文。
     pub fn current() -> Self {
         let current_pid = std::process::id();
+        let parent_pid = current_parent_pid();
         let effective_uid = current_effective_uid();
-        let current_user = current_username();
+        let current_user = resolve_os_username(effective_uid);
         let self_bundle_lower = resolve_self_app_bundle().map(|p| normalize_lower_path(&p));
+        let mut ancestor_pids = HashSet::new();
+        if parent_pid > 1 {
+            ancestor_pids.insert(parent_pid);
+        }
         Self {
             current_pid,
+            parent_pid,
+            ancestor_pids,
             effective_uid,
             current_user,
             self_bundle_lower,
         }
     }
+
+    /// 合并从实时进程表追溯得到的祖先 PID 集合并返回更新后的上下文。
+    pub fn with_ancestors(mut self, ancestors: HashSet<u32>) -> Self {
+        self.ancestor_pids.extend(ancestors);
+        if self.parent_pid > 1 {
+            self.ancestor_pids.insert(self.parent_pid);
+        }
+        self
+    }
+}
+
+/// 封装待护栏评估的目标进程核心身份属性。
+#[derive(Debug, Clone, Copy)]
+pub struct ProcessIdentity<'a> {
+    /// 目标进程编号。
+    pub pid: u32,
+    /// 目标进程数值型属主 UID（若实机采样可用）。
+    pub uid: Option<u32>,
+    /// 目标进程展示名称。
+    pub name: &'a str,
+    /// 目标进程可执行路径。
+    pub executable_path: Option<&'a str>,
+    /// 目标进程所属应用包标识。
+    pub bundle_id: Option<&'a str>,
+    /// 目标进程属主用户名字符串。
+    pub user_name: &'a str,
 }
 
 /// 封装单项进程保护护栏的判定结果。
@@ -102,7 +140,7 @@ pub fn validate_terminable_process(sample: &ProcessSample) -> Result<(), DomainE
     validate_terminable_process_with_context(sample, &ctx)
 }
 
-/// 使用指定上下文执行不可绕过的核心系统与自身进程终止防护校验。
+/// 使用指定上下文执行不可绕过的核心系统、祖先链与自身进程终止防护校验。
 pub fn validate_terminable_process_with_context(
     sample: &ProcessSample,
     ctx: &SelfProcessContext,
@@ -116,14 +154,15 @@ pub fn validate_terminable_process_with_context(
                 .unwrap_or("OhMyMac 自身进程受保护，禁止终止"),
         ));
     }
-    let verdict = evaluate_process_protection(
-        sample.pid,
-        &sample.name,
-        sample.executable_path.as_deref(),
-        sample.bundle_id.as_deref(),
-        &sample.user_name,
-        ctx,
-    );
+    let identity = ProcessIdentity {
+        pid: sample.pid,
+        uid: sample.uid,
+        name: &sample.name,
+        executable_path: sample.executable_path.as_deref(),
+        bundle_id: sample.bundle_id.as_deref(),
+        user_name: &sample.user_name,
+    };
+    let verdict = evaluate_process_protection(identity, ctx);
     if verdict.is_system_protected || verdict.is_self_process {
         let reason = verdict
             .reason
@@ -141,38 +180,46 @@ pub fn validate_terminable_process_with_context(
     Ok(())
 }
 
-/// 依据 PID、进程名、可执行路径、包标识与所属用户评估进程保护状态。
+/// 依据 PID、数值 UID、进程名、可执行路径与祖先链评估进程保护状态。
 pub fn evaluate_process_protection(
-    pid: u32,
-    name: &str,
-    executable_path: Option<&str>,
-    bundle_id: Option<&str>,
-    user_name: &str,
+    identity: ProcessIdentity<'_>,
     ctx: &SelfProcessContext,
 ) -> ProcessProtectionVerdict {
-    if pid == 0 {
+    if identity.pid == 0 {
         return protected_verdict(false, "系统内核进程 kernel_task (PID 0) 不可终止");
     }
-    if pid == 1 {
+    if identity.pid == 1 {
         return protected_verdict(false, "系统核心初始化进程 launchd (PID 1) 不可终止");
     }
-    if pid == ctx.current_pid || is_ohmymac_self_target(name, executable_path, bundle_id, ctx) {
-        return protected_verdict(true, "OhMyMac 自身及应用包内进程不可终止");
+    if identity.pid > i32::MAX as u32 {
+        return protected_verdict(
+            false,
+            format!("越界或非法进程编号 PID {} 禁止发送信号", identity.pid),
+        );
     }
-    if let Some(matched) = match_protected_process_name(name, executable_path) {
+    if identity.pid == ctx.current_pid
+        || (ctx.parent_pid > 1 && identity.pid == ctx.parent_pid)
+        || ctx.ancestor_pids.contains(&identity.pid)
+        || is_ohmymac_self_target(
+            identity.name,
+            identity.executable_path,
+            identity.bundle_id,
+            ctx,
+        )
+    {
+        return protected_verdict(true, "OhMyMac 自身、父进程及祖先链进程不可终止");
+    }
+    if let Some(matched) = match_protected_process_name(identity.name, identity.executable_path) {
         return protected_verdict(
             false,
             format!("核心系统进程 {matched} 受安全保护，禁止终止"),
         );
     }
-    if let Some(prefix) = match_protected_executable_prefix(executable_path) {
-        return protected_verdict(
-            false,
-            format!("位于受保护系统目录 ({prefix}) 内的进程禁止终止"),
-        );
+    if let Some(reason) = match_protected_executable_path(identity.executable_path) {
+        return protected_verdict(false, reason);
     }
     if ctx.effective_uid != 0
-        && let Some(reason) = check_non_root_owner_protection(user_name, ctx)
+        && let Some(reason) = check_non_root_owner_protection(identity.uid, identity.user_name, ctx)
     {
         return protected_verdict(false, reason);
     }
@@ -214,39 +261,51 @@ pub(crate) fn is_ohmymac_self_target(
     false
 }
 
+/// 判断原始路径文本或组件中是否包含相对跳转段落 . 或 ..。
+pub(crate) fn path_has_dot_traversal(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw.split('/').any(|seg| seg == "." || seg == "..")
+        || path
+            .components()
+            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+}
+
+/// 对路径执行词法折叠（解析 . 与 .. 及重复斜杠）并输出小写标准路径字符串。
+pub(crate) fn normalize_lower_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let is_abs = raw.starts_with('/');
+    let mut stack: Vec<String> = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if is_abs || stack.last().is_some_and(|top| top != "..") {
+                let _ = stack.pop();
+            } else {
+                stack.push("..".to_string());
+            }
+            continue;
+        }
+        stack.push(seg.to_ascii_lowercase());
+    }
+    if is_abs {
+        if stack.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{}", stack.join("/"))
+        }
+    } else {
+        stack.join("/")
+    }
+}
+
 /// 构造命中保护护栏时的统一判定结构。
-pub(crate) fn protected_verdict(
-    is_self: bool,
-    reason: impl Into<String>,
-) -> ProcessProtectionVerdict {
+fn protected_verdict(is_self: bool, reason: impl Into<String>) -> ProcessProtectionVerdict {
     ProcessProtectionVerdict {
         is_system_protected: true,
         is_self_process: is_self,
         reason: Some(reason.into()),
-    }
-}
-
-/// 将路径规整为折叠斜杠的小写字符串以防大小写或重复斜杠绕过。
-pub(crate) fn normalize_lower_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let mut collapsed = String::with_capacity(raw.len());
-    let mut prev_slash = false;
-    for ch in raw.chars() {
-        if ch == '/' {
-            if !prev_slash {
-                collapsed.push('/');
-            }
-            prev_slash = true;
-        } else {
-            collapsed.push(ch.to_ascii_lowercase());
-            prev_slash = false;
-        }
-    }
-    let trimmed = collapsed.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        trimmed.to_string()
     }
 }
 
@@ -273,16 +332,22 @@ fn match_protected_process_name(name: &str, executable_path: Option<&str>) -> Op
     None
 }
 
-/// 检查可执行文件路径或其规范目标是否位于受保护的系统目录前缀之下。
-fn match_protected_executable_prefix(executable_path: Option<&str>) -> Option<&'static str> {
+/// 检查可执行文件路径是否含穿越段或指向受保护系统目录前缀。
+fn match_protected_executable_path(executable_path: Option<&str>) -> Option<String> {
     let raw = executable_path?;
-    let normalized = normalize_lower_path(Path::new(raw));
-    if let Some(hit) = find_protected_prefix(&normalized) {
-        return Some(hit);
+    let path = Path::new(raw);
+    if path_has_dot_traversal(path) {
+        return Some("可执行路径包含非法相对穿越段，按安全策略拒绝终止".to_string());
     }
-    if let Ok(canon) = std::fs::canonicalize(raw) {
+    let normalized = normalize_lower_path(path);
+    if let Some(hit) = find_protected_prefix(&normalized) {
+        return Some(format!("位于受保护系统目录 ({hit}) 内的进程禁止终止"));
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
         let canon_lower = normalize_lower_path(&canon);
-        return find_protected_prefix(&canon_lower);
+        if let Some(hit) = find_protected_prefix(&canon_lower) {
+            return Some(format!("规范目标位于受保护系统目录 ({hit}) 内，禁止终止"));
+        }
     }
     None
 }
@@ -300,8 +365,24 @@ fn find_protected_prefix(normalized_lower: &str) -> Option<&'static str> {
         .find(|prefix| normalized_lower.starts_with(prefix) || with_slash.starts_with(prefix))
 }
 
-/// 在非 root 运行时拒绝终止 root、系统服务账户或其他用户拥有的进程。
-fn check_non_root_owner_protection(user_name: &str, ctx: &SelfProcessContext) -> Option<String> {
+/// 优先依据数值 UID、降级依据系统账户名拦截非当前普通用户的特权或他户进程。
+fn check_non_root_owner_protection(
+    uid: Option<u32>,
+    user_name: &str,
+    ctx: &SelfProcessContext,
+) -> Option<String> {
+    if let Some(proc_uid) = uid {
+        if proc_uid == 0 {
+            return Some("root (UID 0) 特权进程受安全保护，禁止普通用户终止".to_string());
+        }
+        if proc_uid != ctx.effective_uid {
+            return Some(format!(
+                "非当前用户属主进程 (UID {proc_uid} != {}) 受保护，禁止终止",
+                ctx.effective_uid
+            ));
+        }
+        return None;
+    }
     let trimmed = user_name.trim();
     if trimmed.is_empty() {
         return Some("无法确认进程属主，按安全策略拒绝终止".to_string());
@@ -359,14 +440,50 @@ fn current_effective_uid() -> u32 {
     501
 }
 
-/// 获取当前进程运行用户的用户名。
-fn current_username() -> Option<String> {
-    std::env::var("USER")
+/// 获取当前进程的直接父进程编号。
+#[cfg(unix)]
+fn current_parent_pid() -> u32 {
+    let raw = unsafe { libc::getppid() };
+    u32::try_from(raw).unwrap_or(0)
+}
+
+/// 在非 Unix 平台返回父进程编号占位值。
+#[cfg(not(unix))]
+fn current_parent_pid() -> u32 {
+    0
+}
+
+/// 通过操作系统 passwd 数据库按有效 UID 解析真实系统用户名，避免信任可伪造的 USER 环境变量。
+#[cfg(unix)]
+fn resolve_os_username(uid: u32) -> Option<String> {
+    let mut pwd = std::mem::MaybeUninit::<libc::passwd>::zeroed();
+    let mut buf = vec![0u8; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid as libc::uid_t,
+            pwd.as_mut_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() {
+        return None;
+    }
+    let pw_name = unsafe { (*result).pw_name };
+    if pw_name.is_null() {
+        return None;
+    }
+    let cstr = unsafe { std::ffi::CStr::from_ptr(pw_name) };
+    cstr.to_str()
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::env::var("LOGNAME")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        })
+        .map(ToOwned::to_owned)
+}
+
+/// 在非 Unix 平台返回空的操作系统用户名。
+#[cfg(not(unix))]
+fn resolve_os_username(_uid: u32) -> Option<String> {
+    None
 }

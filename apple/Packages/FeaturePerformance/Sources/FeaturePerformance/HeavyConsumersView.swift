@@ -21,7 +21,7 @@ struct HeavyConsumersView: View {
           noticeBanner(notice)
         }
 
-        if let error = store.lastError {
+        if let error = store.processError {
           errorBanner(error)
         }
 
@@ -183,6 +183,10 @@ struct HeavyConsumersView: View {
           .foregroundStyle(Theme.ink)
           .lineLimit(2)
         Spacer()
+        Button(L10n.tr("common.close")) {
+          store.dismissProcessError()
+        }
+        .buttonStyle(MacButtonStyle(.link))
       }
     }
   }

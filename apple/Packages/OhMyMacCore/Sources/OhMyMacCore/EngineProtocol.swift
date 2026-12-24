@@ -167,8 +167,13 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func scanGlobalStartupItems() async -> GlobalStartupInventory
   /// 异步采样当前全机活跃进程及高 CPU 与高内存负载快照
   func sampleRunningProcesses() async throws -> ProcessSnapshot
-  /// 经由不可绕过保护护栏复验后向指定进程发送优雅退出或强制终止信号
-  func terminateProcess(pid: UInt32, signal: ProcessSignalKind) async throws -> ProcessActionResult
+  /// 经由不可绕过保护护栏与预期身份防复用复验后向指定进程发送优雅退出或强制终止信号
+  func terminateProcess(
+    pid: UInt32,
+    signal: ProcessSignalKind,
+    expectedName: String?,
+    expectedExecutablePath: String?
+  ) async throws -> ProcessActionResult
 }
 
 extension OhMyMacEngineProtocol {
@@ -480,13 +485,28 @@ extension OhMyMacEngineProtocol {
   /// 默认拒绝终止目标进程并返回不支持结果
   public func terminateProcess(
     pid: UInt32,
-    signal: ProcessSignalKind
+    signal: ProcessSignalKind,
+    expectedName: String?,
+    expectedExecutablePath: String?
   ) async throws -> ProcessActionResult {
     ProcessActionResult(
       pid: pid,
-      processName: "pid:\(pid)",
+      processName: expectedName ?? "pid:\(pid)",
       succeeded: false,
       message: L10n.tr("perf.process.error.unsupported")
+    )
+  }
+
+  /// 不附带预期身份校验字段地便捷调用进程终止接口
+  public func terminateProcess(
+    pid: UInt32,
+    signal: ProcessSignalKind
+  ) async throws -> ProcessActionResult {
+    try await terminateProcess(
+      pid: pid,
+      signal: signal,
+      expectedName: nil,
+      expectedExecutablePath: nil
     )
   }
 }

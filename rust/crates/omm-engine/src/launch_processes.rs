@@ -18,13 +18,21 @@ impl OhMyMacEngine {
         omm_maintenance::sample_running_processes_async().await
     }
 
-    /// 在不可绕过系统保护护栏复验后发送优雅退出或强制终止信号，并记录性能治理活动历史。
+    /// 在不可绕过系统保护护栏与预期身份防复用复验后发送终止信号，并记录性能治理活动历史。
     pub async fn terminate_process(
         &self,
         pid: u32,
         signal: ProcessSignalKind,
+        expected_name: Option<String>,
+        expected_executable_path: Option<String>,
     ) -> Result<ProcessActionResult, DomainError> {
-        let result = omm_maintenance::terminate_process(pid, signal).await?;
+        let result = omm_maintenance::terminate_process(
+            pid,
+            signal,
+            expected_name.as_deref(),
+            expected_executable_path.as_deref(),
+        )
+        .await?;
         let action_title = match signal {
             ProcessSignalKind::GracefulTerminate => {
                 format!("优雅退出进程 {} (PID {})", result.process_name, result.pid)

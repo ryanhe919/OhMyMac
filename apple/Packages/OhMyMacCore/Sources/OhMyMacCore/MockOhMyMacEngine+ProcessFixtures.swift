@@ -298,13 +298,16 @@ extension MockOhMyMacEngine {
       throw OhMyMacEngineError.protectedPath("Apple 系统内置服务禁止修改：\(request.label)")
     }
     if request.scope.requiresAdmin, let askpass = onSudoPrompt {
-      let pwd = askpass(
-        SudoPromptRequest(
-          operationID: request.operationID,
-          prompt: "需要管理员密码以切换系统级后台服务 \(request.label)",
-          attempt: 1
-        )
+      let sudoReq = SudoPromptRequest(
+        operationID: request.operationID,
+        prompt: "需要管理员密码以切换系统级后台服务 \(request.label)",
+        attempt: 1
       )
+      let pwd: String? = await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          continuation.resume(returning: askpass(sudoReq))
+        }
+      }
       if pwd == nil {
         return false
       }
@@ -350,13 +353,16 @@ extension MockOhMyMacEngine {
     return stateLock.withLock { mockProcessSnapshot }
   }
 
-  /// 模拟经保护护栏复验后终止普通进程，并无条件拒绝系统保护与自身进程。
+  /// 模拟经保护护栏与预期身份防复用复验后终止普通进程，并无条件拒绝系统保护与自身进程。
   public func terminateProcess(
     pid: UInt32,
-    signal: ProcessSignalKind
+    signal: ProcessSignalKind,
+    expectedName: String?,
+    expectedExecutablePath: String?
   ) async throws -> ProcessActionResult {
-    if pid == 0 || pid == 1 {
-      throw OhMyMacEngineError.protectedPath("系统核心进程 (PID \(pid)) 受安全保护，禁止终止")
+    let selfPID = UInt32(ProcessInfo.processInfo.processIdentifier)
+    if pid == 0 || pid == 1 || pid == selfPID || pid > UInt32(Int32.max) {
+      throw OhMyMacEngineError.protectedPath("系统核心或自身进程 (PID \(pid)) 受安全保护，禁止终止")
     }
     return try stateLock.withLock {
       guard let target = mockProcessSnapshot.processes.first(where: { $0.pid == pid }) else {
@@ -366,6 +372,16 @@ extension MockOhMyMacEngine {
         throw OhMyMacEngineError.protectedPath(
           target.protectionReason ?? "受保护的系统或自身进程不可终止：\(target.name)"
         )
+      }
+      if let expName = expectedName, !expName.isEmpty,
+        target.name.caseInsensitiveCompare(expName) != .orderedSame
+      {
+        throw OhMyMacEngineError.invalidArgument("目标进程 PID \(pid) 身份已变化（疑似 PID 复用），已安全中止")
+      }
+      if let expPath = expectedExecutablePath, !expPath.isEmpty,
+        target.executablePath?.caseInsensitiveCompare(expPath) != .orderedSame
+      {
+        throw OhMyMacEngineError.invalidArgument("目标进程 PID \(pid) 可执行路径已变化（疑似 PID 复用），已安全中止")
       }
       let remaining = mockProcessSnapshot.processes.filter { $0.pid != pid }
       let heavyCPU = UInt32(remaining.filter { $0.cpuPercentTenths >= 250 }.count)

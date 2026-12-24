@@ -136,6 +136,7 @@ public final class PerformanceStore {
   public var togglingStartupItemIDs: Set<String> = []
   public var pendingTrashStartupItem: GlobalStartupItem?
   public var startupNotice: String?
+  public var startupError: String?
   public var pendingSudoPrompt: PerformancePendingSudoPrompt?
   internal var pendingSudoContinuation: ((String?) -> Void)?
   internal var activeLaunchToggleOperationID: String?
@@ -151,6 +152,7 @@ public final class PerformanceStore {
   public var autoRefreshProcesses = false
   public var pendingQuitRequest: PendingProcessQuitRequest?
   public var processNotice: String?
+  public var processError: String?
   internal var processRefreshTask: Task<Void, Never>?
   internal var runningAppOverlayProvider: @MainActor () -> [UInt32: RunningAppProcessOverlay]
 

@@ -1,4 +1,4 @@
-// 扩展性能状态容器，提供全局登录与后台项筛选、launchctl 启停、废纸篓安全移除与提权桥接。
+// 扩展性能状态容器，提供全局登录与后台项筛选、串行启停、后台废纸篓移除与无死锁提权桥接。
 
 import Foundation
 import OhMyMacCore
@@ -53,7 +53,7 @@ extension PerformanceStore {
     await refreshStartupItems()
   }
 
-  /// 异步重新扫描全机登录项、后台代理、守护进程与单次实时进程关联状态。
+  /// 异步重新扫描全机登录项、后台代理、守护进程与单次实时进程关联状态并清除旧错误提示。
   public func refreshStartupItems() async {
     guard !isLoadingStartupItems else { return }
     isLoadingStartupItems = true
@@ -62,21 +62,24 @@ extension PerformanceStore {
     let latest = await engine.scanGlobalStartupItems()
     startupInventory = latest
     hasLoadedStartupItems = true
+    startupError = nil
   }
 
-  /// 切换可直控非 Apple 后台启动项的启用或停用状态，并按需桥接管理员密码授权。
+  /// 串行切换可直控非 Apple 后台启动项的启用或停用状态，并安全桥接管理员密码授权。
   public func toggleStartupItem(_ item: GlobalStartupItem, enabled: Bool) async {
     guard !item.isAppleSystem,
       item.canToggleDirectly,
       let plistPath = item.plistPath,
       let scope = item.kind.launchItemScope
     else {
-      lastError = L10n.tr("perf.startup.error.protectedReadOnly", item.label)
+      startupError = L10n.tr("perf.startup.error.protectedReadOnly", item.label)
       return
     }
-    guard !togglingStartupItemIDs.contains(item.id) else { return }
+    guard activeLaunchToggleOperationID == nil, !togglingStartupItemIDs.contains(item.id) else {
+      return
+    }
     togglingStartupItemIDs.insert(item.id)
-    lastError = nil
+    startupError = nil
     startupNotice = nil
 
     let opID = "perf-launch-\(UUID().uuidString.prefix(8))"
@@ -84,9 +87,9 @@ extension PerformanceStore {
     defer {
       togglingStartupItemIDs.remove(item.id)
       if activeLaunchToggleOperationID == opID {
+        cancelSudoPrompt()
         activeLaunchToggleOperationID = nil
       }
-      cancelSudoPrompt()
     }
 
     do {
@@ -111,10 +114,10 @@ extension PerformanceStore {
           ? L10n.tr("perf.startup.notice.toggledOn", item.displayName)
           : L10n.tr("perf.startup.notice.toggledOff", item.displayName)
       } else {
-        lastError = L10n.tr("perf.startup.error.toggleFailed", item.label)
+        startupError = L10n.tr("perf.startup.error.toggleFailed", item.label)
       }
     } catch {
-      lastError = error.localizedDescription
+      startupError = error.localizedDescription
     }
   }
 
@@ -122,10 +125,10 @@ extension PerformanceStore {
   public func requestTrashStartupItem(_ item: GlobalStartupItem) {
     guard !item.isAppleSystem, item.canRemoveToTrash, !item.requiresAdmin, item.plistPath != nil
     else {
-      lastError = L10n.tr("perf.startup.error.trashNotAllowed", item.label)
+      startupError = L10n.tr("perf.startup.error.trashNotAllowed", item.label)
       return
     }
-    lastError = nil
+    startupError = nil
     pendingTrashStartupItem = item
   }
 
@@ -134,7 +137,7 @@ extension PerformanceStore {
     pendingTrashStartupItem = nil
   }
 
-  /// 复验安全边界后通过 MacOsSafetyGuard 与 FileManager.trashItem 将配置移入废纸篓。
+  /// 在后台工作线程执行安全校验、废纸篓移动与活动落盘，避免阻塞主线程界面响应。
   public func confirmTrashStartupItem() async {
     guard let item = pendingTrashStartupItem else { return }
     pendingTrashStartupItem = nil
@@ -143,27 +146,32 @@ extension PerformanceStore {
       !item.requiresAdmin,
       let plistPath = item.plistPath
     else {
-      lastError = L10n.tr("perf.startup.error.trashNotAllowed", item.label)
+      startupError = L10n.tr("perf.startup.error.trashNotAllowed", item.label)
       return
     }
 
+    let coreEngine = engine
+    let activityTitle = L10n.tr("perf.startup.activity.removeTitle", item.label)
     do {
-      _ = try MacOSHostServices.moveToTrash(path: plistPath, validatedBy: engine)
+      try await Task.detached(priority: .userInitiated) {
+        _ = try MacOSHostServices.moveToTrash(path: plistPath, validatedBy: coreEngine)
+        _ = try? coreEngine.recordActivity(
+          NewActivityEvent(
+            module: .performance,
+            action: "remove_startup_item",
+            title: activityTitle,
+            detail: plistPath,
+            reclaimedBytes: 0,
+            itemCount: 1,
+            status: .succeeded
+          )
+        )
+      }.value
       removeLocalStartupItem(itemID: item.id)
       startupNotice = L10n.tr("perf.startup.notice.trashed", item.displayName)
-      _ = try? engine.recordActivity(
-        NewActivityEvent(
-          module: .performance,
-          action: "remove_startup_item",
-          title: L10n.tr("perf.startup.activity.removeTitle", item.label),
-          detail: plistPath,
-          reclaimedBytes: 0,
-          itemCount: 1,
-          status: .succeeded
-        )
-      )
+      startupError = nil
     } catch {
-      lastError = error.localizedDescription
+      startupError = error.localizedDescription
     }
   }
 
@@ -212,7 +220,12 @@ extension PerformanceStore {
     startupNotice = nil
   }
 
-  /// 在后台线程阻塞等待主线程弹窗完成管理员密码授权。
+  /// 关闭登录与后台项区域的顶部错误提示横幅。
+  public func dismissStartupError() {
+    startupError = nil
+  }
+
+  /// 在后台线程阻塞等待主线程弹窗完成管理员密码授权，并在覆盖前释放任何旧等待回调。
   nonisolated func requestSudoPasswordBlocking(
     _ request: SudoPromptRequest,
     label: String,
@@ -228,6 +241,10 @@ extension PerformanceStore {
         semaphore.signal()
         return
       }
+      let previous = self.pendingSudoContinuation
+      self.pendingSudoContinuation = nil
+      previous?(nil)
+
       self.pendingSudoContinuation = { password in
         box.withLock { $0 = password }
         semaphore.signal()

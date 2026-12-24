@@ -183,6 +183,7 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
   public var id: UInt32 { pid }
   public let pid: UInt32
   public let ppid: UInt32
+  public let uid: UInt32?
   public let name: String
   public let executablePath: String?
   public let bundleID: String?
@@ -200,6 +201,7 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
   public init(
     pid: UInt32,
     ppid: UInt32,
+    uid: UInt32? = nil,
     name: String,
     executablePath: String? = nil,
     bundleID: String? = nil,
@@ -215,6 +217,7 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
   ) {
     self.pid = pid
     self.ppid = ppid
+    self.uid = uid
     self.name = name
     self.executablePath = executablePath
     self.bundleID = bundleID
@@ -237,6 +240,7 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
     return ProcessSample(
       pid: pid,
       ppid: ppid,
+      uid: uid,
       name: resolvedName,
       executablePath: executablePath,
       bundleID: resolvedBundleID,

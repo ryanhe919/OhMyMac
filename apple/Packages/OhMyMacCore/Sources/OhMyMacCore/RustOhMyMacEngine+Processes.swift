@@ -18,15 +18,19 @@ extension RustOhMyMacEngine {
     }
   }
 
-  /// 经由底层 Rust 不可绕过保护护栏校验后向目标进程发送终止信号。
+  /// 经由底层 Rust 不可绕过保护护栏与身份防复用复验后向目标进程发送终止信号。
   public func terminateProcess(
     pid: UInt32,
-    signal: ProcessSignalKind
+    signal: ProcessSignalKind,
+    expectedName: String?,
+    expectedExecutablePath: String?
   ) async throws -> ProcessActionResult {
     do {
       let raw = try await handle.terminateProcess(
         pid: pid,
-        signal: Self.toFfiProcessSignalKind(signal)
+        signal: Self.toFfiProcessSignalKind(signal),
+        expectedName: expectedName,
+        expectedExecutablePath: expectedExecutablePath
       )
       return ProcessActionResult(
         pid: raw.pid,
@@ -102,6 +106,7 @@ extension RustOhMyMacEngine {
     ProcessSample(
       pid: raw.pid,
       ppid: raw.ppid,
+      uid: raw.uid,
       name: raw.name,
       executablePath: raw.executablePath,
       bundleID: raw.bundleId,

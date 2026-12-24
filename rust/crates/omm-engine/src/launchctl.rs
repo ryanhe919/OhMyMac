@@ -1,6 +1,7 @@
 //! 后台启动项控制、应用隐私权限重置与偏好设置缓存清理。
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,14 +65,14 @@ impl OhMyMacEngine {
     where
         F: Fn(OperationLogEvent) + Send + Sync + 'static,
     {
-        validate_launch_toggle_request(&request)?;
+        let canonical_plist = validate_launch_toggle_request(&request)?;
 
         let needs_sudo = matches!(
             request.scope,
             LaunchItemScope::GlobalAgent | LaunchItemScope::GlobalDaemon
         );
         let domain = resolve_launch_domain(request.scope);
-        let plist_str = request.plist_path.to_string_lossy().to_string();
+        let plist_str = canonical_plist.to_string_lossy().to_string();
         let steps = build_launchctl_steps(&domain, &request.label, &plist_str, request.enabled);
 
         let on_log: LogCallback = Arc::new(on_log);
@@ -186,8 +187,36 @@ impl OhMyMacEngine {
     }
 }
 
-/// 校验后台启动项切换请求的标签、作用域与配置文件路径。
-fn validate_launch_toggle_request(request: &LaunchItemToggleRequest) -> Result<(), DomainError> {
+/// 校验后台启动项切换请求的标签、作用域规范目录边界、符号链接、内容标签与系统保护护栏。
+fn validate_launch_toggle_request(
+    request: &LaunchItemToggleRequest,
+) -> Result<PathBuf, DomainError> {
+    let expected_dir = resolve_expected_scope_dir(request.scope)?;
+    validate_launch_toggle_request_in_dir(request, &expected_dir)
+}
+
+/// 根据启动项作用域解析唯一允许加载属性列表文件的系统或用户规范目录。
+fn resolve_expected_scope_dir(scope: LaunchItemScope) -> Result<PathBuf, DomainError> {
+    match scope {
+        LaunchItemScope::LoginItem => Err(DomainError::InvalidArgument(
+            "应用内嵌 LoginItem 请在「系统设置 › 通用 › 登录项与扩展」中管理".to_string(),
+        )),
+        LaunchItemScope::UserAgent => {
+            let home = std::env::var_os("HOME").ok_or_else(|| {
+                DomainError::InvalidArgument("无法解析当前用户主目录 HOME".to_string())
+            })?;
+            Ok(PathBuf::from(home).join("Library/LaunchAgents"))
+        }
+        LaunchItemScope::GlobalAgent => Ok(PathBuf::from("/Library/LaunchAgents")),
+        LaunchItemScope::GlobalDaemon => Ok(PathBuf::from("/Library/LaunchDaemons")),
+    }
+}
+
+/// 在指定允许作用域目录下执行严密的启动项路径、符号链接、plist 标签与系统护栏校验。
+pub(crate) fn validate_launch_toggle_request_in_dir(
+    request: &LaunchItemToggleRequest,
+    expected_dir: &Path,
+) -> Result<PathBuf, DomainError> {
     if !is_valid_launch_label(&request.label) {
         return Err(DomainError::InvalidArgument(format!(
             "无效的 LaunchAgent Label: {}",
@@ -199,24 +228,97 @@ fn validate_launch_toggle_request(request: &LaunchItemToggleRequest) -> Result<(
             "应用内嵌 LoginItem 请在「系统设置 › 通用 › 登录项与扩展」中管理".to_string(),
         ));
     }
-    if !request.plist_path.is_file()
-        || request.plist_path.extension().and_then(|s| s.to_str()) != Some("plist")
-    {
+    validate_plist_path_syntax(&request.plist_path)?;
+
+    let sym_meta = fs::symlink_metadata(&request.plist_path).map_err(|_| {
+        DomainError::InvalidArgument(format!(
+            "无效的 plist 文件路径: {}",
+            request.plist_path.display()
+        ))
+    })?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(DomainError::ProtectedPath {
+            path: request.plist_path.clone(),
+            reason: "禁止通过符号链接加载或修改后台启动项 plist".to_string(),
+        });
+    }
+    if !sym_meta.file_type().is_file() {
         return Err(DomainError::InvalidArgument(format!(
             "无效的 plist 文件路径: {}",
             request.plist_path.display()
         )));
     }
-    let plist_str = request.plist_path.to_string_lossy();
-    if omm_maintenance::is_apple_or_self_startup_item(&request.label, Some(&plist_str), None, None)
-    {
+
+    let canon_dir = fs::canonicalize(expected_dir).map_err(|_| DomainError::ProtectedPath {
+        path: request.plist_path.clone(),
+        reason: format!(
+            "作用域对应的标准启动项目录不存在或不可访问: {}",
+            expected_dir.display()
+        ),
+    })?;
+    let canon_plist = fs::canonicalize(&request.plist_path).map_err(|_| {
+        DomainError::InvalidArgument(format!(
+            "无法规范化 plist 路径: {}",
+            request.plist_path.display()
+        ))
+    })?;
+    if canon_plist.parent() != Some(canon_dir.as_path()) {
         return Err(DomainError::ProtectedPath {
             path: request.plist_path.clone(),
             reason: format!(
-                "Apple 系统或 OhMyMac 受保护启动项不可修改: {}",
+                "plist 文件必须直接位于对应作用域目录 {} 内",
+                canon_dir.display()
+            ),
+        });
+    }
+
+    let meta = omm_maintenance::inspect_launch_plist_metadata(&canon_plist)?;
+    if let Some(ref plist_label) = meta.label
+        && plist_label != &request.label
+    {
+        return Err(DomainError::InvalidArgument(format!(
+            "plist 内部 Label ({plist_label}) 与请求 Label ({}) 不一致",
+            request.label
+        )));
+    }
+
+    let canon_str = canon_plist.to_string_lossy();
+    if omm_maintenance::is_apple_or_self_startup_item(
+        &request.label,
+        Some(&canon_str),
+        meta.program_path.as_deref(),
+        None,
+    ) {
+        return Err(DomainError::ProtectedPath {
+            path: canon_plist,
+            reason: format!(
+                "Apple 系统、系统二进制或 OhMyMac 受保护启动项不可修改: {}",
                 request.label
             ),
         });
+    }
+    Ok(canon_plist)
+}
+
+/// 校验候选 plist 路径为绝对路径、不含 . 或 .. 穿越段且扩展名为 .plist。
+fn validate_plist_path_syntax(path: &Path) -> Result<(), DomainError> {
+    let raw = path.to_string_lossy();
+    if !path.is_absolute()
+        || raw.split('/').any(|seg| seg == "." || seg == "..")
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "plist 路径必须为绝对路径且禁止包含 . 或 .. 目录穿越".to_string(),
+        });
+    }
+    if path.extension().and_then(|s| s.to_str()) != Some("plist") {
+        return Err(DomainError::InvalidArgument(format!(
+            "无效的 plist 文件路径: {}",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -366,4 +468,111 @@ fn is_valid_bundle_id(bundle_id: &str) -> bool {
         && bundle_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 写入测试用启动项属性列表文件。
+    fn write_plist(path: &Path, label: &str, program: Option<&str>) -> std::io::Result<()> {
+        let prog_xml = program
+            .map(|p| format!("<key>Program</key><string>{p}</string>"))
+            .unwrap_or_default();
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+<key>Label</key><string>{label}</string>{prog_xml}</dict></plist>"
+        );
+        fs::write(path, xml)
+    }
+
+    /// 验证作用域目录绑定严格拒绝符号链接、.. 穿越、域外路径、标签不匹配及系统二进制程序。
+    #[test]
+    fn launch_toggle_validator_blocks_symlinks_traversal_scope_escape_and_mismatch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root = fs::canonicalize(tmp.path())?;
+        let scope_dir = root.join("LaunchAgents");
+        let outside_dir = root.join("Outside");
+        fs::create_dir_all(&scope_dir)?;
+        fs::create_dir_all(&outside_dir)?;
+
+        let valid_plist = scope_dir.join("com.example.valid.plist");
+        let outside_plist = outside_dir.join("com.example.evil.plist");
+        let sys_plist = scope_dir.join("com.example.sysprog.plist");
+        write_plist(
+            &valid_plist,
+            "com.example.valid",
+            Some("/Applications/Example.app/Contents/MacOS/Example"),
+        )?;
+        write_plist(&outside_plist, "com.example.evil", None)?;
+        write_plist(&sys_plist, "com.example.sysprog", Some("/sbin/launchd"))?;
+
+        let ok_req = LaunchItemToggleRequest {
+            operation_id: "op-ok".to_string(),
+            label: "com.example.valid".to_string(),
+            plist_path: valid_plist.clone(),
+            scope: LaunchItemScope::UserAgent,
+            enabled: false,
+        };
+        assert_eq!(
+            validate_launch_toggle_request_in_dir(&ok_req, &scope_dir)?,
+            valid_plist
+        );
+
+        let mismatch = LaunchItemToggleRequest {
+            label: "com.example.other".to_string(),
+            ..ok_req.clone()
+        };
+        assert!(matches!(
+            validate_launch_toggle_request_in_dir(&mismatch, &scope_dir),
+            Err(DomainError::InvalidArgument(_))
+        ));
+
+        let outside = LaunchItemToggleRequest {
+            label: "com.example.evil".to_string(),
+            plist_path: outside_plist.clone(),
+            scope: LaunchItemScope::GlobalDaemon,
+            ..ok_req.clone()
+        };
+        assert!(matches!(
+            validate_launch_toggle_request_in_dir(&outside, &scope_dir),
+            Err(DomainError::ProtectedPath { .. })
+        ));
+
+        let sysprog = LaunchItemToggleRequest {
+            label: "com.example.sysprog".to_string(),
+            plist_path: sys_plist,
+            ..ok_req.clone()
+        };
+        assert!(matches!(
+            validate_launch_toggle_request_in_dir(&sysprog, &scope_dir),
+            Err(DomainError::ProtectedPath { .. })
+        ));
+
+        let traversal = LaunchItemToggleRequest {
+            plist_path: scope_dir.join("../Outside/com.example.evil.plist"),
+            ..ok_req.clone()
+        };
+        assert!(matches!(
+            validate_launch_toggle_request_in_dir(&traversal, &scope_dir),
+            Err(DomainError::ProtectedPath { .. })
+        ));
+
+        #[cfg(unix)]
+        {
+            let link_in_scope = scope_dir.join("com.example.symlink.plist");
+            std::os::unix::fs::symlink(&outside_plist, &link_in_scope)?;
+            let symlink_req = LaunchItemToggleRequest {
+                label: "com.example.evil".to_string(),
+                plist_path: link_in_scope,
+                ..ok_req
+            };
+            assert!(matches!(
+                validate_launch_toggle_request_in_dir(&symlink_req, &scope_dir),
+                Err(DomainError::ProtectedPath { .. })
+            ));
+        }
+        Ok(())
+    }
 }

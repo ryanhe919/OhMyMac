@@ -78,6 +78,7 @@ fn build_stress_plist_config(root: &Path) -> Result<StartupScanConfig, Box<dyn E
             processes.push(ProcessSample {
                 pid,
                 ppid: 1,
+                uid: Some(501),
                 name: format!("FleetWorker{idx}"),
                 executable_path: Some(live_bin_str.clone()),
                 bundle_id: Some("com.fleet.app".to_string()),

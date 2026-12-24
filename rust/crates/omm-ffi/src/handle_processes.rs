@@ -19,13 +19,18 @@ impl OhMyMacCoreHandle {
         Ok(snapshot.into())
     }
 
-    /// 经由不可绕过保护护栏校验后向目标进程发送优雅退出或强制终止信号。
+    /// 经由不可绕过保护护栏与身份防复用复验后向目标进程发送优雅退出或强制终止信号。
     pub async fn terminate_process(
         &self,
         pid: u32,
         signal: FfiProcessSignalKind,
+        expected_name: Option<String>,
+        expected_executable_path: Option<String>,
     ) -> Result<FfiProcessActionResult, FfiError> {
-        let result = self.engine.terminate_process(pid, signal.into()).await?;
+        let result = self
+            .engine
+            .terminate_process(pid, signal.into(), expected_name, expected_executable_path)
+            .await?;
         Ok(result.into())
     }
 }

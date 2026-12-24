@@ -89,9 +89,11 @@ struct PerformanceSudoSheet: View {
       HStack {
         Spacer()
         Button(L10n.tr("common.cancel")) {
+          password = ""
           onCancel()
         }
         .buttonStyle(MacButtonStyle(.secondary))
+        .keyboardShortcut(.cancelAction)
         .disabled(isValidating)
 
         Button {
@@ -105,11 +107,13 @@ struct PerformanceSudoSheet: View {
           }
         }
         .buttonStyle(MacButtonStyle(.primary))
+        .keyboardShortcut(.defaultAction)
         .disabled(password.isEmpty || isValidating)
       }
     }
     .padding(20)
     .frame(width: 440)
+    .interactiveDismissDisabled(isValidating)
     .onAppear {
       fieldFocused = true
     }
@@ -131,8 +135,10 @@ struct PerformanceSudoSheet: View {
         password = ""
         errorMessage = L10n.tr("perf.sudo.incorrect")
       case .notAdminAccount:
+        password = ""
         errorMessage = L10n.tr("perf.sudo.notAdmin")
       case .failed(let message):
+        password = ""
         errorMessage = message
       }
     }

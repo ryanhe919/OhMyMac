@@ -99,6 +99,9 @@ pub struct ProcessSample {
     pub pid: u32,
     /// 父进程编号。
     pub ppid: u32,
+    /// 进程所属数值型系统用户编号（实机采样始终填充，测试构造可选）。
+    #[serde(default)]
+    pub uid: Option<u32>,
     /// 面向用户展示的进程或应用名称。
     pub name: String,
     /// 进程对应的可执行文件绝对路径。
@@ -240,6 +243,7 @@ mod tests {
             processes: vec![ProcessSample {
                 pid: 420,
                 ppid: 1,
+                uid: Some(501),
                 name: "Raycast".to_string(),
                 executable_path: Some(
                     "/Applications/Raycast.app/Contents/MacOS/Raycast".to_string(),

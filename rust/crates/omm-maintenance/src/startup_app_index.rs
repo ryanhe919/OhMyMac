@@ -4,11 +4,43 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use omm_domain::{BackgroundItemKind, GlobalStartupItem, ProcessSample, ProcessSnapshot};
+use omm_domain::{
+    BackgroundItemKind, DomainError, GlobalStartupItem, ProcessSample, ProcessSnapshot,
+};
 use rayon::prelude::*;
 
 use crate::btm_parser::LaunchctlSnapshot;
-use crate::process_guard::normalize_lower_path;
+use crate::process_guard::{normalize_lower_path, path_has_dot_traversal};
+use crate::process_monitor::extract_enclosing_app_bundle;
+
+/// 封装从启动项属性列表文件中提取的标签与主程序路径元数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchPlistMetadata {
+    /// 属性列表中显式声明的 Label 字段（若有）。
+    pub label: Option<String>,
+    /// 结合 Program、ProgramArguments 与 BundleProgram 解析得到的主程序路径。
+    pub program_path: Option<String>,
+}
+
+/// 解析单个启动项属性列表文件的标签与主程序路径供安全校验与启停控制使用。
+pub fn inspect_launch_plist_metadata(path: &Path) -> Result<LaunchPlistMetadata, DomainError> {
+    let value = plist::Value::from_file(path).map_err(|err| {
+        DomainError::InvalidArgument(format!("无法解析 plist 文件 {}: {err}", path.display()))
+    })?;
+    let dict = value.as_dictionary().ok_or_else(|| {
+        DomainError::InvalidArgument(format!("plist 顶层不是字典对象: {}", path.display()))
+    })?;
+    let label = dict
+        .get("Label")
+        .and_then(|v| v.as_string())
+        .map(ToOwned::to_owned);
+    let args = extract_program_args(dict);
+    let program_path = resolve_plist_program_path(dict, path, &args);
+    Ok(LaunchPlistMetadata {
+        label,
+        program_path,
+    })
+}
 
 const GENERIC_INTERPRETER_BINARIES: &[&str] = &[
     // 不应作为孤立应用主体或直接按路径反向匹配进程的通用系统解释器路径
@@ -176,17 +208,30 @@ pub fn is_apple_or_self_startup_item(
         return true;
     }
     for candidate in [plist_path, program_path].into_iter().flatten() {
-        let lower = normalize_lower_path(Path::new(candidate));
-        if lower.starts_with("/system/")
-            || lower.starts_with("/library/apple/")
-            || lower.starts_with("/usr/libexec/")
-            || lower.starts_with("/usr/sbin/")
-            || lower.contains("/ohmymac.app/")
+        let path = Path::new(candidate);
+        if path_has_dot_traversal(path) {
+            return true;
+        }
+        if is_protected_startup_path(&normalize_lower_path(path)) {
+            return true;
+        }
+        if let Ok(canon) = fs::canonicalize(path)
+            && is_protected_startup_path(&normalize_lower_path(&canon))
         {
             return true;
         }
     }
     false
+}
+
+/// 检查小写规范路径是否命中 Apple 系统目录、特权二进制目录或 OhMyMac 自身应用包。
+fn is_protected_startup_path(lower: &str) -> bool {
+    lower.starts_with("/system/")
+        || lower.starts_with("/sbin/")
+        || lower.starts_with("/library/apple/")
+        || lower.starts_with("/usr/libexec/")
+        || lower.starts_with("/usr/sbin/")
+        || lower.contains("/ohmymac.app/")
 }
 
 /// 扫描已安装应用包内置的 LoginItems 与 LaunchAgents 辅助后台项。
@@ -212,6 +257,38 @@ pub(crate) fn scan_embedded_app_items(
         .par_iter()
         .flat_map(|app_path| collect_single_app_embedded(app_path, launchctl, proc_index))
         .collect()
+}
+
+/// 结合 Program、ProgramArguments 与 macOS 13+ BundleProgram 解析启动项主程序路径。
+pub(crate) fn resolve_plist_program_path(
+    dict: &plist::Dictionary,
+    plist_path: &Path,
+    program_args: &[String],
+) -> Option<String> {
+    if let Some(first) = program_args.first()
+        && !first.trim().is_empty()
+    {
+        return Some(first.clone());
+    }
+    let bundle_program = dict
+        .get("BundleProgram")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if bundle_program.starts_with('/') {
+        return Some(bundle_program.to_string());
+    }
+    let plist_str = plist_path.to_string_lossy();
+    if let Some(enclosing_app) = extract_enclosing_app_bundle(&plist_str) {
+        let rel = bundle_program.trim_start_matches('/');
+        let resolved = if rel.to_ascii_lowercase().starts_with("contents/") {
+            enclosing_app.join(rel)
+        } else {
+            enclosing_app.join("Contents").join(rel)
+        };
+        return Some(resolved.to_string_lossy().to_string());
+    }
+    Some(bundle_program.to_string())
 }
 
 /// 从属性列表字典提取 Program 与 ProgramArguments 字符串列表。
@@ -446,7 +523,7 @@ fn build_embedded_helper_item(
         });
     let plist_str = plist_path.to_string_lossy().to_string();
     let program_args = extract_program_args(&dict);
-    let program_path = program_args.first().cloned();
+    let program_path = resolve_plist_program_path(&dict, plist_path, &program_args);
     let is_apple_system = is_apple_or_self_startup_item(
         &label,
         Some(&plist_str),

@@ -31,16 +31,21 @@ async fn handle_startup_items_and_process_governance_round_trip()
             .any(|p| p.pid == std::process::id() && p.is_self_process && p.is_system_protected)
     );
 
-    for blocked_pid in [0, 1, std::process::id()] {
+    for blocked_pid in [0, 1, u32::MAX, std::process::id()] {
         assert!(matches!(
             handle
-                .terminate_process(blocked_pid, FfiProcessSignalKind::GracefulTerminate)
+                .terminate_process(
+                    blocked_pid,
+                    FfiProcessSignalKind::GracefulTerminate,
+                    None,
+                    None
+                )
                 .await,
             Err(FfiError::ProtectedPath { .. })
         ));
         assert!(matches!(
             handle
-                .terminate_process(blocked_pid, FfiProcessSignalKind::ForceKill)
+                .terminate_process(blocked_pid, FfiProcessSignalKind::ForceKill, None, None)
                 .await,
             Err(FfiError::ProtectedPath { .. })
         ));
