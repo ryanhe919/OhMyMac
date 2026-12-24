@@ -623,6 +623,7 @@ dependencies = [
  "libc",
  "omm-cleanup",
  "omm-domain",
+ "omm-maintenance",
  "omm-providers",
  "omm-scanner",
  "omm-storage",
@@ -643,6 +644,18 @@ dependencies = [
  "thiserror",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "omm-maintenance"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "omm-domain",
+ "omm-scanner",
+ "rusqlite",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

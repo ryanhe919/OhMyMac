@@ -9,6 +9,7 @@ publish = false
 libc.workspace = true
 omm-cleanup.workspace = true
 omm-domain.workspace = true
+omm-maintenance.workspace = true
 omm-providers.workspace = true
 omm-scanner.workspace = true
 omm-storage.workspace = true

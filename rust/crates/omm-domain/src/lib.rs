@@ -2,6 +2,7 @@
 
 mod cleanup;
 mod error;
+mod maintenance;
 mod safety;
 mod smart_care;
 mod software;
@@ -13,6 +14,11 @@ pub use cleanup::{
     CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel, CleanupScanReport,
 };
 pub use error::DomainError;
+pub use maintenance::{
+    MaintenanceLogEvent, MaintenanceOverview, MaintenanceRiskLevel, MaintenanceRunReport,
+    MaintenanceRunRequest, MaintenanceTaskDescriptor, MaintenanceTaskId, MaintenanceTaskResult,
+    MaintenanceTaskStatus, MaintenanceVolumeOption,
+};
 pub use safety::{MacOsSafetyGuard, SafetyGuard};
 pub use smart_care::{
     HealthGrade, HealthScoreFactor, MacHealthScore, RecommendationPriority, SmartCareCard,

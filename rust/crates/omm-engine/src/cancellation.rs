@@ -34,6 +34,8 @@ impl CancellationSignal {
     pub(crate) async fn cancelled(&self) {
         loop {
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.is_cancelled() {
                 return;
             }

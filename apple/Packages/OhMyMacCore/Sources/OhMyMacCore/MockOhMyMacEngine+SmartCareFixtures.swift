@@ -34,9 +34,9 @@ extension MockOhMyMacEngine {
       ),
       HealthScoreFactor(
         key: "future_slots",
-        title: "保护与性能扩展槽位",
+        title: "安全保护扩展槽位",
         impact: 0,
-        detail: "安全防护（M6）与性能优化（M4）已预留标准接入槽位，当前仅基于已落地真实指标评分。"
+        detail: "安全防护（M6）已预留标准接入槽位；性能优化维护（M4）已正式接入实时维护概览。"
       ),
     ]
   )
@@ -72,9 +72,9 @@ extension MockOhMyMacEngine {
       ),
       HealthScoreFactor(
         key: "future_slots",
-        title: "保护与性能扩展槽位",
+        title: "安全保护扩展槽位",
         impact: 0,
-        detail: "安全防护（M6）与性能优化（M4）已预留标准接入槽位。"
+        detail: "安全防护（M6）已预留标准接入槽位；性能优化维护（M4）已正式接入实时维护概览。"
       ),
     ]
   )
@@ -140,10 +140,11 @@ extension MockOhMyMacEngine {
       ),
       SmartCareCard(
         dimension: .speedUp,
-        status: .plannedSlot,
-        headline: "M4 维护模块预留槽位",
-        detail: "系统维护任务与后台项优化将于 M4 里程碑接入，当前不生成虚构内存释放数字。",
-        targetSection: "smart_care"
+        status: .actionable,
+        headline: "4 项推荐安全维护待运行",
+        detail: "可用内存 12.88 GB / 34.36 GB（约 38%）；共提供 8 项系统维护例程。",
+        issueCount: 4,
+        targetSection: "performance"
       ),
       SmartCareCard(
         dimension: .update,
@@ -171,7 +172,7 @@ extension MockOhMyMacEngine {
       healthScore: Self.sampleHealthScore,
       totalReclaimableBytes: totalReclaimable,
       safeReclaimableBytes: safeReclaimable,
-      totalIssueCount: UInt32(cleanItems.count + declutterItems.count + 3),
+      totalIssueCount: UInt32(cleanItems.count + declutterItems.count + 3 + 4),
       safeActionableItemIDs: safeIDs,
       cleanupReport: cleanup,
       recommendations: Self.sampleSmartCareRecommendations,
@@ -199,10 +200,10 @@ extension MockOhMyMacEngine {
         ),
         SmartCareCard(
           dimension: .speedUp,
-          status: .plannedSlot,
-          headline: "M4 维护模块预留槽位",
-          detail: "系统维护任务与后台项优化将于 M4 里程碑接入。",
-          targetSection: "smart_care"
+          status: .clean,
+          headline: "系统维护状态良好",
+          detail: "可用内存 12.88 GB / 34.36 GB；近期已执行系统维护例程。",
+          targetSection: "performance"
         ),
         SmartCareCard(
           dimension: .update,

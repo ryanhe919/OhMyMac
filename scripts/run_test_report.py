@@ -71,6 +71,8 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
       SuiteSpec("Unit (Swift)", "FeatureSmartCare 单元测试", ["swift", "test", "--filter", "SmartCareStoreUnitTests"], "apple/Packages/FeatureSmartCare"),
       SuiteSpec("Stress (Swift)", "FeatureSmartCare 高容量压测", ["swift", "test", "--filter", "SmartCareStoreStressTests"], "apple/Packages/FeatureSmartCare"),
       SuiteSpec("E2E (Swift)", "FeatureSmartCare 闭环端到端测试", ["swift", "test", "--filter", "SmartCareE2ETests"], "apple/Packages/FeatureSmartCare"),
+      SuiteSpec("Unit (Swift)", "FeaturePerformance 单元测试", ["swift", "test", "--filter", "PerformanceStoreUnitTests"], "apple/Packages/FeaturePerformance"),
+      SuiteSpec("Stress (Swift)", "FeaturePerformance 高容量压测", ["swift", "test", "--filter", "PerformanceStoreStressTests"], "apple/Packages/FeaturePerformance"),
       SuiteSpec("Visual (Swift)", "OhMyMacShell 视觉场景与稳定性测试", ["swift", "test", "--filter", "OhMyMacVisualTests\\.OhMyMacVisualTests"], "apple/Packages/OhMyMacShell"),
       SuiteSpec("Visual (Swift)", "OhMyMacShell 严格像素与指纹回归测试", ["swift", "test", "--filter", "VisualRegressionTests"], "apple/Packages/OhMyMacShell"),
   ]

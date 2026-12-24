@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use omm_domain::{
     ActivityModule, ActivityStatus, CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem,
-    CleanupRiskLevel, NewActivityEvent, SmartCareDimension, SmartCareDimensionStatus,
-    SmartCarePreferences,
+    CleanupRiskLevel, MaintenanceRunRequest, MaintenanceTaskId, MaintenanceTaskStatus,
+    NewActivityEvent, SmartCareDimension, SmartCareDimensionStatus, SmartCarePreferences,
 };
 use omm_storage::SqliteStorage;
 
@@ -354,4 +354,100 @@ fn safe_one_click_filter_rejects_unsafe_paths_and_irreversible_items() {
     let (clean, declutter) = partition_cleanup_report(Some(&report));
     assert_eq!(clean.safe_item_ids, vec!["safe-trash".to_string()]);
     assert!(declutter.safe_item_ids.is_empty());
+}
+
+/// 验证智能养护 SpeedUp 卡片已接入真实维护概览且性能维护运行后自动落盘活动历史。
+#[tokio::test]
+async fn smart_care_speed_up_slot_is_live_and_records_performance_activity()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = OhMyMacEngine::with_providers(vec![]);
+    let overview = engine.maintenance_overview().await;
+    assert_eq!(overview.tasks.len(), 8);
+    assert_eq!(overview.recommended_task_count, 4);
+    assert!(!overview.volumes.is_empty());
+
+    let prefs = SmartCarePreferences {
+        include_cleanup: false,
+        include_protection: true,
+        include_performance: true,
+        include_updates: false,
+        include_clutter: false,
+        deep_scan_enabled: false,
+    };
+    let report = engine
+        .run_smart_care_scan_with_cleanup_config(
+            None,
+            Some(prefs),
+            Some(make_sandbox_cleanup_config(vec![])),
+            |_| {},
+        )
+        .await?;
+    assert_eq!(report.cards[1].dimension, SmartCareDimension::Protect);
+    assert_eq!(
+        report.cards[1].status,
+        SmartCareDimensionStatus::PlannedSlot
+    );
+    assert_eq!(report.cards[2].dimension, SmartCareDimension::SpeedUp);
+    assert_ne!(
+        report.cards[2].status,
+        SmartCareDimensionStatus::PlannedSlot
+    );
+    assert_eq!(report.cards[2].target_section, "performance");
+    assert_eq!(report.cards[2].status, SmartCareDimensionStatus::Actionable);
+
+    assert!(
+        engine
+            .run_maintenance_tasks(
+                MaintenanceRunRequest {
+                    task_ids: vec![],
+                    target_volume: None,
+                    operation_id: None,
+                },
+                |_| {},
+            )
+            .await
+            .is_err()
+    );
+
+    let blocked_report = engine
+        .run_maintenance_tasks(
+            MaintenanceRunRequest {
+                task_ids: vec![MaintenanceTaskId::ReindexSpotlight],
+                target_volume: Some("/System/Volumes/VM".to_string()),
+                operation_id: Some("eng-maint-sec".to_string()),
+            },
+            |_| {},
+        )
+        .await?;
+    assert_eq!(blocked_report.blocked_count, 1);
+    assert_eq!(
+        blocked_report.results[0].status,
+        MaintenanceTaskStatus::Blocked
+    );
+
+    let perf_events = engine.list_activities(10, Some(ActivityModule::Performance))?;
+    assert_eq!(perf_events.len(), 1);
+    assert_eq!(perf_events[0].module, ActivityModule::Performance);
+
+    let pre_cancel_id = "eng-early-cancel-op".to_string();
+    assert!(!engine.cancel_operation(&pre_cancel_id));
+    let cancelled_report = engine
+        .run_maintenance_tasks(
+            MaintenanceRunRequest {
+                task_ids: vec![MaintenanceTaskId::PeriodicMaintenance],
+                target_volume: None,
+                operation_id: Some(pre_cancel_id),
+            },
+            |_| {},
+        )
+        .await?;
+    assert_eq!(cancelled_report.blocked_count, 0);
+    assert_eq!(
+        cancelled_report.results[0].status,
+        MaintenanceTaskStatus::Cancelled
+    );
+    let updated_perf = engine.list_activities(10, Some(ActivityModule::Performance))?;
+    assert_eq!(updated_perf.len(), 2);
+    assert_eq!(updated_perf[0].status, ActivityStatus::Cancelled);
+    Ok(())
 }

@@ -21,6 +21,9 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   var mockSmartCarePreferences: SmartCarePreferences
   var mockSmartCareReport: SmartCareReport?
   var mockHealthScore: MacHealthScore
+  var mockMaintenanceOverview: MaintenanceOverview
+  var mockMailRunning: Bool
+  var mockCancelledOperationIDs: Set<String>
   private let scanError: String?
   private let simulatedDelayMs: UInt64
 
@@ -55,6 +58,9 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     self.mockSmartCarePreferences = SmartCarePreferences()
     self.mockSmartCareReport = smartCareReport
     self.mockHealthScore = healthScore
+    self.mockMaintenanceOverview = Self.sampleMaintenanceOverview
+    self.mockMailRunning = false
+    self.mockCancelledOperationIDs = []
     self.scanError = scanError
     self.simulatedDelayMs = simulatedDelayMs
     self.mockOutdated = outdated
@@ -557,8 +563,11 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     return true
   }
 
-  /// 模拟取消正在执行的操作并返回成功
+  /// 模拟取消正在执行的操作并记录取消编号供长耗时任务感知
   public func cancelOperation(operationID: String) -> Bool {
-    true
+    _ = stateLock.withLock {
+      mockCancelledOperationIDs.insert(operationID)
+    }
+    return true
   }
 }

@@ -131,16 +131,13 @@ public final class SmartCareStore {
       return report.cards
     }
     return SmartCareDimension.allCases.map { dimension in
-      let status: SmartCareDimensionStatus =
-        (dimension == .protect || dimension == .speedUp) ? .plannedSlot : .clean
+      let status: SmartCareDimensionStatus = dimension == .protect ? .plannedSlot : .clean
       return SmartCareCard(
         dimension: dimension,
         status: status,
         headline: status.displayName,
         detail: L10n.tr("smartCare.prescan.hint"),
-        targetSection: dimension == .update
-          ? "software"
-          : (dimension == .clean || dimension == .declutter ? "deep_cleanup" : "smart_care")
+        targetSection: dimension.targetSection
       )
     }
   }

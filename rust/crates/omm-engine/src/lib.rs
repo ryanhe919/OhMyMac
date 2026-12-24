@@ -6,6 +6,7 @@ mod brew_progress;
 mod brew_upgrade;
 mod cancellation;
 mod launchctl;
+mod maintenance;
 mod mas;
 mod persistence;
 mod process_exec;
@@ -22,11 +23,13 @@ pub use brew_upgrade::{BrewAdoptCaskRequest, BrewInstallRequest};
 pub use launchctl::LaunchItemToggleRequest;
 pub use smart_care::SmartCareOrchestrator;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
+
+const MAX_EARLY_CANCELLATIONS: usize = 128; // 预先取消操作编号墓碑集合的最大保留上限
 
 use cancellation::CancellationSignal;
 use omm_cleanup::DeepCleanupService;
@@ -35,6 +38,7 @@ use omm_domain::{
     CleanupScanReport, CoreHealthInfo, DomainError, GlobalSpaceReport, InstallSource,
     LaunchItemRecord, ScanProgressEvent, SmartCareReport, SoftwareItem, SoftwareProvider,
 };
+use omm_maintenance::MaintenanceService;
 use omm_providers::{AppBundleProvider, HomebrewProvider, merge_software_items};
 use omm_storage::{InMemorySoftwareStore, SqliteStorage};
 use omm_uninstaller::UninstallerService;
@@ -44,11 +48,13 @@ pub struct OhMyMacEngine {
     providers: Vec<Arc<dyn SoftwareProvider>>,
     uninstaller: UninstallerService,
     cleanup: DeepCleanupService,
+    maintenance: MaintenanceService,
     storage: InMemorySoftwareStore,
     persistent_store: Arc<SqliteStorage>,
     last_smart_care: RwLock<Option<SmartCareReport>>,
     started_at: Instant,
     cancellations: Mutex<HashMap<String, Arc<CancellationSignal>>>,
+    early_cancellations: Mutex<VecDeque<String>>,
     inventory_write_lock: Mutex<()>,
     inventory_generation: AtomicU64,
 }
@@ -65,11 +71,13 @@ impl OhMyMacEngine {
             providers,
             uninstaller: UninstallerService::default(),
             cleanup: DeepCleanupService::default(),
+            maintenance: MaintenanceService,
             storage: InMemorySoftwareStore::default(),
             persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
             last_smart_care: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
+            early_cancellations: Mutex::new(VecDeque::new()),
             inventory_write_lock: Mutex::new(()),
             inventory_generation: AtomicU64::new(0),
         };
@@ -105,11 +113,13 @@ impl OhMyMacEngine {
             providers,
             uninstaller: UninstallerService::default(),
             cleanup: DeepCleanupService::default(),
+            maintenance: MaintenanceService,
             storage: InMemorySoftwareStore::default(),
             persistent_store,
             last_smart_care: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
+            early_cancellations: Mutex::new(VecDeque::new()),
             inventory_write_lock: Mutex::new(()),
             inventory_generation: AtomicU64::new(0),
         }
@@ -280,13 +290,23 @@ impl OhMyMacEngine {
         })
     }
 
-    /// 取消指定操作标识对应的运行中异步任务。
+    /// 取消指定操作标识对应的运行中异步任务，并对尚未注册的编号写入有界预取消墓碑。
     pub fn cancel_operation(&self, operation_id: &str) -> bool {
         if let Ok(map) = self.cancellations.lock()
             && let Some(signal) = map.get(operation_id)
         {
             signal.trigger();
             return true;
+        }
+        let trimmed = operation_id.trim();
+        if !trimmed.is_empty()
+            && let Ok(mut early) = self.early_cancellations.lock()
+            && !early.iter().any(|existing| existing == trimmed)
+        {
+            if early.len() >= MAX_EARLY_CANCELLATIONS {
+                let _ = early.pop_front();
+            }
+            early.push_back(trimmed.to_string());
         }
         false
     }
@@ -352,9 +372,22 @@ impl OhMyMacEngine {
         self.cleanup.execute_cli_action(request).await
     }
 
-    /// 为新启动的操作注册并返回可触发取消的信号对象。
+    /// 为新启动的操作注册并返回可触发取消的信号对象，若命中预取消墓碑则立即标记取消。
     pub(crate) fn register_cancellation(&self, operation_id: &str) -> Arc<CancellationSignal> {
         let cancel_signal = Arc::new(CancellationSignal::new());
+        let pre_cancelled = if let Ok(mut early) = self.early_cancellations.lock() {
+            if let Some(pos) = early.iter().position(|id| id == operation_id) {
+                let _ = early.remove(pos);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if pre_cancelled {
+            cancel_signal.trigger();
+        }
         if let Ok(mut map) = self.cancellations.lock() {
             map.insert(operation_id.to_string(), Arc::clone(&cancel_signal));
         }

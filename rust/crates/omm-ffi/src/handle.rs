@@ -3,11 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use omm_domain::{CleanupActionRequest, OperationLogEvent, ScanProgressEvent};
+use omm_domain::{CleanupActionRequest, MaintenanceLogEvent, OperationLogEvent, ScanProgressEvent};
 use omm_engine::{OhMyMacEngine, SudoAskpassCallback};
 
 use crate::models_cleanup::{
     FfiCleanupActionOutcome, FfiCleanupActionRequest, FfiCleanupConfig, FfiCleanupScanReport,
+};
+use crate::models_maintenance::{
+    FfiMaintenanceOverview, FfiMaintenanceRunReport, FfiMaintenanceRunRequest,
+    MaintenanceLogListener,
 };
 use crate::models_smart_care::{FfiMacHealthScore, FfiSmartCareReport};
 use crate::models_software::{
@@ -32,6 +36,17 @@ fn build_log_callback(
     listener: Option<Box<dyn OperationLogListener>>,
 ) -> impl Fn(OperationLogEvent) + Send + Sync + 'static {
     let listener: Option<Arc<dyn OperationLogListener>> = listener.map(Arc::from);
+    move |event| {
+        if let Some(ref callback) = listener {
+            callback.on_log(event.into());
+        }
+    }
+}
+
+/// 构造转发给宿主系统维护日志监听器的实时日志回调。
+fn build_maintenance_log_callback(
+    listener: Option<Box<dyn MaintenanceLogListener>>,
+) -> impl Fn(MaintenanceLogEvent) + Send + Sync {
     move |event| {
         if let Some(ref callback) = listener {
             callback.on_log(event.into());
@@ -527,5 +542,23 @@ impl OhMyMacCoreHandle {
     /// 计算并返回当前透明可解释的 Mac 综合健康评分。
     pub fn get_mac_health_score(&self) -> Result<FfiMacHealthScore, FfiError> {
         Ok(self.engine.compute_health_score()?.into())
+    }
+
+    /// 异步采集系统性能维护任务目录、可选 Spotlight 卷与实时内存概览。
+    pub async fn maintenance_overview(&self) -> FfiMaintenanceOverview {
+        self.engine.maintenance_overview().await.into()
+    }
+
+    /// 异步执行选定的系统性能维护任务集合并流式回传实时执行日志。
+    pub async fn run_maintenance_tasks(
+        &self,
+        request: FfiMaintenanceRunRequest,
+        listener: Option<Box<dyn MaintenanceLogListener>>,
+    ) -> Result<FfiMaintenanceRunReport, FfiError> {
+        let report = self
+            .engine
+            .run_maintenance_tasks(request.into(), build_maintenance_log_callback(listener))
+            .await?;
+        Ok(report.into())
     }
 }
