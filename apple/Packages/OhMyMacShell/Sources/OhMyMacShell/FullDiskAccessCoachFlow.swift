@@ -17,11 +17,11 @@ public enum FDACoachStep: Int, CaseIterable, Identifiable, Sendable {
 
   public var shortLabel: String {
     switch self {
-    case .openFullDiskAccessPane: "进入完全磁盘访问权限"
-    case .addApp: "添加应用"
-    case .enableToggle: "开启权限"
-    case .relaunch: "重新打开"
-    case .granted: "已完成"
+    case .openFullDiskAccessPane: L10n.tr("fda.coach.step.openPane")
+    case .addApp: L10n.tr("fda.coach.step.addApp")
+    case .enableToggle: L10n.tr("fda.coach.step.enable")
+    case .relaunch: L10n.tr("fda.coach.step.relaunch")
+    case .granted: L10n.tr("fda.coach.step.granted")
     }
   }
 
@@ -209,17 +209,19 @@ public struct FullDiskAccessCoachCardView: View {
       MacControlGroup {
         HStack {
           if session.currentStep != session.guideSteps.first && session.currentStep != .granted {
-            Button("上一步") { session.previousStep() }.buttonStyle(MacButtonStyle())
+            Button(L10n.tr("fda.coach.previous")) { session.previousStep() }.buttonStyle(
+              MacButtonStyle())
           }
           Spacer()
           if session.currentStep == .granted {
-            Button("完成", action: onClose).buttonStyle(MacButtonStyle(.primary))
+            Button(L10n.tr("common.done"), action: onClose).buttonStyle(MacButtonStyle(.primary))
           } else if session.currentStep == .relaunch {
-            Button("重新打开 OhMyMac", action: onRelaunch)
+            Button(L10n.tr("fda.coach.relaunchApp"), action: onRelaunch)
               .buttonStyle(MacButtonStyle(.primary))
               .disabled(session.fdaStatus.appBundleURL.pathExtension != "app")
           } else {
-            Button("下一步") { session.advanceStep() }.buttonStyle(MacButtonStyle(.primary))
+            Button(L10n.tr("fda.coach.next")) { session.advanceStep() }.buttonStyle(
+              MacButtonStyle(.primary))
           }
         }
       }
@@ -228,15 +230,22 @@ public struct FullDiskAccessCoachCardView: View {
       if session.currentStep != .granted {
         MacRule()
         HStack(spacing: 8) {
-          Text(session.isSystemSettingsVisible ? "等待授权" : "设置未打开")
-            .font(.system(size: 12))
-            .foregroundStyle(OhMyMacTheme.detail)
+          Text(
+            session.isSystemSettingsVisible
+              ? L10n.tr("fda.coach.waiting") : L10n.tr("fda.coach.settingsClosed")
+          )
+          .font(.system(size: 12))
+          .foregroundStyle(OhMyMacTheme.detail)
           Spacer()
           MacControlGroup {
             HStack(spacing: 6) {
-              Button("重开设置", action: onOpenSettings)
-              Button(session.isCheckingStatus ? "检测中…" : "重新检测", action: onCheckNow)
-                .disabled(session.isCheckingStatus)
+              Button(L10n.tr("fda.coach.reopenSettings"), action: onOpenSettings)
+              Button(
+                session.isCheckingStatus
+                  ? L10n.tr("fda.guide.checking") : L10n.tr("fda.guide.recheck"),
+                action: onCheckNow
+              )
+              .disabled(session.isCheckingStatus)
             }
             .buttonStyle(MacButtonStyle(.link))
           }
@@ -254,7 +263,7 @@ public struct FullDiskAccessCoachCardView: View {
   private var header: some View {
     HStack(spacing: 9) {
       MacArtwork.mark.view(26)
-      Text("磁盘权限引导").fontWeight(.semibold)
+      Text(L10n.tr("fda.coach.title")).fontWeight(.semibold)
       if session.currentStep != .granted {
         Text("\(session.stepNumber(for: session.currentStep)) / \(session.guideSteps.count)")
           .font(.system(size: 12).monospacedDigit()).foregroundStyle(OhMyMacTheme.detail)
@@ -263,11 +272,12 @@ public struct FullDiskAccessCoachCardView: View {
       MacControlGroup(spacing: 6) {
         HStack(spacing: 8) {
           MacIconButton(
-            session.showSpotlightOverlay ? "隐藏高亮框" : "显示高亮框",
+            session.showSpotlightOverlay
+              ? L10n.tr("fda.coach.hideHighlight") : L10n.tr("fda.coach.showHighlight"),
             symbol: session.showSpotlightOverlay ? "viewfinder.circle.fill" : "viewfinder.circle",
             style: .accessory
           ) { session.showSpotlightOverlay.toggle() }
-          MacIconButton("关闭引导", symbol: "xmark", style: .close, action: onClose)
+          MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close, action: onClose)
             .keyboardShortcut(.cancelAction)
         }
       }
@@ -291,7 +301,9 @@ public struct FullDiskAccessCoachCardView: View {
         }
         .buttonStyle(.plain)
         .help(step.shortLabel)
-        .accessibilityLabel("第 \(session.stepNumber(for: step)) 步，\(step.shortLabel)")
+        .accessibilityLabel(
+          L10n.tr("fda.coach.stepAccessibility", session.stepNumber(for: step), step.shortLabel)
+        )
         .accessibilityAddTraits(step == session.currentStep ? .isSelected : [])
       }
     }
@@ -299,26 +311,21 @@ public struct FullDiskAccessCoachCardView: View {
 
   private var title: String {
     switch session.currentStep {
-    case .openFullDiskAccessPane: "进入完全磁盘访问权限"
-    case .addApp: "添加 OhMyMac"
-    case .enableToggle: "打开应用开关"
-    case .relaunch: "退出并重新打开"
-    case .granted: "权限已开启"
+    case .openFullDiskAccessPane: L10n.tr("fda.coach.title.openPane")
+    case .addApp: L10n.tr("fda.coach.title.addApp")
+    case .enableToggle: L10n.tr("fda.coach.title.enable")
+    case .relaunch: L10n.tr("fda.coach.title.relaunch")
+    case .granted: L10n.tr("fda.coach.title.granted")
     }
   }
 
   private var instruction: String {
     switch session.currentStep {
-    case .openFullDiskAccessPane:
-      "在“隐私与安全性”中选择“完全磁盘访问权限”。"
-    case .addApp:
-      "将应用拖入设置列表，或点「＋」后按 ⌘⇧G 粘贴路径。列表中已有时可直接继续。"
-    case .enableToggle:
-      "找到 OhMyMac，开启右侧开关，按系统提示验证身份并允许访问。"
-    case .relaunch:
-      "在系统提示中选择“退出并重新打开”。如果选择了“稍后”，也可以用下方按钮重新启动。"
-    case .granted:
-      "已检测到授权，OhMyMac 可以读取受保护的应用数据。"
+    case .openFullDiskAccessPane: L10n.tr("fda.coach.desc.openPane")
+    case .addApp: L10n.tr("fda.coach.desc.addApp")
+    case .enableToggle: L10n.tr("fda.coach.desc.enable")
+    case .relaunch: L10n.tr("fda.coach.desc.relaunch")
+    case .granted: L10n.tr("fda.coach.desc.granted")
     }
   }
 
@@ -345,7 +352,7 @@ public struct FullDiskAccessCoachCardView: View {
         session.hasDraggedApp = true
         return NSItemProvider(object: session.fdaStatus.appBundleURL as NSURL)
       }
-      .help("拖入系统设置列表，或点击加号并粘贴路径：\(session.fdaStatus.appPath)")
+      .help(L10n.tr("fda.coach.dragHelp", session.fdaStatus.appPath))
       AccessPathActions(status: session.fdaStatus)
     case .enableToggle:
       exampleRow {
@@ -355,11 +362,11 @@ public struct FullDiskAccessCoachCardView: View {
         AccessSwitchIllustration()
       }
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel("开关示意，请在系统设置中开启")
+      .accessibilityLabel(L10n.tr("fda.switchLabel"))
     case .relaunch:
       exampleRow {
         Image(systemName: "arrow.clockwise")
-        Text("退出并重新打开 · Quit & Reopen")
+        Text(L10n.tr("fda.coach.relaunchRow"))
       }
     case .granted:
       EmptyView()

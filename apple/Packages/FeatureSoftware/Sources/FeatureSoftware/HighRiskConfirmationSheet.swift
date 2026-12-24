@@ -186,7 +186,7 @@ public struct HighRiskConfirmationSheet: View {
       // Affected Targets List
       if !action.targets.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
-          MacSectionTitle("影响范围（\(action.targets.count) 项）")
+          MacSectionTitle(L10n.tr("confirm.scopeTitle", action.targets.count))
           OhMyMacScrollView(trailingInset: 0) {
             MacGroup(cornerRadius: 14, horizontalPadding: 12) {
               ForEach(Array(action.targets.enumerated()), id: \.element.id) { idx, target in
@@ -204,7 +204,7 @@ public struct HighRiskConfirmationSheet: View {
       if let cmd = action.copyableCommand, !cmd.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
           HStack {
-            MacSectionTitle("将执行的命令预览")
+            MacSectionTitle(L10n.tr("confirm.commandTitle"))
             Spacer()
             Button {
               NSPasteboard.general.clearContents()
@@ -212,7 +212,7 @@ public struct HighRiskConfirmationSheet: View {
               copiedCommand = true
             } label: {
               Label(
-                copiedCommand ? "已复制命令" : "复制命令",
+                copiedCommand ? L10n.tr("confirm.copiedCommand") : L10n.tr("confirm.copyCommand"),
                 systemImage: copiedCommand ? "checkmark" : "doc.on.doc"
               )
               .font(.system(size: 11.5, weight: .medium))
@@ -242,12 +242,12 @@ public struct HighRiskConfirmationSheet: View {
 
       // Footer Buttons
       HStack(spacing: 10) {
-        Text("高危操作需二次确认后才会执行")
+        Text(L10n.tr("confirm.footerHint"))
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
         Spacer()
 
-        Button("取消", action: onCancel)
+        Button(L10n.tr("common.cancel"), action: onCancel)
           .buttonStyle(MacButtonStyle(.secondary))
           .keyboardShortcut(.cancelAction)
           .disabled(isExecuting)
@@ -255,7 +255,7 @@ public struct HighRiskConfirmationSheet: View {
         Button(action: onConfirm) {
           HStack(spacing: 6) {
             if isExecuting { ProgressView().controlSize(.small) }
-            Text(isExecuting ? "正在执行…" : action.confirmButtonTitle)
+            Text(isExecuting ? L10n.tr("confirm.executing") : action.confirmButtonTitle)
           }
         }
         .buttonStyle(MacButtonStyle(action.riskLevel == .destructive ? .destructive : .primary))
@@ -271,9 +271,11 @@ public struct HighRiskConfirmationSheet: View {
     .macSheetSurface()
     .interactiveDismissDisabled(isExecuting)
     .overlay(alignment: .topTrailing) {
-      MacIconButton("关闭确认窗口", symbol: "xmark", style: .close, action: onCancel)
-        .padding(14)
-        .disabled(isExecuting)
+      MacIconButton(
+        L10n.tr("confirm.closeTooltip"), symbol: "xmark", style: .close, action: onCancel
+      )
+      .padding(14)
+      .disabled(isExecuting)
     }
     .task(id: copiedCommand) {
       guard copiedCommand else { return }
@@ -296,7 +298,7 @@ public struct HighRiskConfirmationSheet: View {
           .background(Theme.accentBlue.opacity(0.12), in: Capsule())
 
         if target.isRunning {
-          Text("运行中·将先关闭")
+          Text(L10n.tr("confirm.badge.running"))
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(Theme.brewAmber)
             .padding(.horizontal, 6)
@@ -307,7 +309,7 @@ public struct HighRiskConfirmationSheet: View {
         if target.requiresAdmin {
           HStack(spacing: 3) {
             Image(systemName: "lock.fill").font(.system(size: 8.5))
-            Text("需管理员")
+            Text(L10n.tr("confirm.badge.admin"))
           }
           .font(.system(size: 10, weight: .semibold))
           .foregroundStyle(Theme.dangerCoral)

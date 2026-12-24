@@ -28,14 +28,16 @@ public struct CleanupSettingsSheet: View {
       VStack(spacing: 0) {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
-            Text("深度清理扫描设置")
+            Text(L10n.tr("cleanup.settings.title"))
               .font(.system(size: 17, weight: .semibold, design: .rounded))
-            Text("配置休眠项目阈值、自定义扫描文件夹、启用的策略与永久忽略名单。")
+            Text(L10n.tr("cleanup.settings.subtitle"))
               .font(.system(size: 12))
               .foregroundStyle(.secondary)
           }
           Spacer()
-          GlassBubbleButton(systemImage: "xmark", tooltip: "关闭", fixedWidth: 28, action: onCancel)
+          GlassBubbleButton(
+            systemImage: "xmark", tooltip: L10n.tr("common.close"), fixedWidth: 28, action: onCancel
+          )
         }
         .padding(.horizontal, 20)
         .padding(.top, 18)
@@ -54,14 +56,16 @@ public struct CleanupSettingsSheet: View {
         }
 
         HStack(spacing: 10) {
-          GlassBubbleButton("恢复默认", systemImage: "arrow.counterclockwise") {
+          GlassBubbleButton(
+            L10n.tr("cleanup.settings.restoreDefault"), systemImage: "arrow.counterclockwise"
+          ) {
             draft = CleanupConfig()
             onReset()
           }
           Spacer()
-          GlassBubbleButton("取消", systemImage: "xmark", action: onCancel)
+          GlassBubbleButton(L10n.tr("common.cancel"), systemImage: "xmark", action: onCancel)
           GlassBubbleButton(
-            "保存设置",
+            L10n.tr("cleanup.settings.save"),
             systemImage: "checkmark",
             tint: OhMyMacTheme.accentBlue,
             isProminent: true
@@ -80,18 +84,18 @@ public struct CleanupSettingsSheet: View {
   private var thresholdsCard: some View {
     GlassSurfaceCard(padding: 14, cornerRadius: 15) {
       VStack(alignment: .leading, spacing: 12) {
-        Text("时间与体积阈值")
+        Text(L10n.tr("cleanup.settings.thresholds"))
           .font(.system(size: 13.5, weight: .semibold))
 
         thresholdRow(
-          title: "休眠项目闲置天数",
-          subtitle: "源码与 Git 超过该天数未修改时建议清理依赖/构建物",
-          valueText: "\(draft.staleProjectDays) 天"
+          title: L10n.tr("cleanup.settings.staleDays"),
+          subtitle: L10n.tr("cleanup.settings.staleDaysHint"),
+          valueText: L10n.tr("common.daysShort", Int(draft.staleProjectDays))
         ) {
           HStack(spacing: 5) {
             ForEach([14, 30, 60, 90, 180], id: \.self) { days in
               presetChip(
-                "\(days)天",
+                L10n.tr("common.daysShort", days),
                 isSelected: draft.staleProjectDays == UInt32(days)
               ) {
                 draft.staleProjectDays = UInt32(days)
@@ -101,8 +105,8 @@ public struct CleanupSettingsSheet: View {
         }
 
         thresholdRow(
-          title: "重复文件最小体积",
-          subtitle: "低于该体积的小文件不参与全量哈希比对",
+          title: L10n.tr("cleanup.settings.dupMinSize"),
+          subtitle: L10n.tr("cleanup.settings.dupMinSizeHint"),
           valueText: "\(max(draft.duplicateMinBytes / 1_048_576, 1)) MB"
         ) {
           HStack(spacing: 5) {
@@ -118,14 +122,14 @@ public struct CleanupSettingsSheet: View {
         }
 
         thresholdRow(
-          title: "Docker 镜像/容器闲置天数",
-          subtitle: "悬空镜像立即识别，带标签无依赖镜像需超过该天数",
-          valueText: "\(draft.dockerUnusedDays) 天"
+          title: L10n.tr("cleanup.settings.dockerDays"),
+          subtitle: L10n.tr("cleanup.settings.dockerDaysHint"),
+          valueText: L10n.tr("common.daysShort", Int(draft.dockerUnusedDays))
         ) {
           HStack(spacing: 5) {
             ForEach([14, 30, 60, 90], id: \.self) { days in
               presetChip(
-                "\(days)天",
+                L10n.tr("common.daysShort", days),
                 isSelected: draft.dockerUnusedDays == UInt32(days)
               ) {
                 draft.dockerUnusedDays = UInt32(days)
@@ -135,8 +139,8 @@ public struct CleanupSettingsSheet: View {
         }
 
         thresholdRow(
-          title: "大文件雷达最小体积",
-          subtitle: "单文件超过该体积且长期未修改时列出提醒",
+          title: L10n.tr("cleanup.settings.largeMinSize"),
+          subtitle: L10n.tr("cleanup.settings.largeMinSizeHint"),
           valueText: draft.largeFileMinBytes >= 1_073_741_824
             ? "\(draft.largeFileMinBytes / 1_073_741_824) GB"
             : "\(draft.largeFileMinBytes / 1_048_576) MB"
@@ -154,14 +158,14 @@ public struct CleanupSettingsSheet: View {
         }
 
         thresholdRow(
-          title: "大文件未修改天数",
-          subtitle: "结合上方体积阈值共同筛选长期未动的大文件",
-          valueText: "\(draft.largeFileInactiveDays) 天"
+          title: L10n.tr("cleanup.settings.largeDays"),
+          subtitle: L10n.tr("cleanup.settings.largeDaysHint"),
+          valueText: L10n.tr("common.daysShort", Int(draft.largeFileInactiveDays))
         ) {
           HStack(spacing: 5) {
             ForEach([30, 60, 90, 180], id: \.self) { days in
               presetChip(
-                "\(days)天",
+                L10n.tr("common.daysShort", days),
                 isSelected: draft.largeFileInactiveDays == UInt32(days)
               ) {
                 draft.largeFileInactiveDays = UInt32(days)
@@ -171,14 +175,14 @@ public struct CleanupSettingsSheet: View {
         }
 
         thresholdRow(
-          title: "Xcode DerivedData 闲置天数",
-          subtitle: "超过该天数的项目 DerivedData 标记为安全推荐",
-          valueText: "\(draft.xcodeDerivedDataDays) 天"
+          title: L10n.tr("cleanup.settings.xcodeDays"),
+          subtitle: L10n.tr("cleanup.settings.xcodeDaysHint"),
+          valueText: L10n.tr("common.daysShort", Int(draft.xcodeDerivedDataDays))
         ) {
           HStack(spacing: 5) {
             ForEach([7, 14, 30, 60], id: \.self) { days in
               presetChip(
-                "\(days)天",
+                L10n.tr("common.daysShort", days),
                 isSelected: draft.xcodeDerivedDataDays == UInt32(days)
               ) {
                 draft.xcodeDerivedDataDays = UInt32(days)
@@ -197,16 +201,18 @@ public struct CleanupSettingsSheet: View {
       VStack(alignment: .leading, spacing: 10) {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
-            Text("休眠项目代码目录")
+            Text(L10n.tr("cleanup.settings.projectRoots"))
               .font(.system(size: 13.5, weight: .semibold))
-            Text("扫描 Python / Node / Rust / Swift / Java / Flutter 等项目依赖与构建目录")
+            Text(L10n.tr("cleanup.settings.projectRootsHint"))
               .font(.system(size: 11.5))
               .foregroundStyle(.secondary)
           }
           Spacer()
-          GlassBubbleButton("添加目录", systemImage: "folder.badge.plus", tint: OhMyMacTheme.accentBlue)
-          {
-            if let chosen = pickFolder(prompt: "选择代码项目根目录") {
+          GlassBubbleButton(
+            L10n.tr("cleanup.settings.addFolder"), systemImage: "folder.badge.plus",
+            tint: OhMyMacTheme.accentBlue
+          ) {
+            if let chosen = pickFolder(prompt: L10n.tr("cleanup.settings.chooseProjectRoot")) {
               if !draft.projectRoots.contains(chosen) {
                 draft.projectRoots.append(chosen)
               }
@@ -215,12 +221,12 @@ public struct CleanupSettingsSheet: View {
         }
 
         Toggle(isOn: $draft.autoDetectProjectRoots) {
-          Text(verbatim: "自动探测常见代码目录（~/Projects、~/Code、~/Workspace、~/Developer 等）")
+          Text(L10n.tr("cleanup.settings.autoDetectRoots"))
             .font(.system(size: 12))
         }
 
         if draft.projectRoots.isEmpty {
-          Text("尚未添加额外自定义代码目录（开启上方自动探测即可覆盖常见代码目录）。")
+          Text(L10n.tr("cleanup.settings.noCustomRoots"))
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
         } else {
@@ -239,16 +245,18 @@ public struct CleanupSettingsSheet: View {
       VStack(alignment: .leading, spacing: 10) {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
-            Text("深度检测文件夹（重复文件 / 安装包 / 大文件雷达）")
+            Text(L10n.tr("cleanup.settings.scanDirs"))
               .font(.system(size: 13.5, weight: .semibold))
-            Text("默认扫描 Documents 与 Downloads，可自由添加 Desktop、外置磁盘或归档目录。")
+            Text(L10n.tr("cleanup.settings.scanDirsHint"))
               .font(.system(size: 11.5))
               .foregroundStyle(.secondary)
           }
           Spacer()
-          GlassBubbleButton("添加文件夹", systemImage: "folder.badge.plus", tint: OhMyMacTheme.brewAmber)
-          {
-            if let chosen = pickFolder(prompt: "选择要深度检测的文件夹") {
+          GlassBubbleButton(
+            L10n.tr("cleanup.settings.addFolder"), systemImage: "folder.badge.plus",
+            tint: OhMyMacTheme.brewAmber
+          ) {
+            if let chosen = pickFolder(prompt: L10n.tr("cleanup.settings.chooseScanDir")) {
               if !draft.scanDirectories.contains(chosen) {
                 draft.scanDirectories.append(chosen)
               }
@@ -257,7 +265,7 @@ public struct CleanupSettingsSheet: View {
         }
 
         if draft.scanDirectories.isEmpty {
-          Text("当前未配置任何深度检测目录，请点击右上角「添加文件夹」。")
+          Text(L10n.tr("cleanup.settings.noScanDirs"))
             .font(.system(size: 11.5))
             .foregroundStyle(OhMyMacTheme.brewAmber)
         } else {
@@ -274,8 +282,12 @@ public struct CleanupSettingsSheet: View {
   private var categoriesCard: some View {
     GlassSurfaceCard(padding: 14, cornerRadius: 15) {
       VStack(alignment: .leading, spacing: 10) {
-        Text("启用的清理策略（\(draft.enabledCategories.count) / \(CleanupCategory.allCases.count)）")
-          .font(.system(size: 13.5, weight: .semibold))
+        Text(
+          L10n.tr(
+            "cleanup.settings.enabledRules", draft.enabledCategories.count,
+            CleanupCategory.allCases.count)
+        )
+        .font(.system(size: 13.5, weight: .semibold))
 
         LazyVGrid(
           columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
@@ -319,11 +331,11 @@ public struct CleanupSettingsSheet: View {
     GlassSurfaceCard(padding: 14, cornerRadius: 15) {
       VStack(alignment: .leading, spacing: 8) {
         HStack {
-          Text("永久忽略名单（\(draft.ignoredPaths.count)）")
+          Text(L10n.tr("cleanup.settings.ignoredList", draft.ignoredPaths.count))
             .font(.system(size: 13.5, weight: .semibold))
           Spacer()
           if !draft.ignoredPaths.isEmpty {
-            Button("清空忽略名单") {
+            Button(L10n.tr("cleanup.settings.clearIgnored")) {
               draft.ignoredPaths.removeAll()
             }
             .buttonStyle(.plain)
@@ -333,7 +345,7 @@ public struct CleanupSettingsSheet: View {
         }
 
         if draft.ignoredPaths.isEmpty {
-          Text("暂无忽略项。在扫描结果任意条目的详情面板或右键菜单中可将其加入永久忽略名单。")
+          Text(L10n.tr("cleanup.settings.noIgnored"))
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
         } else {
@@ -416,7 +428,7 @@ public struct CleanupSettingsSheet: View {
               .foregroundStyle(.secondary)
           }
           .buttonStyle(.plain)
-          .help("移除此路径")
+          .help(L10n.tr("cleanup.settings.removePath"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)

@@ -6,11 +6,19 @@ import Synchronization
 
 /// Top-level workspace modes inside the Application Management hub (Stitch Screens 11–15).
 public enum AppManagementMode: String, CaseIterable, Identifiable, Sendable {
-  case allApps = "全部应用"
-  case updates = "更新中心"
-  case spaceCleanup = "缓存与残余"
+  case allApps
+  case updates
+  case spaceCleanup
 
   public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .allApps: L10n.tr("software.mode.allApps")
+    case .updates: L10n.tr("software.mode.updates")
+    case .spaceCleanup: L10n.tr("software.mode.spaceCleanup")
+    }
+  }
 }
 
 /// Smart insight quick-filter overlay on All Apps.
@@ -30,15 +38,27 @@ public enum CleanerInitialPreset: String, Sendable {
 /// Filter tabs for the All Apps inventory. Preserves `.apps` for legacy test compatibility
 /// while exposing all 5 distinct macOS sources in `managerFilters`.
 public enum SoftwareFilter: String, CaseIterable, Identifiable, Sendable {
-  case all = "全部"
-  case apps = "应用程序"
-  case appStore = "App Store"
-  case independent = "独立安装"
-  case brewCask = "Brew Cask"
-  case brewFormula = "Formula"
-  case system = "系统自带"
+  case all
+  case apps
+  case appStore
+  case independent
+  case brewCask
+  case brewFormula
+  case system
 
   public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .all: L10n.tr("software.filter.all")
+    case .apps: L10n.tr("software.filter.apps")
+    case .appStore: L10n.tr("software.filter.appStore")
+    case .independent: L10n.tr("software.filter.independent")
+    case .brewCask: L10n.tr("software.filter.brewCask")
+    case .brewFormula: L10n.tr("software.filter.brewFormula")
+    case .system: L10n.tr("software.filter.system")
+    }
+  }
 
   /// The 6 primary source capsules displayed in the Application Management toolbar.
   public static let managerFilters: [SoftwareFilter] = [
@@ -59,25 +79,47 @@ public enum SoftwareFilter: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum UpdateChannelFilter: String, CaseIterable, Identifiable, Sendable {
-  case allOutdated = "全部可更新"
-  case brewCask = "Brew Cask"
-  case brewFormula = "Formula"
-  case appStore = "App Store"
-  case independent = "独立安装"
-  case upToDate = "已是最新"
-  case pinnedOrIgnored = "已锁定 / 忽略"
-  case unsupported = "暂无法检测"
+  case allOutdated
+  case brewCask
+  case brewFormula
+  case appStore
+  case independent
+  case upToDate
+  case pinnedOrIgnored
+  case unsupported
 
   public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .allOutdated: L10n.tr("software.channelFilter.allOutdated")
+    case .brewCask: L10n.tr("software.filter.brewCask")
+    case .brewFormula: L10n.tr("software.filter.brewFormula")
+    case .appStore: L10n.tr("software.filter.appStore")
+    case .independent: L10n.tr("software.filter.independent")
+    case .upToDate: L10n.tr("software.channelFilter.upToDate")
+    case .pinnedOrIgnored: L10n.tr("software.channelFilter.pinnedOrIgnored")
+    case .unsupported: L10n.tr("software.channelFilter.unsupported")
+    }
+  }
 }
 
 public enum SoftwareSortOrder: String, CaseIterable, Identifiable, Sendable {
-  case nameAscending = "按名称 A–Z"
-  case sourceThenName = "按来源分组"
-  case sizeDescending = "按占用体积"
-  case updateFirst = "可更新优先"
+  case nameAscending
+  case sourceThenName
+  case sizeDescending
+  case updateFirst
 
   public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .nameAscending: L10n.tr("software.sort.name")
+    case .sourceThenName: L10n.tr("software.sort.source")
+    case .sizeDescending: L10n.tr("software.sort.size")
+    case .updateFirst: L10n.tr("software.sort.update")
+    }
+  }
 }
 
 /// Per-item progress state during a Homebrew / Sparkle / mas single or batch upgrade queue.
@@ -638,7 +680,7 @@ public final class SoftwareStore {
     refreshRunningApplications()
     progress = ScanProgressEvent(
       stage: "starting",
-      message: "正在扫描已安装软件...",
+      message: L10n.tr("software.progress.scanning"),
       completedSteps: 0,
       totalSteps: 2,
       discoveredCount: UInt32(items.count)
@@ -784,7 +826,9 @@ public final class SoftwareStore {
         await refresh(triggerBackgroundEnrichment: false)
         await checkUpdates()
       } else {
-        lastError = "无法\(targetPin ? "锁定" : "解除锁定") \(item.name)（\(token)）"
+        let actionWord =
+          targetPin ? L10n.tr("updates.menu.pin") : L10n.tr("updates.action.unpin")
+        lastError = L10n.tr("store.error.pinFailed", actionWord, item.name, token)
       }
     } catch {
       lastError = error.localizedDescription
@@ -819,7 +863,7 @@ public final class SoftwareStore {
   /// Opens secondary confirmation sheet for single or batch app upgrades (Brew, Route A, Route B, MAS).
   public func requestUpgradeConfirmation(for targets: [SoftwareItem]) {
     guard !isUpgrading, !isMovingToTrash else {
-      lastError = "当前有任务正在执行，请等待完成后再发起升级。"
+      lastError = L10n.tr("store.error.busy")
       return
     }
     refreshRunningApplications()
@@ -842,7 +886,8 @@ public final class SoftwareStore {
       let requiresAdmin = item.requiresAdminUpgrade || status.requiresAdminExecution
       if requiresAdmin { hasAdmin = true }
 
-      let latest = status.latestVersion ?? "新版"
+      let latest = status.latestVersion ?? "—"
+      let current = item.version ?? "—"
       let badge: String
       let detail: String
       let cmd: String?
@@ -850,12 +895,15 @@ public final class SoftwareStore {
       switch plan {
       case .brewUpgrade(let token, let isCask):
         badge = isCask ? "Brew Cask" : "Formula"
-        detail = "\(item.version ?? "当前") → \(latest)（通过 Homebrew 原地升级）"
+        detail = L10n.tr("store.confirm.upgrade.detailBrew", current, latest)
         cmd = isCask ? "brew upgrade --cask \(token)" : "brew upgrade \(token)"
       case .brewCaskAdopt(let token, _, let force):
         if force { hasForceAdopt = true }
-        badge = force ? "路线 A · 覆写纳管" : "路线 A · 无痛纳管"
-        detail = "\(item.version ?? "当前") → \(latest)（匹配 Cask \(token)，保留个人配置）"
+        badge =
+          force
+          ? L10n.tr("store.confirm.upgrade.badgeAdoptForce")
+          : L10n.tr("store.confirm.upgrade.badgeAdoptClean")
+        detail = L10n.tr("store.confirm.upgrade.detailAdopt", current, latest, token)
         let parent = URL(fileURLWithPath: item.installPath).deletingLastPathComponent().path
         cmd = MacOSHostServices.formatBrewCommandPreview(
           token: token,
@@ -865,19 +913,17 @@ public final class SoftwareStore {
           appdir: parent == "/Applications" ? nil : parent
         )
       case .masUpgrade(let appID):
-        badge = "App Store (mas)"
-        detail = "\(item.version ?? "当前") → \(latest)（通过 mas CLI 更新）"
+        badge = "App Store"
+        detail = L10n.tr("store.confirm.upgrade.detailMas", current, latest)
         cmd = "mas upgrade \(appID)"
-      case .sparkleDirect(let url, let sig, _, _, _):
+      case .sparkleDirect(let url, _, _, _, _):
         hasSparkle = true
-        badge = "路线 B · Sparkle 直装"
-        let verifyDesc =
-          (sig != nil && !(sig?.isEmpty ?? true)) ? "Ed25519 + 开发者签名校验" : "开发者 Team ID 签名校验"
-        detail = "\(item.version ?? "当前") → \(latest)（\(verifyDesc)，旧版移入废纸篓）"
+        badge = L10n.tr("store.confirm.upgrade.badgeSparkle")
+        detail = L10n.tr("store.confirm.upgrade.detailSparkle", current, latest)
         cmd = url.absoluteString
       case .openExternal:
-        badge = "外部更新"
-        detail = "打开外部页面"
+        badge = L10n.tr("store.confirm.upgrade.badgeExternal")
+        detail = L10n.tr("store.confirm.upgrade.detailExternal")
         cmd = nil
       }
 
@@ -894,28 +940,31 @@ public final class SoftwareStore {
 
     var warnings: [String] = []
     if hasForceAdopt {
-      warnings.append(
-        "包含「路线 A 覆写纳管（--force）」项：将使用 Homebrew Cask 覆盖替换本地 .app 本体并纳入统一管理（用户数据与登录态保留）。")
+      warnings.append(L10n.tr("store.confirm.upgrade.warnAdopt"))
     }
     if hasSparkle {
-      warnings.append("包含「路线 B Sparkle 直装」项：下载验签后将直接替换 .app 或执行系统 .pkg 安装器，旧版移入废纸篓。")
+      warnings.append(L10n.tr("store.confirm.upgrade.warnSparkle"))
     }
     if hasRunning {
-      warnings.append("检测到部分目标应用正在运行，升级前将先请求优雅关闭，请提前保存未保存文档。")
+      warnings.append(L10n.tr("store.confirm.upgrade.warnRunning"))
     }
     if hasAdmin {
-      warnings.append("部分安装包需要管理员权限（sudo），执行到对应步骤时会弹出独立授权窗口。")
+      warnings.append(L10n.tr("store.confirm.upgrade.warnAdmin"))
     }
     if warnings.isEmpty {
-      warnings.append("即将按顺序执行所选软件更新；失败项自动隔离，不影响队列其余软件。")
+      warnings.append(L10n.tr("store.confirm.upgrade.warnDefault"))
     }
 
     let isElevatedDestructive = hasForceAdopt || hasSparkle
     pendingHighRiskAction = PendingHighRiskAction(
-      title: runnable.count == 1 ? "确认更新 \(runnable[0].name)" : "确认批量更新 \(runnable.count) 项软件",
-      subtitle: "请核对更新渠道、目标版本与影响范围后再继续",
+      title: runnable.count == 1
+        ? L10n.tr("store.confirm.upgrade.singleTitle", runnable[0].name)
+        : L10n.tr("store.confirm.upgrade.batchTitle", runnable.count),
+      subtitle: L10n.tr("store.confirm.upgrade.subtitle"),
       riskLevel: isElevatedDestructive ? .destructive : .elevated,
-      confirmButtonTitle: runnable.count == 1 ? "确认开始更新" : "确认批量更新 (\(runnable.count))",
+      confirmButtonTitle: runnable.count == 1
+        ? L10n.tr("store.confirm.upgrade.singleButton")
+        : L10n.tr("store.confirm.upgrade.batchButton", runnable.count),
       warnings: warnings,
       targets: summaries,
       copyableCommand: summaries.count == 1 ? summaries[0].commandPreview : nil,
@@ -926,7 +975,7 @@ public final class SoftwareStore {
   /// Top 1: Confirmed non-destructive `--adopt` for an independent app that is already up to date.
   public func requestAdoptUpToDateCask(for item: SoftwareItem, token: String) {
     guard !isUpgrading, !isMovingToTrash else {
-      lastError = "当前有任务正在执行，请等待完成后再操作。"
+      lastError = L10n.tr("store.error.busy")
       return
     }
     let parent = URL(fileURLWithPath: item.installPath).deletingLastPathComponent().path
@@ -939,20 +988,20 @@ public final class SoftwareStore {
       appdir: appdir
     )
     pendingHighRiskAction = PendingHighRiskAction(
-      title: "确认将 \(item.name) 无痛纳入 Homebrew 管理",
-      subtitle: "使用 --adopt 非破坏性接管，之后可直接在 OhMyMac 中一键更新",
+      title: L10n.tr("store.confirm.adopt.title", item.name),
+      subtitle: L10n.tr("store.confirm.adopt.subtitle"),
       riskLevel: .elevated,
-      confirmButtonTitle: "确认纳管 (--adopt)",
+      confirmButtonTitle: L10n.tr("store.confirm.adopt.button"),
       warnings: [
-        "仅当本地应用版本与 Cask 收据兼容时才会接管；不会删除你的偏好设置或用户数据。",
-        "若该软件包含特殊安装包脚本，执行期间可能提示管理员授权。",
+        L10n.tr("store.confirm.adopt.warn1"),
+        L10n.tr("store.confirm.adopt.warn2"),
       ],
       targets: [
         .init(
           id: item.id,
           name: item.name,
-          badge: "非破坏性 --adopt",
-          detail: "匹配官方 Cask：\(token) · 当前版本 \(item.version ?? "最新")",
+          badge: L10n.tr("store.confirm.adopt.badge"),
+          detail: L10n.tr("store.confirm.adopt.detail", token, item.version ?? "—"),
           commandPreview: preview,
           requiresAdmin: item.requiresAdminUpgrade,
           isRunning: isRunning(item)
@@ -997,19 +1046,23 @@ public final class SoftwareStore {
     )
 
     pendingHighRiskAction = PendingHighRiskAction(
-      title: "确认在终端中运行 Homebrew 更新",
-      subtitle: "将打开 macOS「终端」并执行下方命令，支持交互式输入与 Touch ID sudo",
+      title: L10n.tr("store.confirm.terminal.title"),
+      subtitle: L10n.tr("store.confirm.terminal.subtitle"),
       riskLevel: .elevated,
-      confirmButtonTitle: "确认打开终端运行",
+      confirmButtonTitle: L10n.tr("store.confirm.terminal.button"),
       warnings: [
-        "命令将在外部终端窗口中直接执行，命令参数已做 POSIX 严格单引号转义。",
-        "你也可以点击下方「复制命令」手动粘贴运行。",
+        L10n.tr("store.confirm.terminal.warn1"),
+        L10n.tr("store.confirm.terminal.warn2"),
       ],
       targets: [
         .init(
           id: item.id,
           name: item.name,
-          badge: isAdopt ? "终端纳管" : (isCask ? "终端 Cask" : "终端 Formula"),
+          badge: isAdopt
+            ? L10n.tr("store.confirm.terminal.badgeAdopt")
+            : (isCask
+              ? L10n.tr("store.confirm.terminal.badgeCask")
+              : L10n.tr("store.confirm.terminal.badgeFormula")),
           detail: item.installPath,
           commandPreview: preview,
           requiresAdmin: item.requiresAdminUpgrade,
@@ -1034,24 +1087,25 @@ public final class SoftwareStore {
     guard !isExecutingGovernanceAction else { return }
     let uid = getuid()
     let domain = record.scope == .globalDaemon ? "system" : "gui/\(uid)"
-    let actionWord = enabled ? "启用" : "停用"
+    let actionWord =
+      enabled ? L10n.tr("inspector.launch.enable") : L10n.tr("inspector.launch.disable")
     let cmdPreview =
       enabled
       ? "\(record.requiresAdmin ? "sudo " : "")launchctl enable \(domain)/\(record.label) && launchctl bootstrap \(domain) \(record.plistPath)"
       : "\(record.requiresAdmin ? "sudo " : "")launchctl bootout \(domain) \(record.plistPath) && launchctl disable \(domain)/\(record.label)"
 
     pendingHighRiskAction = PendingHighRiskAction(
-      title: "确认\(actionWord)后台启动项",
+      title: L10n.tr("store.confirm.launch.title", actionWord),
       subtitle: "\(app.name) · \(record.scope.displayName)",
       riskLevel: record.scope == .globalDaemon || !enabled ? .destructive : .elevated,
-      confirmButtonTitle: "确认\(actionWord)",
+      confirmButtonTitle: L10n.tr("store.confirm.launch.button", actionWord),
       warnings: [
         enabled
-          ? "启用后该后台进程将随系统/登录自动拉起并常驻运行。"
-          : "停用后将立刻停止该后台服务并禁止开机自启，可能影响应用的自动更新、同步或菜单栏常驻功能（可随时重新启用）。",
+          ? L10n.tr("store.confirm.launch.warnEnable")
+          : L10n.tr("store.confirm.launch.warnDisable"),
         record.requiresAdmin
-          ? "该项属于系统级目录，执行时需要验证管理员密码。"
-          : "该项属于当前用户级代理，无需管理员密码即可安全切换。",
+          ? L10n.tr("store.confirm.launch.warnAdmin")
+          : L10n.tr("store.confirm.launch.warnUser"),
       ],
       targets: [
         .init(
@@ -1076,13 +1130,13 @@ public final class SoftwareStore {
     else { return }
     let cmdPreview = "/usr/bin/tccutil reset \(tccName) \(bid)"
     pendingHighRiskAction = PendingHighRiskAction(
-      title: "确认重置「\(permission.displayName)」隐私授权",
+      title: L10n.tr("store.confirm.tcc.title", permission.displayName),
       subtitle: "\(app.name) (\(bid))",
       riskLevel: .destructive,
-      confirmButtonTitle: "确认重置授权",
+      confirmButtonTitle: L10n.tr("store.confirm.tcc.button"),
       warnings: [
-        "将调用 macOS 官方 tccutil 命令清除该应用此项隐私授权；下次使用相关功能时系统会重新弹窗询问。",
-        "若该应用正在使用麦克风、屏幕录制或辅助功能，重置后可能需要重启应用才会生效。",
+        L10n.tr("store.confirm.tcc.warn1"),
+        L10n.tr("store.confirm.tcc.warn2"),
       ],
       targets: [
         .init(
@@ -1104,20 +1158,20 @@ public final class SoftwareStore {
   public func requestInstallMasCLI() {
     guard isHomebrewInstalled, !isUpgrading, !isMovingToTrash else { return }
     pendingHighRiskAction = PendingHighRiskAction(
-      title: "确认通过 Homebrew 安装 mas CLI",
-      subtitle: "安装后即可在 OhMyMac 更新中心与换机恢复中直接一键更新/安装 App Store 应用",
+      title: L10n.tr("store.confirm.mas.title"),
+      subtitle: L10n.tr("store.confirm.mas.subtitle"),
       riskLevel: .elevated,
-      confirmButtonTitle: "确认安装 mas",
+      confirmButtonTitle: L10n.tr("store.confirm.mas.button"),
       warnings: [
-        "将执行 brew install mas（开源 Mac App Store 命令行工具）。",
-        "安装完成后需已在 App Store 登录 Apple 账户方可升级已购应用。",
+        L10n.tr("store.confirm.mas.warn1"),
+        L10n.tr("store.confirm.mas.warn2"),
       ],
       targets: [
         .init(
           id: "brew:formula:mas",
           name: "mas",
           badge: "Homebrew Formula",
-          detail: "Mac App Store command-line interface",
+          detail: "Mac App Store CLI",
           commandPreview: "brew install mas"
         )
       ],
@@ -1134,8 +1188,8 @@ public final class SoftwareStore {
       switch item.action {
       case .installFormula: badge = "Brew Formula"
       case .installCask: badge = "Brew Cask"
-      case .installMas: badge = "App Store (mas)"
-      case .manualLink: badge = "手动下载"
+      case .installMas: badge = "App Store"
+      case .manualLink: badge = L10n.tr("store.confirm.restore.badgeManual")
       }
       return .init(
         id: item.id,
@@ -1147,13 +1201,13 @@ public final class SoftwareStore {
     }
 
     pendingHighRiskAction = PendingHighRiskAction(
-      title: "确认从换机清单恢复 \(restoreItems.count) 项软件",
-      subtitle: "将依次通过 Homebrew / mas 安装缺失软件，并在右侧实时日志面板显示进度",
+      title: L10n.tr("store.confirm.restore.title", restoreItems.count),
+      subtitle: L10n.tr("store.confirm.restore.subtitle"),
       riskLevel: .destructive,
-      confirmButtonTitle: "确认开始批量恢复 (\(restoreItems.count))",
+      confirmButtonTitle: L10n.tr("store.confirm.restore.button", restoreItems.count),
       warnings: [
-        "批量恢复会在本机下载并安装所选应用与命令行工具，可能耗时数分钟并消耗磁盘空间。",
-        "若部分 Cask 安装包需要管理员权限，执行过程中会弹出管理员授权窗口。",
+        L10n.tr("store.confirm.restore.warn1"),
+        L10n.tr("store.confirm.restore.warn2"),
       ],
       targets: targets,
       kind: .manifestRestore(restoreItems)
@@ -1168,24 +1222,30 @@ public final class SoftwareStore {
     if let id = activeUpgradeItemID, case .running(let s, _) = upgradeItemStates[id] {
       stage = s
     } else {
-      stage = "执行中"
+      stage = L10n.tr("store.stage.running")
     }
-    let riskyStage = ["安装中", "解压中", "关闭应用", "收尾中"].contains(stage)
+    let riskyStages: Set<String> = [
+      L10n.tr("store.stage.installing"),
+      L10n.tr("store.stage.extracting"),
+      L10n.tr("store.stage.closing"),
+      L10n.tr("store.stage.finishing"),
+    ]
+    let riskyStage = riskyStages.contains(stage)
     if !riskyStage {
       cancelActiveUpgrade()
       return
     }
     let mayNeedManualFinish = activeItem?.requiresAdminUpgrade ?? false
     pendingHighRiskAction = PendingHighRiskAction(
-      title: "确认中止正在进行的安装？",
-      subtitle: "\(activeItem?.name ?? "当前软件") 正处于「\(stage)」阶段",
+      title: L10n.tr("store.confirm.cancel.title"),
+      subtitle: L10n.tr("store.confirm.cancel.subtitle", activeItem?.name ?? "—", stage),
       riskLevel: .destructive,
-      confirmButtonTitle: "确认强制中止",
+      confirmButtonTitle: L10n.tr("store.confirm.cancel.button"),
       warnings: [
-        "在安装/解压阶段强制取消可能导致软件包处于半安装状态，后续需要重新升级修复。",
+        L10n.tr("store.confirm.cancel.warn1"),
         mayNeedManualFinish
-          ? "若当前已启动 root 级系统安装器（sudo installer），系统安全策略可能不允许普通进程直接终止它，只能停止后续排队任务。"
-          : "将立即向子进程发送终止信号并跳过剩余排队任务。",
+          ? L10n.tr("store.confirm.cancel.warnAdmin")
+          : L10n.tr("store.confirm.cancel.warnNormal"),
       ],
       targets: activeItem.map {
         [
@@ -1195,7 +1255,7 @@ public final class SoftwareStore {
         ]
       } ?? [],
       kind: .cancelActiveUpgrade(
-        itemName: activeItem?.name ?? "当前任务", stage: stage, mayNeedManualFinish: mayNeedManualFinish
+        itemName: activeItem?.name ?? "—", stage: stage, mayNeedManualFinish: mayNeedManualFinish
       )
     )
   }
@@ -1229,7 +1289,7 @@ public final class SoftwareStore {
         appdir: appdir
       )
       if !ok {
-        lastError = "无法打开终端执行命令，请检查 token 或路径权限。"
+        lastError = L10n.tr("store.error.terminalFailed")
       }
 
     case .toggleLaunchItem(let app, let record, let targetEnabled):
@@ -1353,7 +1413,7 @@ public final class SoftwareStore {
     upgradeCompletedCount = 0
     operationProgress = 0.02
     activeUpgradeItemID = nil
-    activeUpgradeStatusText = "准备升级 \(queue.count) 项软件…"
+    activeUpgradeStatusText = L10n.tr("store.status.preparingQueue", queue.count)
     upgradeTokensInProgress = Set(queue.compactMap(\.brewToken))
     upgradeItemStates = Dictionary(
       uniqueKeysWithValues: queue.enumerated().map { idx, entry in
@@ -1397,8 +1457,10 @@ public final class SoftwareStore {
       if focusedUpdateAppID == nil {
         focusedUpdateAppID = entry.item.id
       }
-      upgradeItemStates[entry.item.id] = .running(stage: "准备中", progress: 0.05)
-      activeUpgradeStatusText = "[\(index + 1)/\(queue.count)] 正在准备升级 \(entry.item.name)…"
+      upgradeItemStates[entry.item.id] = .running(
+        stage: L10n.tr("store.stage.preparing"), progress: 0.05)
+      activeUpgradeStatusText = L10n.tr(
+        "store.status.preparingItem", index + 1, queue.count, entry.item.name)
 
       let commandPreview: String?
       let allowsTerminalFallback: Bool
@@ -1430,15 +1492,17 @@ public final class SoftwareStore {
         let routeBanner: String =
           switch entry.plan {
           case .brewUpgrade(let token, _):
-            "开始升级 \(entry.item.name) (\(token))"
+            L10n.tr("store.log.upgrading", entry.item.name, token)
           case .brewCaskAdopt(let token, _, let force):
-            "路线 A · Homebrew \(force ? "覆写纳管" : "无痛纳管") \(entry.item.name) (\(token))"
+            L10n.tr(
+              force ? "store.log.adoptOverwrite" : "store.log.adoptSeamless",
+              entry.item.name, token)
           case .masUpgrade(let appID):
-            "App Store (mas) 更新 \(entry.item.name) (\(appID))"
+            L10n.tr("store.log.masUpgrade", entry.item.name, Int64(appID))
           case .sparkleDirect:
-            "路线 B · Sparkle 验签直装更新 \(entry.item.name)"
+            L10n.tr("store.log.sparkleUpdate", entry.item.name)
           case .openExternal:
-            "跳过 \(entry.item.name)"
+            L10n.tr("store.log.skipping", entry.item.name)
           }
         appendTerminalLog(
           OperationLogEvent(
@@ -1483,7 +1547,8 @@ public final class SoftwareStore {
         } catch {
           appendTerminalLog(
             OperationLogEvent(
-              operationID: opID, stream: "stderr", line: "执行失败：\(error.localizedDescription)",
+              operationID: opID, stream: "stderr",
+              line: L10n.tr("store.log.execFailed", error.localizedDescription),
               isFinished: true, succeeded: false))
           succeeded = false
         }
@@ -1496,7 +1561,8 @@ public final class SoftwareStore {
         {
           appendTerminalLog(
             OperationLogEvent(
-              operationID: opID, stream: "status", line: "正在优雅关闭运行中的 \(entry.item.name)…",
+              operationID: opID, stream: "status",
+              line: L10n.tr("store.log.closingApp", entry.item.name),
               progress: 0.06))
           let closed = await MacOSHostServices.terminateApplication(
             bundleID: entry.item.bundleID, installPath: entry.item.installPath)
@@ -1504,7 +1570,7 @@ public final class SoftwareStore {
             appendTerminalLog(
               OperationLogEvent(
                 operationID: opID, stream: "stderr",
-                line: "Error: \(entry.item.name) 仍在运行且未响应退出请求，请手动关闭后重试", isFinished: true,
+                line: L10n.tr("store.log.appStillRunning", entry.item.name), isFinished: true,
                 succeeded: false))
             canProceed = false
           }
@@ -1525,7 +1591,8 @@ public final class SoftwareStore {
           } catch {
             appendTerminalLog(
               OperationLogEvent(
-                operationID: opID, stream: "stderr", line: "执行失败：\(error.localizedDescription)",
+                operationID: opID, stream: "stderr",
+                line: L10n.tr("store.log.execFailed", error.localizedDescription),
                 isFinished: true, succeeded: false))
             succeeded = false
           }
@@ -1543,7 +1610,8 @@ public final class SoftwareStore {
         } catch {
           appendTerminalLog(
             OperationLogEvent(
-              operationID: opID, stream: "stderr", line: "mas 更新失败：\(error.localizedDescription)",
+              operationID: opID, stream: "stderr",
+              line: L10n.tr("store.log.masFailed", error.localizedDescription),
               isFinished: true, succeeded: false))
           succeeded = false
         }
@@ -1593,7 +1661,8 @@ public final class SoftwareStore {
               && !$0.line.trimmingCharacters(in: .whitespaces).isEmpty
           })?
           .line
-        upgradeItemStates[entry.item.id] = .failed(message: errLine ?? "升级失败，请查看右侧日志")
+        upgradeItemStates[entry.item.id] = .failed(
+          message: errLine ?? L10n.tr("store.status.upgradeFailed"))
       }
 
       operationProgress = Double(index + 1) / Double(max(queue.count, 1))
@@ -1604,7 +1673,7 @@ public final class SoftwareStore {
     {
       let cleanupOpID = "brew-cleanup-\(UUID().uuidString.prefix(8))"
       activeOperationID = cleanupOpID
-      activeUpgradeStatusText = "正在清理本次升级产生的 Homebrew 下载缓存…"
+      activeUpgradeStatusText = L10n.tr("store.status.cleaningBrewCache")
       _ = try? await engine.runBrewCleanupTokens(
         operationID: cleanupOpID,
         tokens: succeededBrewTokens
@@ -1615,7 +1684,7 @@ public final class SoftwareStore {
 
     activeOperationID = nil
     activeUpgradeItemID = nil
-    activeUpgradeStatusText = "正在刷新已安装版本状态…"
+    activeUpgradeStatusText = L10n.tr("store.status.refreshingVersions")
 
     await refresh(triggerBackgroundEnrichment: false)
     await checkUpdates()
@@ -1639,10 +1708,11 @@ public final class SoftwareStore {
     upgradeCompletedCount = 0
     operationProgress = 0.08
     activeUpgradeItemID = item.id
-    activeUpgradeStatusText = "正在通过 --adopt 纳管 \(item.name) (\(token))…"
+    activeUpgradeStatusText = L10n.tr("store.status.adoptingItem", item.name, token)
     let opID = "brew-adopt-\(UUID().uuidString.prefix(8))"
     activeOperationID = opID
-    upgradeItemStates[item.id] = .running(stage: "纳管中", progress: 0.1)
+    upgradeItemStates[item.id] = .running(
+      stage: L10n.tr("store.stage.adopting"), progress: 0.1)
 
     defer {
       clearSudoSessionCache()
@@ -1681,7 +1751,8 @@ public final class SoftwareStore {
     } catch {
       appendTerminalLog(
         OperationLogEvent(
-          operationID: opID, stream: "stderr", line: "纳管失败：\(error.localizedDescription)",
+          operationID: opID, stream: "stderr",
+          line: L10n.tr("store.log.adoptFailed", error.localizedDescription),
           isFinished: true, succeeded: false))
       ok = false
     }
@@ -1692,7 +1763,7 @@ public final class SoftwareStore {
       await refresh(triggerBackgroundEnrichment: false)
       await checkUpdates()
     } else {
-      upgradeItemStates[item.id] = .failed(message: "纳管失败，请查看右侧日志")
+      upgradeItemStates[item.id] = .failed(message: L10n.tr("store.status.adoptFailed"))
     }
   }
 
@@ -1706,7 +1777,7 @@ public final class SoftwareStore {
     operationProgress = 0.05
     let opID = "brew-install-mas-\(UUID().uuidString.prefix(8))"
     activeOperationID = opID
-    activeUpgradeStatusText = "正在安装 mas CLI…"
+    activeUpgradeStatusText = L10n.tr("store.status.installingMas")
 
     defer {
       isUpgrading = false
@@ -1733,7 +1804,7 @@ public final class SoftwareStore {
       await refresh(triggerBackgroundEnrichment: false)
       await checkUpdates()
     } else {
-      lastError = "安装 mas CLI 失败，请查看右侧日志。"
+      lastError = L10n.tr("store.error.masInstallFailed")
     }
   }
 
@@ -1745,7 +1816,7 @@ public final class SoftwareStore {
     upgradeTotalCount = restoreItems.count
     upgradeCompletedCount = 0
     operationProgress = 0.02
-    activeUpgradeStatusText = "正在从换机清单恢复 \(restoreItems.count) 项软件…"
+    activeUpgradeStatusText = L10n.tr("store.status.restoringBatch", restoreItems.count)
 
     defer {
       clearSudoSessionCache()
@@ -1760,11 +1831,12 @@ public final class SoftwareStore {
       if isUpgradeCancellationRequested || Task.isCancelled { break }
       let opID = "restore-\(UUID().uuidString.prefix(8))"
       activeOperationID = opID
-      activeUpgradeStatusText = "[\(idx + 1)/\(restoreItems.count)] 正在恢复 \(item.name)…"
+      activeUpgradeStatusText = L10n.tr(
+        "store.status.restoringItem", idx + 1, restoreItems.count, item.name)
       appendTerminalLog(
         OperationLogEvent(
           operationID: opID, stream: "status",
-          line: "── [\(idx + 1)/\(restoreItems.count)] 恢复 \(item.name) ──"))
+          line: L10n.tr("store.log.restoreBanner", idx + 1, restoreItems.count, item.name)))
 
       let placeholder = SoftwareItem(
         id: item.id, name: item.name, source: .homebrewCask,
@@ -1797,7 +1869,8 @@ public final class SoftwareStore {
       } catch {
         appendTerminalLog(
           OperationLogEvent(
-            operationID: opID, stream: "stderr", line: "恢复失败：\(error.localizedDescription)",
+            operationID: opID, stream: "stderr",
+            line: L10n.tr("store.log.restoreFailed", error.localizedDescription),
             isFinished: true, succeeded: false))
         ok = false
       }
@@ -1857,7 +1930,9 @@ public final class SoftwareStore {
         }
       )
       if !ok {
-        lastError = "\(enabled ? "启用" : "停用")后台启动项 \(record.label) 失败，请检查权限或稍后重试。"
+        let actionWord =
+          enabled ? L10n.tr("inspector.launch.enable") : L10n.tr("inspector.launch.disable")
+        lastError = L10n.tr("store.error.launchToggleFailed", actionWord, record.label)
       }
     } catch {
       lastError = error.localizedDescription
@@ -1876,7 +1951,7 @@ public final class SoftwareStore {
     do {
       let ok = try await engine.resetAppTccPermission(service: tccName, bundleID: bid)
       if !ok {
-        lastError = "重置 \(app.name) 的「\(permission.displayName)」隐私权限失败。"
+        lastError = L10n.tr("store.error.tccResetFailed", app.name, permission.displayName)
       }
     } catch {
       lastError = error.localizedDescription
@@ -1886,7 +1961,7 @@ public final class SoftwareStore {
 
   public func cancelActiveUpgrade() {
     isUpgradeCancellationRequested = true
-    activeUpgradeStatusText = "正在取消任务并清理子进程…"
+    activeUpgradeStatusText = L10n.tr("store.status.cancelling")
     clearSudoSessionCache()
     cancelSudoPrompt(openInTerminal: false)
     activeUpgradeTask?.cancel()
@@ -1940,9 +2015,10 @@ public final class SoftwareStore {
       }
 
       if case .running(_, let p) = self.upgradeItemStates[item.id] {
-        self.upgradeItemStates[item.id] = .running(stage: "等待授权", progress: p)
+        self.upgradeItemStates[item.id] = .running(
+          stage: L10n.tr("store.stage.awaitingAuth"), progress: p)
       }
-      self.activeUpgradeStatusText = "等待管理员授权以继续操作 \(item.name)…"
+      self.activeUpgradeStatusText = L10n.tr("store.status.waitingAdmin", item.name)
 
       self.pendingSudoContinuation = { password in
         box.withLock { $0 = password }
@@ -1969,7 +2045,7 @@ public final class SoftwareStore {
     rememberForQueue: Bool
   ) async -> MacOSHostServices.AdminPasswordValidationResult {
     guard let initialPrompt = pendingSudoPrompt else {
-      return .failed("授权请求已过期或被取消")
+      return .failed(L10n.tr("store.sudo.expired"))
     }
     let result = await sudoPasswordValidator(password)
     guard result == .valid else {
@@ -1983,7 +2059,7 @@ public final class SoftwareStore {
       activeOperationID == currentPrompt.operationID
     else {
       clearSudoSessionCache()
-      return .failed("任务已取消，已放弃管理员授权")
+      return .failed(L10n.tr("store.sudo.cancelled"))
     }
 
     if rememberForQueue && currentPrompt.allowsSessionRemember {
@@ -1995,8 +2071,9 @@ public final class SoftwareStore {
     pendingSudoContinuation = nil
     pendingSudoPrompt = nil
     if case .running(_, let p) = upgradeItemStates[item.id] {
-      upgradeItemStates[item.id] = .running(stage: "安装中", progress: max(p, 0.72))
-      activeUpgradeStatusText = "管理员授权通过，正在安装 \(item.name)…"
+      upgradeItemStates[item.id] = .running(
+        stage: L10n.tr("store.stage.installing"), progress: max(p, 0.72))
+      activeUpgradeStatusText = L10n.tr("store.status.adminApproved", item.name)
     }
     continuation?(password)
     return .valid
@@ -2094,7 +2171,7 @@ public final class SoftwareStore {
       currentStage = s
       currentItemProgress = p
     } else {
-      currentStage = "升级中"
+      currentStage = L10n.tr("store.stage.upgrading")
       currentItemProgress = 0.05
     }
 
@@ -2112,33 +2189,40 @@ public final class SoftwareStore {
   }
 
   private static func inferUpgradeStage(from event: OperationLogEvent, current: String) -> String {
-    if event.stream == "progress" {
-      if event.line.contains("解压") { return "安装中" }
-      if event.line.contains("下载") { return "下载中" }
-      return current == "准备中" ? "准备中" : current
-    }
     let lower = event.line.lowercased()
-    if lower.contains("优雅关闭") { return "关闭应用" }
-    if lower.contains("extracting") { return "解压中" }
+    if event.stream == "progress" {
+      if event.line.contains("解压") || lower.contains("extract") {
+        return L10n.tr("store.stage.installing")
+      }
+      if event.line.contains("下载") || lower.contains("download") {
+        return L10n.tr("store.stage.downloading")
+      }
+      return current == L10n.tr("store.stage.preparing")
+        ? L10n.tr("store.stage.preparing") : current
+    }
+    if lower.contains("优雅关闭") || lower.contains("正在关闭") || lower.contains("closing running") {
+      return L10n.tr("store.stage.closing")
+    }
+    if lower.contains("extracting") { return L10n.tr("store.stage.extracting") }
     if lower.contains("pouring") || lower.contains("installing") || lower.contains("moving app")
       || lower.contains("linking")
     {
-      return "安装中"
+      return L10n.tr("store.stage.installing")
     }
     if lower.contains("verifying") || lower.contains("checksum") || lower.contains("attestation")
-      || lower.contains("ed25519") || lower.contains("签名")
+      || lower.contains("ed25519") || lower.contains("签名") || lower.contains("signature")
     {
-      return "验签中"
+      return L10n.tr("store.stage.verifying")
     }
     if lower.contains("fetching") || lower.contains("downloading")
       || event.line.trimmingCharacters(in: .whitespaces).hasPrefix("✔")
     {
-      return "下载中"
+      return L10n.tr("store.stage.downloading")
     }
     if event.line.trimmingCharacters(in: .whitespaces).hasPrefix("🍺") || lower.contains("caveats")
       || lower.contains("successfully upgraded") || lower.contains("successfully installed")
     {
-      return "收尾中"
+      return L10n.tr("store.stage.finishing")
     }
     return current
   }
@@ -2154,7 +2238,7 @@ public final class SoftwareStore {
     relatedApps: [SoftwareItem]
   ) {
     guard !isUpgrading else {
-      lastError = "当前正在执行软件更新，为避免并发文件冲突请等待更新完成后再清理或卸载。"
+      lastError = L10n.tr("store.error.upgradeRunningBeforeTrash")
       return
     }
     guard !artifacts.isEmpty else { return }
@@ -2170,13 +2254,13 @@ public final class SoftwareStore {
       let skippedBrewCache = filteredArtifacts.count < artifacts.count
 
       if filteredArtifacts.isEmpty, skippedBrewCache {
-        lastError = "检测到 Homebrew 正在升级或下载，已跳过 Homebrew 缓存目录以避免中断升级。"
+        lastError = L10n.tr("store.error.brewCacheSkipped")
         return
       }
 
       let effectiveSubtitle =
         skippedBrewCache
-        ? "\(subtitle)（检测到 Homebrew 正在运行，已自动跳过 Homebrew 缓存）"
+        ? L10n.tr("store.status.skippedBrewCacheNote", subtitle)
         : subtitle
       let running = relatedApps.filter { isRunning($0) }
       pendingTrashRequest = TrashConfirmationRequest(
@@ -2209,13 +2293,13 @@ public final class SoftwareStore {
       }
     }
     guard !allArtifacts.isEmpty else {
-      lastError = "所选应用中没有可安全移除的文件（可能均受系统保护或需要管理员权限）。"
+      lastError = L10n.tr("store.error.noRemovableFiles")
       return
     }
     requestTrash(
       artifacts: allArtifacts,
-      title: "批量卸载 \(selectedApps.count) 款应用",
-      subtitle: "已预选应用本体与精确匹配关联文件，移入废纸篓可随时恢复",
+      title: L10n.tr("store.status.batchUninstallTitle", selectedApps.count),
+      subtitle: L10n.tr("store.status.batchUninstallSubtitle"),
       isDestructiveUninstall: true,
       relatedApps: selectedApps
     )
@@ -2243,7 +2327,7 @@ public final class SoftwareStore {
         quitFailures.append(
           TrashFailure(
             path: app.installPath,
-            reason: "\(app.name) 未响应退出请求仍在运行，已跳过移除其文件以防数据损坏"
+            reason: L10n.tr("store.status.refusedQuit", app.name)
           )
         )
       }
@@ -2281,7 +2365,7 @@ public final class SoftwareStore {
         .map {
           TrashFailure(
             path: $0.path,
-            reason: "检测到 Homebrew 正在执行升级或下载，已跳过缓存清理以避免中断任务"
+            reason: L10n.tr("store.status.brewBusyCacheSkipped")
           )
         }
       : []

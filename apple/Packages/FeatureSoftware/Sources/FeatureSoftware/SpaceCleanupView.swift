@@ -78,7 +78,7 @@ struct SpaceCleanupView: View {
       if store.isScanningSpace && report == nil {
         VStack(spacing: 12) {
           ProgressView()
-          Text("正在高速统计全机应用缓存、ShipIt 更新包与孤立残余…")
+          Text(L10n.tr("space.scanning"))
             .font(.system(size: 13.5))
             .foregroundStyle(Theme.detail)
         }
@@ -111,9 +111,9 @@ struct SpaceCleanupView: View {
           Image(systemName: "sparkles")
             .font(.system(size: 32))
             .foregroundStyle(Theme.accentBlue)
-          Text("点击开始分析可释放空间")
+          Text(L10n.tr("space.empty.title"))
             .font(.system(size: 16, weight: .semibold))
-          Button("开始扫描缓存与残余") {
+          Button(L10n.tr("space.empty.action")) {
             Task { await store.loadGlobalSpace(force: true) }
           }
           .buttonStyle(MacButtonStyle(.primary))
@@ -129,7 +129,7 @@ struct SpaceCleanupView: View {
     let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
     return HStack(spacing: 20) {
       VStack(alignment: .leading, spacing: 8) {
-        Text("预计可快速释放空间")
+        Text(L10n.tr("space.hero.label"))
           .font(.system(size: 12, weight: .medium))
           .foregroundStyle(Theme.detail)
 
@@ -137,7 +137,7 @@ struct SpaceCleanupView: View {
           Text(formatBytes(report.totalReclaimableBytes))
             .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
 
-          Label("移入废纸篓可恢复 · 孤立用户数据默认不勾选", systemImage: "checkmark.shield")
+          Label(L10n.tr("space.hero.safeBadge"), systemImage: "checkmark.shield")
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(Theme.safeEmerald)
             .padding(.horizontal, 9)
@@ -148,12 +148,15 @@ struct SpaceCleanupView: View {
         StorageCompositionBar(
           segments: [
             .init(
-              id: "cache", label: "安全应用缓存", bytes: report.totalCacheBytes, color: Theme.safeEmerald),
+              id: "cache", label: L10n.tr("space.hero.segmentCache"), bytes: report.totalCacheBytes,
+              color: Theme.safeEmerald),
             .init(
-              id: "quick", label: "ShipIt / Brew", bytes: report.totalQuickCleanBytes,
+              id: "quick", label: L10n.tr("space.hero.segmentQuick"),
+              bytes: report.totalQuickCleanBytes,
               color: Theme.accentBlue),
             .init(
-              id: "orphan", label: "已删应用残余", bytes: report.totalOrphanBytes,
+              id: "orphan", label: L10n.tr("space.hero.segmentOrphan"),
+              bytes: report.totalOrphanBytes,
               color: Theme.storeIndigo),
           ],
           showLegend: true
@@ -162,7 +165,7 @@ struct SpaceCleanupView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
 
       HStack(spacing: 10) {
-        Button("全选安全项") {
+        Button(L10n.tr("space.hero.selectSafe")) {
           store.selectAllSafeSpaceItems()
         }
         .buttonStyle(MacButtonStyle(.secondary))
@@ -172,7 +175,7 @@ struct SpaceCleanupView: View {
         } label: {
           HStack(spacing: 6) {
             Image(systemName: "sparkles")
-            Text("一键清理所选 (\(formatBytes(selectedBytes)))")
+            Text(L10n.tr("space.hero.cleanSelected", formatBytes(selectedBytes)))
           }
         }
         .buttonStyle(MacButtonStyle(.primary))
@@ -202,15 +205,15 @@ struct SpaceCleanupView: View {
   private func orphanSection(_ groups: [OrphanLeftoverGroup], totalBytes: UInt64) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        MacSectionTitle("已删除应用的孤立残余")
-        Text("\(groups.count) 项 · \(formatBytes(totalBytes))")
+        MacSectionTitle(L10n.tr("space.orphan.title"))
+        Text("\(L10n.tr("common.itemsCount", groups.count)) · \(formatBytes(totalBytes))")
           .font(.system(size: 11.5, weight: .medium).monospacedDigit())
           .foregroundStyle(Theme.detail)
           .padding(.horizontal, 8)
           .padding(.vertical, 2)
           .background(Theme.field, in: Capsule())
         Spacer()
-        Text("这些软件未在「应用程序」中找到，启发式项默认不勾选")
+        Text(L10n.tr("space.orphan.subtitle"))
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
       }
@@ -252,17 +255,21 @@ struct SpaceCleanupView: View {
         HStack(spacing: 6) {
           Text(group.inferredName)
             .font(.system(size: 13.5, weight: .medium))
-          Text(group.confidence == .exact ? "本体已移除" : "疑似遗留")
-            .font(.system(size: 10.5))
-            .foregroundStyle(Theme.detail)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(Theme.field, in: Capsule())
+          Text(
+            group.confidence == .exact
+              ? L10n.tr("space.orphan.badgeRemoved") : L10n.tr("space.orphan.badgeSuspected")
+          )
+          .font(.system(size: 10.5))
+          .foregroundStyle(Theme.detail)
+          .padding(.horizontal, 6)
+          .padding(.vertical, 1.5)
+          .background(Theme.field, in: Capsule())
         }
         if let first = group.artifacts.first {
           Text(
-            first.shortDisplayPath
-              + (group.artifacts.count > 1 ? " 等 \(group.artifacts.count) 个目录" : "")
+            group.artifacts.count > 1
+              ? L10n.tr("space.orphan.moreDirs", first.shortDisplayPath, group.artifacts.count)
+              : first.shortDisplayPath
           )
           .font(.system(size: 11, design: .monospaced))
           .foregroundStyle(Theme.detail)
@@ -273,22 +280,25 @@ struct SpaceCleanupView: View {
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-      Text(group.confidence == .exact ? "精确匹配" : "启发式 · 需人工核对")
-        .font(.system(size: 10.5, weight: .semibold))
-        .foregroundStyle(group.confidence == .exact ? Theme.safeEmerald : Theme.brewAmber)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(
-          (group.confidence == .exact ? Theme.safeEmerald : Theme.brewAmber).opacity(0.12),
-          in: Capsule()
-        )
+      Text(
+        group.confidence == .exact
+          ? L10n.tr("confidence.exact") : L10n.tr("space.orphan.heuristicTag")
+      )
+      .font(.system(size: 10.5, weight: .semibold))
+      .foregroundStyle(group.confidence == .exact ? Theme.safeEmerald : Theme.brewAmber)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3)
+      .background(
+        (group.confidence == .exact ? Theme.safeEmerald : Theme.brewAmber).opacity(0.12),
+        in: Capsule()
+      )
 
       Text(formatBytes(group.totalBytes))
         .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
         .frame(width: 76, alignment: .trailing)
 
       if let first = group.artifacts.first {
-        MacIconButton("在 Finder 中显示", symbol: "folder", style: .quiet) {
+        MacIconButton(L10n.tr("common.showInFinder"), symbol: "folder", style: .quiet) {
           MacOSHostServices.revealInFinder(path: first.path)
         }
       }
@@ -301,15 +311,15 @@ struct SpaceCleanupView: View {
   private func quickCleanSection(_ items: [AssociatedArtifact], totalBytes: UInt64) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        MacSectionTitle("更新暂存包与 Homebrew 下载缓存")
-        Text("\(items.count) 项 · \(formatBytes(totalBytes))")
+        MacSectionTitle(L10n.tr("space.quick.title"))
+        Text("\(L10n.tr("common.itemsCount", items.count)) · \(formatBytes(totalBytes))")
           .font(.system(size: 11.5, weight: .medium).monospacedDigit())
           .foregroundStyle(Theme.detail)
           .padding(.horizontal, 8)
           .padding(.vertical, 2)
           .background(Theme.field, in: Capsule())
         Spacer()
-        Text("Electron ShipIt / Updater 残留与 Brew 下载包，零风险清理")
+        Text(L10n.tr("space.quick.subtitle"))
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
       }
@@ -352,7 +362,7 @@ struct SpaceCleanupView: View {
                 Text(item.displayName)
                   .font(.system(size: 13, weight: .medium))
                 if lockedByUpgrade {
-                  Text("升级中已锁定")
+                  Text(L10n.tr("space.quick.lockedBadge"))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.brewAmber)
                     .padding(.horizontal, 6.5)
@@ -360,22 +370,18 @@ struct SpaceCleanupView: View {
                     .background(Theme.brewAmber.opacity(0.14), in: Capsule())
                 }
               }
-              Text(
-                lockedByUpgrade
-                  ? "检测到 Homebrew 升级任务正在运行，暂不可清理下载缓存"
-                  : item.shortDisplayPath
-              )
-              .font(.system(size: 11, design: lockedByUpgrade ? .default : .monospaced))
-              .foregroundStyle(lockedByUpgrade ? Theme.brewAmber : Theme.detail)
-              .lineLimit(1)
-              .truncationMode(.middle)
+              Text(lockedByUpgrade ? L10n.tr("space.quick.lockedHint") : item.shortDisplayPath)
+                .font(.system(size: 11, design: lockedByUpgrade ? .default : .monospaced))
+                .foregroundStyle(lockedByUpgrade ? Theme.brewAmber : Theme.detail)
+                .lineLimit(1)
+                .truncationMode(.middle)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             Text(formatBytes(item.sizeBytes ?? 0))
               .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
 
-            MacIconButton("在 Finder 中显示", symbol: "folder", style: .quiet) {
+            MacIconButton(L10n.tr("common.showInFinder"), symbol: "folder", style: .quiet) {
               MacOSHostServices.revealInFinder(path: item.path)
             }
           }
@@ -390,15 +396,15 @@ struct SpaceCleanupView: View {
   private func appCachesSection(_ summaries: [AppCacheSummary], totalBytes: UInt64) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        MacSectionTitle("全机应用缓存排行榜")
-        Text("\(summaries.count) 个应用 · \(formatBytes(totalBytes))")
+        MacSectionTitle(L10n.tr("space.caches.title"))
+        Text(L10n.tr("space.caches.countAndSize", summaries.count, formatBytes(totalBytes)))
           .font(.system(size: 11.5, weight: .medium).monospacedDigit())
           .foregroundStyle(Theme.detail)
           .padding(.horizontal, 8)
           .padding(.vertical, 2)
           .background(Theme.field, in: Capsule())
         Spacer()
-        Toggle("包含系统应用缓存", isOn: $store.includeSystemAppCaches)
+        Toggle(L10n.tr("space.caches.includeSystem"), isOn: $store.includeSystemAppCaches)
           .toggleStyle(.checkbox)
           .font(.system(size: 12))
           .foregroundStyle(Theme.accentBlue)
@@ -406,7 +412,7 @@ struct SpaceCleanupView: View {
 
       if summaries.isEmpty {
         MacGroup(cornerRadius: 16, horizontalPadding: 16) {
-          Text("当前筛选下未发现大于 512 KB 的可清理应用缓存。")
+          Text(L10n.tr("space.caches.empty"))
             .font(.system(size: 12.5))
             .foregroundStyle(Theme.detail)
             .padding(.vertical, 18)
@@ -465,8 +471,9 @@ struct SpaceCleanupView: View {
         }
         Text(
           summary.isProtected
-            ? "仅清理用户缓存，系统本体受 SIP 保护只读（\(summary.artifactCount) 项）"
-            : "\(summary.categoriesSummary)（\(summary.artifactCount) 项，保留个人配置）"
+            ? L10n.tr("space.caches.systemDetail", Int(summary.artifactCount))
+            : L10n.tr(
+              "space.caches.appDetail", summary.categoriesSummary, Int(summary.artifactCount))
         )
         .font(.system(size: 11.5))
         .foregroundStyle(Theme.detail)
@@ -482,7 +489,7 @@ struct SpaceCleanupView: View {
           store.openDeepFileCleaner(for: matchingApp)
         } label: {
           HStack(spacing: 2) {
-            Text("明细")
+            Text(L10n.tr("space.caches.details"))
             Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
           }
           .font(.system(size: 12, weight: .medium))
@@ -501,13 +508,14 @@ struct SpaceCleanupView: View {
       Image(systemName: "checkmark.shield")
         .foregroundStyle(Theme.safeEmerald)
       Text(
-        "所有清理均经过 Rust SafetyGuard 校验，仅通过 macOS 废纸篓移除"
-          + (report.restrictedDirCount > 0 ? "（已安全跳过 \(report.restrictedDirCount) 个受限系统目录）" : "")
+        report.restrictedDirCount > 0
+          ? L10n.tr("space.footer.trustSkipped", Int(report.restrictedDirCount))
+          : L10n.tr("space.footer.trust")
       )
       .font(.system(size: 11.5))
       .foregroundStyle(Theme.detail)
       if report.restrictedDirCount > 0 {
-        Button("开启权限引导") {
+        Button(L10n.tr("fda.openPermissionGuide")) {
           if let fdaActions {
             fdaActions.startCoach()
           } else {
@@ -517,10 +525,10 @@ struct SpaceCleanupView: View {
         .buttonStyle(.plain)
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(Theme.accentBlue)
-        .help("授予完全磁盘访问权限以扫描更多受保护目录")
+        .help(L10n.tr("fda.openPermissionGuideTooltip"))
       }
       Spacer()
-      Text("已选 \(selectedArtifacts.count) 项 · 共 \(formatBytes(selectedBytes))")
+      Text(L10n.tr("space.footer.selected", selectedArtifacts.count, formatBytes(selectedBytes)))
         .font(.system(size: 12, weight: .medium).monospacedDigit())
         .foregroundStyle(Theme.ink)
     }
@@ -532,7 +540,6 @@ struct SpaceCleanupView: View {
     guard !targets.isEmpty else { return }
 
     let targetIDs = Set(targets.map(\.id))
-    // Detect running apps across both app caches and Electron ShipIt quick-clean targets
     var relatedAppIDs = Set(
       (report?.appCacheSummaries ?? [])
         .filter { summary in summary.artifacts.contains { targetIDs.contains($0.id) } }
@@ -552,10 +559,10 @@ struct SpaceCleanupView: View {
 
     store.requestTrash(
       artifacts: targets,
-      title: query.isEmpty ? "一键清理所选缓存与残余" : "清理当前筛选下的所选项目",
+      title: query.isEmpty
+        ? L10n.tr("space.confirm.titleAll") : L10n.tr("space.confirm.titleFiltered"),
       subtitle: includesUserData
-        ? "包含孤立用户数据或配置，均通过 macOS 废纸篓可撤销移除，不卸载已安装应用"
-        : "所选缓存将移入 macOS 废纸篓，不卸载任何已安装应用本体",
+        ? L10n.tr("space.confirm.subtitleWithData") : L10n.tr("space.confirm.subtitleCacheOnly"),
       isDestructiveUninstall: false,
       isDestructiveReset: includesUserData,
       relatedApps: relatedApps

@@ -118,7 +118,7 @@ public actor UpdateCheckService {
           results[item.id] = .upToDate(
             latestVersion: installedVer,
             channel: channel,
-            note: "本地应用版本已领先或与 Homebrew 一致"
+            note: L10n.tr("updateCheck.localAhead")
           )
         } else {
           results[item.id] = .updateAvailable(
@@ -212,14 +212,14 @@ public actor UpdateCheckService {
       } else if hasMas && item.masAppID != nil {
         results[item.id] = .upToDate(latestVersion: item.version, channel: .appStore)
       } else {
-        results[item.id] = .unsupported(reason: "未在 App Store 公开目录检索到该应用")
+        results[item.id] = .unsupported(reason: L10n.tr("updateCheck.appStoreNotFound"))
       }
     }
 
     // 3. Independent `.app` bundles — Route A -> Route B priority (or Route B directly if Homebrew is absent)
     for item in items where results[item.id] == nil {
       guard item.source == .appBundle else {
-        results[item.id] = .unsupported(reason: "暂不支持该来源的自动版本检测")
+        results[item.id] = .unsupported(reason: L10n.tr("updateCheck.sourceUnsupported"))
         continue
       }
 
@@ -274,7 +274,7 @@ public actor UpdateCheckService {
             results[item.id] = .upToDate(
               latestVersion: latest.isEmpty ? item.version : latest,
               channel: .caskCatalog,
-              note: "与 Homebrew Cask (\(record.token)) 最新版一致，可无痛纳管",
+              note: L10n.tr("updateCheck.adoptableNote", record.token),
               adoptableCaskToken: record.token
             )
           }
@@ -296,7 +296,7 @@ public actor UpdateCheckService {
             results[item.id] = .upToDate(latestVersion: sparkle.displayVersion, channel: .sparkle)
           }
         } else {
-          results[item.id] = .unsupported(reason: "未在 Homebrew Cask 收录且无公开 Sparkle 更新源，请在应用内检查")
+          results[item.id] = .unsupported(reason: L10n.tr("updateCheck.noSourceWithBrew"))
         }
       } else {
         // No Homebrew installed on this Mac -> Go directly to Route B (Sparkle)
@@ -331,7 +331,7 @@ public actor UpdateCheckService {
             } else {
               let note = [
                 record.desc,
-                "本机未安装 Homebrew，请前往官网下载，或安装 Homebrew 后支持一键纳管更新。",
+                L10n.tr("updateCheck.noBrewFallbackNote"),
               ]
               .compactMap { $0 }
               .filter { !$0.isEmpty }
@@ -353,7 +353,7 @@ public actor UpdateCheckService {
             )
           }
         } else {
-          results[item.id] = .unsupported(reason: "无公开 Sparkle 更新源，请在应用内检查")
+          results[item.id] = .unsupported(reason: L10n.tr("updateCheck.noSparkleSource"))
         }
       }
     }

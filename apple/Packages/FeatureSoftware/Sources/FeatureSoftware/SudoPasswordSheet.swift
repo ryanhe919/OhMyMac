@@ -48,9 +48,9 @@ public struct SudoPasswordSheet: View {
         }
 
         VStack(alignment: .leading, spacing: 4) {
-          Text("需要管理员权限以继续操作")
+          Text(L10n.tr("sudo.title"))
             .font(.system(size: 17.5, weight: .semibold))
-          Text("该系统级安装或控制命令需要通过 sudo 验证管理员身份")
+          Text(L10n.tr("sudo.subtitle"))
             .font(.system(size: 12.5))
             .foregroundStyle(Theme.detail)
         }
@@ -91,7 +91,7 @@ public struct SudoPasswordSheet: View {
       .padding(.bottom, 16)
 
       VStack(alignment: .leading, spacing: 8) {
-        Text("当前 macOS 账户密码（\(NSUserName())）")
+        Text(L10n.tr("sudo.accountLabel", NSUserName()))
           .font(.system(size: 12.5, weight: .medium))
           .foregroundStyle(Theme.ink)
 
@@ -99,7 +99,7 @@ public struct SudoPasswordSheet: View {
           Image(systemName: "key.fill")
             .font(.system(size: 12.5))
             .foregroundStyle(Theme.detail)
-          SecureField("请输入登录密码", text: $password)
+          SecureField(L10n.tr("sudo.placeholder"), text: $password)
             .textFieldStyle(.plain)
             .font(.system(size: 13.5))
             .focused($fieldFocused)
@@ -124,20 +124,20 @@ public struct SudoPasswordSheet: View {
             .foregroundStyle(Theme.dangerCoral)
             .padding(.top, 2)
         } else if prompt.isRetry {
-          Label("上一次授权校验未通过，请重新输入管理员密码", systemImage: "exclamationmark.triangle.fill")
+          Label(L10n.tr("sudo.retryNotice"), systemImage: "exclamationmark.triangle.fill")
             .font(.system(size: 12))
             .foregroundStyle(Theme.brewAmber)
             .padding(.top, 2)
         }
 
         if prompt.allowsSessionRemember {
-          Toggle("本次队列内记住授权（仅存内存，完成立即清零）", isOn: $rememberForQueue)
+          Toggle(L10n.tr("sudo.remember"), isOn: $rememberForQueue)
             .toggleStyle(.checkbox)
             .font(.system(size: 12))
             .foregroundStyle(Theme.detail)
             .padding(.top, 4)
         } else {
-          Text("高敏感操作（.pkg / 覆写纳管 / 系统服务）要求单次独立授权，不缓存密码。")
+          Text(L10n.tr("sudo.singleUseNote"))
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.detail)
             .padding(.top, 2)
@@ -149,7 +149,7 @@ public struct SudoPasswordSheet: View {
         Image(systemName: "checkmark.shield")
           .font(.system(size: 12))
           .foregroundStyle(Theme.safeEmerald)
-        Text("密码仅通过本机私有 0700 Socket 传递给本次 sudo，绝不落盘、不写入环境变量或日志。")
+        Text(L10n.tr("sudo.securityNote"))
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
       }
@@ -169,7 +169,7 @@ public struct SudoPasswordSheet: View {
             HStack(spacing: 4) {
               Image(systemName: "terminal")
                 .font(.system(size: 11.5))
-              Text("在终端中升级 ↗")
+              Text(L10n.tr("common.openInTerminal"))
             }
             .font(.system(size: 12, weight: .medium))
           }
@@ -179,7 +179,7 @@ public struct SudoPasswordSheet: View {
 
         Spacer()
 
-        Button("取消", action: onCancel)
+        Button(L10n.tr("common.cancel"), action: onCancel)
           .buttonStyle(MacButtonStyle(.secondary))
           .keyboardShortcut(.cancelAction)
           .disabled(isValidating)
@@ -189,7 +189,7 @@ public struct SudoPasswordSheet: View {
         } label: {
           HStack(spacing: 6) {
             if isValidating { ProgressView().controlSize(.small) }
-            Text(isValidating ? "正在校验…" : "授权并继续")
+            Text(isValidating ? L10n.tr("sudo.validating") : L10n.tr("sudo.authorize"))
           }
         }
         .buttonStyle(MacButtonStyle(.primary))
@@ -205,7 +205,7 @@ public struct SudoPasswordSheet: View {
     .macSheetSurface()
     .interactiveDismissDisabled(isValidating)
     .overlay(alignment: .topTrailing) {
-      MacIconButton("关闭", symbol: "xmark", style: .close, action: onCancel)
+      MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close, action: onCancel)
         .padding(14)
         .disabled(isValidating)
     }
@@ -228,11 +228,11 @@ public struct SudoPasswordSheet: View {
         password = ""
       case .incorrectPassword:
         password = ""
-        errorMessage = "管理员密码不正确，请重新输入"
+        errorMessage = L10n.tr("sudo.error.incorrect")
         fieldFocused = true
       case .notAdminAccount:
         password = ""
-        errorMessage = "当前 macOS 账户没有管理员（sudo）权限，请切换管理员账户或改用终端升级"
+        errorMessage = L10n.tr("sudo.error.notAdmin")
         fieldFocused = true
       case .failed(let detail):
         errorMessage = detail

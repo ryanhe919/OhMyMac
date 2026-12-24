@@ -13,12 +13,12 @@ public enum InstallSource: String, Sendable, CaseIterable, Identifiable {
 
   public var displayName: String {
     switch self {
-    case .appBundle: "独立安装"
-    case .appStore: "App Store"
-    case .homebrewCask: "Brew Cask"
-    case .homebrewFormula: "Formula"
-    case .system: "系统自带"
-    case .unknown: "未知"
+    case .appBundle: L10n.tr("source.appBundle")
+    case .appStore: L10n.tr("source.appStore")
+    case .homebrewCask: L10n.tr("source.homebrewCask")
+    case .homebrewFormula: L10n.tr("source.homebrewFormula")
+    case .system: L10n.tr("source.system")
+    case .unknown: L10n.tr("source.unknown")
     }
   }
 
@@ -44,11 +44,11 @@ public enum BinaryArchitecture: String, Sendable, CaseIterable {
 
   public var displayName: String {
     switch self {
-    case .appleSilicon: "Apple Silicon"
-    case .intel: "Intel"
-    case .universal: "Universal"
-    case .archIndependent: "Script / Any"
-    case .unknown: "未知"
+    case .appleSilicon: L10n.tr("arch.appleSilicon")
+    case .intel: L10n.tr("arch.intel")
+    case .universal: L10n.tr("arch.universal")
+    case .archIndependent: L10n.tr("arch.archIndependent")
+    case .unknown: L10n.tr("arch.unknown")
     }
   }
 }
@@ -60,8 +60,8 @@ public enum ConfidenceLevel: String, Sendable, Hashable, CaseIterable {
 
   public var displayName: String {
     switch self {
-    case .exact: "精确匹配"
-    case .heuristic: "启发式"
+    case .exact: L10n.tr("confidence.exact")
+    case .heuristic: L10n.tr("confidence.heuristic")
     }
   }
 }
@@ -89,26 +89,26 @@ public enum ArtifactCategory: String, Sendable, Hashable, CaseIterable {
 
   public var groupTitle: String {
     switch self {
-    case .cache, .logs, .shipItUpdater, .homebrewCache: "缓存与日志"
-    case .userData, .preferences, .container, .groupContainer: "用户数据与容器"
-    case .launchAgent, .privilegedHelper: "后台服务与辅助项"
-    case .appBinary: "应用程序本体"
+    case .cache, .logs, .shipItUpdater, .homebrewCache: L10n.tr("artifact.group.cache")
+    case .userData, .preferences, .container, .groupContainer: L10n.tr("artifact.group.userData")
+    case .launchAgent, .privilegedHelper: L10n.tr("artifact.group.background")
+    case .appBinary: L10n.tr("artifact.group.binary")
     }
   }
 
   public var displayName: String {
     switch self {
-    case .appBinary: "应用本体"
-    case .cache: "应用缓存"
-    case .logs: "运行日志"
-    case .userData: "用户数据"
-    case .preferences: "偏好设置"
-    case .container: "沙盒容器"
-    case .groupContainer: "共享容器"
-    case .launchAgent: "后台启动项"
-    case .privilegedHelper: "特权辅助工具"
-    case .shipItUpdater: "ShipIt 更新包"
-    case .homebrewCache: "Homebrew 缓存"
+    case .appBinary: L10n.tr("artifact.appBinary")
+    case .cache: L10n.tr("artifact.cache")
+    case .logs: L10n.tr("artifact.logs")
+    case .userData: L10n.tr("artifact.userData")
+    case .preferences: L10n.tr("artifact.preferences")
+    case .container: L10n.tr("artifact.container")
+    case .groupContainer: L10n.tr("artifact.groupContainer")
+    case .launchAgent: L10n.tr("artifact.launchAgent")
+    case .privilegedHelper: L10n.tr("artifact.privilegedHelper")
+    case .shipItUpdater: L10n.tr("artifact.shipItUpdater")
+    case .homebrewCache: L10n.tr("artifact.homebrewCache")
     }
   }
 
@@ -488,13 +488,13 @@ public enum UpdateCheckChannel: String, Sendable, Hashable, CaseIterable {
 
   public var displayName: String {
     switch self {
-    case .homebrewCask: "Brew Cask"
-    case .homebrewFormula: "Formula"
-    case .appStore: "App Store"
-    case .sparkle: "Sparkle"
-    case .caskCatalog: "官网镜像源"
-    case .system: "随系统更新"
-    case .unsupported: "暂无法检测"
+    case .homebrewCask: L10n.tr("channel.homebrewCask")
+    case .homebrewFormula: L10n.tr("channel.homebrewFormula")
+    case .appStore: L10n.tr("channel.appStore")
+    case .sparkle: L10n.tr("channel.sparkle")
+    case .caskCatalog: L10n.tr("channel.caskCatalog")
+    case .system: L10n.tr("channel.system")
+    case .unsupported: L10n.tr("channel.unsupported")
     }
   }
 
@@ -528,10 +528,10 @@ public enum LaunchItemScope: String, Sendable, Hashable, CaseIterable {
 
   public var displayName: String {
     switch self {
-    case .userAgent: "用户后台代理"
-    case .globalAgent: "全局后台代理"
-    case .globalDaemon: "系统守护进程"
-    case .loginItem: "应用内嵌登录项"
+    case .userAgent: L10n.tr("launchScope.userAgent")
+    case .globalAgent: L10n.tr("launchScope.globalAgent")
+    case .globalDaemon: L10n.tr("launchScope.globalDaemon")
+    case .loginItem: L10n.tr("launchScope.loginItem")
     }
   }
 
@@ -592,7 +592,7 @@ public enum TccPermissionScope: String, Sendable, Hashable, CaseIterable {
   case system
 
   public var displayName: String {
-    self == .user ? "用户级" : "系统级"
+    self == .user ? L10n.tr("tcc.scope.user") : L10n.tr("tcc.scope.system")
   }
 }
 
@@ -669,8 +669,8 @@ public struct UserUpdateRule: Identifiable, Codable, Equatable, Hashable, Sendab
 
   public var displaySummary: String {
     switch kind {
-    case .ignoreVersion(let ver): "已忽略版本 \(ver)"
-    case .ignoreAll: "已永久忽略更新"
+    case .ignoreVersion(let ver): L10n.tr("rule.ignoreVersion", ver)
+    case .ignoreAll: L10n.tr("rule.ignoreAll")
     }
   }
 }
@@ -1175,7 +1175,7 @@ extension OhMyMacEngineProtocol {
       itemID: request.itemID,
       succeeded: false,
       reclaimedBytes: 0,
-      message: "当前引擎未实现深度清理动作执行器"
+      message: L10n.tr("engine.error.cleanupUnsupported")
     )
   }
 
@@ -1267,6 +1267,6 @@ extension OhMyMacEngineProtocol {
     onLog: (@Sendable (OperationLogEvent) -> Void)?,
     onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
   ) async throws -> Bool {
-    throw OhMyMacEngineError.operationFailed("当前引擎未实现系统安装包执行器")
+    throw OhMyMacEngineError.operationFailed(L10n.tr("engine.error.pkgUnsupported"))
   }
 }

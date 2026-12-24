@@ -1,0 +1,7 @@
+/* OhMyMacUI — Simplified Chinese (zh-Hans) */
+"ui.tab.badgeAccessibility" = "%@，%@ 项";
+"ui.metric.tooltip" = "%@：%@";
+"ui.sceneCard.tooltip" = "%@：%@（%@）";
+"ui.search.focus" = "聚焦搜索";
+"ui.search.clear" = "清空搜索";
+"ui.search.tooltip" = "%@ (⌘F)";

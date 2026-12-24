@@ -7,6 +7,7 @@ struct OhMyMacApp: App {
   private let engine: any OhMyMacEngineProtocol = RustOhMyMacEngine()
   @State private var updateManager = AppUpdateManager.makeDefault()
   @State private var hasActiveOperations = false
+  @State private var localization = LocalizationStore.shared
 
   var body: some Scene {
     WindowGroup("OhMyMac") {
@@ -15,6 +16,7 @@ struct OhMyMacApp: App {
         updateManager: updateManager,
         onActiveOperationsChange: { hasActiveOperations = $0 }
       )
+      .environment(\.locale, localization.effectiveLocale)
       .task {
         updateManager.startAutomaticChecks()
       }
@@ -45,6 +47,7 @@ struct OhMyMacApp: App {
           )
         }
       )
+      .environment(\.locale, localization.effectiveLocale)
       .background(SettingsWindowChrome())
     }
   }
@@ -53,7 +56,7 @@ struct OhMyMacApp: App {
 private struct AppUpdateCommands: Commands {
   var body: some Commands {
     CommandGroup(after: .appInfo) {
-      Button("检查更新…") {
+      Button(L10n.tr("menu.checkForUpdates")) {
         NotificationCenter.default.post(
           name: RootSplitView.checkForUpdatesNotification,
           object: nil
@@ -75,7 +78,7 @@ private struct SettingsWindowChrome: NSViewRepresentable {
         window.titlebarAppearsTransparent = true
         window.styleMask.insert(.fullSizeContentView)
         window.isMovableByWindowBackground = true
-        window.setContentSize(NSSize(width: 500, height: 590))
+        window.setContentSize(NSSize(width: 500, height: 640))
       }
     }
   }

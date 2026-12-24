@@ -11,45 +11,23 @@ public protocol AppUpdateTransport: Sendable {
   ) async throws -> HTTPURLResponse
 }
 
-/// Strips `Authorization` headers on cross-host redirects (required when downloading private
-/// GitHub Release assets that redirect from `api.github.com` to pre-signed object storage URLs).
-private final class CrossHostAuthRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-  func urlSession(
-    _ session: URLSession,
-    task: URLSessionTask,
-    willPerformHTTPRedirection response: HTTPURLResponse,
-    newRequest request: URLRequest
-  ) async -> URLRequest? {
-    var nextRequest = request
-    let originalHost = task.originalRequest?.url?.host?.lowercased()
-    let redirectHost = request.url?.host?.lowercased()
-    if originalHost != redirectHost {
-      nextRequest.setValue(nil, forHTTPHeaderField: "Authorization")
-    }
-    return nextRequest
-  }
-}
-
 /// Production `URLSession`-backed transport supporting streaming downloads with progress reporting.
 public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
   private let session: URLSession
-  private let redirectDelegate: CrossHostAuthRedirectDelegate
 
   public init(timeoutInterval: TimeInterval = 30) {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = timeoutInterval
     config.timeoutIntervalForResource = 60 * 15
     config.waitsForConnectivity = false
-    let delegate = CrossHostAuthRedirectDelegate()
-    self.redirectDelegate = delegate
-    self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    self.session = URLSession(configuration: config)
   }
 
   public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     do {
       let (data, response) = try await session.data(for: request)
       guard let httpResponse = response as? HTTPURLResponse else {
-        throw AppUpdateError.networkFailure("非 HTTP 响应")
+        throw AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse"))
       }
       return (data, httpResponse)
     } catch let error as AppUpdateError {
@@ -67,7 +45,7 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
     do {
       let (asyncBytes, response) = try await session.bytes(for: request)
       guard let httpResponse = response as? HTTPURLResponse else {
-        throw AppUpdateError.networkFailure("非 HTTP 下载响应")
+        throw AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse"))
       }
       guard (200..<300).contains(httpResponse.statusCode) else {
         return httpResponse
@@ -149,8 +127,7 @@ public final class GitHubReleaseClient: Sendable {
 
   /// Queries GitHub Releases and returns the highest semantic version matching `includePrereleases`.
   public func fetchLatestRelease(
-    includePrereleases: Bool,
-    authToken: String? = nil
+    includePrereleases: Bool
   ) async throws -> UpdateReleaseInfo? {
     let trimmedRepo = repository.trimmingCharacters(in: .whitespacesAndNewlines)
     let repoParts = trimmedRepo.split(separator: "/")
@@ -168,12 +145,9 @@ public final class GitHubReleaseClient: Sendable {
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
     request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
     request.setValue("OhMyMac-Updater", forHTTPHeaderField: "User-Agent")
-    if let token = normalizedToken(authToken) {
-      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    }
 
     let (data, response) = try await transport.data(for: request)
-    try validateAPIResponse(response, hasAuthToken: normalizedToken(authToken) != nil)
+    try validateAPIResponse(response)
 
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
@@ -182,7 +156,8 @@ public final class GitHubReleaseClient: Sendable {
     do {
       rawReleases = try decoder.decode([GitHubReleasePayload].self, from: data)
     } catch {
-      throw AppUpdateError.networkFailure("解析发布元数据失败：\(error.localizedDescription)")
+      throw AppUpdateError.networkFailure(
+        L10n.tr("updater.error.parseFailed", error.localizedDescription))
     }
 
     let candidates: [UpdateReleaseInfo] = rawReleases.compactMap { payload in
@@ -198,7 +173,6 @@ public final class GitHubReleaseClient: Sendable {
           id: asset.id,
           name: asset.name,
           downloadURL: asset.browserDownloadURL,
-          apiURL: asset.url,
           sizeBytes: asset.size,
           contentType: asset.contentType
         )
@@ -227,7 +201,6 @@ public final class GitHubReleaseClient: Sendable {
   public func downloadInstaller(
     for release: UpdateReleaseInfo,
     to directory: URL,
-    authToken: String? = nil,
     onProgress: @escaping @Sendable (Int64, Int64) -> Void,
     onStageVerifying: (@Sendable () -> Void)? = nil
   ) async throws -> (localURL: URL, sha256Verified: Bool) {
@@ -236,24 +209,23 @@ public final class GitHubReleaseClient: Sendable {
     }
 
     let destinationURL = directory.appendingPathComponent(dmgAsset.name)
-    let token = normalizedToken(authToken)
-    let downloadRequest = makeAssetDownloadRequest(asset: dmgAsset, authToken: token)
+    let downloadRequest = makeAssetDownloadRequest(asset: dmgAsset)
 
     let response = try await transport.download(
       for: downloadRequest,
       to: destinationURL,
       onProgress: onProgress
     )
-    try validateAPIResponse(response, hasAuthToken: token != nil)
+    try validateAPIResponse(response)
 
     guard let sha256Asset = release.sha256Asset else {
       return (destinationURL, false)
     }
 
     onStageVerifying?()
-    let checksumRequest = makeAssetDownloadRequest(asset: sha256Asset, authToken: token)
+    let checksumRequest = makeAssetDownloadRequest(asset: sha256Asset)
     let (checksumData, checksumResponse) = try await transport.data(for: checksumRequest)
-    try validateAPIResponse(checksumResponse, hasAuthToken: token != nil)
+    try validateAPIResponse(checksumResponse)
 
     let checksumText = String(decoding: checksumData, as: UTF8.self)
     guard let expectedHash = Self.parseSHA256Checksum(from: checksumText, filename: dmgAsset.name)
@@ -282,7 +254,8 @@ public final class GitHubReleaseClient: Sendable {
       let digest = hasher.finalize()
       return digest.map { String(format: "%02x", $0) }.joined()
     } catch {
-      throw AppUpdateError.fileOperationFailed("计算安装包校验和失败：\(error.localizedDescription)")
+      throw AppUpdateError.fileOperationFailed(
+        L10n.tr("updater.error.checksumFailed", error.localizedDescription))
     }
   }
 
@@ -349,28 +322,17 @@ public final class GitHubReleaseClient: Sendable {
     return checksumAssets.first
   }
 
-  private func makeAssetDownloadRequest(
-    asset: UpdateReleaseAsset,
-    authToken: String?
-  ) -> URLRequest {
-    let targetURL = authToken != nil ? asset.apiURL : asset.downloadURL
-    var request = URLRequest(url: targetURL)
+  private func makeAssetDownloadRequest(asset: UpdateReleaseAsset) -> URLRequest {
+    var request = URLRequest(url: asset.downloadURL)
     request.httpMethod = "GET"
     request.setValue("OhMyMac-Updater", forHTTPHeaderField: "User-Agent")
-    if let authToken {
-      request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
-      request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-    }
     return request
   }
 
-  private func validateAPIResponse(_ response: HTTPURLResponse, hasAuthToken: Bool) throws {
+  private func validateAPIResponse(_ response: HTTPURLResponse) throws {
     let code = response.statusCode
     if (200..<300).contains(code) {
       return
-    }
-    if code == 401 {
-      throw AppUpdateError.unauthorizedPrivateRepository
     }
     if code == 403 {
       let remaining = response.value(forHTTPHeaderField: "X-RateLimit-Remaining")
@@ -385,23 +347,12 @@ public final class GitHubReleaseClient: Sendable {
         }
         throw AppUpdateError.rateLimited(resetAt: resetDate)
       }
-      throw AppUpdateError.unauthorizedPrivateRepository
+      throw AppUpdateError.invalidResponse(code)
     }
     if code == 404 {
-      if !hasAuthToken {
-        throw AppUpdateError.unauthorizedPrivateRepository
-      }
       throw AppUpdateError.noPublishedReleases
     }
     throw AppUpdateError.invalidResponse(code)
-  }
-
-  private func normalizedToken(_ token: String?) -> String? {
-    guard let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty
-    else {
-      return nil
-    }
-    return trimmed
   }
 }
 
@@ -430,7 +381,6 @@ private struct GitHubReleasePayload: Decodable {
 private struct GitHubAssetPayload: Decodable {
   let id: Int
   let name: String
-  let url: URL
   let browserDownloadURL: URL
   let size: Int64
   let contentType: String
@@ -438,7 +388,6 @@ private struct GitHubAssetPayload: Decodable {
   enum CodingKeys: String, CodingKey {
     case id
     case name
-    case url
     case browserDownloadURL = "browser_download_url"
     case size
     case contentType = "content_type"

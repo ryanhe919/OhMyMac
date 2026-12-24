@@ -54,7 +54,7 @@ struct SoftwareUpdaterView: View {
         MacFloatingGlassBar(
           selection: $store.updateChannelFilter,
           options: UpdateChannelFilter.allCases,
-          title: { $0.rawValue },
+          title: { $0.displayName },
           badge: { "\(store.updaterItems(for: $0).count)" }
         )
       }
@@ -62,7 +62,7 @@ struct SoftwareUpdaterView: View {
 
       if store.transitiveDependencyCount > 0 {
         Toggle(isOn: $store.showFormulaDependencies) {
-          Text("含 Formula 依赖")
+          Text(L10n.tr("updates.includeDeps"))
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.detail)
         }
@@ -83,8 +83,9 @@ struct SoftwareUpdaterView: View {
       HStack {
         Text(
           store.updateChannelFilter == .allOutdated
-            ? "发现 \(currentItems.count) 项可用更新"
-            : "\(store.updateChannelFilter.rawValue)（\(currentItems.count) 项）"
+            ? L10n.tr("updates.header.outdated", currentItems.count)
+            : L10n.tr(
+              "updates.header.filtered", store.updateChannelFilter.displayName, currentItems.count)
         )
         .font(.system(size: 13.5, weight: .semibold))
         Spacer()
@@ -94,7 +95,7 @@ struct SoftwareUpdaterView: View {
           || store.updateChannelFilter == .appStore
           || store.updateChannelFilter == .independent
         {
-          Button("全选可一键升级项") {
+          Button(L10n.tr("updates.selectAllUpgradable")) {
             let upgradable = currentItems.filter {
               store.updateStatus(for: $0).supportsInAppUpgrade
             }
@@ -112,7 +113,7 @@ struct SoftwareUpdaterView: View {
       if store.isCheckingUpdates && currentItems.isEmpty {
         VStack(spacing: 10) {
           ProgressView()
-          Text("正在并发检测 Homebrew、App Store、Sparkle 与官网镜像源更新…")
+          Text(L10n.tr("updates.checking"))
             .font(.system(size: 12.5))
             .foregroundStyle(Theme.detail)
         }
@@ -130,9 +131,12 @@ struct SoftwareUpdaterView: View {
           Text(emptyTitleForCurrentFilter)
             .font(.system(size: 14.5, weight: .semibold))
           if let checked = store.lastUpdateCheckDate {
-            Text("上次检测：\(checked.formatted(date: .omitted, time: .shortened))")
-              .font(.system(size: 12))
-              .foregroundStyle(Theme.detail)
+            Text(
+              L10n.tr(
+                "updates.lastChecked", checked.formatted(date: .omitted, time: .shortened))
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(Theme.detail)
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -148,19 +152,20 @@ struct SoftwareUpdaterView: View {
         }
       }
 
-      // Quiet summary strip at bottom
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 6) {
           Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(
             Theme.safeEmerald)
           Text(
-            "其余 \(upToDateCount) 款软件已是最新版本"
-              + (adoptableCount > 0 ? "（其中 \(adoptableCount) 款独立应用可在「已是最新」页无痛纳管至 Homebrew）" : ""))
+            L10n.tr("updates.summary.upToDate", upToDateCount)
+              + (adoptableCount > 0
+                ? L10n.tr("updates.summary.adoptableSuffix", adoptableCount) : "")
+          )
         }
         if unsupportedCount > 0 {
           HStack(spacing: 6) {
             Image(systemName: "info.circle").font(.system(size: 10.5))
-            Text("\(unsupportedCount) 款独立安装软件未提供公开更新源（需在应用内手动检查）")
+            Text(L10n.tr("updates.summary.unsupported", unsupportedCount))
           }
         }
       }
@@ -173,9 +178,9 @@ struct SoftwareUpdaterView: View {
 
   private var emptyTitleForCurrentFilter: String {
     switch store.updateChannelFilter {
-    case .allOutdated: "所有已识别软件均为最新版本"
-    case .pinnedOrIgnored: "暂无已锁定或已忽略更新的软件"
-    default: "该分类下暂无软件"
+    case .allOutdated: L10n.tr("updates.empty.allUpToDate")
+    case .pinnedOrIgnored: L10n.tr("updates.empty.noPinned")
+    default: L10n.tr("updates.empty.category")
     }
   }
 
@@ -204,8 +209,8 @@ struct SoftwareUpdaterView: View {
         }
         .buttonStyle(.plain)
         .disabled(store.isUpgrading)
-        .accessibilityLabel("选择更新 \(item.name)")
-        .accessibilityValue(isChecked ? "已选中" : "未选中")
+        .accessibilityLabel(L10n.tr("updates.selectAppLabel", item.name))
+        .accessibilityValue(isChecked ? L10n.tr("common.selected") : L10n.tr("common.unselected"))
       }
 
       SoftwareIcon(item: item, size: 36)
@@ -228,14 +233,14 @@ struct SoftwareUpdaterView: View {
             HStack(spacing: 3) {
               Image(systemName: "lock.fill")
                 .font(.system(size: 8.5))
-              Text("需管理员")
+              Text(L10n.tr("updates.requiresAdmin"))
             }
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(Theme.brewAmber)
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
             .background(Theme.brewAmber.opacity(0.13), in: Capsule())
-            .help("该安装包升级期间将通过安全授权弹窗请求管理员密码")
+            .help(L10n.tr("updates.requiresAdminTooltip"))
           }
         }
 
@@ -275,7 +280,7 @@ struct SoftwareUpdaterView: View {
     switch status {
     case .updateAvailable(let latest, _, _, let date, _, let execution):
       HStack(spacing: 4) {
-        Text(item.version ?? "未知")
+        Text(item.version ?? L10n.tr("common.unknown"))
           .foregroundStyle(Theme.detail)
         Image(systemName: "arrow.right")
           .font(.system(size: 9.5, weight: .bold))
@@ -288,13 +293,13 @@ struct SoftwareUpdaterView: View {
         } else {
           switch execution {
           case .brewUpgrade:
-            Text("· 支持一键升级").foregroundStyle(Theme.detail)
+            Text("· \(L10n.tr("updates.inline.oneClick"))").foregroundStyle(Theme.detail)
           case .brewCaskAdopt(let token, _, _):
-            Text("· 转 Brew 纳管 (\(token))").foregroundStyle(Theme.detail)
+            Text("· \(L10n.tr("updates.inline.brewAdopt", token))").foregroundStyle(Theme.detail)
           case .masUpgrade:
-            Text("· 通过 mas CLI 更新").foregroundStyle(Theme.detail)
+            Text("· \(L10n.tr("updates.inline.mas"))").foregroundStyle(Theme.detail)
           case .sparkleDirect:
-            Text("· 验签直装更新").foregroundStyle(Theme.detail)
+            Text("· \(L10n.tr("updates.inline.sparkle"))").foregroundStyle(Theme.detail)
           case .openExternal:
             EmptyView()
           }
@@ -306,24 +311,34 @@ struct SoftwareUpdaterView: View {
     case .upToDate(let ver, _, let note, let adoptable):
       Text(
         note
-          ?? (adoptable.map { "已是最新 (\(ver ?? item.version ?? "—")) · 可无痛纳管至 Brew Cask (\($0))" }
-            ?? "当前版本 \(ver ?? item.version ?? "最新") 已是最新")
+          ?? (adoptable.map {
+            L10n.tr("updates.inline.upToDateAdoptable", ver ?? item.version ?? "—", $0)
+          }
+            ?? L10n.tr("updates.inline.upToDate", ver ?? item.version ?? "—"))
       )
       .font(.system(size: 11.5))
       .foregroundStyle(Theme.safeEmerald)
       .lineLimit(1)
 
     case .pinned(let latest, _, let token, _):
-      Text("已锁定当前版本 \(item.version ?? "—")（\(token)\(latest.map { " · 上游最新 \($0)" } ?? "")）")
-        .font(.system(size: 11.5))
-        .foregroundStyle(Theme.brewAmber)
-        .lineLimit(1)
+      Text(
+        latest.map {
+          L10n.tr("updates.inline.pinnedWithLatest", item.version ?? "—", token, $0)
+        }
+          ?? L10n.tr("updates.inline.pinned", item.version ?? "—", token)
+      )
+      .font(.system(size: 11.5))
+      .foregroundStyle(Theme.brewAmber)
+      .lineLimit(1)
 
     case .ignored(let latest, _, let rule):
-      Text("\(rule.displaySummary)\(latest.map { "（当前上游 \($0)）" } ?? "")")
-        .font(.system(size: 11.5))
-        .foregroundStyle(Theme.detail)
-        .lineLimit(1)
+      Text(
+        latest.map { L10n.tr("updates.inline.ignoredWithLatest", rule.displaySummary, $0) }
+          ?? rule.displaySummary
+      )
+      .font(.system(size: 11.5))
+      .foregroundStyle(Theme.detail)
+      .lineLimit(1)
 
     case .unsupported(let reason):
       Text(reason)
@@ -357,7 +372,7 @@ struct SoftwareUpdaterView: View {
       case .queued(let position, let total):
         HStack(spacing: 5) {
           Image(systemName: "clock").font(.system(size: 10.5))
-          Text("排队中 \(position)/\(total)")
+          Text(L10n.tr("updates.state.queued", position, total))
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
         }
         .foregroundStyle(Theme.detail)
@@ -368,7 +383,7 @@ struct SoftwareUpdaterView: View {
       case .succeeded:
         HStack(spacing: 4) {
           Image(systemName: "checkmark.circle.fill").font(.system(size: 11.5))
-          Text("已更新").font(.system(size: 11.5, weight: .semibold))
+          Text(L10n.tr("updates.state.succeeded")).font(.system(size: 11.5, weight: .semibold))
         }
         .foregroundStyle(Theme.safeEmerald)
         .padding(.horizontal, 10)
@@ -380,15 +395,15 @@ struct SoftwareUpdaterView: View {
           Button {
             store.requestOpenUpgradeInTerminal(for: item)
           } label: {
-            Text("终端 ↗").font(.system(size: 11.5, weight: .medium))
+            Text(L10n.tr("updates.state.terminal")).font(.system(size: 11.5, weight: .medium))
           }
           .buttonStyle(MacButtonStyle(.secondary))
-          .help("二次确认后在终端中交互式运行 Homebrew 更新")
+          .help(L10n.tr("updates.state.terminalTooltip"))
         } else if case .updateAvailable(_, _, _, _, let actionURL, _) = status, let actionURL {
           Button {
             MacOSHostServices.openExternalURL(actionURL)
           } label: {
-            Text("手动下载 ↗").font(.system(size: 11.5, weight: .medium))
+            Text(L10n.tr("updates.state.manualDownload")).font(.system(size: 11.5, weight: .medium))
           }
           .buttonStyle(MacButtonStyle(.secondary))
         }
@@ -399,7 +414,7 @@ struct SoftwareUpdaterView: View {
         } label: {
           HStack(spacing: 4) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5))
-            Text("失败 · 重试").font(.system(size: 11.5, weight: .semibold))
+            Text(L10n.tr("updates.state.retry")).font(.system(size: 11.5, weight: .semibold))
           }
           .foregroundStyle(Theme.dangerCoral)
         }
@@ -428,18 +443,18 @@ struct SoftwareUpdaterView: View {
 
         case .upToDate(_, _, _, let adoptableToken) where adoptableToken != nil:
           if let token = adoptableToken, store.isHomebrewInstalled {
-            Button("无痛纳管") {
+            Button(L10n.tr("updates.action.adopt")) {
               store.focusedUpdateAppID = item.id
               store.requestAdoptUpToDateCask(for: item, token: token)
             }
             .buttonStyle(MacButtonStyle(.secondary))
             .font(.system(size: 11.5, weight: .medium))
             .disabled(store.isUpgrading)
-            .help("非破坏性执行 brew install --cask --adopt \(token)")
+            .help(L10n.tr("updates.action.adoptTooltip", token))
           }
 
         case .pinned:
-          Button("解除锁定") {
+          Button(L10n.tr("updates.action.unpin")) {
             Task { await store.toggleBrewPin(for: item) }
           }
           .buttonStyle(MacButtonStyle(.secondary))
@@ -447,7 +462,7 @@ struct SoftwareUpdaterView: View {
           .disabled(store.isUpgrading)
 
         case .ignored:
-          Button("恢复提醒") {
+          Button(L10n.tr("updates.action.restoreAlert")) {
             Task { await store.restoreIgnoredRule(for: item) }
           }
           .buttonStyle(MacButtonStyle(.secondary))
@@ -458,7 +473,6 @@ struct SoftwareUpdaterView: View {
         }
       }
 
-      // Pin / Ignore rule menu for eligible rows
       if item.source != .system && itemState == nil {
         rowRuleMenu(item: item, status: status)
       }
@@ -476,23 +490,23 @@ struct SoftwareUpdaterView: View {
       Menu {
         if canPin {
           Button(
-            item.isPinned ? "解除版本锁定 (brew unpin)" : "锁定当前版本 (brew pin)",
+            item.isPinned ? L10n.tr("updates.menu.unpin") : L10n.tr("updates.menu.pin"),
             systemImage: item.isPinned ? "pin.slash" : "pin"
           ) {
             Task { await store.toggleBrewPin(for: item) }
           }
         }
         if case .updateAvailable(let latest, _, _, _, _, _) = status {
-          Button("跳过此版本 (\(latest))", systemImage: "forward.end") {
+          Button(L10n.tr("updates.menu.skipVersion", latest), systemImage: "forward.end") {
             Task { await store.ignoreCurrentUpdateVersion(for: item) }
           }
-          Button("永久忽略此应用更新", systemImage: "bell.slash") {
+          Button(L10n.tr("updates.menu.ignoreAll"), systemImage: "bell.slash") {
             Task { await store.ignoreAllUpdates(for: item) }
           }
         }
         if hasIgnoreRule {
           Divider()
-          Button("恢复更新提醒", systemImage: "bell") {
+          Button(L10n.tr("updates.menu.restore"), systemImage: "bell") {
             Task { await store.restoreIgnoredRule(for: item) }
           }
         }
@@ -506,8 +520,8 @@ struct SoftwareUpdaterView: View {
       .menuStyle(.borderlessButton)
       .menuIndicator(.hidden)
       .fixedSize()
-      .accessibilityLabel("版本锁定与忽略选项")
-      .help("锁定版本或忽略此更新")
+      .accessibilityLabel(L10n.tr("updates.menu.accessibility"))
+      .help(L10n.tr("updates.menu.accessibility"))
     }
   }
 
@@ -540,18 +554,18 @@ struct SoftwareUpdaterView: View {
 
         VStack(alignment: .leading, spacing: 6) {
           HStack {
-            Text("本次更新内容")
+            Text(L10n.tr("updates.detail.releaseNotes"))
               .font(.system(size: 12.5, weight: .semibold))
             Spacer()
             if (item.brewToken != nil || status.executionPlan.isRouteABrewAdopt)
               && status.isUpdateAvailable
             {
-              Button("在终端中升级 ↗") {
+              Button(L10n.tr("common.openInTerminal")) {
                 store.requestOpenUpgradeInTerminal(for: item)
               }
               .buttonStyle(MacButtonStyle(.link))
               .font(.system(size: 11.5))
-              .help("预览命令并二次确认后在终端窗口执行 Homebrew 更新")
+              .help(L10n.tr("updates.detail.terminalTooltip"))
             }
           }
           ScrollView {
@@ -571,13 +585,18 @@ struct SoftwareUpdaterView: View {
       // Live Upgrade Streaming Terminal Card
       VStack(alignment: .leading, spacing: 8) {
         HStack {
-          Text("实时升级日志")
+          Text(L10n.tr("updates.detail.logTitle"))
             .font(.system(size: 12.5, weight: .semibold))
           Spacer()
           if store.isUpgrading {
             if store.upgradeTotalCount > 1 {
               Text(
-                "已完成 \(store.upgradeCompletedCount)/\(store.upgradeTotalCount) · \(Int(store.operationProgress * 100))%"
+                L10n.tr(
+                  "updates.detail.logProgress",
+                  store.upgradeCompletedCount,
+                  store.upgradeTotalCount,
+                  Int(store.operationProgress * 100)
+                )
               )
               .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
               .foregroundStyle(Theme.accentBlue)
@@ -594,7 +613,7 @@ struct SoftwareUpdaterView: View {
             ScrollView {
               LazyVStack(alignment: .leading, spacing: 3) {
                 if store.operationLogs.isEmpty {
-                  Text("$ 等待执行软件更新或恢复任务…\n支持 Homebrew 升级、路线 A 纳管、路线 B Sparkle 验签直装与 mas CLI 更新。")
+                  Text(L10n.tr("updates.detail.logPlaceholder"))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(Color.white.opacity(0.55))
                 } else {
@@ -630,7 +649,7 @@ struct SoftwareUpdaterView: View {
 
           HStack {
             if store.isUpgrading {
-              Button("取消任务") {
+              Button(L10n.tr("updates.detail.cancelTask")) {
                 store.requestCancelActiveUpgrade()
               }
               .buttonStyle(.plain)
@@ -652,7 +671,7 @@ struct SoftwareUpdaterView: View {
             }
             .buttonStyle(.plain)
             .disabled(store.operationLogs.isEmpty)
-            .help("复制终端日志")
+            .help(L10n.tr("updates.detail.copyLogs"))
           }
         }
         .padding(12)
@@ -685,13 +704,14 @@ struct SoftwareUpdaterView: View {
 
   private func routeBadgeTitle(for status: SoftwareUpdateStatus) -> String {
     switch status {
-    case .pinned: return "已锁定"
-    case .ignored: return "已忽略"
+    case .pinned: return L10n.tr("software.pill.pinned")
+    case .ignored: return L10n.tr("software.pill.ignored")
     default:
       switch status.executionPlan {
-      case .brewCaskAdopt(_, _, let force): return force ? "Brew 纳管" : "无痛纳管"
-      case .masUpgrade: return "App Store · mas"
-      case .sparkleDirect: return "Sparkle 直装"
+      case .brewCaskAdopt(_, _, let force):
+        return force ? L10n.tr("updates.badge.brewAdopt") : L10n.tr("updates.badge.adoptClean")
+      case .masUpgrade: return L10n.tr("updates.badge.mas")
+      case .sparkleDirect: return L10n.tr("updates.badge.sparkle")
       default: return status.channel.displayName
       }
     }
@@ -728,11 +748,11 @@ struct SoftwareUpdaterView: View {
   private func routeBadgeHelp(for status: SoftwareUpdateStatus) -> String {
     switch status.executionPlan {
     case .brewCaskAdopt(let token, _, _):
-      return "路线 A：匹配官方 Homebrew Cask (\(token))，二次确认后一键安装新版并纳管"
-    case .masUpgrade(let appID):
-      return "通过本机 mas CLI 直接升级 App Store 应用（ID: \(appID)）"
+      return L10n.tr("updates.badge.helpAdopt", token)
+    case .masUpgrade:
+      return L10n.tr("updates.badge.helpMas")
     case .sparkleDirect:
-      return "路线 B：通过 Sparkle Appcast 下载并校验签名后直接原子替换"
+      return L10n.tr("updates.badge.helpSparkle")
     default:
       return status.channel.displayName
     }
@@ -742,11 +762,13 @@ struct SoftwareUpdaterView: View {
     -> String
   {
     switch execution {
-    case .brewUpgrade: "更新"
-    case .brewCaskAdopt: "纳管更新"
-    case .masUpgrade: "一键更新"
-    case .sparkleDirect: "直接更新"
-    case .openExternal: channel == .appStore ? "打开更新 ↗" : "前往下载 ↗"
+    case .brewUpgrade: L10n.tr("updates.action.upgrade")
+    case .brewCaskAdopt: L10n.tr("updates.action.adoptUpgrade")
+    case .masUpgrade: L10n.tr("updates.action.masUpgrade")
+    case .sparkleDirect: L10n.tr("updates.action.sparkle")
+    case .openExternal:
+      channel == .appStore
+        ? L10n.tr("updates.action.openStore") : L10n.tr("updates.action.download")
     }
   }
 
@@ -755,9 +777,12 @@ struct SoftwareUpdaterView: View {
       return "\(item.sourceTitle) · \(token)"
     }
     switch status.executionPlan {
-    case .brewCaskAdopt(let token, _, _): return "\(item.sourceTitle) · 路线 A 纳管 (\(token))"
-    case .masUpgrade(let appID): return "\(item.sourceTitle) · mas ID \(appID)"
-    case .sparkleDirect: return "\(item.sourceTitle) · 路线 B Sparkle 验签直装"
+    case .brewCaskAdopt(let token, _, _):
+      return L10n.tr("updates.subtitle.adopt", item.sourceTitle, token)
+    case .masUpgrade:
+      return L10n.tr("updates.subtitle.mas", item.sourceTitle)
+    case .sparkleDirect:
+      return L10n.tr("updates.subtitle.sparkle", item.sourceTitle)
     default: return item.sourceTitle
     }
   }
@@ -769,38 +794,41 @@ struct SoftwareUpdaterView: View {
         switch execution {
         case .brewUpgrade(let token, let isCask):
           isCask
-            ? "通过 Homebrew Cask (\(token)) 升级至 \(latest)，自动保留你的个人配置与用户数据。"
-            : "通过 Homebrew Formula (\(token)) 升级 CLI 工具至 \(latest)。"
+            ? L10n.tr("updates.notes.brewCask", token, latest)
+            : L10n.tr("updates.notes.brewFormula", token, latest)
         case .brewCaskAdopt(let token, _, _):
-          "路线 A：已精确匹配 Homebrew 官方 Cask (\(token))。二次确认后将下载并覆盖安装新版 \(latest)，同时纳入 Homebrew 管理以便后续一键升级，完整保留个人数据。"
-        case .masUpgrade(let appID):
-          "通过本机 mas CLI 直接升级 App Store 应用（ID: \(appID)）至 \(latest)。"
+          L10n.tr("updates.notes.brewAdopt", token, latest)
+        case .masUpgrade:
+          L10n.tr("updates.notes.mas", latest)
         case .sparkleDirect:
-          "路线 B：将从 Sparkle 官方源下载新版 \(latest)，验证 Ed25519 / macOS 开发者代码签名后原子替换，旧版本自动移入废纸篓，失败可自动回滚。"
+          L10n.tr("updates.notes.sparkle", latest)
         case .openExternal:
           ch == .appStore
-            ? "App Store 已发布 \(latest) 版本；可打开商店更新，或安装 mas CLI 开启应用内一键升级。"
-            : "检测到官方新版本 \(latest)，可打开官方发布页或在应用内完成更新。"
+            ? L10n.tr("updates.notes.appStoreExternal", latest)
+            : L10n.tr("updates.notes.external", latest)
         }
       if let notes, !notes.isEmpty {
         return "\(notes)\n\n\(routeNote)"
       }
       return routeNote
     case .upToDate(_, _, let note, let adoptable):
-      if let adoptable {
-        return "当前已是最新版本。检测到官方 Homebrew Cask（\(adoptable)）匹配，点击「无痛纳管」可通过 --adopt 纳入统一管理。"
+      if adoptable != nil {
+        return L10n.tr("updates.notes.upToDateAdoptable")
       }
-      return note ?? "当前已安装最新版本，无需更新。"
+      return note ?? L10n.tr("updates.notes.upToDate")
     case .pinned(let latest, _, let token, _):
-      return "已通过 brew pin 锁定 \(token)\(latest.map { "（上游最新 \($0)）" } ?? "")。解除锁定后才会恢复常规升级提示。"
+      if let latest {
+        return L10n.tr("updates.notes.pinnedWithLatest", token, latest)
+      }
+      return L10n.tr("updates.notes.pinned", token)
     case .ignored(_, _, let rule):
-      return "\(rule.displaySummary)。你可以随时点击「恢复提醒」重新纳入更新检测。"
+      return L10n.tr("updates.notes.ignored", rule.displaySummary)
     case .unsupported(let reason):
       return reason
     case .systemManaged:
-      return "macOS 系统自带应用随「系统设置 › 软件更新」统一维护。"
+      return L10n.tr("updates.notes.system")
     default:
-      return "点击右上角「重新检查更新」获取最新版本号与更新日志。"
+      return L10n.tr("updates.notes.default")
     }
   }
 
@@ -825,24 +853,26 @@ struct SoftwareUpdaterView: View {
     var breakdownParts: [String] = []
     if brewManaged > 0 { breakdownParts.append("\(brewManaged) Brew") }
     if masCount > 0 { breakdownParts.append("\(masCount) App Store") }
-    if adoptCount > 0 { breakdownParts.append("\(adoptCount) Brew 纳管") }
-    if sparkleCount > 0 { breakdownParts.append("\(sparkleCount) Sparkle 直装") }
+    if adoptCount > 0 {
+      breakdownParts.append("\(adoptCount) \(L10n.tr("updates.badge.brewAdopt"))")
+    }
+    if sparkleCount > 0 { breakdownParts.append("\(sparkleCount) Sparkle") }
     let breakdownSuffix =
-      breakdownParts.isEmpty ? "" : "（\(breakdownParts.joined(separator: " · "))）"
+      breakdownParts.isEmpty ? "" : " (\(breakdownParts.joined(separator: " · ")))"
 
     return HStack(spacing: 12) {
       VStack(alignment: .leading, spacing: 3) {
-        Text("已选 \(count) 项支持一键升级\(breakdownSuffix)")
+        Text(L10n.tr("updates.bar.selected", count, breakdownSuffix))
           .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
         HStack(spacing: 12) {
           if store.isHomebrewInstalled {
-            Toggle("更新后自动清理下载缓存", isOn: $store.autoCleanBrewCacheAfterUpgrade)
+            Toggle(L10n.tr("updates.bar.autoClean"), isOn: $store.autoCleanBrewCacheAfterUpgrade)
               .toggleStyle(.checkbox)
               .font(.system(size: 11.5))
               .foregroundStyle(Theme.detail)
-              .help("每次升级成功后自动运行 brew cleanup -s 清理本次升级产生的旧缓存包")
+              .help(L10n.tr("updates.bar.autoCleanTooltip"))
           } else {
-            Text("本机未安装 Homebrew，独立应用将直接通过 Sparkle 验签更新（路线 B）")
+            Text(L10n.tr("updates.bar.noBrewHint"))
               .font(.system(size: 11.5))
               .foregroundStyle(Theme.detail)
           }
@@ -852,14 +882,14 @@ struct SoftwareUpdaterView: View {
       Spacer()
 
       if !store.isMasInstalled && store.isHomebrewInstalled {
-        Button("安装 mas CLI") {
+        Button(L10n.tr("updates.bar.installMas")) {
           store.requestInstallMasCLI()
         }
         .buttonStyle(MacButtonStyle(.secondary))
         .disabled(store.isUpgrading)
-        .help("通过 Homebrew 安装 mas CLI 后，支持在应用内直接一键升级 App Store 软件")
+        .help(L10n.tr("updates.bar.installMasTooltip"))
       } else {
-        Button("打开 App Store 更新页") {
+        Button(L10n.tr("updates.bar.openAppStore")) {
           if let url = URL(string: "macappstore://showUpdatesPage") {
             MacOSHostServices.openExternalURL(url)
           }
@@ -872,9 +902,9 @@ struct SoftwareUpdaterView: View {
       } label: {
         if store.isUpgrading {
           let activeStep = min(store.upgradeCompletedCount + 1, max(store.upgradeTotalCount, 1))
-          Text("正在升级 (\(activeStep)/\(max(store.upgradeTotalCount, 1)))…")
+          Text(L10n.tr("updates.bar.upgrading", activeStep, max(store.upgradeTotalCount, 1)))
         } else {
-          Text("升级所选 (\(count))…")
+          Text(L10n.tr("updates.bar.upgradeSelected", count))
         }
       }
       .buttonStyle(MacButtonStyle(.primary))

@@ -237,7 +237,7 @@ public enum MacOSHostServices {
       do {
         try proc.run()
       } catch {
-        return .failed("无法启动管理员校验进程：\(error.localizedDescription)")
+        return .failed(L10n.tr("host.sudo.launchFailed", error.localizedDescription))
       }
 
       var payload = Array((password + "\n").utf8)
@@ -268,7 +268,7 @@ public enum MacOSHostServices {
       {
         return .incorrectPassword
       }
-      return .failed("管理员权限校验失败（退出码 \(proc.terminationStatus)）")
+      return .failed(L10n.tr("host.sudo.verifyFailed", Int(proc.terminationStatus)))
     }.value
   }
 
@@ -386,18 +386,22 @@ public enum MacOSHostServices {
     let safeFileToken = token.replacingOccurrences(of: "/", with: "_")
     let scriptURL = opDir.appendingPathComponent("ohmymac-upgrade-\(safeFileToken).command")
 
+    let safeTitle = posixSingleQuote(L10n.tr("host.terminal.title"))
+    let safeSuccess = posixSingleQuote(L10n.tr("host.terminal.success"))
+    let safeFailedFormat = posixSingleQuote(L10n.tr("host.terminal.failedFormat") + "\n")
+
     let script = """
       #!/bin/sh
       clear
-      printf '%s\\n' '=== OhMyMac · Homebrew 终端升级 ==='
+      printf '%s\\n' \(safeTitle)
       printf '%s\\n\\n' \(safeDisplayLiteral)
       \(quotedBrew) \(quotedArgs)
       STATUS=$?
       printf '\\n'
       if [ $STATUS -eq 0 ]; then
-        printf '%s\\n' '✅ 操作完成！请返回 OhMyMac 点击「重新检查更新」。'
+        printf '%s\\n' \(safeSuccess)
       else
-        printf '❌ 操作结束（退出码 %s），请查看上方日志。\\n' "$STATUS"
+        printf \(safeFailedFormat) "$STATUS"
       fi
       rm -f "$0"
       rmdir "$(dirname "$0")" 2>/dev/null || true

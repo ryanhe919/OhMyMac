@@ -1,4 +1,5 @@
 import Foundation
+import OhMyMacCore
 
 /// Extensible sidebar registry: future modules (Startup, Snapshot, Monitor)
 /// plug in here without coupling to existing features.
@@ -11,9 +12,9 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
 
   public var title: String {
     switch self {
-    case .software: "应用管理"
-    case .deepCleanup: "深度清理"
-    case .diagnostics: "内核诊断"
+    case .software: L10n.tr("sidebar.software")
+    case .deepCleanup: L10n.tr("sidebar.deepCleanup")
+    case .diagnostics: L10n.tr("sidebar.diagnostics")
     }
   }
 

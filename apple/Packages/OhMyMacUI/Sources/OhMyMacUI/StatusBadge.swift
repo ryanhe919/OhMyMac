@@ -13,6 +13,7 @@ public struct SceneMetricCard: View {
   public let action: (() -> Void)?
 
   @State private var isHovered = false
+  @Environment(\.locale) private var locale
 
   public init(
     title: String,
@@ -50,7 +51,7 @@ public struct SceneMetricCard: View {
         isHovered = hovering
       }
     }
-    .help("\(title)：\(value)（\(subtitle)）")
+    .help(UILocalizer.tr("ui.sceneCard.tooltip", locale: locale, title, value, subtitle))
   }
 
   private var cardContent: some View {
@@ -281,6 +282,7 @@ public struct GlassEmptyStateCard: View {
 public struct GlassSearchField: View {
   @Binding private var text: String
   @FocusState private var focused: Bool
+  @Environment(\.locale) private var locale
   private let prompt: String
 
   public init(text: Binding<String>, prompt: String) {
@@ -297,20 +299,24 @@ public struct GlassSearchField: View {
       }
       .keyboardShortcut("f", modifiers: .command)
       .buttonStyle(.plain)
-      .accessibilityLabel("聚焦搜索")
+      .accessibilityLabel(UILocalizer.tr("ui.search.focus", locale: locale))
       TextField(prompt, text: $text, prompt: Text(prompt).foregroundColor(OhMyMacTheme.detail))
         .textFieldStyle(.plain)
         .font(.system(size: 13))
         .foregroundStyle(OhMyMacTheme.ink)
         .focused($focused)
-        .accessibilityLabel("搜索软件名称、版本、路径或 Bundle ID")
+        .accessibilityLabel(prompt)
         .onExitCommand {
           if text.isEmpty { focused = false } else { text = "" }
         }
       if text.isEmpty {
         Text("⌘F").font(.system(size: 12)).accessibilityHidden(true)
       } else {
-        MacIconButton("清空搜索", symbol: "xmark.circle.fill", style: .quiet) {
+        MacIconButton(
+          UILocalizer.tr("ui.search.clear", locale: locale),
+          symbol: "xmark.circle.fill",
+          style: .quiet
+        ) {
           text = ""
           focused = true
         }
@@ -320,7 +326,7 @@ public struct GlassSearchField: View {
     .padding(.horizontal, 13)
     .frame(height: 32)
     .macFieldSurface(focused: focused)
-    .help("搜索名称、版本、Bundle ID 或路径 (⌘F)")
+    .help(UILocalizer.tr("ui.search.tooltip", locale: locale, prompt))
   }
 }
 

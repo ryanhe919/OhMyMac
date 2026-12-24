@@ -70,18 +70,18 @@ public struct AppUpdateSheetView: View {
 
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 8) {
-          Text("OhMyMac 软件更新")
+          Text(L10n.tr("updater.title"))
             .font(.system(size: 16.5, weight: .semibold, design: .rounded))
             .lineLimit(1)
 
           StatusBadge(
-            "当前 v\(updateManager.currentVersion.description)",
+            L10n.tr("updater.currentBadge", updateManager.currentVersion.description),
             tint: .secondary,
-            maxWidth: 130
+            maxWidth: 140
           )
         }
 
-        Text("发布源：\(updateManager.repository)")
+        Text(L10n.tr("updater.source", updateManager.repository))
           .font(.system(size: 11.5))
           .foregroundStyle(.secondary)
           .lineLimit(1)
@@ -90,7 +90,7 @@ public struct AppUpdateSheetView: View {
 
       GlassBubbleButton(
         systemImage: "xmark",
-        tooltip: "关闭更新窗口",
+        tooltip: L10n.tr("common.close"),
         fixedWidth: 30,
         action: onClose
       )
@@ -129,19 +129,18 @@ public struct AppUpdateSheetView: View {
             .font(.system(size: 24))
             .foregroundStyle(OhMyMacTheme.accentBlue)
           VStack(alignment: .leading, spacing: 3) {
-            Text("准备检查更新")
+            Text(L10n.tr("updater.idle.title"))
               .font(.system(size: 14, weight: .semibold))
-            Text("点击下方按钮从 GitHub Releases 检测最新发布的 .dmg 安装包。")
+            Text(L10n.tr("updater.idle.subtitle"))
               .font(.system(size: 12))
               .foregroundStyle(.secondary)
           }
           Spacer(minLength: 8)
           GlassBubbleButton(
-            "立即检查",
+            L10n.tr("settings.checkNow"),
             systemImage: "arrow.clockwise",
             tint: OhMyMacTheme.accentBlue,
-            isProminent: true,
-            fixedWidth: 108
+            isProminent: true
           ) {
             Task { await updateManager.checkForUpdates(userInitiated: true) }
           }
@@ -154,9 +153,9 @@ public struct AppUpdateSheetView: View {
           ProgressView()
             .controlSize(.small)
           VStack(alignment: .leading, spacing: 3) {
-            Text("正在检查新版本…")
+            Text(L10n.tr("updater.checking.title"))
               .font(.system(size: 14, weight: .semibold))
-            Text("正在向 GitHub Releases 查询最新版本与 .dmg 资产。")
+            Text(L10n.tr("updater.checking.subtitle"))
               .font(.system(size: 12))
               .foregroundStyle(.secondary)
           }
@@ -176,17 +175,16 @@ public struct AppUpdateSheetView: View {
             .font(.system(size: 24))
             .foregroundStyle(OhMyMacTheme.safeEmerald)
           VStack(alignment: .leading, spacing: 3) {
-            Text("当前已是最新版本 (v\(currentVersion.description))")
+            Text(L10n.tr("updater.upToDate.title", currentVersion.description))
               .font(.system(size: 14, weight: .semibold))
-            Text("上次检查时间：\(Self.formatTimestamp(checkedAt))")
+            Text(L10n.tr("settings.lastChecked", Self.formatTimestamp(checkedAt)))
               .font(.system(size: 12))
               .foregroundStyle(.secondary)
           }
           Spacer(minLength: 8)
           GlassBubbleButton(
-            "重新检查",
-            systemImage: "arrow.clockwise",
-            fixedWidth: 104
+            L10n.tr("updater.upToDate.checkAgain"),
+            systemImage: "arrow.clockwise"
           ) {
             Task { await updateManager.checkForUpdates(userInitiated: true) }
           }
@@ -204,10 +202,11 @@ public struct AppUpdateSheetView: View {
           HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
               HStack(spacing: 7) {
-                Text("发现新版本 v\(release.version.description)")
+                Text(L10n.tr("updater.available.title", release.version.description))
                   .font(.system(size: 15, weight: .semibold))
                 if release.isPrerelease {
-                  StatusBadge("Pre-release", tint: OhMyMacTheme.brewAmber)
+                  StatusBadge(
+                    L10n.tr("updater.available.prerelease"), tint: OhMyMacTheme.brewAmber)
                 }
               }
               TruncatedTooltipText(
@@ -229,7 +228,7 @@ public struct AppUpdateSheetView: View {
           HStack(spacing: 8) {
             if release.dmgAsset != nil {
               GlassBubbleButton(
-                "下载 .dmg 安装包",
+                L10n.tr("updater.available.download"),
                 systemImage: "arrow.down.circle.fill",
                 tint: OhMyMacTheme.accentBlue,
                 isProminent: true
@@ -239,7 +238,7 @@ public struct AppUpdateSheetView: View {
             }
 
             GlassBubbleButton(
-              "前往 Release 页面",
+              L10n.tr("updater.available.releasePage"),
               systemImage: "safari"
             ) {
               updateManager.openReleasePage()
@@ -248,9 +247,9 @@ public struct AppUpdateSheetView: View {
             Spacer()
 
             GlassBubbleButton(
-              "跳过此版本",
+              L10n.tr("updater.available.skip"),
               systemImage: "forward.end",
-              tooltip: "不再自动提醒升级到 v\(release.version.description)"
+              tooltip: L10n.tr("updater.available.skipTooltip", release.version.description)
             ) {
               updateManager.skipAvailableVersion()
               onClose()
@@ -263,7 +262,7 @@ public struct AppUpdateSheetView: View {
       GlassSurfaceCard(padding: 16, cornerRadius: 16, tint: OhMyMacTheme.accentBlue) {
         VStack(alignment: .leading, spacing: 10) {
           HStack {
-            Text("正在下载 \(release.dmgAsset?.name ?? release.tagName)…")
+            Text(L10n.tr("updater.downloading.title", release.dmgAsset?.name ?? release.tagName))
               .font(.system(size: 13.5, weight: .semibold))
               .lineLimit(1)
               .truncationMode(.middle)
@@ -285,16 +284,15 @@ public struct AppUpdateSheetView: View {
             let totalText =
               totalBytes > 0
               ? ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
-              : "计算中"
+              : L10n.tr("updater.downloading.calculating")
             Text("\(receivedText) / \(totalText)")
               .font(.system(size: 11.5))
               .monospacedDigit()
               .foregroundStyle(.secondary)
             Spacer()
             GlassBubbleButton(
-              "取消下载",
-              systemImage: "xmark.circle",
-              fixedWidth: 100
+              L10n.tr("common.cancel"),
+              systemImage: "xmark.circle"
             ) {
               updateManager.cancelDownload()
             }
@@ -302,15 +300,15 @@ public struct AppUpdateSheetView: View {
         }
       }
 
-    case .verifying(let release):
+    case .verifying:
       GlassSurfaceCard(padding: 16, cornerRadius: 16, tint: OhMyMacTheme.accentBlue) {
         HStack(spacing: 12) {
           ProgressView()
             .controlSize(.small)
           VStack(alignment: .leading, spacing: 3) {
-            Text("正在校验安装包完整性…")
+            Text(L10n.tr("updater.verifying.title"))
               .font(.system(size: 13.5, weight: .semibold))
-            Text("正在核对 \(release.dmgAsset?.name ?? release.tagName) 的 SHA-256 摘要。")
+            Text(L10n.tr("updater.verifying.subtitle"))
               .font(.system(size: 12))
               .foregroundStyle(.secondary)
           }
@@ -332,10 +330,12 @@ public struct AppUpdateSheetView: View {
               .foregroundStyle(OhMyMacTheme.safeEmerald)
             VStack(alignment: .leading, spacing: 2) {
               HStack(spacing: 6) {
-                Text("v\(release.version.description) 安装包已就绪")
+                Text(L10n.tr("updater.ready.title", release.version.description))
                   .font(.system(size: 14, weight: .semibold))
                 StatusBadge(
-                  sha256Verified ? "SHA-256 校验通过" : "已下载到本地",
+                  sha256Verified
+                    ? L10n.tr("updater.ready.verified")
+                    : L10n.tr("updater.ready.downloaded"),
                   systemImage: sha256Verified ? "checkmark.shield" : "doc.zipper",
                   tint: OhMyMacTheme.safeEmerald
                 )
@@ -350,13 +350,13 @@ public struct AppUpdateSheetView: View {
             Spacer()
           }
 
-          Text("点击“打开 .dmg 安装包”挂载镜像后，将 OhMyMac.app 拖入 Applications 覆盖即可完成更新。")
+          Text(L10n.tr("updater.ready.hint"))
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
 
           HStack(spacing: 8) {
             GlassBubbleButton(
-              "打开 .dmg 安装包",
+              L10n.tr("updater.ready.openDmg"),
               systemImage: "arrow.up.right.square.fill",
               tint: OhMyMacTheme.safeEmerald,
               isProminent: true
@@ -365,7 +365,7 @@ public struct AppUpdateSheetView: View {
             }
 
             GlassBubbleButton(
-              "在 Finder 中显示",
+              L10n.tr("common.showInFinder"),
               systemImage: "folder"
             ) {
               updateManager.revealDownloadedInstallerInFinder()
@@ -380,7 +380,7 @@ public struct AppUpdateSheetView: View {
           HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
               .foregroundStyle(OhMyMacTheme.dangerCoral)
-            Text("检查或下载更新失败")
+            Text(L10n.tr("updater.failed.title"))
               .font(.system(size: 14, weight: .semibold))
           }
           Text(message)
@@ -389,7 +389,7 @@ public struct AppUpdateSheetView: View {
             .fixedSize(horizontal: false, vertical: true)
           HStack(spacing: 8) {
             GlassBubbleButton(
-              "重试检查",
+              L10n.tr("common.retry"),
               systemImage: "arrow.clockwise",
               tint: OhMyMacTheme.accentBlue,
               isProminent: true
@@ -397,7 +397,7 @@ public struct AppUpdateSheetView: View {
               Task { await updateManager.checkForUpdates(userInitiated: true) }
             }
             GlassBubbleButton(
-              "打开 Releases 页面",
+              L10n.tr("updater.available.releasePage"),
               systemImage: "safari"
             ) {
               updateManager.openReleasePage()
@@ -414,7 +414,7 @@ public struct AppUpdateSheetView: View {
     GlassSurfaceCard(padding: 15, cornerRadius: 16) {
       VStack(alignment: .leading, spacing: 9) {
         HStack {
-          Text("更新日志 (\(release.tagName))")
+          Text(L10n.tr("updater.notes.title", release.tagName))
             .font(.system(size: 13.5, weight: .semibold))
           Spacer()
           if let publishedAt = release.publishedAt {
@@ -425,7 +425,7 @@ public struct AppUpdateSheetView: View {
         }
 
         let notes = release.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines)
-        Text(notes.isEmpty ? "该版本未填写更新说明，可前往 GitHub Release 页面查看详细提交记录。" : notes)
+        Text(notes.isEmpty ? L10n.tr("updater.notes.empty") : notes)
           .font(.system(size: 12))
           .foregroundStyle(.secondary)
           .textSelection(.enabled)
@@ -440,8 +440,8 @@ public struct AppUpdateSheetView: View {
     HStack {
       Text(
         updateManager.automaticallyChecksForUpdates
-          ? "自动检查：\(updateManager.checkInterval.displayName)"
-          : "自动检查更新已关闭"
+          ? L10n.tr("updater.footer.autoOn", updateManager.checkInterval.displayName)
+          : L10n.tr("updater.footer.autoOff")
       )
       .font(.system(size: 11.5))
       .foregroundStyle(.secondary)
@@ -449,9 +449,8 @@ public struct AppUpdateSheetView: View {
       Spacer()
 
       GlassBubbleButton(
-        "稍后",
-        systemImage: "clock",
-        fixedWidth: 84
+        L10n.tr("common.later"),
+        systemImage: "clock"
       ) {
         updateManager.dismissUpdateBanner()
         onClose()

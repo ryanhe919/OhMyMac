@@ -17,31 +17,31 @@ public enum CleanupCategory: String, Sendable, CaseIterable, Identifiable, Hasha
 
   public var displayName: String {
     switch self {
-    case .staleProjectArtifacts: "休眠项目依赖"
-    case .duplicateFiles: "重复文件"
-    case .oldInstallers: "旧安装包"
-    case .dockerSlimming: "Docker 瘦身"
-    case .devToolCaches: "工具链缓存"
-    case .xcodeAppleDev: "Xcode 开发"
-    case .aiModelsAndCaches: "AI 模型缓存"
-    case .orphanedAppLeftovers: "应用残留"
-    case .largeOldFiles: "陈旧大文件"
-    case .systemAndAppCaches: "应用缓存与提示"
+    case .staleProjectArtifacts: L10n.tr("cleanup.category.staleProjects")
+    case .duplicateFiles: L10n.tr("cleanup.category.duplicates")
+    case .oldInstallers: L10n.tr("cleanup.category.installers")
+    case .dockerSlimming: L10n.tr("cleanup.category.docker")
+    case .devToolCaches: L10n.tr("cleanup.category.devCaches")
+    case .xcodeAppleDev: L10n.tr("cleanup.category.xcode")
+    case .aiModelsAndCaches: L10n.tr("cleanup.category.aiModels")
+    case .orphanedAppLeftovers: L10n.tr("cleanup.category.leftovers")
+    case .largeOldFiles: L10n.tr("cleanup.category.largeFiles")
+    case .systemAndAppCaches: L10n.tr("cleanup.category.appCaches")
     }
   }
 
   public var fullTitle: String {
     switch self {
-    case .staleProjectArtifacts: "休眠项目依赖与构建产物"
-    case .duplicateFiles: "完全一致重复文件"
-    case .oldInstallers: "多版本与旧安装包"
-    case .dockerSlimming: "Docker 镜像、卷与构建缓存瘦身"
-    case .devToolCaches: "全局包管理器与语言缓存"
-    case .xcodeAppleDev: "Xcode 与 Apple 开发冗余"
-    case .aiModelsAndCaches: "本地 AI 模型与推理缓存"
-    case .orphanedAppLeftovers: "已卸载应用孤立残留"
-    case .largeOldFiles: "大文件与长期未动文件雷达"
-    case .systemAndAppCaches: "通用应用缓存、日志与空间提示"
+    case .staleProjectArtifacts: L10n.tr("cleanup.categoryFull.staleProjects")
+    case .duplicateFiles: L10n.tr("cleanup.categoryFull.duplicates")
+    case .oldInstallers: L10n.tr("cleanup.categoryFull.installers")
+    case .dockerSlimming: L10n.tr("cleanup.categoryFull.docker")
+    case .devToolCaches: L10n.tr("cleanup.categoryFull.devCaches")
+    case .xcodeAppleDev: L10n.tr("cleanup.categoryFull.xcode")
+    case .aiModelsAndCaches: L10n.tr("cleanup.categoryFull.aiModels")
+    case .orphanedAppLeftovers: L10n.tr("cleanup.categoryFull.leftovers")
+    case .largeOldFiles: L10n.tr("cleanup.categoryFull.largeFiles")
+    case .systemAndAppCaches: L10n.tr("cleanup.categoryFull.appCaches")
     }
   }
 
@@ -86,13 +86,13 @@ public enum CleanupActionKind: String, Sendable, Hashable {
 
   public var displayName: String {
     switch self {
-    case .moveToTrash: "移入废纸篓（可撤销）"
-    case .dockerImageRemove: "Docker 移除镜像（不可撤销）"
-    case .dockerVolumeRemove: "Docker 移除数据卷（不可撤销）"
-    case .dockerContainerRemove: "Docker 移除容器（不可撤销）"
-    case .dockerBuildCachePrune: "Docker 清理构建缓存（不可撤销）"
-    case .ollamaModelRemove: "Ollama 移除模型（不可撤销）"
-    case .advisoryOnly: "受保护 / 仅提示"
+    case .moveToTrash: L10n.tr("cleanup.action.trash")
+    case .dockerImageRemove: L10n.tr("cleanup.action.dockerImage")
+    case .dockerVolumeRemove: L10n.tr("cleanup.action.dockerVolume")
+    case .dockerContainerRemove: L10n.tr("cleanup.action.dockerContainer")
+    case .dockerBuildCachePrune: L10n.tr("cleanup.action.dockerBuildCache")
+    case .ollamaModelRemove: L10n.tr("cleanup.action.ollamaModel")
+    case .advisoryOnly: L10n.tr("cleanup.action.advisory")
     }
   }
 }
@@ -105,9 +105,9 @@ public enum CleanupRiskLevel: String, Sendable, Hashable {
 
   public var displayName: String {
     switch self {
-    case .safe: "安全推荐"
-    case .reviewRequired: "需人工复核"
-    case .protected: "已保护"
+    case .safe: L10n.tr("cleanup.risk.safe")
+    case .reviewRequired: L10n.tr("cleanup.risk.review")
+    case .protected: L10n.tr("cleanup.risk.protected")
     }
   }
 }

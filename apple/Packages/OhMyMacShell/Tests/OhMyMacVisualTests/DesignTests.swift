@@ -37,7 +37,7 @@ extension OhMyMacVisualTests {
         filename: "24_guide_" + suffix, size: .init(width: 660, height: 558), dark: dark, in: out)
       try capture(
         MacSettingsView(initialFDAStatus: status),
-        filename: "25_settings_" + suffix, size: .init(width: 500, height: 590), dark: dark, in: out
+        filename: "25_settings_" + suffix, size: .init(width: 500, height: 640), dark: dark, in: out
       )
     }
     try capture(
