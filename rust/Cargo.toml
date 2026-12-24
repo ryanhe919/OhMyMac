@@ -6,6 +6,7 @@ members = [
     "crates/omm-providers",
     "crates/omm-uninstaller",
     "crates/omm-cleanup",
+    "crates/omm-maintenance",
     "crates/omm-storage",
     "crates/omm-engine",
     "crates/omm-ffi",
@@ -42,5 +43,6 @@ omm-scanner = { path = "crates/omm-scanner" }
 omm-providers = { path = "crates/omm-providers" }
 omm-uninstaller = { path = "crates/omm-uninstaller" }
 omm-cleanup = { path = "crates/omm-cleanup" }
+omm-maintenance = { path = "crates/omm-maintenance" }
 omm-storage = { path = "crates/omm-storage" }
 omm-engine = { path = "crates/omm-engine" }

@@ -49,25 +49,13 @@ impl OhMyMacEngine {
             .map(|report| rebuild_pruned_cleanup_report(report, &removed_set));
         let (clean_metrics, declutter_metrics) = partition_cleanup_report(pruned_cleanup.as_ref());
 
-        let clean_enabled = current
-            .cards
-            .iter()
-            .find(|c| c.dimension == SmartCareDimension::Clean)
-            .is_none_or(|c| c.status != SmartCareDimensionStatus::Skipped);
-        let declutter_enabled = current
-            .cards
-            .iter()
-            .find(|c| c.dimension == SmartCareDimension::Declutter)
-            .is_none_or(|c| c.status != SmartCareDimensionStatus::Skipped);
+        let clean_enabled = card_is_enabled(&current.cards, SmartCareDimension::Clean);
+        let declutter_enabled = card_is_enabled(&current.cards, SmartCareDimension::Declutter);
 
         let clean_card = build_clean_card(clean_enabled, &clean_metrics);
         let declutter_card = build_declutter_card(declutter_enabled, &declutter_metrics);
-        let update_issues = current
-            .cards
-            .iter()
-            .find(|c| c.dimension == SmartCareDimension::Update)
-            .map(|c| c.issue_count)
-            .unwrap_or(0);
+        let update_issues = card_issue_count(&current.cards, SmartCareDimension::Update);
+        let speed_up_issues = card_issue_count(&current.cards, SmartCareDimension::SpeedUp);
 
         let cards: Vec<_> = current
             .cards
@@ -88,7 +76,8 @@ impl OhMyMacEngine {
         let total_issue_count = clean_card
             .issue_count
             .saturating_add(declutter_card.issue_count)
-            .saturating_add(update_issues);
+            .saturating_add(update_issues)
+            .saturating_add(speed_up_issues);
         let mut safe_actionable_item_ids = clean_metrics.safe_item_ids;
         safe_actionable_item_ids.extend(declutter_metrics.safe_item_ids);
 
@@ -216,6 +205,23 @@ pub(crate) fn compute_days_since_last_cleanup(engine: &OhMyMacEngine) -> Option<
     let last_epoch = latest_epoch?;
     let elapsed_secs = now_epoch_secs().saturating_sub(last_epoch).max(0);
     Some((elapsed_secs / SECS_PER_DAY) as u32)
+}
+
+/// 判断指定维度卡片在当前智能养护报告中是否处于启用态。
+fn card_is_enabled(cards: &[omm_domain::SmartCareCard], dimension: SmartCareDimension) -> bool {
+    cards
+        .iter()
+        .find(|card| card.dimension == dimension)
+        .is_none_or(|card| card.status != SmartCareDimensionStatus::Skipped)
+}
+
+/// 读取指定维度卡片在当前报告中的问题计数。
+fn card_issue_count(cards: &[omm_domain::SmartCareCard], dimension: SmartCareDimension) -> u32 {
+    cards
+        .iter()
+        .find(|card| card.dimension == dimension)
+        .map(|card| card.issue_count)
+        .unwrap_or(0)
 }
 
 /// 返回当前系统 Unix 秒级时间戳。

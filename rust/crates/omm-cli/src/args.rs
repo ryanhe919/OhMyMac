@@ -65,6 +65,11 @@ pub enum Command {
     },
     /// Run 5-in-1 Smart Care health check, reclaimable summary, and recommendations
     SmartCare(SmartCareArgs),
+    /// Performance maintenance routines (list tasks/volumes or run routines)
+    Perf {
+        #[command(subcommand)]
+        action: PerfCommand,
+    },
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -177,4 +182,24 @@ pub struct SmartCareArgs {
     /// Skip duplicates, installers, large files, and stale project scanning for this run
     #[arg(long)]
     pub skip_clutter: bool,
+}
+
+/// 性能维护子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum PerfCommand {
+    /// List all 8 maintenance routines, selectable Spotlight volumes, and live RAM summary
+    List,
+    /// Execute one or more maintenance routines by task ID
+    Run(PerfRunArgs),
+}
+
+/// 性能维护任务运行子命令参数集合。
+#[derive(Debug, Args)]
+pub struct PerfRunArgs {
+    /// One or more maintenance task IDs (e.g. periodic_maintenance, verify_startup_disk)
+    #[arg(required = true)]
+    pub task_ids: Vec<String>,
+    /// Optional target volume path for Spotlight reindexing (e.g. / or /Volumes/Data)
+    #[arg(long)]
+    pub volume: Option<String>,
 }

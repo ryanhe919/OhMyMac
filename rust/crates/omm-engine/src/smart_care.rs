@@ -142,12 +142,22 @@ impl<'a> SmartCareOrchestrator<'a> {
         emit_stage(
             on_progress,
             "protect",
-            "正在核对安全保护与性能优化扩展槽位…",
+            "正在核对安全保护槽位与系统维护状态…",
             3,
             found_after_update,
         );
-        let built_cards =
-            build_all_dimension_cards(prefs, &clean_metrics, &declutter_metrics, &update_outcome);
+        let maintenance_overview = if prefs.include_performance {
+            Some(self.engine.maintenance_overview())
+        } else {
+            None
+        };
+        let built_cards = build_all_dimension_cards(
+            prefs,
+            &clean_metrics,
+            &declutter_metrics,
+            &update_outcome,
+            maintenance_overview.as_ref(),
+        );
         ensure_not_cancelled(cancel_signal)?;
 
         emit_stage(
@@ -155,9 +165,21 @@ impl<'a> SmartCareOrchestrator<'a> {
             "scoring",
             "正在综合计算 Mac 健康评分与智能建议…",
             4,
-            found_after_update,
+            found_after_update.saturating_add(built_cards.speed_up.issue_count),
         );
 
+        let mut safe_actionable_item_ids = clean_metrics.safe_item_ids;
+        safe_actionable_item_ids.extend(declutter_metrics.safe_item_ids);
+        Ok(self.finalize_smart_care_report(built_cards, safe_actionable_item_ids, cleanup_report))
+    }
+
+    /// 汇总五维卡片指标并结合引擎实时健康信号组装最终智能养护扫描报告。
+    fn finalize_smart_care_report(
+        &self,
+        built_cards: crate::smart_care_cards::BuiltDimensionCards,
+        safe_actionable_item_ids: Vec<String>,
+        cleanup_report: Option<CleanupScanReport>,
+    ) -> SmartCareReport {
         let total_reclaimable_bytes = built_cards
             .clean
             .reclaimable_bytes
@@ -170,10 +192,8 @@ impl<'a> SmartCareOrchestrator<'a> {
             .clean
             .issue_count
             .saturating_add(built_cards.declutter.issue_count)
-            .saturating_add(built_cards.update.issue_count);
-        let mut safe_actionable_item_ids = clean_metrics.safe_item_ids;
-        safe_actionable_item_ids.extend(declutter_metrics.safe_item_ids);
-
+            .saturating_add(built_cards.update.issue_count)
+            .saturating_add(built_cards.speed_up.issue_count);
         let has_perm_warnings = cleanup_report
             .as_ref()
             .is_some_and(report_has_permission_warnings);
@@ -186,7 +206,7 @@ impl<'a> SmartCareOrchestrator<'a> {
             has_perm_warnings,
         );
 
-        Ok(SmartCareReport {
+        SmartCareReport {
             cards: built_cards.into_vec(),
             health_score: compute_health_score_from_signals(&signals),
             total_reclaimable_bytes,
@@ -197,7 +217,7 @@ impl<'a> SmartCareOrchestrator<'a> {
             recommendations: build_recommendations(&signals),
             scanned_at_epoch_secs: now_epoch_secs(),
             duration_ms: 0,
-        })
+        }
     }
 
     /// 合并清理与杂乱整理执行单次深度扫描，部分维度关闭时隔离扫描不覆盖完整深度清理快照。

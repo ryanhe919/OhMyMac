@@ -449,10 +449,11 @@ async fn handle_smart_care_scan_and_health_score_round_trip()
         FfiSmartCareDimensionStatus::PlannedSlot
     );
     assert_eq!(report.cards[2].dimension, FfiSmartCareDimension::SpeedUp);
-    assert_eq!(
+    assert_ne!(
         report.cards[2].status,
         FfiSmartCareDimensionStatus::PlannedSlot
     );
+    assert_eq!(report.cards[2].target_section, "performance");
     assert_eq!(report.cards[3].dimension, FfiSmartCareDimension::Update);
     assert_eq!(report.cards[3].status, FfiSmartCareDimensionStatus::Skipped);
     assert_eq!(report.cards[4].dimension, FfiSmartCareDimension::Declutter);

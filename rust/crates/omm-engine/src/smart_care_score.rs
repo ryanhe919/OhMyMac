@@ -287,13 +287,13 @@ fn evaluate_reclaimable_junk_factor(reclaimable_bytes: u64) -> HealthScoreFactor
     }
 }
 
-/// 返回说明未来安全与维护预留槽位透明性的零扣分因子。
+/// 返回说明未来安全保护预留槽位透明性的零扣分因子。
 fn evaluate_future_slots_factor() -> HealthScoreFactor {
     HealthScoreFactor {
         key: "future_slots".to_string(),
-        title: "保护与性能扩展槽位".to_string(),
+        title: "安全保护扩展槽位".to_string(),
         impact: 0,
-        detail: "安全防护（M6）与性能优化（M4）已预留标准接入槽位，当前仅基于已落地真实指标评分。"
+        detail: "安全防护（M6）已预留标准接入槽位；性能优化维护（M4）已正式接入实时维护概览。"
             .to_string(),
     }
 }

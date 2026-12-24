@@ -2,6 +2,7 @@
 
 import AppKit
 import FeatureCleanup
+import FeaturePerformance
 import FeatureSmartCare
 import FeatureSoftware
 import OhMyMacCore
@@ -24,6 +25,7 @@ public struct RootSplitView: View {
   @State private var smartCareStore: SmartCareStore
   @State private var softwareStore: SoftwareStore
   @State private var cleanupStore: CleanupStore
+  @State private var performanceStore: PerformanceStore
   @State private var updateManager: AppUpdateManager
   @State private var health: CoreHealthInfo
   @State private var fdaStatus: FullDiskAccessStatus
@@ -43,6 +45,7 @@ public struct RootSplitView: View {
     smartCareStore: SmartCareStore? = nil,
     softwareStore: SoftwareStore? = nil,
     cleanupStore: CleanupStore? = nil,
+    performanceStore: PerformanceStore? = nil,
     updateManager: AppUpdateManager? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
@@ -52,6 +55,7 @@ public struct RootSplitView: View {
     _softwareStore = State(
       initialValue: softwareStore ?? SoftwareStore(engine: engine, initialSort: .sizeDescending))
     _cleanupStore = State(initialValue: cleanupStore ?? CleanupStore(engine: engine))
+    _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _health = State(initialValue: engine.health())
     _fdaStatus = State(initialValue: MacOSHostServices.fullDiskAccessStatus())
@@ -63,6 +67,7 @@ public struct RootSplitView: View {
       || smartCareStore.isExecutingSafeCleanup
       || softwareStore.hasActiveOperations
       || cleanupStore.isExecutingCleanup
+      || performanceStore.isRunning
   }
 
   public var body: some View {
@@ -86,6 +91,7 @@ public struct RootSplitView: View {
             cleanupBadgeText: cleanupStore.totalReclaimableBytes > 0
               ? Self.compactBytesBadge(cleanupStore.totalReclaimableBytes)
               : nil,
+            performanceBadgeCount: performanceStore.recommendedSafeCount,
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
               ? updateManager.availableRelease?.tagName
               : nil,
@@ -153,6 +159,8 @@ public struct RootSplitView: View {
     .onChange(of: selectedSection) { _, nextSection in
       if nextSection == .deepCleanup {
         cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+      } else if nextSection == .performance {
+        performanceStore.refreshOverview()
       }
     }
     .onChange(of: smartCareStore.report?.scannedAtEpochSecs) { _, _ in
@@ -285,6 +293,8 @@ public struct RootSplitView: View {
       )
     case .deepCleanup:
       DeepCleanupDashboardView(store: cleanupStore)
+    case .performance:
+      PerformanceDashboardView(store: performanceStore)
     case .software:
       SoftwareDashboardView(store: softwareStore)
     case .myActivity:
@@ -327,6 +337,8 @@ public struct RootSplitView: View {
       smartCareStore.refreshActivities()
     } else if section == .deepCleanup {
       cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+    } else if section == .performance {
+      performanceStore.refreshOverview()
     } else if section == .software && (normalized == "software" || normalized == "updates") {
       softwareStore.mode = .updates
     }

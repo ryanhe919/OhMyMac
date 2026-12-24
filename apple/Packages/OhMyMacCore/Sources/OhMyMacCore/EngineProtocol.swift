@@ -146,6 +146,13 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func pruneSmartCareReport(removedItemIDs: [String]) throws -> SmartCareReport?
   /// 计算并返回当前透明可解释的 Mac 综合健康评分
   func macHealthScore() throws -> MacHealthScore
+  /// 采集系统性能维护任务目录、可选 Spotlight 挂载卷与宿主机实时内存概览
+  func maintenanceOverview() -> MaintenanceOverview
+  /// 异步执行选定的系统维护例程并实时回调流式执行日志
+  func runMaintenanceTasks(
+    _ request: MaintenanceRunRequest,
+    onLog: (@Sendable (MaintenanceLogEvent) -> Void)?
+  ) async throws -> MaintenanceRunReport
 }
 
 extension OhMyMacEngineProtocol {
@@ -377,13 +384,20 @@ extension OhMyMacEngineProtocol {
   ) async throws -> SmartCareReport {
     SmartCareReport(
       cards: SmartCareDimension.allCases.map { dimension in
-        let status: SmartCareDimensionStatus =
-          (dimension == .protect || dimension == .speedUp) ? .plannedSlot : .clean
+        let status: SmartCareDimensionStatus = dimension == .protect ? .plannedSlot : .clean
+        let target: String
+        switch dimension {
+        case .clean, .declutter: target = "deep_cleanup"
+        case .speedUp: target = "performance"
+        case .update: target = "software"
+        case .protect: target = "smart_care"
+        }
         return SmartCareCard(
           dimension: dimension,
           status: status,
           headline: status.displayName,
-          detail: ""
+          detail: "",
+          targetSection: target
         )
       },
       healthScore: MacHealthScore(score: 100, grade: .excellent)
@@ -401,5 +415,18 @@ extension OhMyMacEngineProtocol {
   /// 默认返回满分的占位 Mac 健康评分
   public func macHealthScore() throws -> MacHealthScore {
     MacHealthScore(score: 100, grade: .excellent)
+  }
+
+  /// 默认返回空的系统性能维护总览占位数据
+  public func maintenanceOverview() -> MaintenanceOverview {
+    MaintenanceOverview()
+  }
+
+  /// 默认返回空的批量系统维护执行结果报告
+  public func runMaintenanceTasks(
+    _ request: MaintenanceRunRequest,
+    onLog: (@Sendable (MaintenanceLogEvent) -> Void)?
+  ) async throws -> MaintenanceRunReport {
+    MaintenanceRunReport(results: [])
   }
 }

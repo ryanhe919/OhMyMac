@@ -2,6 +2,7 @@
 
 mod args;
 mod commands_cleanup;
+mod commands_perf;
 mod commands_smart_care;
 mod commands_software;
 mod commands_storage;
@@ -14,6 +15,7 @@ use omm_engine::OhMyMacEngine;
 
 use crate::args::{Cli, Command};
 use crate::commands_cleanup::run_cleanup;
+use crate::commands_perf::run_perf;
 use crate::commands_smart_care::run_smart_care;
 use crate::commands_software::{
     run_adopt_cask, run_brew_outdated, run_check_safety, run_inspect, run_ping, run_scan, run_space,
@@ -42,6 +44,7 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::History(args) => run_history(engine, args, cli.json),
         Command::Ignore { action } => run_ignore(engine, action, cli.json),
         Command::SmartCare(args) => run_smart_care(engine, args, cli.json).await,
+        Command::Perf { action } => run_perf(engine, action, cli.json).await,
     }
 }
 

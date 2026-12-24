@@ -52,7 +52,7 @@ impl SmartCareDimension {
         match self {
             Self::Clean => "deep_cleanup",
             Self::Protect => "smart_care",
-            Self::SpeedUp => "smart_care",
+            Self::SpeedUp => "performance",
             Self::Update => "software",
             Self::Declutter => "deep_cleanup",
         }

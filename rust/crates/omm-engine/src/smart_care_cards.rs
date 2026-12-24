@@ -5,11 +5,12 @@ use std::path::{Component, Path};
 
 use omm_domain::{
     CategorySummary, CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem,
-    CleanupRiskLevel, CleanupScanReport, MacOsSafetyGuard, SafetyGuard, SmartCareCard,
-    SmartCareDimension, SmartCareDimensionStatus, SmartCarePreferences, clean_dimension_categories,
-    declutter_dimension_categories, is_declutter_category,
+    CleanupRiskLevel, CleanupScanReport, MacOsSafetyGuard, MaintenanceOverview, SafetyGuard,
+    SmartCareCard, SmartCareDimension, SmartCareDimensionStatus, SmartCarePreferences,
+    clean_dimension_categories, declutter_dimension_categories, is_declutter_category,
 };
 
+use crate::maintenance::build_live_speed_up_card;
 use crate::smart_care_score::format_compact_bytes;
 
 const DEEP_SCAN_STALE_DAYS_CAP: u32 = 14; // 深度扫描模式下休眠项目天数上限
@@ -221,11 +222,12 @@ pub(crate) fn build_all_dimension_cards(
     clean_metrics: &PartitionMetrics,
     declutter_metrics: &PartitionMetrics,
     update_outcome: &UpdateCheckOutcome,
+    maintenance_overview: Option<&MaintenanceOverview>,
 ) -> BuiltDimensionCards {
     BuiltDimensionCards {
         clean: build_clean_card(prefs.include_cleanup, clean_metrics),
         protect: build_protect_card(prefs.include_protection),
-        speed_up: build_speed_up_card(prefs.include_performance),
+        speed_up: build_speed_up_card(prefs.include_performance, maintenance_overview),
         update: build_update_card(prefs.include_updates, update_outcome),
         declutter: build_declutter_card(prefs.include_clutter, declutter_metrics),
     }
@@ -411,25 +413,27 @@ fn build_protect_card(enabled: bool) -> SmartCareCard {
     }
 }
 
-/// 构建性能优化维度的标准未来里程碑扩展槽位卡片。
-fn build_speed_up_card(enabled: bool) -> SmartCareCard {
+/// 构建性能优化维度的实时维护状态卡片。
+fn build_speed_up_card(enabled: bool, overview: Option<&MaintenanceOverview>) -> SmartCareCard {
     if !enabled {
         return skipped_card(
             SmartCareDimension::SpeedUp,
-            "已在 Smart Care 设置中关闭性能优化槽位。",
+            "已在 Smart Care 设置中关闭性能优化维护评估。",
         );
     }
-    SmartCareCard {
-        dimension: SmartCareDimension::SpeedUp,
-        status: SmartCareDimensionStatus::PlannedSlot,
-        headline: "M4 维护模块预留槽位".to_string(),
-        detail: "系统维护任务与后台项优化将于 M4 里程碑接入，当前不生成虚构内存释放数字。"
-            .to_string(),
-        reclaimable_bytes: 0,
-        safe_reclaimable_bytes: 0,
-        issue_count: 0,
-        safe_item_count: 0,
-        target_section: SmartCareDimension::SpeedUp.target_section().to_string(),
+    match overview {
+        Some(ov) => build_live_speed_up_card(ov),
+        None => SmartCareCard {
+            dimension: SmartCareDimension::SpeedUp,
+            status: SmartCareDimensionStatus::Unavailable,
+            headline: "性能维护概览暂不可用".to_string(),
+            detail: "未能获取系统维护任务概览，请前往性能优化页面手动查看。".to_string(),
+            reclaimable_bytes: 0,
+            safe_reclaimable_bytes: 0,
+            issue_count: 0,
+            safe_item_count: 0,
+            target_section: SmartCareDimension::SpeedUp.target_section().to_string(),
+        },
     }
 }
 

@@ -6,7 +6,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use omm_domain::{
-    ActivitySummary, CleanupCategory, CleanupConfig, CleanupScanReport, IgnoreRule,
+    ActivityEvent, ActivitySummary, CleanupCategory, CleanupConfig, CleanupScanReport, IgnoreRule,
+    MaintenanceOverview, MaintenanceRunReport, MaintenanceTaskId, MaintenanceTaskStatus,
     SmartCareDimension, SmartCareDimensionStatus, SmartCareReport,
 };
 use serde_json::Value;
@@ -369,10 +370,11 @@ fn e2e_smart_care_cli_outputs_five_cards_health_score_and_recommendations() -> T
         SmartCareDimensionStatus::PlannedSlot
     );
     assert_eq!(report.cards[2].dimension, SmartCareDimension::SpeedUp);
-    assert_eq!(
+    assert_ne!(
         report.cards[2].status,
         SmartCareDimensionStatus::PlannedSlot
     );
+    assert_eq!(report.cards[2].target_section, "performance");
     assert_eq!(report.cards[3].dimension, SmartCareDimension::Update);
     assert_eq!(report.cards[3].status, SmartCareDimensionStatus::Skipped);
     assert_eq!(report.cards[4].dimension, SmartCareDimension::Declutter);
@@ -396,5 +398,76 @@ fn e2e_smart_care_cli_outputs_five_cards_health_score_and_recommendations() -> T
     assert!(stdout.contains("Mac Health Score:"));
     assert!(stdout.contains("Smart Care Dimensions:"));
     assert!(stdout.contains("planned_slot"));
+    Ok(())
+}
+
+/// 验证 perf list 与 perf run 子命令输出合法概览、安全拦截非法卷并落盘性能维护活动历史。
+#[test]
+fn e2e_perf_list_and_run_cli_contract() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
+    let home_root = fs::canonicalize(isolated_home.path())?;
+    fs::create_dir_all(home_root.join("Library/Logs"))?;
+    fs::write(home_root.join("Library/Logs/test.log"), b"sample-log")?;
+
+    let list_json_out = run_omm(&["perf", "list", "--json"], Some(&home_root))?;
+    assert_eq!(list_json_out.status.code(), Some(0));
+    let overview: MaintenanceOverview = serde_json::from_slice(&list_json_out.stdout)?;
+    assert_eq!(overview.tasks.len(), 8);
+    assert_eq!(overview.recommended_task_count, 4);
+    assert!(!overview.volumes.is_empty());
+
+    let list_table_out = run_omm(&["perf", "list"], Some(&home_root))?;
+    assert_eq!(list_table_out.status.code(), Some(0));
+    let list_stdout = String::from_utf8_lossy(&list_table_out.stdout);
+    assert!(list_stdout.contains("free_up_ram"));
+    assert!(list_stdout.contains("periodic_maintenance"));
+
+    let blocked_out = run_omm(
+        &[
+            "perf",
+            "run",
+            "reindex_spotlight",
+            "--volume",
+            "/System/Volumes/VM",
+            "--json",
+        ],
+        Some(&home_root),
+    )?;
+    assert_eq!(blocked_out.status.code(), Some(0));
+    let blocked_report: MaintenanceRunReport = serde_json::from_slice(&blocked_out.stdout)?;
+    assert_eq!(blocked_report.blocked_count, 1);
+    assert_eq!(
+        blocked_report.results[0].status,
+        MaintenanceTaskStatus::Blocked
+    );
+
+    let periodic_out = run_omm(
+        &["perf", "run", "periodic_maintenance", "--json"],
+        Some(&home_root),
+    )?;
+    assert_eq!(periodic_out.status.code(), Some(0));
+    let periodic_report: MaintenanceRunReport = serde_json::from_slice(&periodic_out.stdout)?;
+    assert_eq!(periodic_report.succeeded_count, 1);
+    assert_eq!(
+        periodic_report.results[0].task_id,
+        MaintenanceTaskId::PeriodicMaintenance
+    );
+    assert_eq!(
+        periodic_report.results[0].status,
+        MaintenanceTaskStatus::Succeeded
+    );
+
+    let history_out = run_omm(
+        &["history", "--module", "performance", "--json"],
+        Some(&home_root),
+    )?;
+    assert_eq!(history_out.status.code(), Some(0));
+    let events: Vec<ActivityEvent> = serde_json::from_slice(&history_out.stdout)?;
+    assert!(events.len() >= 2);
+
+    let invalid_out = run_omm(&["perf", "run", "unknown_perf_task_xyz"], Some(&home_root))?;
+    assert_eq!(invalid_out.status.code(), Some(EXIT_CODE_REJECTED));
+    let stderr = String::from_utf8_lossy(&invalid_out.stderr);
+    assert!(!stderr.contains("panicked at"));
     Ok(())
 }

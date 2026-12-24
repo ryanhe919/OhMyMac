@@ -386,9 +386,29 @@ struct CoreE2ETests {
     }
     #expect(report.cards.count == 5)
     #expect(report.cards[1].status == .plannedSlot)
-    #expect(report.cards[2].status == .plannedSlot)
+    #expect(report.cards[2].status != .plannedSlot)
+    #expect(report.cards[2].targetSection == "performance")
     #expect(!progressEvents.withLock { $0 }.isEmpty)
     #expect(try engine.lastSmartCareReport() == report)
+
+    let maintOverview = engine.maintenanceOverview()
+    #expect(maintOverview.tasks.count == 8)
+    #expect(maintOverview.recommendedTaskCount == 4)
+    #expect(!maintOverview.volumes.isEmpty)
+
+    let maintLogs = Mutex<[MaintenanceLogEvent]>([])
+    let maintReport = try await engine.runMaintenanceTasks(
+      MaintenanceRunRequest(
+        taskIDs: [.reindexSpotlight],
+        targetVolume: "/System/Volumes/VM",
+        operationID: "e2e-maint-sec"
+      )
+    ) { evt in
+      maintLogs.withLock { $0.append(evt) }
+    }
+    #expect(maintReport.blockedCount == 1)
+    #expect(maintReport.results.first?.status == .blocked)
+    #expect(!maintLogs.withLock { $0 }.isEmpty)
   }
 
   /// 验证 UniFFI 跨语言异步签名公证采集与重置活动记录持久化完整闭环。
