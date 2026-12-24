@@ -2,23 +2,26 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use omm_cleanup::DeepCleanupService;
 use omm_domain::{
-    CoreHealthInfo, DomainError, ScanProgressEvent, SoftwareItem, SoftwareProvider,
+    CleanupActionOutcome, CleanupActionRequest, CleanupConfig, CleanupScanReport, CoreHealthInfo,
+    DomainError, ScanProgressEvent, SoftwareItem, SoftwareProvider,
 };
 use omm_providers::{AppBundleProvider, HomebrewProvider};
 use omm_storage::InMemorySoftwareStore;
 use omm_uninstaller::UninstallerService;
 
-/// Primary facade orchestrating providers, uninstaller safety rules, and storage.
+/// Primary facade orchestrating providers, uninstaller safety rules, deep cleanup, and storage.
 pub struct OhMyMacEngine {
     providers: Vec<Arc<dyn SoftwareProvider>>,
     uninstaller: UninstallerService,
+    cleanup: DeepCleanupService,
     storage: InMemorySoftwareStore,
     started_at: Instant,
 }
 
 impl OhMyMacEngine {
-    /// Creates an engine wired with default macOS providers.
+    /// Creates an engine wired with default macOS providers and deep cleanup service.
     pub fn new_default() -> Self {
         let providers: Vec<Arc<dyn SoftwareProvider>> = vec![
             Arc::new(AppBundleProvider::default_macos()),
@@ -28,6 +31,7 @@ impl OhMyMacEngine {
         Self {
             providers,
             uninstaller: UninstallerService::default(),
+            cleanup: DeepCleanupService::default(),
             storage: InMemorySoftwareStore::default(),
             started_at: Instant::now(),
         }
@@ -38,6 +42,7 @@ impl OhMyMacEngine {
         Self {
             providers,
             uninstaller: UninstallerService::default(),
+            cleanup: DeepCleanupService::default(),
             storage: InMemorySoftwareStore::default(),
             started_at: Instant::now(),
         }
@@ -115,6 +120,42 @@ impl OhMyMacEngine {
         });
 
         Ok(all_items)
+    }
+
+    // MARK: - Deep Cleanup Facade
+
+    pub fn cleanup_config(&self) -> CleanupConfig {
+        self.cleanup.config()
+    }
+
+    pub fn save_cleanup_config(&self, config: CleanupConfig) -> Result<CleanupConfig, DomainError> {
+        self.cleanup.update_config(config, true)
+    }
+
+    pub fn add_cleanup_ignored_path(&self, path_or_id: String) -> Result<CleanupConfig, DomainError> {
+        self.cleanup.add_ignored_path(path_or_id, true)
+    }
+
+    pub fn cached_cleanup_report(&self) -> Option<CleanupScanReport> {
+        self.cleanup.cached_report()
+    }
+
+    pub async fn scan_deep_cleanup<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        self.cleanup.scan(override_config, on_progress).await
+    }
+
+    pub async fn execute_cleanup_action(
+        &self,
+        request: &CleanupActionRequest,
+    ) -> CleanupActionOutcome {
+        self.cleanup.execute_cli_action(request).await
     }
 }
 

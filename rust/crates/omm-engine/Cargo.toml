@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+omm-cleanup.workspace = true
 omm-domain.workspace = true
 omm-providers.workspace = true
 omm-storage.workspace = true

@@ -1,3 +1,4 @@
+import FeatureCleanup
 import FeatureSoftware
 import FeatureUninstaller
 import OhMyMacCore
@@ -12,6 +13,7 @@ public struct RootSplitView: View {
     private let engine: any OhMyMacEngineProtocol
     @State private var selectedSection: AppSection
     @State private var softwareStore: SoftwareStore
+    @State private var cleanupStore: CleanupStore
     @State private var health: CoreHealthInfo
     @State private var hoveredSection: AppSection?
     private let uninstallerProbePath: String
@@ -22,6 +24,7 @@ public struct RootSplitView: View {
         engine: any OhMyMacEngineProtocol,
         initialSection: AppSection = .software,
         softwareStore: SoftwareStore? = nil,
+        cleanupStore: CleanupStore? = nil,
         uninstallerProbePath: String = "/System/Applications/Safari.app",
         uninstallerProbeResult: UninstallerHomeView.ProbeResult? = nil,
         uninstallerHasFDA: Bool? = nil
@@ -29,6 +32,7 @@ public struct RootSplitView: View {
         self.engine = engine
         _selectedSection = State(initialValue: initialSection)
         _softwareStore = State(initialValue: softwareStore ?? SoftwareStore(engine: engine))
+        _cleanupStore = State(initialValue: cleanupStore ?? CleanupStore(engine: engine))
         _health = State(initialValue: engine.health())
         self.uninstallerProbePath = uninstallerProbePath
         self.uninstallerProbeResult = uninstallerProbeResult
@@ -168,14 +172,25 @@ public struct RootSplitView: View {
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
+                    .fixedSize()
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 if section == .software && !softwareStore.items.isEmpty {
                     Text("\(softwareStore.items.count)")
                         .font(.system(size: 11, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                } else if section == .deepCleanup && cleanupStore.totalReclaimableBytes > 0 {
+                    Text(Self.compactBytesBadge(cleanupStore.totalReclaimableBytes))
+                        .font(.system(size: 10, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.primary.opacity(0.06), in: Capsule())
@@ -219,9 +234,23 @@ public struct RootSplitView: View {
                 initialProbeResult: uninstallerProbeResult,
                 initialHasFDA: uninstallerHasFDA
             )
+        case .deepCleanup:
+            DeepCleanupDashboardView(store: cleanupStore)
         case .diagnostics:
             CoreDiagnosticsView(engine: engine, health: $health)
         }
+    }
+
+    private static func compactBytesBadge(_ bytes: UInt64) -> String {
+        let b = Double(bytes)
+        if b >= 1_000_000_000 {
+            return String(format: "%.1fG", b / 1_000_000_000)
+        } else if b >= 1_000_000 {
+            return String(format: "%.0fM", b / 1_000_000)
+        } else if b >= 1_000 {
+            return String(format: "%.0fK", b / 1_000)
+        }
+        return "\(bytes)B"
     }
 }
 

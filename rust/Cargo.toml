@@ -5,6 +5,7 @@ members = [
     "crates/omm-scanner",
     "crates/omm-providers",
     "crates/omm-uninstaller",
+    "crates/omm-cleanup",
     "crates/omm-storage",
     "crates/omm-engine",
     "crates/omm-ffi",
@@ -19,9 +20,14 @@ license = "MIT"
 
 [workspace.dependencies]
 async-trait = "0.1.92"
+blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
+plist = "1.11.0"
+rayon = "1.12.0"
+regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+tempfile = "3.27.0"
 thiserror = "2.0.22"
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "process"] }
 tracing = "0.1.45"
@@ -32,5 +38,6 @@ omm-domain = { path = "crates/omm-domain" }
 omm-scanner = { path = "crates/omm-scanner" }
 omm-providers = { path = "crates/omm-providers" }
 omm-uninstaller = { path = "crates/omm-uninstaller" }
+omm-cleanup = { path = "crates/omm-cleanup" }
 omm-storage = { path = "crates/omm-storage" }
 omm-engine = { path = "crates/omm-engine" }

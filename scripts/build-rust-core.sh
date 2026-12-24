@@ -16,6 +16,7 @@ if [[ "${1:-}" == "--release" ]]; then
 fi
 
 TARGET="aarch64-apple-darwin"
+export MACOSX_DEPLOYMENT_TARGET="15.0"
 
 echo "==> [1/4] Building Rust omm-ffi ($PROFILE, $TARGET)..."
 (

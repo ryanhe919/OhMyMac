@@ -164,4 +164,15 @@ public protocol OhMyMacEngineProtocol: Sendable {
         onProgress: (@Sendable (ScanProgressEvent) -> Void)?
     ) async throws -> [SoftwareItem]
     func validateRemovablePath(_ path: String) throws -> Bool
+
+    // Deep Cleanup
+    func cleanupConfig() -> CleanupConfig
+    func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig
+    func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig
+    func cachedCleanupReport() -> CleanupScanReport?
+    func scanDeepCleanup(
+        config: CleanupConfig?,
+        onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+    ) async throws -> CleanupScanReport
+    func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome
 }

@@ -1,4 +1,5 @@
 import AppKit
+import FeatureCleanup
 import FeatureSoftware
 import FeatureUninstaller
 import Foundation
@@ -53,6 +54,35 @@ private final class GatedRefreshEngine: OhMyMacEngineProtocol, @unchecked Sendab
 
     func validateRemovablePath(_ path: String) throws -> Bool {
         true
+    }
+
+    func cleanupConfig() -> CleanupConfig {
+        CleanupConfig()
+    }
+
+    func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig {
+        config
+    }
+
+    func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig {
+        var cfg = CleanupConfig()
+        cfg.ignoredPaths.append(pathOrID)
+        return cfg
+    }
+
+    func cachedCleanupReport() -> CleanupScanReport? {
+        nil
+    }
+
+    func scanDeepCleanup(
+        config: CleanupConfig?,
+        onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+    ) async throws -> CleanupScanReport {
+        MockOhMyMacEngine.sampleCleanupReport
+    }
+
+    func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome {
+        CleanupActionOutcome(itemID: request.itemID, succeeded: true, reclaimedBytes: 0, message: "ok")
     }
 }
 
@@ -536,9 +566,148 @@ struct OhMyMacVisualTests {
             in: outDir
         )
 
+        // 21. Deep Cleanup — Pre-Scan Overview (Dark)
+        let preScanEngine = MockOhMyMacEngine(cleanupReport: nil)
+        try capture(
+            RootSplitView(
+                engine: preScanEngine,
+                initialSection: .deepCleanup,
+                cleanupStore: CleanupStore(engine: preScanEngine, initialReport: nil)
+            ),
+            filename: "21_deep_cleanup_prescan_dark.png",
+            size: CGSize(width: 1140, height: 720),
+            dark: true,
+            in: outDir
+        )
+
+        // 22. Deep Cleanup — Populated All Categories + Protected Service Inspector (Dark)
+        let cleanupEngine = MockOhMyMacEngine(scenario: .populated)
+        try capture(
+            RootSplitView(
+                engine: cleanupEngine,
+                initialSection: .deepCleanup,
+                cleanupStore: CleanupStore(
+                    engine: cleanupEngine,
+                    initialReport: MockOhMyMacEngine.sampleCleanupReport,
+                    initialSelection: MockOhMyMacEngine.sampleCleanupItems[2].id
+                )
+            ),
+            filename: "22_deep_cleanup_populated_protected_inspector_dark.png",
+            size: CGSize(width: 1140, height: 720),
+            dark: true,
+            in: outDir
+        )
+
+        // 23. Deep Cleanup — Duplicates Group Comparison Inspector (Light)
+        try capture(
+            RootSplitView(
+                engine: cleanupEngine,
+                initialSection: .deepCleanup,
+                cleanupStore: CleanupStore(
+                    engine: cleanupEngine,
+                    initialReport: MockOhMyMacEngine.sampleCleanupReport,
+                    initialFilter: .category(.duplicateFiles),
+                    initialSelection: MockOhMyMacEngine.sampleCleanupItems[4].id
+                )
+            ),
+            filename: "23_deep_cleanup_duplicates_light.png",
+            size: CGSize(width: 1140, height: 720),
+            dark: false,
+            in: outDir
+        )
+
+        // 24. Deep Cleanup — Compact Window (920×600) Floating Inspector (Dark)
+        try capture(
+            RootSplitView(
+                engine: cleanupEngine,
+                initialSection: .deepCleanup,
+                cleanupStore: CleanupStore(
+                    engine: cleanupEngine,
+                    initialReport: MockOhMyMacEngine.sampleCleanupReport,
+                    initialFilter: .category(.dockerSlimming),
+                    initialSelection: MockOhMyMacEngine.sampleCleanupItems[8].id
+                )
+            ),
+            filename: "24_deep_cleanup_docker_compact_920x600.png",
+            size: CGSize(width: 920, height: 600),
+            dark: true,
+            in: outDir
+        )
+
+        // 25. Deep Cleanup — Settings Sheet (Light)
+        try capture(
+            CleanupSettingsSheet(
+                initialConfig: CleanupConfig(
+                    projectRoots: ["/Users/heyufan/Projects", "/Users/heyufan/Workspaces"],
+                    ignoredPaths: ["/Users/heyufan/Projects/prod-bot/.venv"]
+                ),
+                onSave: { _ in },
+                onReset: {},
+                onCancel: {}
+            ),
+            filename: "25_deep_cleanup_settings_light.png",
+            size: CGSize(width: 740, height: 620),
+            dark: false,
+            in: outDir
+        )
+
+        // 26. Deep Cleanup — Confirmation Sheet (Trash + Irreversible Docker CLI Warning, Dark)
+        try capture(
+            CleanupConfirmSheet(
+                store: CleanupStore(
+                    engine: cleanupEngine,
+                    initialReport: MockOhMyMacEngine.sampleCleanupReport
+                ),
+                onClose: {}
+            ),
+            filename: "26_deep_cleanup_confirm_dark.png",
+            size: CGSize(width: 620, height: 520),
+            dark: true,
+            in: outDir
+        )
+
         let pngFiles = try FileManager.default.contentsOfDirectory(atPath: outDir.path)
             .filter { $0.hasSuffix(".png") }
-        #expect(pngFiles.count >= 20)
+        #expect(pngFiles.count >= 26)
+    }
+
+    @Test("CleanupStore protects running services and enforces keeping at least one duplicate copy")
+    func cleanupStoreSafetyInvariants() {
+        let engine = MockOhMyMacEngine(scenario: .populated)
+        let store = CleanupStore(
+            engine: engine,
+            initialReport: MockOhMyMacEngine.sampleCleanupReport
+        )
+
+        // Protected running Python local service cannot be selected
+        let protectedService = MockOhMyMacEngine.sampleCleanupItems[2]
+        #expect(!protectedService.isSelectable)
+        store.toggleSelection(for: protectedService)
+        #expect(!store.selectedIDs.contains(protectedService.id))
+
+        // Duplicate group: copy #2 is pre-selected, primary #1 cannot ALSO be selected simultaneously
+        let primaryDup = MockOhMyMacEngine.sampleCleanupItems[3]
+        let copyDup = MockOhMyMacEngine.sampleCleanupItems[4]
+        #expect(store.selectedIDs.contains(copyDup.id))
+        #expect(!store.selectedIDs.contains(primaryDup.id))
+        #expect(!store.canSelect(primaryDup))
+
+        store.toggleSelection(for: primaryDup)
+        #expect(!store.selectedIDs.contains(primaryDup.id))
+        #expect(store.selectionGuardNotice != nil)
+
+        // Once copy #2 is deselected, user CAN swap to select primary #1 instead
+        store.toggleSelection(for: copyDup)
+        #expect(store.canSelect(primaryDup))
+        store.toggleSelection(for: primaryDup)
+        #expect(store.selectedIDs.contains(primaryDup.id))
+        #expect(!store.canSelect(copyDup))
+
+        // Review-required items (Docker Volume, AI model) are NEVER pre-selected
+        let dockerVolume = MockOhMyMacEngine.sampleCleanupItems[8]
+        let aiModel = MockOhMyMacEngine.sampleCleanupItems[12]
+        #expect(!store.selectedIDs.contains(dockerVolume.id))
+        #expect(!store.selectedIDs.contains(aiModel.id))
     }
 
     @Test("FDACoachSession adapts step progression for macOS 27.3+ manual drill-down vs older macOS")
