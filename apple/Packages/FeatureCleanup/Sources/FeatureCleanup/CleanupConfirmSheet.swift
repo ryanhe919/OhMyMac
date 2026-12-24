@@ -133,6 +133,12 @@ public struct CleanupConfirmSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
 
+              if store.hasSelectedDestructiveSystemActions {
+                Text(L10n.tr("cleanup.confirm.destructiveDetail"))
+                  .font(.system(size: 11.5, weight: .medium))
+                  .foregroundStyle(OhMyMacTheme.dangerCoral)
+              }
+
               VStack(spacing: 4) {
                 ForEach(cliItems) { item in
                   compactItemRow(item)
@@ -229,11 +235,9 @@ public struct CleanupConfirmSheet: View {
   }
 
   private var footerBar: some View {
-    let needsIrreversibleAck = !store.selectedIrreversibleCLIItems.isEmpty
     let canConfirm =
       !store.isExecutingCleanup
-      && store.selectedCount > 0
-      && (!needsIrreversibleAck || confirmedIrreversible)
+      && store.canExecute(items: store.selectedItems, confirmedIrreversible: confirmedIrreversible)
 
     return HStack(spacing: 10) {
       Spacer()
@@ -261,7 +265,9 @@ public struct CleanupConfirmSheet: View {
           isDisabled: !canConfirm
         ) {
           Task {
-            let summary = await store.executeSelectedCleanup()
+            let summary = await store.executeSelectedCleanup(
+              confirmedIrreversible: confirmedIrreversible
+            )
             executionSummary = summary
           }
         }

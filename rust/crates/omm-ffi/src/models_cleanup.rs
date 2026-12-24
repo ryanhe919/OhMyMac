@@ -25,6 +25,8 @@ pub enum FfiCleanupActionKind {
     DockerBuildCachePrune,
     OllamaModelRemove,
     XcodeUnavailableSimulatorsPrune,
+    EmptyTrashVolume,
+    TimeMachineThinSnapshots,
     AdvisoryOnly,
 }
 

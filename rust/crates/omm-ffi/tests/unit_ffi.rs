@@ -270,6 +270,14 @@ fn ffi_cleanup_config_and_action_requests_round_trip() {
             CleanupActionKind::XcodeUnavailableSimulatorsPrune,
         ),
         (
+            FfiCleanupActionKind::EmptyTrashVolume,
+            CleanupActionKind::EmptyTrashVolume,
+        ),
+        (
+            FfiCleanupActionKind::TimeMachineThinSnapshots,
+            CleanupActionKind::TimeMachineThinSnapshots,
+        ),
+        (
             FfiCleanupActionKind::AdvisoryOnly,
             CleanupActionKind::AdvisoryOnly,
         ),

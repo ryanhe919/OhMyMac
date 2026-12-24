@@ -126,7 +126,15 @@ public final class CleanupStore {
   }
 
   public var selectedIrreversibleCLIItems: [CleanupItem] {
-    selectedItems.filter { $0.action.isIrreversibleCLI }
+    selectedItems.filter { $0.action.requiresIrreversibleConfirmation }
+  }
+
+  public var requiresIrreversibleConfirmation: Bool {
+    !selectedIrreversibleCLIItems.isEmpty
+  }
+
+  public var hasSelectedDestructiveSystemActions: Bool {
+    selectedItems.contains { $0.action.isDestructiveSystemAction }
   }
 
   public var selectedCount: Int {
@@ -312,11 +320,24 @@ public final class CleanupStore {
     }
   }
 
+  /// 校验给定待清理条目在当前二次确认状态下是否允许进入执行流程。
+  public func canExecute(items: [CleanupItem], confirmedIrreversible: Bool) -> Bool {
+    guard !items.isEmpty else { return false }
+    let needsConfirm = items.contains { $0.action.requiresIrreversibleConfirmation }
+    return !needsConfirm || confirmedIrreversible
+  }
+
   /// 依次执行全部已勾选条目的清理操作并返回执行汇总结果。
-  public func executeSelectedCleanup() async -> CleanupExecutionSummary {
+  public func executeSelectedCleanup(
+    confirmedIrreversible: Bool = false
+  ) async -> CleanupExecutionSummary {
     let targets = selectedItems
     guard !targets.isEmpty, !isExecutingCleanup else {
       return CleanupExecutionSummary(succeededCount: 0, failedCount: 0, freedBytes: 0, outcomes: [])
+    }
+
+    guard canExecute(items: targets, confirmedIrreversible: confirmedIrreversible) else {
+      return buildUnconfirmedBlockSummary(for: targets)
     }
 
     isExecutingCleanup = true
@@ -340,6 +361,8 @@ public final class CleanupStore {
         if outcome.succeeded {
           succeededIDs.insert(item.id)
           freedBytes += outcome.reclaimedBytes
+        } else if outcome.reclaimedBytes > 0 {
+          freedBytes += outcome.reclaimedBytes
         }
         outcomes.append(outcome)
       }
@@ -355,15 +378,43 @@ public final class CleanupStore {
       freedBytes: freedBytes,
       outcomes: outcomes
     )
-    recordCleanupActivity(summary: summary)
+    recordCleanupActivity(targets: targets, summary: summary)
     self.lastExecutionSummary = summary
     self.executionStatusText = nil
     self.isExecutingCleanup = false
     return summary
   }
 
+  /// 为未完成二次确认的不可逆清理请求构造拦截结果并更新界面提示。
+  private func buildUnconfirmedBlockSummary(
+    for targets: [CleanupItem]
+  ) -> CleanupExecutionSummary {
+    let message = L10n.tr("cleanup.guard.confirmationRequired")
+    let blockedOutcomes =
+      targets
+      .filter { $0.action.requiresIrreversibleConfirmation }
+      .map { item in
+        CleanupActionOutcome(
+          itemID: item.id,
+          succeeded: false,
+          reclaimedBytes: 0,
+          message: message
+        )
+      }
+    self.selectionGuardNotice = message
+    return CleanupExecutionSummary(
+      succeededCount: 0,
+      failedCount: blockedOutcomes.count,
+      freedBytes: 0,
+      outcomes: blockedOutcomes
+    )
+  }
+
   /// 将本次深度清理执行结果写入持久化活动历史。
-  private func recordCleanupActivity(summary: CleanupExecutionSummary) {
+  private func recordCleanupActivity(
+    targets: [CleanupItem],
+    summary: CleanupExecutionSummary
+  ) {
     let status: ActivityStatus
     if summary.failedCount == 0 {
       status = .succeeded
@@ -372,6 +423,7 @@ public final class CleanupStore {
     } else {
       status = .failed
     }
+    let metadata = resolveActivityMetadata(for: targets)
     let detail = L10n.tr(
       "cleanup.confirm.resultCounts",
       summary.succeededCount,
@@ -380,14 +432,30 @@ public final class CleanupStore {
     _ = try? engine.recordActivity(
       NewActivityEvent(
         module: .cleanup,
-        action: "deep_cleanup",
-        title: L10n.tr("cleanup.title"),
+        action: metadata.action,
+        title: metadata.title,
         detail: detail,
         reclaimedBytes: summary.freedBytes,
         itemCount: UInt32(summary.succeededCount),
         status: status
       )
     )
+  }
+
+  /// 根据本次清理目标类型推导语义化的活动记录动作标识与标题。
+  private func resolveActivityMetadata(for targets: [CleanupItem]) -> (
+    action: String, title: String
+  ) {
+    if targets.allSatisfy({ $0.action == .emptyTrashVolume }) {
+      return ("empty_trash_volume", L10n.tr("cleanup.activity.emptyTrash"))
+    }
+    if targets.allSatisfy({ $0.action == .timeMachineThinSnapshots }) {
+      return ("timemachine_thin", L10n.tr("cleanup.activity.timemachine"))
+    }
+    if targets.allSatisfy({ $0.id.hasPrefix("mail:") }) {
+      return ("mail_attachments_cleanup", L10n.tr("cleanup.activity.mailAttachments"))
+    }
+    return ("deep_cleanup", L10n.tr("cleanup.title"))
   }
 
   /// 将单个文件系统清理条目移入废纸篓并返回执行结果。
@@ -420,10 +488,11 @@ public final class CleanupStore {
     )
     let outcome = await engine.executeCleanupAction(req)
     guard outcome.succeeded else { return outcome }
+    let reclaimed = max(outcome.reclaimedBytes, item.sizeBytes)
     return CleanupActionOutcome(
       itemID: item.id,
       succeeded: true,
-      reclaimedBytes: max(outcome.reclaimedBytes, item.sizeBytes),
+      reclaimedBytes: reclaimed,
       message: outcome.message
     )
   }

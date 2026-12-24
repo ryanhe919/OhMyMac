@@ -17,11 +17,13 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
     var ignorePathError: String?
     var failedCLIItemIDs: Set<String>
     var blockedTrashPaths: Set<String>
+    var reclaimedBytesByItemID: [String: UInt64]
     var scanCallCount = 0
     var savedConfigs: [CleanupConfig] = []
     var ignoredKeys: [String] = []
     var executedCLIRequests: [CleanupActionRequest] = []
     var validatedPaths: [String] = []
+    var recordedActivities: [NewActivityEvent] = []
   }
 
   private let state: Mutex<State>
@@ -36,7 +38,8 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
     saveConfigError: String? = nil,
     ignorePathError: String? = nil,
     failedCLIItemIDs: Set<String> = [],
-    blockedTrashPaths: Set<String> = []
+    blockedTrashPaths: Set<String> = [],
+    reclaimedBytesByItemID: [String: UInt64] = [:]
   ) {
     self.state = Mutex(
       State(
@@ -48,7 +51,8 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
         saveConfigError: saveConfigError,
         ignorePathError: ignorePathError,
         failedCLIItemIDs: failedCLIItemIDs,
-        blockedTrashPaths: blockedTrashPaths
+        blockedTrashPaths: blockedTrashPaths,
+        reclaimedBytesByItemID: reclaimedBytesByItemID
       )
     )
   }
@@ -58,6 +62,7 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
   var ignoredKeys: [String] { state.withLock { $0.ignoredKeys } }
   var executedCLIRequests: [CleanupActionRequest] { state.withLock { $0.executedCLIRequests } }
   var validatedPaths: [String] { state.withLock { $0.validatedPaths } }
+  var recordedActivities: [NewActivityEvent] { state.withLock { $0.recordedActivities } }
 
   /// 更新下一次异步扫描返回的报告或模拟错误。
   func setNextScan(report: CleanupScanReport? = nil, error: String? = nil) {
@@ -207,23 +212,44 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
 
   /// 记录命令行清理请求并按故障注入集合返回成功或失败结果。
   func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome {
-    let shouldFail = state.withLock { current -> Bool in
+    let result = state.withLock { current -> (Bool, UInt64) in
       current.executedCLIRequests.append(request)
-      return current.failedCLIItemIDs.contains(request.itemID)
+      return (
+        current.failedCLIItemIDs.contains(request.itemID),
+        current.reclaimedBytesByItemID[request.itemID] ?? 0
+      )
     }
-    if shouldFail {
+    if result.0 {
       return CleanupActionOutcome(
         itemID: request.itemID,
         succeeded: false,
-        reclaimedBytes: 0,
+        reclaimedBytes: result.1,
         message: "CLI failed for \(request.resourceID)"
       )
     }
     return CleanupActionOutcome(
       itemID: request.itemID,
       succeeded: true,
-      reclaimedBytes: 0,
+      reclaimedBytes: result.1,
       message: "CLI removed \(request.resourceID)"
+    )
+  }
+
+  /// 记录调用方写入的活动历史事件并返回构造的活动记录。
+  func recordActivity(_ event: NewActivityEvent) throws -> ActivityEvent {
+    state.withLock { current in
+      current.recordedActivities.append(event)
+    }
+    return ActivityEvent(
+      id: "stub-act-\(UUID().uuidString.prefix(8))",
+      module: event.module,
+      action: event.action,
+      title: event.title,
+      detail: event.detail,
+      reclaimedBytes: event.reclaimedBytes,
+      itemCount: event.itemCount,
+      status: event.status,
+      createdAtEpochSecs: Int64(Date().timeIntervalSince1970)
     )
   }
 }

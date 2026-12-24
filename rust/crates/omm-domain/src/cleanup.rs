@@ -105,6 +105,10 @@ pub enum CleanupActionKind {
     OllamaModelRemove,
     /// 通过 simctl 清理不可用的旧版模拟器设备。
     XcodeUnavailableSimulatorsPrune,
+    /// 永久清倒指定磁盘卷的废纸篓内容（不可撤销）。
+    EmptyTrashVolume,
+    /// 执行 Time Machine 本地 APFS 快照瘦身或删除指定快照（不可撤销）。
+    TimeMachineThinSnapshots,
     /// 仅作信息提示或受保护条目，不执行自动删除。
     AdvisoryOnly,
 }

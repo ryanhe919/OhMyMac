@@ -123,10 +123,13 @@ struct CleanupItemRowView: View {
             .lineLimit(1)
             .fixedSize()
         } else {
-          Text(L10n.tr("cleanup.row.advisory"))
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
-            .fixedSize()
+          Text(
+            item.action == .timeMachineThinSnapshots
+              ? L10n.tr("cleanup.row.purgeable") : L10n.tr("cleanup.row.advisory")
+          )
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(.secondary)
+          .fixedSize()
         }
 
         if item.isFilesystemPath {

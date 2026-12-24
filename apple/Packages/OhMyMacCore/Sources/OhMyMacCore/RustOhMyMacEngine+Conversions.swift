@@ -261,6 +261,8 @@ extension RustOhMyMacEngine {
     case .dockerBuildCachePrune: .dockerBuildCachePrune
     case .ollamaModelRemove: .ollamaModelRemove
     case .xcodeUnavailableSimulatorsPrune: .xcodeUnavailableSimulatorsPrune
+    case .emptyTrashVolume: .emptyTrashVolume
+    case .timeMachineThinSnapshots: .timeMachineThinSnapshots
     case .advisoryOnly: .advisoryOnly
     }
   }
@@ -275,6 +277,8 @@ extension RustOhMyMacEngine {
     case .dockerBuildCachePrune: .dockerBuildCachePrune
     case .ollamaModelRemove: .ollamaModelRemove
     case .xcodeUnavailableSimulatorsPrune: .xcodeUnavailableSimulatorsPrune
+    case .emptyTrashVolume: .emptyTrashVolume
+    case .timeMachineThinSnapshots: .timeMachineThinSnapshots
     case .advisoryOnly: .advisoryOnly
     }
   }

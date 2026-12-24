@@ -85,7 +85,9 @@ struct CleanupInspectorCard: View {
       inspectorRow(
         label: L10n.tr("cleanup.inspector.size"),
         value: item.sizeBytes > 0
-          ? formatBytes(item.sizeBytes) : L10n.tr("cleanup.badge.advisory")
+          ? formatBytes(item.sizeBytes)
+          : (item.action == .timeMachineThinSnapshots
+            ? L10n.tr("cleanup.row.purgeable") : L10n.tr("cleanup.badge.advisory"))
       )
       inspectorRow(
         label: L10n.tr("cleanup.inspector.risk"),

@@ -135,7 +135,7 @@ struct CleanupStoreStressTests {
     #expect(store.selectedBytes == expectedDockerBytes)
 
     let preTotalBytes = store.totalReclaimableBytes
-    let summary = await store.executeSelectedCleanup()
+    let summary = await store.executeSelectedCleanup(confirmedIrreversible: true)
     #expect(summary.succeededCount == dockerSelectionCount)
     #expect(summary.failedCount == 0)
     #expect(summary.freedBytes == expectedDockerBytes)

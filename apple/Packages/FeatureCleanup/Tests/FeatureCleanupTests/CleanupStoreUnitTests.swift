@@ -221,7 +221,7 @@ struct CleanupStoreUnitTests {
     #expect(store.selectedCount == 0)
     #expect(store.selectedBytes == 0)
 
-    let summary = await store.executeSelectedCleanup()
+    let summary = await store.executeSelectedCleanup(confirmedIrreversible: true)
     #expect(
       summary
         == CleanupExecutionSummary(
@@ -404,7 +404,7 @@ struct CleanupStoreUnitTests {
     #expect(store.selectedIrreversibleCLIItems.count == 2)
     #expect(store.selectedCount == 4)
 
-    let summary = await store.executeSelectedCleanup()
+    let summary = await store.executeSelectedCleanup(confirmedIrreversible: true)
     #expect(!store.isExecutingCleanup)
     #expect(store.executionStatusText == nil)
     #expect(store.lastExecutionSummary == summary)
