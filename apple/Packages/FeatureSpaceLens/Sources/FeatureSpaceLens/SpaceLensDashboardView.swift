@@ -97,7 +97,7 @@ public struct SpaceLensDashboardView: View {
           systemImage: "plus.circle.fill",
           tint: Theme.accentBlue,
           isProminent: true,
-          isDisabled: store.shredderStore.isShredding
+          isDisabled: store.shredderStore.isMutationLocked
         ) {
           store.shredderStore.pickFilesAndFolders()
         }

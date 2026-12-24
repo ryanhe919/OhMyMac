@@ -76,10 +76,11 @@ public struct ShredderWorkspaceView: View {
         store.errorMessage = nil
       }
     } else if let notice = store.noticeMessage {
+      let isWarning = store.outcomeBannerSeverity == .warning
       bannerRow(
         message: notice,
-        icon: "checkmark.circle.fill",
-        tint: Theme.safeEmerald
+        icon: isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
+        tint: isWarning ? Theme.brewAmber : Theme.safeEmerald
       ) {
         store.noticeMessage = nil
       }
@@ -158,7 +159,7 @@ public struct ShredderWorkspaceView: View {
           systemImage: "plus.circle.fill",
           tint: Theme.accentBlue,
           isProminent: true,
-          isDisabled: store.isShredding
+          isDisabled: store.isMutationLocked
         ) {
           store.pickFilesAndFolders()
         }
@@ -224,13 +225,13 @@ public struct ShredderWorkspaceView: View {
         compact: layout.narrow,
         title: \.shortLabel
       )
-      .disabled(store.isShredding)
+      .disabled(store.isMutationLocked)
 
       GlassBubbleButton(
         L10n.tr("shredder.action.recheck"),
         systemImage: "arrow.clockwise",
         isSpinning: store.isInspecting,
-        isDisabled: store.isShredding || store.isInspecting
+        isDisabled: store.isMutationLocked || store.isInspecting
       ) {
         Task {
           await store.recheckAllTargets()
@@ -240,7 +241,7 @@ public struct ShredderWorkspaceView: View {
       GlassBubbleButton(
         L10n.tr("shredder.action.clear"),
         systemImage: "trash",
-        isDisabled: store.isShredding || store.targets.isEmpty
+        isDisabled: store.isMutationLocked || store.targets.isEmpty
       ) {
         store.clearTargets()
       }
@@ -283,9 +284,9 @@ public struct ShredderWorkspaceView: View {
             color: Theme.detail,
             truncationMode: .middle
           )
-          if let reason = target.blockReason {
+          if let failureReason = rowFailureReason(for: target) {
             TruncatedTooltipText(
-              "· \(reason)",
+              "· \(failureReason)",
               font: .system(size: 11),
               color: Theme.dangerCoral
             )
@@ -337,7 +338,7 @@ public struct ShredderWorkspaceView: View {
         ) {
           store.removeTarget(path: target.path)
         }
-        .disabled(store.isShredding)
+        .disabled(store.isMutationLocked)
       }
     }
     .padding(.vertical, 9)
@@ -443,9 +444,20 @@ public struct ShredderWorkspaceView: View {
     }
   }
 
+  /// 返回单行目标应显示的拦截或上次粉碎执行失败原因文本。
+  private func rowFailureReason(for target: ShredTargetInspection) -> String? {
+    let norm = ShredderStore.normalizePath(target.path)
+    if let execError = store.lastItemErrorsByPath[norm] {
+      return execError
+    }
+    return target.blockReason
+  }
+
   /// 根据目标安全准入与锁定状态选择行首图标语义配色。
   private func rowIconTint(for target: ShredTargetInspection) -> Color {
-    if !target.isAllowed {
+    if !target.isAllowed
+      || store.lastItemErrorsByPath[ShredderStore.normalizePath(target.path)] != nil
+    {
       return Theme.dangerCoral
     }
     if target.isUserImmutable || target.hasOccupyingProcesses {
@@ -456,7 +468,7 @@ public struct ShredderWorkspaceView: View {
 
   /// 解析从 Finder 拖入的本地文件 URL 提供者集合并安全移交至主线程状态容器。
   private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
-    guard !store.isShredding else { return false }
+    guard !store.isMutationLocked else { return false }
     let fileProviders = providers.filter {
       $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
     }
@@ -493,7 +505,7 @@ public struct ShredderWorkspaceView: View {
     if let url = item as? URL, url.isFileURL {
       return url.path
     }
-    if let nsURL = item as? NSURL, let path = nsURL.path {
+    if let nsURL = item as? NSURL, nsURL.isFileURL, let path = nsURL.path {
       return path
     }
     return nil

@@ -1,10 +1,17 @@
-// 管理文件粉碎机待粉碎目标列表、安全预检、二次高危确认门控、异步覆写与取消的主线程状态容器。
+// 管理文件粉碎机待粉碎目标列表、并发预检代际隔离、冻结确认快照、异步取消与逐项失败反馈的主线程状态容器。
 
 import Foundation
 import Observation
 import OhMyMacCore
 
-/// 统筹敏感文件拖入去重、安全护栏预检、双因子不可逆确认与底层粉碎执行的可观测状态容器。
+/// 标识文件粉碎机顶部反馈横幅的语义严重级别。
+public enum ShredderBannerSeverity: Equatable, Sendable {
+  case success
+  case warning
+  case error
+}
+
+/// 统筹敏感文件拖入去重、代际隔离预检、冻结双因子确认快照与底层粉碎执行的可观测状态容器。
 @MainActor
 @Observable
 public final class ShredderStore {
@@ -14,11 +21,16 @@ public final class ShredderStore {
   internal let filePickerHandler: @MainActor (String, String?) -> [String]
 
   private var activeOperationID: String?
-  private var shredTask: Task<Void, Never>?
+  private var shredTask: Task<ShredExecutionReport, Error>?
   private var shredGeneration: UInt64 = 0
+  private var inspectGeneration: UInt64 = 0
+  private var activeInspectionCount = 0
+  private var cancelRequested = false
 
   public var targets: [ShredTargetInspection]
   public var overwriteMode: ShredOverwriteMode
+  public private(set) var confirmedTargetsSnapshot: [ShredTargetInspection] = []
+  public private(set) var confirmedOverwriteMode: ShredOverwriteMode = .singlePassRandom
   public var isInspecting = false
   public var isShredding = false
   public var shredProgress: ScanProgressEvent?
@@ -26,6 +38,8 @@ public final class ShredderStore {
   public var apfsDisclaimerAcknowledged = false
   public var confirmationInput = ""
   public var lastOutcome: ShredExecutionReport?
+  public var lastItemErrorsByPath: [String: String] = [:]
+  public var outcomeBannerSeverity: ShredderBannerSeverity = .success
   public var noticeMessage: String?
   public var errorMessage: String?
   public var apfsCowNotice: String
@@ -43,6 +57,7 @@ public final class ShredderStore {
     self.engine = engine
     self.targets = initialTargets
     self.overwriteMode = initialOverwriteMode
+    self.confirmedOverwriteMode = initialOverwriteMode
     self.apfsCowNotice = apfsCowNotice ?? L10n.tr("shredder.cow.body")
     self.quickLookHandler =
       quickLookHandler ?? { path in MacOSHostServices.previewInQuickLook(path: path) }
@@ -60,6 +75,11 @@ public final class ShredderStore {
     isInspecting || isShredding
   }
 
+  /// 返回当前列表与覆写模式是否处于高危确认或粉碎执行导致的变更锁状态。
+  public var isMutationLocked: Bool {
+    isShredding || isConfirmSheetPresented
+  }
+
   /// 返回已通过安全护栏准入、允许进入粉碎执行的目标列表。
   public var allowedTargets: [ShredTargetInspection] {
     targets.filter(\.isAllowed)
@@ -75,14 +95,31 @@ public final class ShredderStore {
     allowedTargets.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
   }
 
-  /// 返回允许目标中带有 Finder 锁定 (`uchg`) 标志并将自动解锁的条目数量。
-  public var lockedAllowedCount: Int {
-    allowedTargets.filter(\.isUserImmutable).count
+  /// 返回高危确认弹窗实际展示并即将执行的冻结允许目标列表。
+  public var activeConfirmTargets: [ShredTargetInspection] {
+    isConfirmSheetPresented && !confirmedTargetsSnapshot.isEmpty
+      ? confirmedTargetsSnapshot
+      : allowedTargets
   }
 
-  /// 返回允许目标中检测到被其他进程占用的条目数量。
-  public var inUseAllowedCount: Int {
-    allowedTargets.filter(\.hasOccupyingProcesses).count
+  /// 返回高危确认弹窗实际展示并即将执行的冻结覆写模式。
+  public var activeConfirmOverwriteMode: ShredOverwriteMode {
+    isConfirmSheetPresented ? confirmedOverwriteMode : overwriteMode
+  }
+
+  /// 返回冻结确认快照中所有待粉碎目标的预计总字节数。
+  public var confirmedTotalBytes: UInt64 {
+    activeConfirmTargets.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+  }
+
+  /// 返回冻结确认快照中带有 Finder 锁定 (`uchg`) 标志并将自动解锁的条目数量。
+  public var confirmedLockedCount: Int {
+    activeConfirmTargets.filter(\.isUserImmutable).count
+  }
+
+  /// 返回冻结确认快照中检测到被其他进程占用的条目数量。
+  public var confirmedInUseCount: Int {
+    activeConfirmTargets.filter(\.hasOccupyingProcesses).count
   }
 
   /// 校验用户输入的二次确认短语是否严格匹配 `SHRED`（忽略大小写）或 `粉碎`。
@@ -93,7 +130,7 @@ public final class ShredderStore {
 
   /// 判断当前是否同时满足存在允许目标、非忙态、勾选 APFS 限制声明及输入确认短语四大门控条件。
   public var canConfirmShred: Bool {
-    !allowedTargets.isEmpty
+    !activeConfirmTargets.isEmpty
       && !isShredding
       && !isInspecting
       && apfsDisclaimerAcknowledged
@@ -108,9 +145,9 @@ public final class ShredderStore {
     return min(max(Double(progress.completedSteps) / Double(progress.totalSteps), 0.05), 1.0)
   }
 
-  /// 在非粉碎执行态下切换随机字节覆写轮数模式。
+  /// 在非粉碎执行且未弹出确认框时切换随机字节覆写轮数模式。
   public func setOverwriteMode(_ mode: ShredOverwriteMode) {
-    guard !isShredding else { return }
+    guard !isMutationLocked else { return }
     overwriteMode = mode
   }
 
@@ -122,7 +159,7 @@ public final class ShredderStore {
 
   /// 弹出系统多选文件与文件夹选择面板并将用户确认的路径异步加入目标列表。
   public func pickFilesAndFolders() {
-    guard !isShredding else { return }
+    guard !isMutationLocked else { return }
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     let picked = filePickerHandler(L10n.tr("shredder.action.pickerTitle"), home)
     guard !picked.isEmpty else { return }
@@ -131,9 +168,9 @@ public final class ShredderStore {
     }
   }
 
-  /// 将原始路径列表规范去重后批量送入 Rust 引擎执行安全预检并合并到待粉碎列表。
+  /// 将原始路径列表规范去重后批量送入 Rust 引擎执行代际隔离预检并合并到待粉碎列表。
   public func addPaths(_ rawPaths: [String]) async {
-    guard !isShredding else { return }
+    guard !isMutationLocked else { return }
     let existingSet = Set(targets.map { Self.normalizePath($0.path) })
     var seen = existingSet
     var uniqueNewPaths: [String] = []
@@ -144,89 +181,111 @@ public final class ShredderStore {
     }
     guard !uniqueNewPaths.isEmpty else { return }
 
-    isInspecting = true
+    let expectedGen = inspectGeneration
+    beginInspection()
+    defer { endInspection() }
     errorMessage = nil
-    defer { isInspecting = false }
 
     do {
       let plan = try await engine.inspectShredTargets(paths: uniqueNewPaths)
+      guard inspectGeneration == expectedGen, !isMutationLocked else { return }
       if !plan.apfsCowNotice.isEmpty {
         apfsCowNotice = plan.apfsCowNotice
       }
       mergeInspectedTargets(plan.targets)
     } catch {
+      guard inspectGeneration == expectedGen, !isMutationLocked else { return }
       errorMessage = error.localizedDescription
     }
   }
 
-  /// 对当前列表中的所有路径重新执行底层安全护栏、锁定标志与占用进程检测。
+  /// 对当前列表中的所有路径重新执行代际隔离的底层安全护栏、锁定标志与占用进程检测。
   public func recheckAllTargets() async {
-    guard !isShredding, !targets.isEmpty else { return }
+    guard !isMutationLocked, !targets.isEmpty else { return }
+    inspectGeneration &+= 1
+    let expectedGen = inspectGeneration
     let paths = targets.map(\.path)
-    isInspecting = true
+    beginInspection()
+    defer { endInspection() }
     errorMessage = nil
-    defer { isInspecting = false }
+    lastItemErrorsByPath.removeAll()
 
     do {
       let plan = try await engine.inspectShredTargets(paths: paths)
+      guard inspectGeneration == expectedGen, !isMutationLocked else { return }
       if !plan.apfsCowNotice.isEmpty {
         apfsCowNotice = plan.apfsCowNotice
       }
       targets = plan.targets
     } catch {
+      guard inspectGeneration == expectedGen, !isMutationLocked else { return }
       errorMessage = error.localizedDescription
     }
   }
 
-  /// 从待粉碎列表中移除指定路径（粉碎执行期间锁定禁止改动）。
+  /// 从待粉碎列表中移除指定路径（粉碎执行或高危确认期间锁定禁止改动）。
   public func removeTarget(path: String) {
-    guard !isShredding else { return }
+    guard !isMutationLocked else { return }
     let norm = Self.normalizePath(path)
     targets.removeAll { Self.normalizePath($0.path) == norm }
+    lastItemErrorsByPath.removeValue(forKey: norm)
   }
 
-  /// 清空待粉碎目标列表与旧执行提示（粉碎执行期间锁定禁止改动）。
+  /// 清空待粉碎目标列表、失败明细与旧执行提示（粉碎执行或高危确认期间锁定禁止改动）。
   public func clearTargets() {
-    guard !isShredding else { return }
+    guard !isMutationLocked else { return }
+    inspectGeneration &+= 1
     targets.removeAll()
+    lastItemErrorsByPath.removeAll()
     noticeMessage = nil
     errorMessage = nil
+    outcomeBannerSeverity = .success
   }
 
-  /// 请求展示高危双因子确认弹窗并重置勾选与确认短语输入状态。
+  /// 冻结当前允许目标集合与覆写模式快照并弹出高危双因子确认弹窗。
   public func requestShredConfirmation() {
     guard !allowedTargets.isEmpty, !isShredding, !isInspecting else { return }
+    inspectGeneration &+= 1
+    confirmedTargetsSnapshot = allowedTargets
+    confirmedOverwriteMode = overwriteMode
     apfsDisclaimerAcknowledged = false
     confirmationInput = ""
     errorMessage = nil
     isConfirmSheetPresented = true
   }
 
-  /// 关闭高危确认弹窗并清空所有临时二次确认输入（粉碎执行期间禁止关闭）。
+  /// 关闭高危确认弹窗并清空冻结快照与所有临时二次确认输入（粉碎执行期间禁止关闭）。
   public func dismissConfirmationSheet() {
     guard !isShredding else { return }
     isConfirmSheetPresented = false
+    confirmedTargetsSnapshot.removeAll()
     apfsDisclaimerAcknowledged = false
     confirmationInput = ""
   }
 
-  /// 仅在双因子确认全部满足时向底层引擎提交允许目标执行不可逆粉碎，未满足时硬拒绝执行。
+  /// 仅在双因子确认全部满足时严格提交冻结快照目标执行不可逆粉碎，未满足时硬拒绝执行。
   public func executeConfirmedShred() async {
     guard !isShredding else { return }
     guard canConfirmShred else {
       errorMessage = L10n.tr("shredder.error.confirmationRequired")
+      outcomeBannerSeverity = .error
       return
     }
-    let executablePaths = allowedTargets.map(\.path)
+    let frozenTargets = activeConfirmTargets
+    let frozenMode = activeConfirmOverwriteMode
+    let executablePaths = frozenTargets.map(\.path)
     guard !executablePaths.isEmpty else { return }
 
+    inspectGeneration &+= 1
     shredGeneration &+= 1
     let currentGen = shredGeneration
     let opID = "shredder-ui-\(currentGen)-\(UUID().uuidString.prefix(6))"
     activeOperationID = opID
+    cancelRequested = false
     isShredding = true
     errorMessage = nil
     noticeMessage = nil
+    lastItemErrorsByPath.removeAll()
     shredProgress = ScanProgressEvent(
       stage: "shredding",
       message: L10n.tr("shredder.status.shredding"),
@@ -236,7 +295,6 @@ public final class ShredderStore {
     )
 
     let coreEngine = engine
-    let selectedMode = overwriteMode
     let (stream, continuation) = AsyncStream.makeStream(of: ScanProgressEvent.self)
     let progressConsumer = Task { @MainActor [weak self] in
       for await event in stream {
@@ -245,11 +303,11 @@ public final class ShredderStore {
       }
     }
 
-    let task = Task {
+    let executionTask = Task<ShredExecutionReport, Error> {
       try await withTaskCancellationHandler {
         try await coreEngine.executeShredTargets(
           paths: executablePaths,
-          mode: selectedMode,
+          mode: frozenMode,
           confirmedIrreversible: true,
           operationID: opID
         ) { event in
@@ -259,11 +317,11 @@ public final class ShredderStore {
         _ = coreEngine.cancelOperation(operationID: opID)
       }
     }
-    shredTask = Task { _ = try? await task.value }
+    shredTask = executionTask
 
     let result: Result<ShredExecutionReport, Error>
     do {
-      result = .success(try await task.value)
+      result = .success(try await executionTask.value)
     } catch {
       result = .failure(error)
     }
@@ -271,25 +329,29 @@ public final class ShredderStore {
     continuation.finish()
     await progressConsumer.value
 
+    let wasCancelled = cancelRequested
     isShredding = false
     activeOperationID = nil
     shredTask = nil
     shredProgress = nil
     isConfirmSheetPresented = false
+    confirmedTargetsSnapshot.removeAll()
     apfsDisclaimerAcknowledged = false
     confirmationInput = ""
+    cancelRequested = false
 
-    applyExecutionResult(result)
+    await applyExecutionResult(result, wasCancelled: wasCancelled)
   }
 
-  /// 立即请求底层引擎与异步任务取消当前运行中的文件粉碎操作。
+  /// 立即请求底层引擎与当前粉碎任务取消执行。
   public func cancelShred() {
+    guard isShredding else { return }
+    cancelRequested = true
     shredGeneration &+= 1
     if let opID = activeOperationID {
       _ = engine.cancelOperation(operationID: opID)
     }
     shredTask?.cancel()
-    shredTask = nil
   }
 
   /// 对指定路径拉起 macOS 原生 Quick Look 快速预览面板。
@@ -301,6 +363,18 @@ public final class ShredderStore {
   /// 在 macOS Finder 中定位并选中指定目标路径。
   public func revealInFinder(path: String) {
     revealInFinderHandler(path)
+  }
+
+  /// 递增活跃预检计数并同步忙碌态标志。
+  private func beginInspection() {
+    activeInspectionCount += 1
+    isInspecting = activeInspectionCount > 0
+  }
+
+  /// 递减活跃预检计数并同步忙碌态标志。
+  private func endInspection() {
+    activeInspectionCount = max(0, activeInspectionCount - 1)
+    isInspecting = activeInspectionCount > 0
   }
 
   /// 将最新预检条目按规范路径去重后追加或更新到目标列表。
@@ -320,43 +394,91 @@ public final class ShredderStore {
     }
   }
 
-  /// 将底层粉碎执行结果同步到剩余目标列表、结果摘要与顶部反馈提示栏。
-  private func applyExecutionResult(_ result: Result<ShredExecutionReport, Error>) {
+  /// 将底层粉碎执行结果同步到剩余列表、逐项错误表与语义化反馈横幅，并在取消后重扫剩余项。
+  private func applyExecutionResult(
+    _ result: Result<ShredExecutionReport, Error>,
+    wasCancelled: Bool
+  ) async {
     switch result {
     case .success(let report):
-      lastOutcome = report
-      let succeededPaths = Set(
-        report.outcomes.filter(\.succeeded).map { Self.normalizePath($0.path) }
-      )
-      targets.removeAll { succeededPaths.contains(Self.normalizePath($0.path)) }
-      let unlockedCount = report.outcomes.filter { $0.succeeded && $0.unlockedImmutable }.count
-      if report.shreddedCount > 0 {
-        var message = L10n.tr(
-          "shredder.outcome.completed",
-          Int64(report.shreddedCount),
-          SpaceLensFormatting.formatBytes(report.totalShreddedBytes)
-        )
-        if unlockedCount > 0 {
-          message += L10n.tr("shredder.outcome.unlockedSuffix", Int64(unlockedCount))
-        }
-        if report.failedCount > 0 {
-          message += L10n.tr("shredder.outcome.partialSuffix", Int64(report.failedCount))
-        }
-        noticeMessage = message
-      } else {
-        let firstErr =
-          report.outcomes.first(where: { $0.error != nil })?.error
-          ?? report.warnings.first
-          ?? L10n.tr("shredder.error.confirmationRequired")
-        errorMessage = L10n.tr("shredder.outcome.failed", firstErr)
-      }
+      applySuccessReport(report)
     case .failure(let error):
-      if error is CancellationError {
+      if wasCancelled || error is CancellationError || Self.isRustCancellationError(error) {
+        outcomeBannerSeverity = .warning
         noticeMessage = L10n.tr("shredder.outcome.cancelled")
+        errorMessage = nil
+        await resyncTargetsAfterCancel()
       } else {
+        outcomeBannerSeverity = .error
         errorMessage = error.localizedDescription
       }
     }
+  }
+
+  /// 应用成功或部分失败的粉碎报告、移除成功项、记录保留行错误原因并设置横幅严重级别。
+  private func applySuccessReport(_ report: ShredExecutionReport) {
+    lastOutcome = report
+    let succeededPaths = Set(
+      report.outcomes.filter(\.succeeded).map { Self.normalizePath($0.path) }
+    )
+    targets.removeAll { succeededPaths.contains(Self.normalizePath($0.path)) }
+
+    var failedMap: [String: String] = [:]
+    for item in report.outcomes where !item.succeeded {
+      if let err = item.error, !err.isEmpty {
+        failedMap[Self.normalizePath(item.path)] = err
+      }
+    }
+    lastItemErrorsByPath = failedMap
+
+    let unlockedCount = report.outcomes.filter { $0.succeeded && $0.unlockedImmutable }.count
+    if report.shreddedCount > 0 {
+      var message = L10n.tr(
+        "shredder.outcome.completed",
+        Int64(report.shreddedCount),
+        SpaceLensFormatting.formatBytes(report.totalShreddedBytes)
+      )
+      if unlockedCount > 0 {
+        message += L10n.tr("shredder.outcome.unlockedSuffix", Int64(unlockedCount))
+      }
+      if report.failedCount > 0 {
+        message += L10n.tr("shredder.outcome.partialSuffix", Int64(report.failedCount))
+        outcomeBannerSeverity = .warning
+      } else {
+        outcomeBannerSeverity = .success
+      }
+      noticeMessage = message
+    } else {
+      let firstErr =
+        report.outcomes.first(where: { $0.error != nil })?.error
+        ?? report.warnings.first
+        ?? L10n.tr("shredder.error.confirmationRequired")
+      outcomeBannerSeverity = .error
+      errorMessage = L10n.tr("shredder.outcome.failed", firstErr)
+    }
+  }
+
+  /// 在粉碎被中途取消后重新预检列表以剔除已被前期步骤销毁的条目并刷新剩余项状态。
+  private func resyncTargetsAfterCancel() async {
+    guard !targets.isEmpty else { return }
+    let paths = targets.map(\.path)
+    beginInspection()
+    defer { endInspection() }
+    if let plan = try? await engine.inspectShredTargets(paths: paths) {
+      targets = plan.targets.filter { target in
+        if let reason = target.blockReason, reason.contains("No such file or directory") {
+          return false
+        }
+        return true
+      }
+    }
+  }
+
+  /// 判断底层 Rust 返回的错误文案是否代表粉碎操作主动取消。
+  private static func isRustCancellationError(_ error: Error) -> Bool {
+    let lower = error.localizedDescription.lowercased()
+    return lower.contains("shredder operation cancelled")
+      || lower.contains("shredder inspection cancelled")
   }
 
   /// 清理路径首尾空白并折叠尾部多余斜杠而不解引用符号链接。

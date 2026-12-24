@@ -168,4 +168,100 @@ struct ShredderUnitTests {
     store.revealInFinder(path: "/Users/demo/Documents/picked.dat")
     #expect(revealed == "/Users/demo/Documents/picked.dat")
   }
+
+  /// 验证确认弹窗打开期间冻结目标快照与覆写模式，拒绝并发新增、移除或切换模式注入。
+  @Test(
+    "Frozen confirmation snapshot locks mutations while sheet is open and executes exact snapshot")
+  func frozenConfirmationSnapshotBlocksConcurrentMutations() async {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let initial = Array(MockOhMyMacEngine.sampleShredTargets.prefix(2))
+    let store = ShredderStore(
+      engine: engine,
+      initialTargets: initial,
+      initialOverwriteMode: .singlePassRandom
+    )
+
+    store.requestShredConfirmation()
+    #expect(store.isConfirmSheetPresented)
+    #expect(store.confirmedTargetsSnapshot.count == 2)
+    #expect(store.confirmedOverwriteMode == .singlePassRandom)
+
+    await store.addPaths(["/Users/demo/Desktop/sneaky-drop.txt"])
+    store.setOverwriteMode(.threePassRandom)
+    store.removeTarget(path: initial[0].path)
+    store.clearTargets()
+
+    #expect(store.targets.count == 2)
+    #expect(store.overwriteMode == .singlePassRandom)
+    #expect(store.activeConfirmTargets.count == 2)
+
+    store.apfsDisclaimerAcknowledged = true
+    store.confirmationInput = "SHRED"
+    await store.executeConfirmedShred()
+
+    let snap = engine.shredderMock.executionSnapshot()
+    #expect(snap.count == 1)
+    #expect(snap.mode == .singlePassRandom)
+    #expect(snap.paths == initial.map(\.path))
+    #expect(store.confirmedTargetsSnapshot.isEmpty)
+  }
+
+  /// 验证部分粉碎失败时显示警告级别横幅、保留失败条目并直接透出单行失败原因。
+  @Test("Partial shred failure surfaces amber warning severity and per-item failure reasons")
+  func partialShredFailureSurfacesWarningAndPerItemErrors() async {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let failingPath = "/Users/demo/Desktop/legacy-api-keys.env"
+    engine.shredderMock.setForcedFailure(path: failingPath, reason: "EPERM: busy descriptor")
+
+    let store = ShredderStore(
+      engine: engine,
+      initialTargets: MockOhMyMacEngine.sampleShredTargets
+    )
+    store.requestShredConfirmation()
+    store.apfsDisclaimerAcknowledged = true
+    store.confirmationInput = "SHRED"
+
+    await store.executeConfirmedShred()
+
+    #expect(store.lastOutcome?.shreddedCount == 2)
+    #expect(store.lastOutcome?.failedCount == 1)
+    #expect(store.outcomeBannerSeverity == .warning)
+    #expect(store.noticeMessage != nil)
+    #expect(store.errorMessage == nil)
+    #expect(store.lastItemErrorsByPath[failingPath] == "EPERM: busy descriptor")
+    #expect(store.targets.contains { $0.path == failingPath })
+    #expect(store.targets.count == 2)
+  }
+
+  /// 验证运行中调用 `cancelShred()` 可安全中止粉碎并显示中止提示而非红字异常。
+  @Test("Cancelling active shred stops execution cleanly with cancelled notice")
+  func cancelShredStopsExecutionCleanly() async {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 80)
+    let store = ShredderStore(
+      engine: engine,
+      initialTargets: Array(MockOhMyMacEngine.sampleShredTargets.prefix(1))
+    )
+    store.requestShredConfirmation()
+    store.apfsDisclaimerAcknowledged = true
+    store.confirmationInput = "SHRED"
+
+    let runTask = Task { @MainActor in
+      await store.executeConfirmedShred()
+    }
+    try? await Task.sleep(for: .milliseconds(15))
+    #expect(store.isShredding)
+    store.cancelShred()
+    await runTask.value
+
+    #expect(!store.isShredding)
+    #expect(store.errorMessage == nil)
+    #expect(store.outcomeBannerSeverity == .warning)
+    #expect(store.noticeMessage == L10n.tr("shredder.outcome.cancelled"))
+  }
+
+  /// 验证零字节大小格式化返回稳定的 `0 B` 而非英文 `Zero KB`。
+  @Test("Zero byte formatting renders 0 B consistently")
+  func zeroByteFormattingReturnsZeroBytes() {
+    #expect(SpaceLensFormatting.formatBytes(0) == "0 B")
+  }
 }

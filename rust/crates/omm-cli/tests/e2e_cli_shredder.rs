@@ -69,7 +69,27 @@ fn e2e_shred_cli_dry_run_force_and_protected_guards() -> TestResult {
     let traversal_out = run_omm(&["shred", &traversal_arg, "--force"])?;
     assert_ne!(traversal_out.status.code(), Some(0));
 
-    let bad_passes_out = run_omm(&["shred", "/System", "--passes", "2"])?;
+    let bad_passes_target = root.join("keep_on_bad_passes.txt");
+    fs::write(
+        &bad_passes_target,
+        b"must remain untouched on invalid passes",
+    )?;
+    let bad_passes_str = bad_passes_target.to_string_lossy().to_string();
+    let bad_passes_out = run_omm(&["shred", &bad_passes_str, "--passes", "2", "--force"])?;
     assert_ne!(bad_passes_out.status.code(), Some(0));
+    let bad_stderr = String::from_utf8_lossy(&bad_passes_out.stderr);
+    assert!(bad_stderr.contains("passes") || bad_stderr.contains("unsupported"));
+    assert!(bad_passes_target.exists());
+
+    let dup_target = root.join("dedup_me.bin");
+    fs::write(&dup_target, vec![0x19u8; 4_096])?;
+    let dup_str = dup_target.to_string_lossy().to_string();
+    let dup_slash = format!("{dup_str}/");
+    let dup_out = run_omm(&["shred", &dup_str, &dup_slash, "--force", "--json"])?;
+    assert_eq!(dup_out.status.code(), Some(0));
+    let dup_payload: CliShredPayload = serde_json::from_slice(&dup_out.stdout)?;
+    assert_eq!(dup_payload.execution.shredded_count, 1);
+    assert_eq!(dup_payload.execution.failed_count, 0);
+    assert!(!dup_target.exists());
     Ok(())
 }

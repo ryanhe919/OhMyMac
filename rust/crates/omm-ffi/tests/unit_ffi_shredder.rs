@@ -102,6 +102,29 @@ async fn handle_shredder_inspect_confirm_gate_execute_and_activity_logging() -> 
     Ok(())
 }
 
+/// 验证当所有粉碎目标均被安全护栏拦截时记录状态为 `Failed` 的审计活动历史。
+#[tokio::test]
+async fn handle_shredder_records_failed_activity_when_all_targets_blocked() -> TestResult {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
+    let all_failed = handle
+        .execute_shred_targets(
+            vec!["/System".to_string()],
+            FfiShredOverwriteMode::SinglePassRandom,
+            true,
+            Some("ffi-shred-all-failed".to_string()),
+            None,
+        )
+        .await?;
+    assert_eq!(all_failed.shredded_count, 0);
+    assert_eq!(all_failed.failed_count, 1);
+
+    let acts_failed = handle.list_activities(10, Some(FfiActivityModule::SpaceLens))?;
+    assert_eq!(acts_failed.len(), 1);
+    assert_eq!(acts_failed[0].action, "shred_files");
+    assert_eq!(acts_failed[0].status, FfiActivityStatus::Failed);
+    Ok(())
+}
+
 /// 验证预先取消的粉碎操作编号会立即中断任务且不修改磁盘上的原始目标文件。
 #[tokio::test]
 async fn handle_shredder_respects_precancelled_operation_id() -> TestResult {

@@ -266,3 +266,116 @@ fn security_shredder_blocks_system_user_ai_and_self_executable_paths() -> TestRe
     }
     Ok(())
 }
+
+/// 验证同卷硬链接 (`nlink > 1`) 无论单独指定还是嵌套在目录中均被拦截且原文件 100% 完好无损。
+#[test]
+fn security_shredder_blocks_hardlinks_standalone_and_nested() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let original = root.join("protected_origin.key");
+    let content = b"critical secret key content must never be overwritten via hardlink";
+    fs::write(&original, content)?;
+
+    let standalone_hl = root.join("alias_hardlink.key");
+    fs::hard_link(&original, &standalone_hl)?;
+
+    let nested_dir = root.join("dir_with_hardlink");
+    fs::create_dir_all(&nested_dir)?;
+    fs::write(nested_dir.join("normal.txt"), b"ordinary sibling")?;
+    fs::hard_link(&original, nested_dir.join("nested_hl.key"))?;
+
+    let cancel = AtomicBool::new(false);
+    let plan = inspect_shred_targets(&[standalone_hl.clone(), nested_dir.clone()], &cancel)?;
+    assert_eq!(plan.allowed_count, 0);
+    assert_eq!(plan.blocked_count, 2);
+
+    let dry_report = execute_shred(
+        &[standalone_hl.clone(), nested_dir.clone()],
+        ShredOverwriteMode::SinglePassRandom,
+        true,
+        false,
+        &cancel,
+        |_| {},
+    )?;
+    assert_eq!(dry_report.failed_count, 2);
+
+    let exec_report = execute_shred(
+        &[standalone_hl.clone(), nested_dir.clone()],
+        ShredOverwriteMode::ThreePassRandom,
+        false,
+        true,
+        &cancel,
+        |_| {},
+    )?;
+    assert_eq!(exec_report.shredded_count, 0);
+    assert_eq!(exec_report.failed_count, 2);
+    assert!(original.exists());
+    assert_eq!(fs::read(&original)?, content);
+    assert!(nested_dir.join("normal.txt").exists());
+    Ok(())
+}
+
+/// 验证命名管道 (FIFO) 特殊文件不会阻塞线程且目录预检在发生任何标志/内容修改前即阻断整个目录。
+#[test]
+fn security_shredder_blocks_fifo_and_mutates_nothing_before_preflight() -> TestResult {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+
+    let standalone_fifo = root.join("standalone.fifo");
+    let c_standalone = CString::new(standalone_fifo.as_os_str().as_bytes())?;
+    assert_eq!(unsafe { libc::mkfifo(c_standalone.as_ptr(), 0o600) }, 0);
+
+    let dir_with_fifo = root.join("dir_with_fifo");
+    fs::create_dir_all(&dir_with_fifo)?;
+    let sibling = dir_with_fifo.join("untouched.txt");
+    fs::write(&sibling, b"untouched sibling payload")?;
+    let nested_fifo = dir_with_fifo.join("pipe.fifo");
+    let c_nested = CString::new(nested_fifo.as_os_str().as_bytes())?;
+    assert_eq!(unsafe { libc::mkfifo(c_nested.as_ptr(), 0o600) }, 0);
+
+    #[cfg(target_os = "macos")]
+    {
+        let c_dir = CString::new(dir_with_fifo.as_os_str().as_bytes())?;
+        assert_eq!(unsafe { libc::chflags(c_dir.as_ptr(), 0x0000_0002) }, 0);
+    }
+
+    let cancel = AtomicBool::new(false);
+    let plan = inspect_shred_targets(&[standalone_fifo.clone(), dir_with_fifo.clone()], &cancel)?;
+    assert_eq!(plan.allowed_count, 0);
+    assert_eq!(plan.blocked_count, 2);
+
+    let dry = execute_shred(
+        &[standalone_fifo.clone(), dir_with_fifo.clone()],
+        ShredOverwriteMode::SinglePassRandom,
+        true,
+        false,
+        &cancel,
+        |_| {},
+    )?;
+    assert_eq!(dry.failed_count, 2);
+
+    let exec = execute_shred(
+        &[standalone_fifo.clone(), dir_with_fifo.clone()],
+        ShredOverwriteMode::SinglePassRandom,
+        false,
+        true,
+        &cancel,
+        |_| {},
+    )?;
+    assert_eq!(exec.shredded_count, 0);
+    assert_eq!(exec.failed_count, 2);
+    assert_eq!(fs::read(&sibling)?, b"untouched sibling payload");
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        let dir_flags = fs::symlink_metadata(&dir_with_fifo)?.st_flags();
+        assert_ne!(dir_flags & 0x0000_0002, 0);
+        let c_dir = CString::new(dir_with_fifo.as_os_str().as_bytes())?;
+        assert_eq!(unsafe { libc::chflags(c_dir.as_ptr(), 0) }, 0);
+    }
+    Ok(())
+}

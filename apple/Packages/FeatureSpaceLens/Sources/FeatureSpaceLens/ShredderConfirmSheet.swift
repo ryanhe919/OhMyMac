@@ -41,13 +41,20 @@ public struct ShredderConfirmSheet: View {
     .macSheetSurface()
     .interactiveDismissDisabled(store.isShredding)
     .overlay(alignment: .topTrailing) {
-      MacIconButton(
-        L10n.tr("common.cancel"),
-        symbol: "xmark",
-        style: .close
-      ) {
+      Button {
         store.dismissConfirmationSheet()
+      } label: {
+        Image(systemName: "xmark")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(Theme.ink.opacity(0.78))
+          .frame(width: 26, height: 26)
+          .background(Theme.soft, in: Circle())
+          .overlay(Circle().strokeBorder(Theme.edge, lineWidth: 0.8))
+          .contentShape(Circle())
       }
+      .buttonStyle(.plain)
+      .accessibilityLabel(L10n.tr("common.cancel"))
+      .help(L10n.tr("common.cancel"))
       .padding(14)
       .disabled(store.isShredding)
     }
@@ -83,25 +90,25 @@ public struct ShredderConfirmSheet: View {
         tint: Theme.dangerCoral,
         text: L10n.tr(
           "shredder.confirm.scopeSummary",
-          Int64(store.allowedTargets.count),
-          SpaceLensFormatting.formatBytes(store.totalAllowedBytes),
-          store.overwriteMode.displayName
+          Int64(store.activeConfirmTargets.count),
+          SpaceLensFormatting.formatBytes(store.confirmedTotalBytes),
+          store.activeConfirmOverwriteMode.displayName
         )
       )
 
-      if store.lockedAllowedCount > 0 {
+      if store.confirmedLockedCount > 0 {
         warningLine(
           icon: "lock.open.fill",
           tint: Theme.brewAmber,
-          text: L10n.tr("shredder.confirm.unlockNotice", Int64(store.lockedAllowedCount))
+          text: L10n.tr("shredder.confirm.unlockNotice", Int64(store.confirmedLockedCount))
         )
       }
 
-      if store.inUseAllowedCount > 0 {
+      if store.confirmedInUseCount > 0 {
         warningLine(
           icon: "exclamationmark.triangle.fill",
           tint: Theme.brewAmber,
-          text: L10n.tr("shredder.confirm.inUseNotice", Int64(store.inUseAllowedCount))
+          text: L10n.tr("shredder.confirm.inUseNotice", Int64(store.confirmedInUseCount))
         )
       }
 
@@ -140,7 +147,7 @@ public struct ShredderConfirmSheet: View {
   private var targetPreviewList: some View {
     OhMyMacScrollView(trailingInset: 0) {
       MacGroup(cornerRadius: 12, horizontalPadding: 12) {
-        ForEach(Array(store.allowedTargets.enumerated()), id: \.element.id) { index, target in
+        ForEach(Array(store.activeConfirmTargets.enumerated()), id: \.element.id) { index, target in
           if index > 0 {
             MacRule()
           }

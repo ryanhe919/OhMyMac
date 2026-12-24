@@ -1,5 +1,9 @@
 //! 文件粉碎命令行子命令实现，默认无写入 dry-run 预演，仅在显式传递 `--force` 时执行不可逆覆写删除。
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use omm_domain::{
@@ -32,8 +36,9 @@ pub async fn run_shred(engine: &OhMyMacEngine, args: ShredArgs, json: bool) -> E
             return ExitCode::FAILURE;
         }
     };
+    let deduped_paths = deduplicate_cli_paths(args.paths);
 
-    let plan = match engine.inspect_shred_targets(args.paths.clone()).await {
+    let plan = match engine.inspect_shred_targets(deduped_paths.clone()).await {
         Ok(plan) => plan,
         Err(err) => {
             eprintln!("Error: {err}");
@@ -43,7 +48,7 @@ pub async fn run_shred(engine: &OhMyMacEngine, args: ShredArgs, json: bool) -> E
 
     let execution = if args.force {
         match engine
-            .execute_shred_targets(args.paths, mode, true, None, |_| {})
+            .execute_shred_targets(deduped_paths, mode, true, None, |_| {})
             .await
         {
             Ok(report) => report,
@@ -53,7 +58,7 @@ pub async fn run_shred(engine: &OhMyMacEngine, args: ShredArgs, json: bool) -> E
             }
         }
     } else {
-        match engine.dry_run_shred_targets(args.paths, mode).await {
+        match engine.dry_run_shred_targets(deduped_paths, mode).await {
             Ok(report) => report,
             Err(err) => {
                 eprintln!("Error: {err}");
@@ -169,4 +174,22 @@ fn format_target_flags(target: &ShredTargetInspection) -> &'static str {
     } else {
         "-"
     }
+}
+
+/// 按尾部斜杠规整后的原始字节去重命令行传入的重复路径，防止同文件重复粉碎误报不存在错误。
+fn deduplicate_cli_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen: HashSet<Vec<u8>> = HashSet::with_capacity(paths.len());
+    let mut unique = Vec::with_capacity(paths.len());
+    for path in paths {
+        let bytes = path.as_os_str().as_bytes();
+        let mut end = bytes.len();
+        while end > 1 && bytes[end - 1] == b'/' {
+            end -= 1;
+        }
+        let key = bytes[..end].to_vec();
+        if seen.insert(key) {
+            unique.push(PathBuf::from(OsStr::from_bytes(&bytes[..end])));
+        }
+    }
+    unique
 }

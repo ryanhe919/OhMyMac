@@ -1,4 +1,4 @@
-//! 编排文件粉碎机的异步预检、不可逆执行、取消守卫与 SQLite 操作历史持久化。
+//! 编排文件粉碎机的异步预检、静默收尾取消、硬确认执行与全状态 SQLite 操作历史落盘。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,7 +8,9 @@ use omm_domain::{
     ActivityModule, ActivityStatus, DomainError, NewActivityEvent, ScanProgressEvent,
     ShredExecutionReport, ShredOverwriteMode, ShredPlanReport,
 };
-use omm_space::{execute_shred, inspect_shred_targets};
+use omm_space::{
+    ShredBatchConfig, ShredLiveCounters, execute_shred_with_counters, inspect_shred_targets,
+};
 use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
@@ -50,7 +52,7 @@ struct ShredderCancelBinding<'a> {
 }
 
 impl OhMyMacEngine {
-    /// 异步执行文件粉碎预检，返回安全护栏判定、锁定标志、占用进程与 APFS 限制说明。
+    /// 异步执行文件粉碎预检，取消时等待阻塞线程静默退出，返回安全判定与 APFS 限制说明。
     pub async fn inspect_shred_targets(
         &self,
         paths: Vec<PathBuf>,
@@ -65,6 +67,7 @@ impl OhMyMacEngine {
             result = &mut handle => flatten_shredder_join(result),
             _ = cancel_signal.cancelled() => {
                 binding.cancel_flag.store(true, Ordering::SeqCst);
+                let _ = handle.await;
                 Err(DomainError::ProviderFailure {
                     provider: "shredder".to_string(),
                     message: "Shredder inspection cancelled".to_string(),
@@ -73,7 +76,7 @@ impl OhMyMacEngine {
         }
     }
 
-    /// 异步执行正式不可逆文件粉碎（强制校验显式确认标志）并在成功后写入活动历史。
+    /// 异步执行正式不可逆文件粉碎（强制校验显式确认标志）并记录完整审计活动历史。
     pub async fn execute_shred_targets<F>(
         &self,
         paths: Vec<PathBuf>,
@@ -117,7 +120,7 @@ impl OhMyMacEngine {
         .await
     }
 
-    /// 统一调度阻塞线程池执行粉碎操作、响应异步取消信号并持久化非预演活动记录。
+    /// 统一调度阻塞线程池执行粉碎、取消时等待工作线程完全静止并落盘成功/失败/部分取消历史。
     async fn run_shred_internal<F>(
         &self,
         options: ShredRunOptions,
@@ -139,34 +142,51 @@ impl OhMyMacEngine {
         let binding = self.bind_shredder_cancellation(op_id);
         let flag = Arc::clone(&binding.cancel_flag);
         let cancel_signal = Arc::clone(&binding.cancel_signal);
+        let counters = Arc::new(ShredLiveCounters::default());
+        let worker_counters = Arc::clone(&counters);
         let dry_run = options.dry_run;
+        let mode = options.mode;
 
         let mut handle = tokio::task::spawn_blocking(move || {
-            execute_shred(
+            execute_shred_with_counters(
                 &options.paths,
-                options.mode,
-                options.dry_run,
-                options.confirmed_irreversible,
+                ShredBatchConfig {
+                    mode: options.mode,
+                    dry_run: options.dry_run,
+                    confirmed_irreversible: options.confirmed_irreversible,
+                },
                 &flag,
+                &worker_counters,
                 on_progress,
             )
         });
 
-        let report = tokio::select! {
-            result = &mut handle => flatten_shredder_join(result)?,
+        let outcome = tokio::select! {
+            result = &mut handle => flatten_shredder_join(result),
             _ = cancel_signal.cancelled() => {
                 binding.cancel_flag.store(true, Ordering::SeqCst);
-                return Err(DomainError::ProviderFailure {
+                let _ = handle.await;
+                Err(DomainError::ProviderFailure {
                     provider: "shredder".to_string(),
                     message: "Shredder operation cancelled".to_string(),
-                });
+                })
             }
         };
 
-        if !dry_run && report.shredded_count > 0 {
-            self.record_shred_activity(&report);
+        match outcome {
+            Ok(report) => {
+                if !dry_run && (report.shredded_count > 0 || report.failed_count > 0) {
+                    self.record_shred_activity(&report);
+                }
+                Ok(report)
+            }
+            Err(err) => {
+                if !dry_run {
+                    self.record_cancelled_shred_activity(mode, &counters);
+                }
+                Err(err)
+            }
         }
-        Ok(report)
     }
 
     /// 为单次粉碎任务注册取消信号、启动异步桥接任务并返回自动清理 RAII 绑定。
@@ -192,15 +212,22 @@ impl OhMyMacEngine {
         }
     }
 
-    /// 将真实文件粉碎操作的成功与部分失败统计持久化写入活动历史表。
+    /// 将真实文件粉碎操作的成功、部分失败或全失败统计持久化写入 SQLite 活动历史表。
     fn record_shred_activity(&self, report: &ShredExecutionReport) {
-        let status = if report.failed_count > 0 {
+        let status = if report.shredded_count == 0 && report.failed_count > 0 {
+            ActivityStatus::Failed
+        } else if report.failed_count > 0 {
             ActivityStatus::Partial
         } else {
             ActivityStatus::Succeeded
         };
         let passes = report.mode.pass_count();
-        let detail = if report.failed_count > 0 {
+        let detail = if report.shredded_count == 0 && report.failed_count > 0 {
+            format!(
+                "{passes} 轮随机覆写 · 全部失败（{} 项）",
+                report.failed_count
+            )
+        } else if report.failed_count > 0 {
             format!(
                 "{passes} 轮随机覆写 · 成功 {} 项，失败 {} 项",
                 report.shredded_count, report.failed_count
@@ -222,6 +249,35 @@ impl OhMyMacEngine {
         };
         if let Err(err) = self.record_activity(event) {
             tracing::warn!(error = %err, "failed to persist shredder activity");
+        }
+    }
+
+    /// 在批量粉碎中途被取消但前期已销毁至少一项文件时落盘已取消状态的部分审计记录。
+    fn record_cancelled_shred_activity(
+        &self,
+        mode: ShredOverwriteMode,
+        counters: &ShredLiveCounters,
+    ) {
+        let shredded = counters.shredded_count.load(Ordering::Relaxed);
+        let failed = counters.failed_count.load(Ordering::Relaxed);
+        let bytes = counters.total_shredded_bytes.load(Ordering::Relaxed);
+        if shredded == 0 && failed == 0 {
+            return;
+        }
+        let passes = mode.pass_count();
+        let event = NewActivityEvent {
+            module: ActivityModule::SpaceLens,
+            action: "shred_files".to_string(),
+            title: format!("文件粉碎已中止（已抹除 {shredded} 项）"),
+            detail: Some(format!(
+                "{passes} 轮随机覆写 · 中途取消前已完成 {shredded} 项，失败 {failed} 项"
+            )),
+            reclaimed_bytes: bytes,
+            item_count: shredded.saturating_add(failed),
+            status: ActivityStatus::Cancelled,
+        };
+        if let Err(err) = self.record_activity(event) {
+            tracing::warn!(error = %err, "failed to persist cancelled shredder activity");
         }
     }
 }

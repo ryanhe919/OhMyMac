@@ -76,7 +76,10 @@ public enum SpaceLensFormatting {
 
   /// 使用系统文件计数规范将字节数格式化为与全应用一致的紧凑磁盘占用文本。
   public static func formatBytes(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    if bytes == 0 {
+      return "0 B"
+    }
+    return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 
   /// 将 0.0 至 1.0 占比数值格式化为保留一位小数的百分比文本。

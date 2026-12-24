@@ -190,3 +190,44 @@ fn unit_shred_macos_unlocks_uf_immutable_file_and_directory() -> TestResult {
     assert!(!locked_dir.exists());
     Ok(())
 }
+
+/// 验证用户拥有的只读文件 (`0444`/`0400`) 与只读子目录 (`0555`) 可自动通过 `fchmod` 提权并完整粉碎。
+#[test]
+fn unit_shred_readonly_0444_file_and_0555_subdir_succeed() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+
+    let ro_file = root.join("private_key.pem");
+    fs::write(&ro_file, vec![0x61u8; 8_192])?;
+    fs::set_permissions(&ro_file, fs::Permissions::from_mode(0o444))?;
+
+    let ro_parent = root.join("readonly_tree");
+    let ro_sub = ro_parent.join("inner_0555");
+    fs::create_dir_all(&ro_sub)?;
+    let ro_nested_file = ro_sub.join("cert.key");
+    fs::write(&ro_nested_file, vec![0x62u8; 4_096])?;
+    fs::set_permissions(&ro_nested_file, fs::Permissions::from_mode(0o400))?;
+    fs::set_permissions(&ro_sub, fs::Permissions::from_mode(0o555))?;
+
+    let cancel = AtomicBool::new(false);
+    let plan = inspect_shred_targets(&[ro_file.clone(), ro_parent.clone()], &cancel)?;
+    assert_eq!(plan.allowed_count, 2);
+    assert_eq!(plan.blocked_count, 0);
+
+    let report = execute_shred(
+        &[ro_file.clone(), ro_parent.clone()],
+        ShredOverwriteMode::SinglePassRandom,
+        false,
+        true,
+        &cancel,
+        |_| {},
+    )?;
+    assert_eq!(report.shredded_count, 2);
+    assert_eq!(report.failed_count, 0);
+    assert_eq!(report.total_shredded_bytes, 12_288);
+    assert!(!ro_file.exists());
+    assert!(!ro_parent.exists());
+    Ok(())
+}
