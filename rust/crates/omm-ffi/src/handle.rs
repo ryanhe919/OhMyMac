@@ -502,6 +502,15 @@ impl OhMyMacCoreHandle {
         Ok(report.map(Into::into))
     }
 
+    /// 从最新智能养护报告与深度清理缓存中剪枝已移除条目并重新落盘健康评分与建议。
+    pub fn prune_smart_care_report(
+        &self,
+        removed_item_ids: Vec<String>,
+    ) -> Result<Option<FfiSmartCareReport>, FfiError> {
+        let report = self.engine.prune_smart_care_report(removed_item_ids)?;
+        Ok(report.map(Into::into))
+    }
+
     /// 计算并返回当前透明可解释的 Mac 综合健康评分。
     pub fn get_mac_health_score(&self) -> Result<FfiMacHealthScore, FfiError> {
         Ok(self.engine.compute_health_score()?.into())

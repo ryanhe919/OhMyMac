@@ -65,27 +65,31 @@ extension MockOhMyMacEngine {
       status: event.status,
       createdAtEpochSecs: Int64(Date().timeIntervalSince1970)
     )
-    mockActivityEvents.insert(created, at: 0)
+    stateLock.withLock {
+      mockActivityEvents.insert(created, at: 0)
+    }
     return created
   }
 
   /// 按时间倒序读取内存模拟引擎中的活动历史记录。
   public func listActivities(limit: UInt32, module: ActivityModule?) throws -> [ActivityEvent] {
+    let snapshot = stateLock.withLock { mockActivityEvents }
     let filtered =
-      module.map { target in mockActivityEvents.filter { $0.module == target } }
-      ?? mockActivityEvents
+      module.map { target in snapshot.filter { $0.module == target } }
+      ?? snapshot
     let cap = limit == 0 ? 50 : Int(limit)
     return Array(filtered.prefix(cap))
   }
 
   /// 计算内存模拟引擎中全部活动历史的累计统计摘要。
   public func activitySummary() throws -> ActivitySummary {
+    let snapshot = stateLock.withLock { mockActivityEvents }
     var totalReclaimed: UInt64 = 0
     var totalItems: UInt64 = 0
     var byModule: [ActivityModule: (count: UInt32, bytes: UInt64)] = [:]
     var latest: Int64?
 
-    for event in mockActivityEvents {
+    for event in snapshot {
       totalReclaimed += event.reclaimedBytes
       totalItems += UInt64(event.itemCount)
       if let currentLatest = latest {
@@ -106,7 +110,7 @@ extension MockOhMyMacEngine {
       .sorted { $0.reclaimedBytes > $1.reclaimedBytes }
 
     return ActivitySummary(
-      totalEvents: UInt32(mockActivityEvents.count),
+      totalEvents: UInt32(snapshot.count),
       totalReclaimedBytes: totalReclaimed,
       totalItemsProcessed: totalItems,
       lastActivityEpochSecs: latest,
@@ -116,15 +120,18 @@ extension MockOhMyMacEngine {
 
   /// 清空内存模拟引擎中的全部活动历史记录。
   public func clearActivities() throws -> UInt64 {
-    let count = UInt64(mockActivityEvents.count)
-    mockActivityEvents.removeAll()
-    return count
+    stateLock.withLock {
+      let count = UInt64(mockActivityEvents.count)
+      mockActivityEvents.removeAll()
+      return count
+    }
   }
 
   /// 读取内存模拟引擎中的全局忽略规则列表。
   public func listIgnoreRules(scope: IgnoreScope?) throws -> [IgnoreRule] {
-    guard let scope else { return mockIgnoreRules }
-    return mockIgnoreRules.filter { $0.scope == scope }
+    let snapshot = stateLock.withLock { mockIgnoreRules }
+    guard let scope else { return snapshot }
+    return snapshot.filter { $0.scope == scope }
   }
 
   /// 幂等写入或更新内存模拟引擎中的单条忽略规则。
@@ -140,41 +147,47 @@ extension MockOhMyMacEngine {
     guard !normalized.isEmpty else {
       throw OhMyMacEngineError.invalidArgument("root directory cannot be ignored")
     }
-    if let existing = mockIgnoreRules.first(where: {
-      $0.scope == rule.scope && $0.matchKind == rule.matchKind && $0.target == normalized
-    }) {
-      return existing
+    return stateLock.withLock {
+      if let existing = mockIgnoreRules.first(where: {
+        $0.scope == rule.scope && $0.matchKind == rule.matchKind && $0.target == normalized
+      }) {
+        return existing
+      }
+      let created = IgnoreRule(
+        id: "ign:mock:\(UUID().uuidString.prefix(8))",
+        scope: rule.scope,
+        matchKind: rule.matchKind,
+        target: normalized,
+        note: rule.note?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+        createdAtEpochSecs: Int64(Date().timeIntervalSince1970)
+      )
+      mockIgnoreRules.insert(created, at: 0)
+      return created
     }
-    let created = IgnoreRule(
-      id: "ign:mock:\(UUID().uuidString.prefix(8))",
-      scope: rule.scope,
-      matchKind: rule.matchKind,
-      target: normalized,
-      note: rule.note?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-      createdAtEpochSecs: Int64(Date().timeIntervalSince1970)
-    )
-    mockIgnoreRules.insert(created, at: 0)
-    return created
   }
 
   /// 按唯一标识移除内存模拟引擎中的忽略规则。
   public func removeIgnoreRule(id: String) throws -> Bool {
-    let before = mockIgnoreRules.count
-    mockIgnoreRules.removeAll { $0.id == id }
-    return mockIgnoreRules.count < before
+    stateLock.withLock {
+      let before = mockIgnoreRules.count
+      mockIgnoreRules.removeAll { $0.id == id }
+      return mockIgnoreRules.count < before
+    }
   }
 
   /// 读取内存模拟引擎中的智能养护偏好配置。
   public func smartCarePreferences() throws -> SmartCarePreferences {
-    mockSmartCarePreferences
+    stateLock.withLock { mockSmartCarePreferences }
   }
 
   /// 更新内存模拟引擎中的智能养护偏好配置。
   public func saveSmartCarePreferences(
     _ preferences: SmartCarePreferences
   ) throws -> SmartCarePreferences {
-    mockSmartCarePreferences = preferences
-    return preferences
+    stateLock.withLock {
+      mockSmartCarePreferences = preferences
+      return preferences
+    }
   }
 
   /// 读取内存模拟引擎的软件快照缓存列表。

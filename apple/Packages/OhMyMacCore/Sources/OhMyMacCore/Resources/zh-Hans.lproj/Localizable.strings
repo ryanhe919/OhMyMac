@@ -1148,8 +1148,11 @@
 "smartCare.status.scanning" = "正在五维扫描…";
 "smartCare.status.scanned" = "健康 %lld 分 · 可释 %@";
 "smartCare.exec.preparing" = "正在安全移入废纸篓（%lld 项）…";
+"smartCare.exec.itemProgress" = "正在安全移入废纸篓 (%lld/%lld)：%@";
 "smartCare.exec.bannerTitle" = "安全清理已完成：成功 %lld 项，释放约 %@";
 "smartCare.exec.bannerFailedSuffix" = "，失败 %lld 项";
+"smartCare.exec.bannerAllFailed" = "安全清理失败：共 %lld 项未能移入废纸篓，请检查文件权限或占用状态。";
+"smartCare.exec.bannerAllSkipped" = "未执行任何清理：已拦截并跳过 %lld 项非安全或受保护条目。";
 "smartCare.exec.activityTitle" = "智能养护一键安全清理";
 "smartCare.exec.activityDetail" = "安全移入废纸篓 %lld 项，失败 %lld 项";
 "smartCare.exec.skippedUnsafe" = "已跳过非安全或不可逆条目";
@@ -1190,6 +1193,12 @@
 "notifications.scanDone.detail" = "健康评分 %lld 分，发现 %lld 项待处理（可释放 %@）。";
 "notifications.cleanDone.title" = "安全一键清理完成";
 "notifications.cleanDone.detail" = "已移入废纸篓 %lld 项，释放约 %@。";
+"notifications.cleanPartial.title" = "安全清理部分完成";
+"notifications.cleanPartial.detail" = "已移入废纸篓 %lld 项（释放约 %@），另有 %lld 项失败。";
+"notifications.cleanFailed.title" = "安全清理未能完成";
+"notifications.cleanFailed.detail" = "共 %lld 项未能移入废纸篓，请前往深度清理逐项核查。";
+"notifications.cleanSkipped.title" = "已拦截非安全自动清理";
+"notifications.cleanSkipped.detail" = "本次跳过了 %lld 项需复核、受保护或不可逆条目。";
 "notifications.updatesFound.title" = "发现 %lld 项可用更新";
 "notifications.updatesFound.detail" = "前往应用管理查看可升级软件与更新渠道。";
 

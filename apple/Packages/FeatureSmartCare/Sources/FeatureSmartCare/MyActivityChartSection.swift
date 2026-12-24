@@ -38,8 +38,8 @@ public struct MyActivityChartSection: View {
   private var trendChart: some View {
     Chart(points) { point in
       BarMark(
-        x: .value(L10n.tr("myActivity.chart.axisDate"), point.label),
-        y: .value(L10n.tr("myActivity.chart.axisSpace"), point.reclaimedMegabytes)
+        x: .value(L10n.tr("myActivity.chart.axisDate"), point.dayDate, unit: .day),
+        y: .value(L10n.tr("myActivity.chart.axisSpace"), Double(point.reclaimedBytes))
       )
       .foregroundStyle(
         LinearGradient(
@@ -54,8 +54,8 @@ public struct MyActivityChartSection: View {
       AxisMarks(position: .leading) { value in
         AxisGridLine().foregroundStyle(Theme.line)
         AxisValueLabel {
-          if let mb = value.as(Double.self) {
-            Text(formatMegabytesAxis(mb))
+          if let bytes = value.as(Double.self) {
+            Text(SmartCareFormatting.formatChartAxisBytes(bytes))
               .font(.system(size: 10.5).monospacedDigit())
               .foregroundStyle(Theme.detail)
           }
@@ -63,10 +63,10 @@ public struct MyActivityChartSection: View {
       }
     }
     .chartXAxis {
-      AxisMarks { value in
-        AxisValueLabel {
-          if let label = value.as(String.self) {
-            Text(label)
+      AxisMarks(values: xAxisMarkValues) { value in
+        AxisValueLabel(centered: true) {
+          if let day = value.as(Date.self) {
+            Text(SmartCareFormatting.formatShortDay(day))
               .font(.system(size: 10.5).monospacedDigit())
               .foregroundStyle(Theme.detail)
           }
@@ -74,6 +74,20 @@ public struct MyActivityChartSection: View {
       }
     }
     .frame(height: 184)
+  }
+
+  private var xAxisMarkValues: AxisMarkValues {
+    guard let first = points.first?.dayDate, let last = points.last?.dayDate else {
+      return .stride(by: .day)
+    }
+    let spanDays = max(
+      1,
+      Calendar.current.dateComponents([.day], from: first, to: last).day ?? 1
+    )
+    if spanDays <= 7 {
+      return .stride(by: .day)
+    }
+    return .stride(by: .day, count: max(1, spanDays / 6))
   }
 
   private var emptyChartState: some View {
@@ -90,16 +104,5 @@ public struct MyActivityChartSection: View {
         .multilineTextAlignment(.center)
     }
     .frame(maxWidth: .infinity, minHeight: 150)
-  }
-
-  /// 将纵轴兆字节刻度格式化为紧凑容量标签。
-  private func formatMegabytesAxis(_ mb: Double) -> String {
-    if mb >= 1_000 {
-      return String(format: "%.1f GB", mb / 1_000.0)
-    }
-    if mb >= 1 {
-      return String(format: "%.0f MB", mb)
-    }
-    return "0 MB"
   }
 }

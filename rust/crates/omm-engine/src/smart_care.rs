@@ -1,10 +1,11 @@
-//! 实现智能养护五合一编排引擎，统一调度清理、更新、整理与未来扩展槽位并落盘快照。
+//! 实现智能养护五合一编排引擎，统一调度清理、更新、整理与未来扩展槽位扫描。
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use omm_domain::{
-    ActivityModule, CleanupConfig, CleanupScanReport, DomainError, IgnoreScope, MacHealthScore,
-    ScanProgressEvent, SmartCarePreferences, SmartCareReport, SoftwareItem,
+    CleanupConfig, CleanupScanReport, DomainError, IgnoreScope, ScanProgressEvent,
+    SmartCarePreferences, SmartCareReport, SoftwareItem,
 };
 use serde_json::Value;
 
@@ -12,21 +13,32 @@ use crate::OhMyMacEngine;
 use crate::cancellation::CancellationSignal;
 use crate::smart_care_cards::{
     UpdateCheckOutcome, build_all_dimension_cards, build_smart_care_cleanup_config,
-    collect_brew_outdated_result, extract_score_inputs, partition_cleanup_report,
+    collect_brew_outdated_result, collect_mas_outdated_result, partition_cleanup_report,
     report_has_permission_warnings,
 };
-use crate::smart_care_score::{
-    HealthScoreSignals, build_recommendations, compute_health_score_from_signals,
-    read_root_volume_space,
-};
+use crate::smart_care_prune::{collect_engine_health_signals, now_epoch_secs};
+use crate::smart_care_score::{build_recommendations, compute_health_score_from_signals};
 
-const SNAPSHOT_KEY_SMART_CARE: &str = "smart_care_latest"; // 最新智能养护报告持久化快照键名
 const SNAPSHOT_KEY_OUTDATED_CACHE: &str = "smart_care_outdated_cache"; // 轻量更新检查结果缓存键名
 const OUTDATED_CACHE_TTL_SECS: i64 = 600; // 轻量更新检查缓存有效秒数（10 分钟）
 const SMART_CARE_BREW_TIMEOUT_SECS: u64 = 8; // 智能养护阶段检查 Homebrew 更新的超时秒数
 const SMART_CARE_MAS_TIMEOUT_SECS: u64 = 5; // 智能养护阶段检查 App Store 更新的超时秒数
 const SMART_CARE_TOTAL_STEPS: u32 = 5; // 智能养护五维编排统一进度总步数
-const SECS_PER_DAY: i64 = 86_400; // 每日秒数换算基准值
+
+static SMART_CARE_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 智能养护操作编号单调递增计数器
+
+/// 在作用域退出或异步任务被提前丢弃时自动注销取消令牌的守卫。
+struct CancellationGuard<'a> {
+    engine: &'a OhMyMacEngine,
+    operation_id: String,
+}
+
+impl Drop for CancellationGuard<'_> {
+    /// 释放引擎取消表中的当前任务登记记录以防止取消条目泄漏。
+    fn drop(&mut self) {
+        self.engine.cleanup_cancellation(&self.operation_id);
+    }
+}
 
 /// 协调智能养护五维分段扫描、健康评分与报告落盘的核心编排器。
 pub struct SmartCareOrchestrator<'a> {
@@ -39,7 +51,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         Self { engine }
     }
 
-    /// 执行智能养护五维编排扫描，支持偏好覆盖、清理配置覆盖、取消令牌与统一进度流。
+    /// 执行智能养护五维编排扫描，支持偏好覆盖、清理配置覆盖、取消守卫与统一进度流。
     pub async fn run_scan<F>(
         &self,
         operation_id: Option<String>,
@@ -55,21 +67,21 @@ impl<'a> SmartCareOrchestrator<'a> {
             Some(custom) => custom,
             None => self.engine.smart_care_preferences().unwrap_or_default(),
         };
-        let op_id = operation_id.unwrap_or_else(|| format!("smart_care:{}", now_epoch_secs()));
+        let op_id = operation_id.unwrap_or_else(next_smart_care_operation_id);
         let cancel_signal = self.engine.register_cancellation(&op_id);
+        let _cancel_guard = CancellationGuard {
+            engine: self.engine,
+            operation_id: op_id,
+        };
 
-        let result = self
+        let mut report = self
             .execute_staged_scan(
                 &prefs,
                 cleanup_config_override,
                 &cancel_signal,
                 &on_progress,
             )
-            .await;
-
-        self.engine.cleanup_cancellation(&op_id);
-
-        let mut report = result?;
+            .await?;
         report.duration_ms = started.elapsed().as_millis() as u64;
         self.engine.store_smart_care_report(&report);
 
@@ -134,7 +146,7 @@ impl<'a> SmartCareOrchestrator<'a> {
             3,
             found_after_update,
         );
-        let cards =
+        let built_cards =
             build_all_dimension_cards(prefs, &clean_metrics, &declutter_metrics, &update_outcome);
         ensure_not_cancelled(cancel_signal)?;
 
@@ -146,32 +158,36 @@ impl<'a> SmartCareOrchestrator<'a> {
             found_after_update,
         );
 
-        let total_reclaimable_bytes = cards[0]
+        let total_reclaimable_bytes = built_cards
+            .clean
             .reclaimable_bytes
-            .saturating_add(cards[4].reclaimable_bytes);
-        let safe_reclaimable_bytes = cards[0]
+            .saturating_add(built_cards.declutter.reclaimable_bytes);
+        let safe_reclaimable_bytes = built_cards
+            .clean
             .safe_reclaimable_bytes
-            .saturating_add(cards[4].safe_reclaimable_bytes);
-        let total_issue_count = cards[0]
+            .saturating_add(built_cards.declutter.safe_reclaimable_bytes);
+        let total_issue_count = built_cards
+            .clean
             .issue_count
-            .saturating_add(cards[4].issue_count)
-            .saturating_add(cards[3].issue_count);
+            .saturating_add(built_cards.declutter.issue_count)
+            .saturating_add(built_cards.update.issue_count);
         let mut safe_actionable_item_ids = clean_metrics.safe_item_ids;
         safe_actionable_item_ids.extend(declutter_metrics.safe_item_ids);
 
         let has_perm_warnings = cleanup_report
             .as_ref()
             .is_some_and(report_has_permission_warnings);
-        let signals = self.collect_health_signals(
+        let signals = collect_engine_health_signals(
+            self.engine,
             total_reclaimable_bytes,
             safe_reclaimable_bytes,
-            cards[3].issue_count,
-            cards[4].issue_count,
+            built_cards.update.issue_count,
+            built_cards.declutter.issue_count,
             has_perm_warnings,
         );
 
         Ok(SmartCareReport {
-            cards,
+            cards: built_cards.into_vec(),
             health_score: compute_health_score_from_signals(&signals),
             total_reclaimable_bytes,
             safe_reclaimable_bytes,
@@ -184,7 +200,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         })
     }
 
-    /// 合并清理与杂乱整理分类执行单次深度扫描，避免重复遍历文件系统。
+    /// 合并清理与杂乱整理执行单次深度扫描，部分维度关闭时隔离扫描不覆盖完整深度清理快照。
     async fn run_combined_cleanup_and_declutter<F>(
         &self,
         prefs: &SmartCarePreferences,
@@ -203,6 +219,7 @@ impl<'a> SmartCareOrchestrator<'a> {
             cleanup_config_override.unwrap_or_else(|| self.engine.cleanup_config()),
             prefs,
         );
+        let persist_deep_cleanup_cache = prefs.include_cleanup && prefs.include_clutter;
 
         emit_stage(
             on_progress,
@@ -212,7 +229,7 @@ impl<'a> SmartCareOrchestrator<'a> {
             0,
         );
 
-        let scan_fut = self.engine.scan_deep_cleanup(Some(effective), |evt| {
+        let forward_progress = |evt: ScanProgressEvent| {
             on_progress(ScanProgressEvent {
                 stage: "clean_and_declutter".to_string(),
                 message: evt.message,
@@ -220,12 +237,27 @@ impl<'a> SmartCareOrchestrator<'a> {
                 total_steps: SMART_CARE_TOTAL_STEPS,
                 discovered_count: evt.discovered_count,
             });
-        });
+        };
 
-        tokio::select! {
-            res = scan_fut => res.map(Some),
-            _ = cancel_signal.cancelled() => Err(cancelled_error()),
-        }
+        let result = if persist_deep_cleanup_cache {
+            let fut = self
+                .engine
+                .scan_deep_cleanup(Some(effective), forward_progress);
+            tokio::select! {
+                res = fut => res,
+                _ = cancel_signal.cancelled() => return Err(cancelled_error()),
+            }
+        } else {
+            let fut = self
+                .engine
+                .scan_deep_cleanup_isolated(Some(effective), forward_progress);
+            tokio::select! {
+                res = fut => res,
+                _ = cancel_signal.cancelled() => return Err(cancelled_error()),
+            }
+        };
+
+        result.map(Some)
     }
 
     /// 轻量执行软件清单盘点与待更新计数，并应用应用作用域全局忽略规则。
@@ -274,7 +306,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         })
     }
 
-    /// 确保已安装软件清单已加载至内存，优先复用内存与持久化快照避免重复扫描。
+    /// 确保已安装软件清单已回填至引擎内存仓库，防止离线或冷启动时误判传递依赖。
     async fn ensure_software_inventory(
         &self,
         cancel_signal: &CancellationSignal,
@@ -286,6 +318,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         if let Ok(Some(persisted)) = self.engine.load_persisted_software_snapshot()
             && !persisted.is_empty()
         {
+            self.engine.storage.replace_all(persisted.clone());
             return Ok(persisted);
         }
         if self.engine.providers.is_empty() {
@@ -326,13 +359,7 @@ impl<'a> SmartCareOrchestrator<'a> {
                 res = mas_fut => res,
                 _ = cancel_signal.cancelled() => return Err(cancelled_error()),
             };
-            if let Ok(Ok(entries)) = mas_res {
-                ids.extend(
-                    entries
-                        .into_iter()
-                        .map(|entry| format!("mas:{}", entry.app_id)),
-                );
-            }
+            collect_mas_outdated_result(mas_res, &mut ids, &mut unavailable);
         }
 
         Ok((ids, unavailable))
@@ -378,7 +405,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         )
     }
 
-    /// 将最新探测到的待更新标识列表写入轻量快照缓存。
+    /// 将完整无异常探测到的待更新标识列表写入轻量快照缓存。
     fn save_outdated_cache(&self, ids: &[String]) {
         let payload = serde_json::json!({ "ids": ids });
         if let Ok(serialized) = serde_json::to_string(&payload) {
@@ -387,62 +414,6 @@ impl<'a> SmartCareOrchestrator<'a> {
                 .persistent_store
                 .save_scan_snapshot(SNAPSHOT_KEY_OUTDATED_CACHE, &serialized);
         }
-    }
-
-    /// 采集当前磁盘空间、活动历史间隔与扫描结果构建健康评分信号。
-    fn collect_health_signals(
-        &self,
-        reclaimable_bytes: u64,
-        safe_reclaimable_bytes: u64,
-        outdated_count: u32,
-        declutter_issue_count: u32,
-        has_permission_warnings: bool,
-    ) -> HealthScoreSignals {
-        let (disk_free_bytes, disk_total_bytes) = match read_root_volume_space() {
-            Some((free, total)) => (Some(free), Some(total)),
-            None => (None, None),
-        };
-        HealthScoreSignals {
-            disk_free_bytes,
-            disk_total_bytes,
-            days_since_last_cleanup: self.compute_days_since_last_cleanup(),
-            outdated_count,
-            reclaimable_bytes,
-            safe_reclaimable_bytes,
-            declutter_issue_count,
-            has_permission_warnings,
-        }
-    }
-
-    /// 从持久化活动历史推算距离最近一次养护或清理经过的天数。
-    fn compute_days_since_last_cleanup(&self) -> Option<u32> {
-        let last_cleanup_epoch = self
-            .engine
-            .list_activities(50, None)
-            .ok()
-            .and_then(|events| {
-                events
-                    .into_iter()
-                    .filter(|event| {
-                        matches!(
-                            event.module,
-                            ActivityModule::SmartCare
-                                | ActivityModule::Cleanup
-                                | ActivityModule::Clutter
-                        )
-                    })
-                    .map(|event| event.created_at_epoch_secs)
-                    .max()
-            })
-            .or_else(|| {
-                self.engine
-                    .activity_summary()
-                    .ok()
-                    .and_then(|summary| summary.last_activity_epoch_secs)
-            })?;
-
-        let elapsed_secs = now_epoch_secs().saturating_sub(last_cleanup_epoch).max(0);
-        Some((elapsed_secs / SECS_PER_DAY) as u32)
     }
 }
 
@@ -483,45 +454,27 @@ impl OhMyMacEngine {
             .await
     }
 
-    /// 读取最近一次内存缓存或已持久化落盘的智能养护扫描报告。
-    pub fn last_smart_care_report(&self) -> Result<Option<SmartCareReport>, DomainError> {
-        if let Ok(guard) = self.last_smart_care.read()
-            && let Some(cached) = guard.as_ref()
-        {
-            return Ok(Some(cached.clone()));
-        }
-        self.persistent_store
-            .load_snapshot_value(SNAPSHOT_KEY_SMART_CARE)
+    /// 执行隔离只读深度清理扫描且不覆盖深度清理页已缓存的扫描快照。
+    pub(crate) async fn scan_deep_cleanup_isolated<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        let mut effective = override_config.unwrap_or_else(|| self.cleanup.config());
+        self.merge_persistent_ignores_into_cleanup(&mut effective);
+        self.cleanup
+            .scan_isolated(Some(effective), on_progress)
+            .await
     }
+}
 
-    /// 结合当前实时磁盘容量、历史养护间隔与最近扫描结果计算 Mac 健康评分。
-    pub fn compute_health_score(&self) -> Result<MacHealthScore, DomainError> {
-        let latest = self.last_smart_care_report()?;
-        let (reclaimable, safe_reclaimable, outdated, declutter_issues, has_perm_warnings) =
-            extract_score_inputs(self, latest.as_ref());
-        let orchestrator = SmartCareOrchestrator::new(self);
-        let signals = orchestrator.collect_health_signals(
-            reclaimable,
-            safe_reclaimable,
-            outdated,
-            declutter_issues,
-            has_perm_warnings,
-        );
-        Ok(compute_health_score_from_signals(&signals))
-    }
-
-    /// 更新内存中的最新智能养护报告并持久化落盘至扫描快照表。
-    pub(crate) fn store_smart_care_report(&self, report: &SmartCareReport) {
-        if let Ok(mut guard) = self.last_smart_care.write() {
-            *guard = Some(report.clone());
-        }
-        if let Err(err) = self
-            .persistent_store
-            .save_snapshot_value(SNAPSHOT_KEY_SMART_CARE, report)
-        {
-            tracing::warn!(error = %err, "failed to persist smart_care_latest snapshot");
-        }
-    }
+/// 生成进程内唯一且不会同秒碰撞的智能养护任务标识。
+fn next_smart_care_operation_id() -> String {
+    let seq = SMART_CARE_OP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("smart_care:{}:{seq}", now_epoch_secs())
 }
 
 /// 向统一扫描进度回调发送单个阶段的进度事件。
@@ -553,14 +506,6 @@ fn cancelled_error() -> DomainError {
         provider: "smart_care".to_string(),
         message: "Smart Care scan cancelled".to_string(),
     }
-}
-
-/// 返回当前系统 Unix 秒级时间戳。
-fn now_epoch_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

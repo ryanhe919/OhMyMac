@@ -11,10 +11,11 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     case error(String)
   }
 
+  let stateLock = NSLock()
   private let mockItems: [SoftwareItem]
   private let mockHealth: CoreHealthInfo
   private var mockCleanupConfig: CleanupConfig
-  private var mockCleanupReport: CleanupScanReport?
+  var mockCleanupReport: CleanupScanReport?
   var mockActivityEvents: [ActivityEvent]
   var mockIgnoreRules: [IgnoreRule]
   var mockSmartCarePreferences: SmartCarePreferences
@@ -230,26 +231,30 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
 
   /// 获取当前内存中的模拟深度清理配置
   public func cleanupConfig() -> CleanupConfig {
-    mockCleanupConfig
+    stateLock.withLock { mockCleanupConfig }
   }
 
   /// 更新并返回内存中的模拟深度清理配置
   public func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig {
-    mockCleanupConfig = config
-    return config
+    stateLock.withLock {
+      mockCleanupConfig = config
+      return config
+    }
   }
 
   /// 向模拟深度清理配置追加忽略路径并返回最新配置
   public func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig {
-    if !mockCleanupConfig.ignoredPaths.contains(pathOrID) {
-      mockCleanupConfig.ignoredPaths.append(pathOrID)
+    stateLock.withLock {
+      if !mockCleanupConfig.ignoredPaths.contains(pathOrID) {
+        mockCleanupConfig.ignoredPaths.append(pathOrID)
+      }
+      return mockCleanupConfig
     }
-    return mockCleanupConfig
   }
 
   /// 返回最近一次缓存的模拟深度清理报告
   public func cachedCleanupReport() -> CleanupScanReport? {
-    mockCleanupReport
+    stateLock.withLock { mockCleanupReport }
   }
 
   /// 模拟执行深度清理扫描并按配置过滤返回汇总报告
@@ -257,8 +262,8 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
     config: CleanupConfig?,
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> CleanupScanReport {
-    let effective = config ?? mockCleanupConfig
-    let report = mockCleanupReport ?? Self.emptyCleanupReport
+    let effective = config ?? cleanupConfig()
+    let report = cachedCleanupReport() ?? Self.emptyCleanupReport
 
     onProgress?(
       ScanProgressEvent(
@@ -320,7 +325,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
       dockerRuntime: report.dockerRuntime,
       dockerAvailable: report.dockerAvailable
     )
-    mockCleanupReport = rebuilt
+    stateLock.withLock { mockCleanupReport = rebuilt }
 
     onProgress?(
       ScanProgressEvent(

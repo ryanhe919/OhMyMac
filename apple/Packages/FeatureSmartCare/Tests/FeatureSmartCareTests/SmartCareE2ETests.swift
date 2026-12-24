@@ -1,4 +1,4 @@
-// 端到端闭环验证：智能养护扫描 -> 安全移入废纸篓 -> SQLite 活动持久化写入 -> 我的活动实时呈现。
+// 端到端闭环验证：智能养护真实扫描 -> 安全移入废纸篓 -> Rust 快照裁剪 -> SQLite 落盘与重启恢复。
 
 import Foundation
 import OhMyMacCore
@@ -10,23 +10,44 @@ import Testing
 @MainActor
 @Suite("E2E: FeatureSmartCare Closed Loop", .serialized)
 struct SmartCareE2ETests {
-  /// 验证真实引擎扫描、安全文件移入废纸篓、SQLite 活动落盘并在我的活动与趋势图中完整呈现。
-  @Test("Smart Care scan -> safe Trash execution -> SQLite ActivityEvent reflected in My Activity")
-  func smartCareScanExecuteAndPersistActivityClosedLoop() async throws {
+  /// 验证真实引擎扫描重复文件、安全移入废纸篓、裁剪快照并由新状态容器恢复最新评分与活动记录。
+  @Test("Smart Care scan -> safe Trash -> Rust prune -> SQLite reload reflected in My Activity")
+  func smartCareScanExecutePruneAndReloadClosedLoop() async throws {
     let engine = try RustOhMyMacEngine(inMemory: true)
     let sandboxDir = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
       .appendingPathComponent("omm-sc-e2e-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: sandboxDir, withIntermediateDirectories: true)
-    let safeTempFile = sandboxDir.appendingPathComponent("safe-cache-\(UUID().uuidString).bin")
-    let payload = Data(repeating: 0x5A, count: 8_192)
-    try payload.write(to: safeTempFile)
-    let trashedCandidate = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".Trash")
-      .appendingPathComponent(safeTempFile.lastPathComponent)
+    let canonicalSandbox = sandboxDir.resolvingSymlinksInPath()
+    let dupA = canonicalSandbox.appendingPathComponent("dup-alpha.bin")
+    let dupB = canonicalSandbox.appendingPathComponent("dup-beta.bin")
+    let payload = Data(repeating: 0x5A, count: 16_384)
+    try payload.write(to: dupA)
+    try payload.write(to: dupB)
+    let trashDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
     defer {
-      try? FileManager.default.removeItem(at: sandboxDir)
-      try? FileManager.default.removeItem(at: trashedCandidate)
+      try? FileManager.default.removeItem(at: canonicalSandbox)
+      try? FileManager.default.removeItem(
+        at: trashDir.appendingPathComponent(dupA.lastPathComponent)
+      )
+      try? FileManager.default.removeItem(
+        at: trashDir.appendingPathComponent(dupB.lastPathComponent)
+      )
     }
+
+    let isolatedConfig = CleanupConfig(
+      staleProjectDays: 30,
+      projectRoots: [],
+      autoDetectProjectRoots: false,
+      scanDirectories: [canonicalSandbox.path],
+      duplicateMinBytes: 1_024,
+      largeFileMinBytes: 1_073_741_824,
+      largeFileInactiveDays: 365,
+      dockerUnusedDays: 365,
+      xcodeDerivedDataDays: 365,
+      enabledCategories: [.duplicateFiles],
+      ignoredPaths: []
+    )
+    _ = try engine.saveCleanupConfig(isolatedConfig)
 
     let store = SmartCareStore(engine: engine, autoLoadPersisted: true)
     #expect(store.activities.isEmpty)
@@ -37,78 +58,40 @@ struct SmartCareE2ETests {
       includeProtection: true,
       includePerformance: true,
       includeUpdates: false,
-      includeClutter: false,
+      includeClutter: true,
       deepScanEnabled: false
     )
     await store.runScan(preferencesOverride: scanPrefs)
     let scannedReport = try #require(store.report)
     #expect(scannedReport.cards.count == 5)
-
-    let safeItem = CleanupItem(
-      id: "e2e:safe:trash",
-      category: .systemAndAppCaches,
-      subcategory: "User Cache",
-      title: safeTempFile.lastPathComponent,
-      targetPath: safeTempFile.path,
-      resourceID: safeTempFile.path,
-      sizeBytes: UInt64(payload.count),
-      risk: .safe,
-      action: .moveToTrash,
-      recommendedSelected: true,
-      reason: "E2E safe cache fixture"
-    )
-    let unsafeDestructiveItem = CleanupItem(
-      id: "e2e:unsafe:trash-empty",
-      category: .systemAndAppCaches,
-      subcategory: "Trash",
-      title: "Empty Volume Trash",
-      targetPath: "/Users/e2e/.Trash",
-      resourceID: "trash:vol",
-      sizeBytes: 99_999,
-      risk: .safe,
-      action: .emptyTrashVolume,
-      recommendedSelected: true,
-      reason: "Must never be auto-executed"
-    )
-
-    let enrichedReport = SmartCareReport(
-      cards: scannedReport.cards,
-      healthScore: scannedReport.healthScore,
-      totalReclaimableBytes: safeItem.sizeBytes + unsafeDestructiveItem.sizeBytes,
-      safeReclaimableBytes: safeItem.sizeBytes,
-      totalIssueCount: 2,
-      safeActionableItemIDs: [safeItem.id, unsafeDestructiveItem.id],
-      cleanupReport: CleanupScanReport(
-        items: [safeItem, unsafeDestructiveItem],
-        categorySummaries: [],
-        totalReclaimableBytes: safeItem.sizeBytes + unsafeDestructiveItem.sizeBytes,
-        safeReclaimableBytes: safeItem.sizeBytes
-      ),
-      recommendations: scannedReport.recommendations,
-      scannedAtEpochSecs: scannedReport.scannedAtEpochSecs,
-      durationMs: scannedReport.durationMs
-    )
-    store.report = enrichedReport
+    #expect(store.safeExecutableItems.count == 1)
+    let safeTargetPath = try #require(store.safeExecutableItems.first?.targetPath)
 
     let summary = await store.executeSafeCleanup()
     #expect(summary.succeededCount == 1)
     #expect(summary.failedCount == 0)
-    #expect(summary.skippedUnsafeCount == 1)
     #expect(summary.freedBytes == UInt64(payload.count))
-    #expect(!FileManager.default.fileExists(atPath: safeTempFile.path))
+    #expect(!FileManager.default.fileExists(atPath: safeTargetPath))
+    #expect(store.safeExecutableItems.isEmpty)
 
-    let persistedEvents = try engine.listActivities(limit: 20, module: .smartCare)
-    #expect(persistedEvents.count == 1)
-    #expect(persistedEvents[0].module == .smartCare)
-    #expect(persistedEvents[0].action == "smart_care_safe_clean")
-    #expect(persistedEvents[0].reclaimedBytes == UInt64(payload.count))
-    #expect(persistedEvents[0].itemCount == 1)
-    #expect(persistedEvents[0].status == .succeeded)
+    let enginePruned = try #require(try engine.lastSmartCareReport())
+    #expect(enginePruned.safeActionableItemIDs.isEmpty)
+    let declutterCard = try #require(enginePruned.cards.first { $0.dimension == .declutter })
+    #expect(declutterCard.issueCount == 0)
+    #expect(declutterCard.reclaimableBytes == 0)
 
-    #expect(store.activities.count == 1)
-    #expect(store.activitySummary.totalEvents == 1)
-    #expect(store.activitySummary.totalReclaimedBytes == UInt64(payload.count))
-    #expect(store.activityTrendPoints.count == 1)
-    #expect(store.activityTrendPoints[0].reclaimedBytes == UInt64(payload.count))
+    let reloadedStore = SmartCareStore(engine: engine, autoLoadPersisted: true)
+    #expect(reloadedStore.safeExecutableItems.isEmpty)
+    #expect(reloadedStore.report?.safeActionableItemIDs.isEmpty == true)
+    #expect(reloadedStore.healthScore == (try engine.macHealthScore()))
+    #expect(reloadedStore.activities.count == 1)
+    #expect(reloadedStore.activities[0].module == .smartCare)
+    #expect(reloadedStore.activities[0].action == "smart_care_safe_clean")
+    #expect(reloadedStore.activities[0].reclaimedBytes == UInt64(payload.count))
+    #expect(reloadedStore.activities[0].status == .succeeded)
+    #expect(reloadedStore.activitySummary.totalEvents == 1)
+    #expect(reloadedStore.activitySummary.totalReclaimedBytes == UInt64(payload.count))
+    #expect(reloadedStore.activityTrendPoints.count == 1)
+    #expect(reloadedStore.activityTrendPoints[0].reclaimedBytes == UInt64(payload.count))
   }
 }

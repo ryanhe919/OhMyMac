@@ -4,6 +4,7 @@ import Foundation
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
+import Synchronization
 
 /// 描述单次智能养护安全一键清理的执行汇总结果。
 public struct SmartCareExecutionSummary: Equatable, Sendable {
@@ -160,18 +161,52 @@ public enum ActivityModuleFilter: Hashable, Identifiable, CaseIterable, Sendable
 
 /// 提供智能养护与活动分析视图共用的字节格式化、日期格式化与语义颜色映射。
 public enum SmartCareFormatting {
+  private static let timestampFormatter = Mutex<DateFormatter>(  // 缓存复用的本地日期时间格式化器
+    {
+      let formatter = DateFormatter()
+      formatter.dateFormat = "MM-dd HH:mm"
+      return formatter
+    }()
+  )
+  private static let shortDayFormatter = Mutex<DateFormatter>(  // 缓存复用的短日期轴标签格式化器
+    {
+      let formatter = DateFormatter()
+      formatter.dateFormat = "MM/dd"
+      return formatter
+    }()
+  )
+
   /// 将字节数格式化为易读的十进制存储容量文本。
   public static func formatBytes(_ bytes: UInt64) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+  }
+
+  /// 将趋势图纵轴字节数值格式化为避免重复零值的紧凑容量标签。
+  public static func formatChartAxisBytes(_ bytes: Double) -> String {
+    guard bytes > 0 else { return "0 B" }
+    if bytes >= 1_000_000_000 {
+      return String(format: "%.1f GB", bytes / 1_000_000_000.0)
+    }
+    if bytes >= 1_000_000 {
+      let mb = bytes / 1_000_000.0
+      return mb >= 10 ? String(format: "%.0f MB", mb) : String(format: "%.1f MB", mb)
+    }
+    if bytes >= 1_000 {
+      return String(format: "%.0f KB", bytes / 1_000.0)
+    }
+    return String(format: "%.0f B", bytes)
+  }
+
+  /// 将日期格式化为缓存复用的月日短标签文本。
+  public static func formatShortDay(_ date: Date) -> String {
+    shortDayFormatter.withLock { $0.string(from: date) }
   }
 
   /// 将 Unix 秒级时间戳格式化为本地短日期时间文本。
   public static func formatTimestamp(_ epochSecs: Int64) -> String {
     guard epochSecs > 0 else { return "—" }
     let date = Date(timeIntervalSince1970: TimeInterval(epochSecs))
-    let formatter = DateFormatter()
-    formatter.dateFormat = "MM-dd HH:mm"
-    return formatter.string(from: date)
+    return timestampFormatter.withLock { $0.string(from: date) }
   }
 
   /// 返回健康评分等级对应的语义强调色。

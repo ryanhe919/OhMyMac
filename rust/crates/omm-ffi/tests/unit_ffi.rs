@@ -459,6 +459,13 @@ async fn handle_smart_care_scan_and_health_score_round_trip()
     assert!(!report.recommendations.is_empty());
 
     let persisted = handle.get_last_smart_care_report()?;
-    assert_eq!(persisted, Some(report));
+    assert_eq!(persisted, Some(report.clone()));
+
+    let pruned = handle.prune_smart_care_report(vec!["nonexistent-id".to_string()])?;
+    assert!(pruned.is_some());
+    assert_eq!(
+        pruned.as_ref().map(|item| item.cards.len()),
+        Some(report.cards.len())
+    );
     Ok(())
 }

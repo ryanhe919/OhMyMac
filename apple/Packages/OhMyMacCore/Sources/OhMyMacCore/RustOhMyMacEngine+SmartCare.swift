@@ -32,6 +32,17 @@ extension RustOhMyMacEngine {
     }
   }
 
+  /// 裁剪缓存与持久化智能养护报告中已移除的安全条目并返回重算后的最新报告。
+  public func pruneSmartCareReport(removedItemIDs: [String]) throws -> SmartCareReport? {
+    do {
+      return try handle.pruneSmartCareReport(removedItemIds: removedItemIDs).map(
+        Self.mapSmartCareReport
+      )
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
   /// 计算并返回当前透明可解释的 Mac 综合健康评分。
   public func macHealthScore() throws -> MacHealthScore {
     do {

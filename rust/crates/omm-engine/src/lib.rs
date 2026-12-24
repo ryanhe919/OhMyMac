@@ -11,6 +11,7 @@ mod persistence;
 mod process_exec;
 mod smart_care;
 mod smart_care_cards;
+mod smart_care_prune;
 mod smart_care_score;
 #[cfg(test)]
 mod tests;

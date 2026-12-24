@@ -69,7 +69,8 @@ public struct RootSplitView: View {
     GeometryReader { proxy in
       let layout = MacLayout(size: proxy.size)
       let drawer =
-        (layout.floatingInspector
+        (!smartCareStore.isAssistantPresented
+          && layout.floatingInspector
           && selectedSection == .software
           && softwareStore.mode == .allApps
           && softwareStore.inspectingFilesItem == nil)
@@ -148,6 +149,27 @@ public struct RootSplitView: View {
     }
     .onChange(of: hasActiveOperations, initial: true) { _, active in
       onActiveOperationsChange?(active)
+    }
+    .onChange(of: selectedSection) { _, nextSection in
+      if nextSection == .deepCleanup {
+        cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+      }
+    }
+    .onChange(of: smartCareStore.report?.scannedAtEpochSecs) { _, _ in
+      cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+    }
+    .onChange(of: smartCareStore.lastExecutionSummary) { _, _ in
+      cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+    }
+    .onChange(of: smartCareStore.isAssistantPresented) { _, presented in
+      if presented {
+        softwareStore.selectedItemID = nil
+      }
+    }
+    .onChange(of: softwareStore.selectedItemID) { _, selectedID in
+      if selectedID != nil && smartCareStore.isAssistantPresented {
+        smartCareStore.isAssistantPresented = false
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in
@@ -295,13 +317,18 @@ public struct RootSplitView: View {
     }
   }
 
-  /// 将字符串路由标识解析为目标侧边栏工作区并执行切换。
+  /// 将字符串路由标识解析为目标侧边栏工作区并同步深度清理缓存或软件更新视图模式。
   private func navigate(toTargetSection target: String) {
-    guard let section = AppSection.fromTargetSectionID(target) else { return }
+    let normalized = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard let section = AppSection.fromTargetSectionID(normalized) else { return }
     if section == .diagnostics {
       health = engine.health()
     } else if section == .myActivity {
       smartCareStore.refreshActivities()
+    } else if section == .deepCleanup {
+      cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+    } else if section == .software && (normalized == "software" || normalized == "updates") {
+      softwareStore.mode = .updates
     }
     if reduceMotion {
       selectedSection = section
@@ -312,8 +339,11 @@ public struct RootSplitView: View {
     }
   }
 
-  /// 按无障碍动效偏好切换智能助手侧边抽屉的显隐状态。
+  /// 按无障碍动效偏好切换智能助手侧边抽屉的显隐状态并与浮动详情面板互斥。
   private func setAssistantPresented(_ presented: Bool) {
+    if presented {
+      softwareStore.selectedItemID = nil
+    }
     if reduceMotion {
       smartCareStore.isAssistantPresented = presented
     } else {

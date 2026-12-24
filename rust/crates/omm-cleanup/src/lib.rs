@@ -23,6 +23,7 @@ pub mod mail_attachments;
 mod mail_attachments_tests;
 pub mod media_versions;
 pub mod orphaned_leftovers;
+mod report_prune;
 pub mod stale_projects;
 pub mod system_app_caches;
 mod system_cache_scan;
@@ -36,7 +37,7 @@ mod trash_fd;
 pub mod xcode_apple;
 mod xcode_simctl;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -158,10 +159,47 @@ impl DeepCleanupService {
         self.last_report.read().ok().and_then(|r| r.clone())
     }
 
-    /// 按配置并发调度全部已启用的深度清理分析器并实时回报扫描进度。
+    /// 从内存缓存的深度清理报告中移除指定已清理条目并重算汇总统计。
+    pub fn prune_cached_items(&self, removed_ids: &HashSet<String>) -> Option<CleanupScanReport> {
+        if removed_ids.is_empty() {
+            return self.cached_report();
+        }
+        let mut slot = self.last_report.write().ok()?;
+        let rebuilt = report_prune::prune_report_items(slot.as_ref()?, removed_ids)?;
+        *slot = Some(rebuilt.clone());
+        Some(rebuilt)
+    }
+
+    /// 按配置并发调度全部已启用的深度清理分析器并更新深度清理缓存。
     pub async fn scan<F>(
         &self,
         override_config: Option<CleanupConfig>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        self.scan_internal(override_config, true, on_progress).await
+    }
+
+    /// 执行隔离只读深度清理扫描且不覆盖深度清理页已缓存的完整扫描报告。
+    pub async fn scan_isolated<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        self.scan_internal(override_config, false, on_progress)
+            .await
+    }
+
+    /// 按配置调度深度清理分析器并根据参数决定是否刷新服务级缓存。
+    async fn scan_internal<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        update_cache: bool,
         on_progress: F,
     ) -> Result<CleanupScanReport, DomainError>
     where
@@ -242,7 +280,7 @@ impl DeepCleanupService {
             duration_ms: started.elapsed().as_millis() as u64,
         });
 
-        if let Ok(mut slot) = self.last_report.write() {
+        if update_cache && let Ok(mut slot) = self.last_report.write() {
             *slot = Some(report.clone());
         }
 

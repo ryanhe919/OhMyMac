@@ -1,5 +1,6 @@
 //! 提供跨平台磁盘空间探测、透明可解释的 Mac 健康评分计算与智能养护建议生成逻辑。
 
+#[cfg(unix)]
 use std::ffi::CString;
 
 use omm_domain::{
@@ -170,7 +171,7 @@ fn evaluate_disk_free_factor(
         };
     }
 
-    let ratio = (free as f64) / (total as f64);
+    let ratio = ((free as f64) / (total as f64)).clamp(0.0, 1.0);
     let percent = (ratio * 100.0).round() as u32;
     let impact = if ratio >= DISK_LOW_WARN_RATIO {
         0
@@ -328,7 +329,7 @@ fn append_disk_recommendation(
     if total == 0 {
         return;
     }
-    let ratio = (free as f64) / (total as f64);
+    let ratio = ((free as f64) / (total as f64)).clamp(0.0, 1.0);
     if ratio < DISK_MODERATE_WARN_RATIO {
         let pct = (ratio * 100.0).round() as u32;
         recs.push(SmartCareRecommendation {

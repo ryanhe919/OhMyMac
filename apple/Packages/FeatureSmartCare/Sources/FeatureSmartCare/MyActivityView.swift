@@ -67,7 +67,7 @@ public struct MyActivityView: View {
         value: SmartCareFormatting.formatBytes(store.activitySummary.totalReclaimedBytes),
         subtitle: L10n.tr(
           "myActivity.metric.processedItems",
-          Int(store.activitySummary.totalItemsProcessed)
+          Int(clamping: store.activitySummary.totalItemsProcessed)
         ),
         systemImage: "externaldrive.badge.checkmark",
         tint: Theme.safeEmerald
@@ -101,7 +101,7 @@ public struct MyActivityView: View {
           if index > 0 {
             MacRule()
           }
-          factorRow(factor)
+          HealthScoreFactorRow(factor: factor)
         }
       }
     }
@@ -164,34 +164,6 @@ public struct MyActivityView: View {
         }
       }
     }
-  }
-
-  /// 渲染单条健康评分影响因子明细行。
-  private func factorRow(_ factor: HealthScoreFactor) -> some View {
-    let tint: Color =
-      factor.impact == 0
-      ? Theme.safeEmerald
-      : (factor.impact <= -15 ? Theme.dangerCoral : Theme.brewAmber)
-    return HStack(spacing: 10) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(factor.title)
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(Theme.ink)
-        Text(factor.detail)
-          .font(.system(size: 11.5))
-          .foregroundStyle(Theme.detail)
-          .lineLimit(2)
-      }
-      Spacer(minLength: 8)
-      Text(factor.impact == 0 ? "0" : "\(factor.impact)")
-        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-        .monospacedDigit()
-        .foregroundStyle(tint)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(tint.opacity(0.14), in: Capsule())
-    }
-    .padding(.vertical, 9)
   }
 
   /// 渲染操作历史时间线中的单条活动事件行。

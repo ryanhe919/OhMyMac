@@ -1148,8 +1148,11 @@
 "smartCare.status.scanning" = "Scanning 5 Dimensions…";
 "smartCare.status.scanned" = "Score %lld · %@ reclaimable";
 "smartCare.exec.preparing" = "Moving %lld safe items to Trash…";
+"smartCare.exec.itemProgress" = "Moving to Trash (%lld/%lld): %@";
 "smartCare.exec.bannerTitle" = "Safe cleanup finished: %lld items moved, ~%@ freed";
 "smartCare.exec.bannerFailedSuffix" = ", %lld failed";
+"smartCare.exec.bannerAllFailed" = "Safe cleanup failed: %lld items could not be moved to Trash. Check permissions or open files.";
+"smartCare.exec.bannerAllSkipped" = "No items cleaned: blocked and skipped %lld unsafe or protected items.";
 "smartCare.exec.activityTitle" = "Smart Care One-Click Safe Clean";
 "smartCare.exec.activityDetail" = "Moved %lld safe items to Trash, %lld failed";
 "smartCare.exec.skippedUnsafe" = "Skipped non-safe or irreversible item";
@@ -1190,6 +1193,12 @@
 "notifications.scanDone.detail" = "Health score %lld/100 with %lld actionable items (%@ reclaimable).";
 "notifications.cleanDone.title" = "Safe Cleanup Complete";
 "notifications.cleanDone.detail" = "Moved %lld safe items to Trash, freeing ~%@.";
+"notifications.cleanPartial.title" = "Safe Cleanup Partially Completed";
+"notifications.cleanPartial.detail" = "Moved %lld items to Trash (~%@ freed); %lld failed.";
+"notifications.cleanFailed.title" = "Safe Cleanup Failed";
+"notifications.cleanFailed.detail" = "Failed to move %lld items to Trash. Review them in Deep Cleanup.";
+"notifications.cleanSkipped.title" = "Unsafe Auto-Cleanup Blocked";
+"notifications.cleanSkipped.detail" = "Skipped %lld items requiring review, protection, or irreversible actions.";
 "notifications.updatesFound.title" = "%lld Software Updates Available";
 "notifications.updatesFound.detail" = "Open Applications to review available app and package updates.";
 

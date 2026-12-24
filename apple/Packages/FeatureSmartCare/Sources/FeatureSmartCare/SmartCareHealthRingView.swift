@@ -64,3 +64,42 @@ public struct SmartCareHealthRingView: View {
     .accessibilityValue("\(healthScore.score) \(healthScore.grade.displayName)")
   }
 }
+
+/// 展示单条健康评分影响因子标题、明细说明与带符号分值胶囊的复用行视图。
+public struct HealthScoreFactorRow: View {
+  private let factor: HealthScoreFactor
+
+  /// 使用单条健康评分影响因子初始化行视图。
+  public init(factor: HealthScoreFactor) {
+    self.factor = factor
+  }
+
+  private var impactTint: Color {
+    factor.impact == 0
+      ? Theme.safeEmerald
+      : (factor.impact <= -15 ? Theme.dangerCoral : Theme.brewAmber)
+  }
+
+  public var body: some View {
+    HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(factor.title)
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(Theme.ink)
+        Text(factor.detail)
+          .font(.system(size: 11.5))
+          .foregroundStyle(Theme.detail)
+          .lineLimit(2)
+      }
+      Spacer(minLength: 8)
+      Text(factor.impact == 0 ? "0" : "\(factor.impact)")
+        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+        .monospacedDigit()
+        .foregroundStyle(impactTint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(impactTint.opacity(0.14), in: Capsule())
+    }
+    .padding(.vertical, 9)
+  }
+}

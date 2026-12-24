@@ -106,16 +106,10 @@ extension MockOhMyMacEngine {
   public static var sampleSmartCareReport: SmartCareReport {
     let cleanup = Self.sampleCleanupReport
     let actionableItems = cleanup.items.filter { $0.isSelectable && !$0.isGroupPrimary }
-    let declutterCategories: Set<CleanupCategory> = [
-      .duplicateFiles, .largeOldFiles, .oldInstallers, .staleProjectArtifacts,
-    ]
-    let cleanItems = actionableItems.filter { !declutterCategories.contains($0.category) }
-    let declutterItems = actionableItems.filter { declutterCategories.contains($0.category) }
-    let isSafeOneClick: (CleanupItem) -> Bool = {
-      $0.risk == .safe && $0.action == .moveToTrash && $0.recommendedSelected && !$0.isGroupPrimary
-    }
-    let cleanSafe = cleanItems.filter(isSafeOneClick)
-    let declutterSafe = declutterItems.filter(isSafeOneClick)
+    let cleanItems = actionableItems.filter { !$0.category.isDeclutterCategory }
+    let declutterItems = actionableItems.filter { $0.category.isDeclutterCategory }
+    let cleanSafe = cleanItems.filter(Self.isMockSafeOneClickItem)
+    let declutterSafe = declutterItems.filter(Self.isMockSafeOneClickItem)
     let cleanBytes = cleanItems.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
     let cleanSafeBytes = cleanSafe.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
     let declutterBytes = declutterItems.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
@@ -251,8 +245,11 @@ extension MockOhMyMacEngine {
     preferences: SmartCarePreferences?,
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> SmartCareReport {
-    let prefs = preferences ?? mockSmartCarePreferences
-    let base = mockSmartCareReport ?? Self.sampleSmartCareReport
+    let (storedPrefs, storedBase) = stateLock.withLock {
+      (mockSmartCarePreferences, mockSmartCareReport)
+    }
+    let prefs = preferences ?? storedPrefs
+    let base = storedBase ?? Self.sampleSmartCareReport
 
     onProgress?(
       ScanProgressEvent(
@@ -288,6 +285,29 @@ extension MockOhMyMacEngine {
       )
     )
 
+    let rebuilt = Self.applySmartCarePreferences(prefs, to: base)
+    stateLock.withLock {
+      mockSmartCareReport = rebuilt
+      mockHealthScore = rebuilt.healthScore
+    }
+
+    onProgress?(
+      ScanProgressEvent(
+        stage: "completed",
+        message: "智能养护体检完成，健康评分 \(rebuilt.healthScore.score) 分",
+        completedSteps: 5,
+        totalSteps: 5,
+        discoveredCount: rebuilt.totalIssueCount
+      )
+    )
+    return rebuilt
+  }
+
+  /// 按启用的智能养护维度偏好过滤卡片、汇总统计与安全一键清理编号集合。
+  private static func applySmartCarePreferences(
+    _ prefs: SmartCarePreferences,
+    to base: SmartCareReport
+  ) -> SmartCareReport {
     let adjustedCards = base.cards.map { card -> SmartCareCard in
       let isEnabled: Bool
       switch card.dimension {
@@ -307,40 +327,37 @@ extension MockOhMyMacEngine {
       )
     }
 
-    let rebuilt = SmartCareReport(
+    let itemsByID = Dictionary(
+      uniqueKeysWithValues: (base.cleanupReport?.items ?? []).map { ($0.id, $0) }
+    )
+    let filteredSafeIDs = base.safeActionableItemIDs.filter { id in
+      guard let item = itemsByID[id] else {
+        return prefs.includeCleanup && prefs.includeClutter
+      }
+      return item.category.isDeclutterCategory ? prefs.includeClutter : prefs.includeCleanup
+    }
+
+    return SmartCareReport(
       cards: adjustedCards,
       healthScore: base.healthScore,
-      totalReclaimableBytes: adjustedCards.reduce(0) { $0 + $1.reclaimableBytes },
-      safeReclaimableBytes: adjustedCards.reduce(0) { $0 + $1.safeReclaimableBytes },
-      totalIssueCount: adjustedCards.reduce(0) { $0 + $1.issueCount },
-      safeActionableItemIDs: base.safeActionableItemIDs,
+      totalReclaimableBytes: adjustedCards.reduce(0) { $0 &+ $1.reclaimableBytes },
+      safeReclaimableBytes: adjustedCards.reduce(0) { $0 &+ $1.safeReclaimableBytes },
+      totalIssueCount: adjustedCards.reduce(0) { $0 &+ $1.issueCount },
+      safeActionableItemIDs: filteredSafeIDs,
       cleanupReport: base.cleanupReport,
       recommendations: base.recommendations,
       scannedAtEpochSecs: Int64(Date().timeIntervalSince1970),
       durationMs: base.durationMs
     )
-    mockSmartCareReport = rebuilt
-    mockHealthScore = rebuilt.healthScore
-
-    onProgress?(
-      ScanProgressEvent(
-        stage: "completed",
-        message: "智能养护体检完成，健康评分 \(rebuilt.healthScore.score) 分",
-        completedSteps: 5,
-        totalSteps: 5,
-        discoveredCount: rebuilt.totalIssueCount
-      )
-    )
-    return rebuilt
   }
 
   /// 返回内存模拟引擎中保存的最近一次智能养护报告。
   public func lastSmartCareReport() throws -> SmartCareReport? {
-    mockSmartCareReport
+    stateLock.withLock { mockSmartCareReport }
   }
 
   /// 返回内存模拟引擎当前的 Mac 健康评分。
   public func macHealthScore() throws -> MacHealthScore {
-    mockHealthScore
+    stateLock.withLock { mockHealthScore }
   }
 }

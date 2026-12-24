@@ -201,6 +201,107 @@ extension VisualRegressionTests {
     _ = try VisualRegressionReportAccumulator.shared.record(comparison: detRecord, in: outDir)
   }
 
+  /// 校验我的活动页在中英文切换下的像素差异率以及深色模式下的确定性零漂移渲染。
+  @Test("My Activity bilingual zh-Hans vs en pixel diff and deterministic zero dHash drift")
+  func myActivityBilingualDiffAndDeterminism() throws {
+    let outDir = try prepareOutputDirectory()
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+
+    let zhSpec = VisualCaptureSpec(
+      id: "l10n_my_activity_zh_hans",
+      category: "localization",
+      filename: "reg_35_my_activity_zh_hans_light.png",
+      size: Self.standardWindowSize,
+      dark: false,
+      language: .chineseSimplified
+    )
+    let enSpec = VisualCaptureSpec(
+      id: "l10n_my_activity_en",
+      category: "localization",
+      filename: "reg_36_my_activity_en_light.png",
+      size: Self.standardWindowSize,
+      dark: false,
+      language: .english
+    )
+    let zhRes = try captureAndVerify(
+      makeSmartCareRootView(engine: engine, section: .myActivity),
+      spec: zhSpec,
+      in: outDir
+    )
+    let enRes = try captureAndVerify(
+      makeSmartCareRootView(engine: engine, section: .myActivity),
+      spec: enSpec,
+      in: outDir
+    )
+    let l10nDiff = try VisualRegressionAnalyzer.pixelDiffRatio(
+      lhsURL: zhRes.url,
+      rhsURL: enRes.url
+    )
+    #expect(l10nDiff > 0.0)
+
+    let l10nRecord = VisualRegressionComparisonRecord(
+      id: "localization_my_activity_zh_vs_en",
+      kind: "localizationDiff",
+      lhsFilename: zhSpec.filename,
+      rhsFilename: enSpec.filename,
+      hammingDistance: VisualRegressionAnalyzer.hammingDistance(
+        zhRes.metrics.dHash,
+        enRes.metrics.dHash
+      ),
+      pixelDiffRatio: l10nDiff,
+      luminanceDelta: abs(zhRes.metrics.meanLuminance - enRes.metrics.meanLuminance)
+    )
+    _ = try VisualRegressionReportAccumulator.shared.record(comparison: l10nRecord, in: outDir)
+
+    let pass1Spec = VisualCaptureSpec(
+      id: "det_my_activity_pass1",
+      category: "determinism",
+      filename: "reg_37_my_activity_det_pass1_dark.png",
+      size: Self.standardWindowSize,
+      dark: true,
+      language: .chineseSimplified
+    )
+    let pass2Spec = VisualCaptureSpec(
+      id: "det_my_activity_pass2",
+      category: "determinism",
+      filename: "reg_38_my_activity_det_pass2_dark.png",
+      size: Self.standardWindowSize,
+      dark: true,
+      language: .chineseSimplified
+    )
+    let pass1 = try captureAndVerify(
+      makeSmartCareRootView(engine: engine, section: .myActivity),
+      spec: pass1Spec,
+      in: outDir
+    )
+    let pass2 = try captureAndVerify(
+      makeSmartCareRootView(engine: engine, section: .myActivity),
+      spec: pass2Spec,
+      in: outDir
+    )
+    let detDistance = VisualRegressionAnalyzer.hammingDistance(
+      pass1.metrics.dHash,
+      pass2.metrics.dHash
+    )
+    let detDiff = try VisualRegressionAnalyzer.pixelDiffRatio(
+      lhsURL: pass1.url,
+      rhsURL: pass2.url
+    )
+    #expect(detDistance == 0)
+    #expect(detDiff < Self.maxDeterministicPixelDiffRatio)
+
+    let detRecord = VisualRegressionComparisonRecord(
+      id: "determinism_my_activity_dark",
+      kind: "determinism",
+      lhsFilename: pass1Spec.filename,
+      rhsFilename: pass2Spec.filename,
+      hammingDistance: detDistance,
+      pixelDiffRatio: detDiff,
+      luminanceDelta: abs(pass1.metrics.meanLuminance - pass2.metrics.meanLuminance)
+    )
+    _ = try VisualRegressionReportAccumulator.shared.record(comparison: detRecord, in: outDir)
+  }
+
   /// 校验智能养护与我的活动页在四个响应式窗口断点下的精确尺寸与非空渲染。
   @Test("Smart Care and My Activity responsive breakpoints render exact frames")
   func smartCareAndMyActivityResponsiveBreakpoints() throws {

@@ -247,39 +247,10 @@ public struct SmartCareDashboardView: View {
           if index > 0 {
             MacRule()
           }
-          healthFactorRow(factor)
+          HealthScoreFactorRow(factor: factor)
         }
       }
     }
-  }
-
-  /// 渲染单条健康评分影响因子与带符号分值胶囊。
-  private func healthFactorRow(_ factor: HealthScoreFactor) -> some View {
-    let tint: Color =
-      factor.impact == 0
-      ? Theme.safeEmerald
-      : (factor.impact <= -15 ? Theme.dangerCoral : Theme.brewAmber)
-    let impactLabel = factor.impact == 0 ? "0" : "\(factor.impact)"
-    return HStack(spacing: 10) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(factor.title)
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(Theme.ink)
-        Text(factor.detail)
-          .font(.system(size: 11.5))
-          .foregroundStyle(Theme.detail)
-          .lineLimit(2)
-      }
-      Spacer(minLength: 8)
-      Text(impactLabel)
-        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-        .monospacedDigit()
-        .foregroundStyle(tint)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(tint.opacity(0.14), in: Capsule())
-    }
-    .padding(.vertical, 9)
   }
 
   /// 渲染顶部卡片内的单个紧凑指标项。
@@ -297,22 +268,14 @@ public struct SmartCareDashboardView: View {
     }
   }
 
-  /// 渲染安全一键清理完成后的结果横幅与关闭按钮。
+  /// 按清理终态区分成功、部分失败、全失败与全跳过渲染结果横幅与关闭按钮。
   private func executionBanner(_ summary: SmartCareExecutionSummary) -> some View {
-    let base = L10n.tr(
-      "smartCare.exec.bannerTitle",
-      summary.succeededCount,
-      SmartCareFormatting.formatBytes(summary.freedBytes)
-    )
-    let text =
-      summary.failedCount > 0
-      ? base + L10n.tr("smartCare.exec.bannerFailedSuffix", summary.failedCount)
-      : base
-    return GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: Theme.safeEmerald) {
+    let presentation = executionBannerPresentation(for: summary)
+    return GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: presentation.tint) {
       HStack(spacing: 10) {
-        Image(systemName: "checkmark.circle.fill")
-          .foregroundStyle(Theme.safeEmerald)
-        Text(text)
+        Image(systemName: presentation.symbol)
+          .foregroundStyle(presentation.tint)
+        Text(presentation.text)
           .font(.system(size: 12.5, weight: .medium))
           .foregroundStyle(Theme.ink)
         Spacer()
@@ -322,6 +285,39 @@ public struct SmartCareDashboardView: View {
         .buttonStyle(MacButtonStyle(.link))
       }
     }
+  }
+
+  /// 解析清理执行摘要对应的横幅图标、强调色与提示文案。
+  private func executionBannerPresentation(
+    for summary: SmartCareExecutionSummary
+  ) -> (symbol: String, tint: Color, text: String) {
+    if summary.succeededCount == 0 && summary.failedCount > 0 {
+      return (
+        "xmark.octagon.fill",
+        Theme.dangerCoral,
+        L10n.tr("smartCare.exec.bannerAllFailed", summary.failedCount)
+      )
+    }
+    if summary.succeededCount == 0 && summary.skippedUnsafeCount > 0 {
+      return (
+        "exclamationmark.shield.fill",
+        Theme.brewAmber,
+        L10n.tr("smartCare.exec.bannerAllSkipped", summary.skippedUnsafeCount)
+      )
+    }
+    let base = L10n.tr(
+      "smartCare.exec.bannerTitle",
+      summary.succeededCount,
+      SmartCareFormatting.formatBytes(summary.freedBytes)
+    )
+    if summary.failedCount > 0 {
+      return (
+        "exclamationmark.triangle.fill",
+        Theme.brewAmber,
+        base + L10n.tr("smartCare.exec.bannerFailedSuffix", summary.failedCount)
+      )
+    }
+    return ("checkmark.circle.fill", Theme.safeEmerald, base)
   }
 
   /// 渲染扫描或操作错误提示卡片。
@@ -359,10 +355,10 @@ public struct SmartCareDashboardView: View {
       return .idle(
         text: L10n.tr(
           "smartCare.status.scanned",
-          Int(report.healthScore.score),
+          Int(store.healthScore.score),
           SmartCareFormatting.formatBytes(report.totalReclaimableBytes)
         ),
-        tint: SmartCareFormatting.gradeTint(report.healthScore.grade)
+        tint: SmartCareFormatting.gradeTint(store.healthScore.grade)
       )
     }
     return .idle(text: L10n.tr("smartCare.status.idle"), tint: Theme.accentBlue)

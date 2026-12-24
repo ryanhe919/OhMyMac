@@ -101,7 +101,7 @@ struct SmartCareStoreUnitTests {
     #expect(executedPaths == [safeTrash.targetPath])
     #expect(summary.succeededCount == 1)
     #expect(summary.failedCount == 0)
-    #expect(summary.skippedUnsafeCount == 8)
+    #expect(summary.skippedUnsafeCount == 14)
     #expect(summary.freedBytes == safeTrash.sizeBytes)
     #expect(store.safeExecutableItems.isEmpty)
     #expect(
@@ -109,6 +109,150 @@ struct SmartCareStoreUnitTests {
         $0.module == .smartCare && $0.reclaimedBytes == safeTrash.sizeBytes
       }
     )
+  }
+
+  /// 验证安全一键清理后引擎报告裁剪、健康评分与智能建议在商店和引擎两端原子同步。
+  @Test("Safe cleanup syncs pruned report, health score, and recommendations with engine")
+  func safeCleanupSyncsPrunedStateAcrossEngineAndStore() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let store = SmartCareStore(
+      engine: engine,
+      initialReport: nil,
+      autoLoadPersisted: false,
+      trashExecutor: { path, _ in URL(fileURLWithPath: path) }
+    )
+    await store.runScan()
+    let before = try #require(store.report)
+    let initialSafeCount = store.safeExecutableItems.count
+    #expect(initialSafeCount > 0)
+
+    let summary = await store.executeSafeCleanup()
+    #expect(summary.succeededCount == initialSafeCount)
+    #expect(summary.failedCount == 0)
+    #expect(store.safeExecutableItems.isEmpty)
+
+    let afterStore = try #require(store.report)
+    let afterEngine = try #require(try engine.lastSmartCareReport())
+    #expect(afterStore == afterEngine)
+    #expect(afterStore.safeActionableItemIDs.isEmpty)
+    #expect(afterStore.totalReclaimableBytes < before.totalReclaimableBytes)
+    #expect(store.healthScore == afterEngine.healthScore)
+    #expect(store.healthScore == (try engine.macHealthScore()))
+  }
+
+  /// 验证全失败与全跳过场景返回准确的警告状态并投递告警通知而非绿色成功通知。
+  @Test(
+    "All-failed and all-skipped executions emit warning summaries and healthAlert notifications")
+  func allFailedAndAllSkippedEmitWarningNotifications() async {
+    let safeItem = makeCleanupItem(
+      id: "safe:fail",
+      category: .systemAndAppCaches,
+      path: "/private/tmp/fail-cache",
+      risk: .safe,
+      action: .moveToTrash
+    )
+    let protectedItem = makeCleanupItem(
+      id: "unsafe:protected",
+      category: .systemAndAppCaches,
+      path: "/System/Applications/Safari.app",
+      risk: .safe,
+      action: .moveToTrash
+    )
+    let failReport = SmartCareReport(
+      cards: MockOhMyMacEngine.sampleSmartCareReport.cards,
+      healthScore: MockOhMyMacEngine.sampleHealthScore,
+      totalReclaimableBytes: safeItem.sizeBytes,
+      safeReclaimableBytes: safeItem.sizeBytes,
+      totalIssueCount: 1,
+      safeActionableItemIDs: [safeItem.id],
+      cleanupReport: MockOhMyMacEngine.makeReport(
+        items: [safeItem],
+        dockerRuntime: nil,
+        dockerAvailable: false
+      ),
+      recommendations: []
+    )
+    let failStore = SmartCareStore(
+      engine: MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0),
+      initialReport: failReport,
+      initialNotifications: [],
+      autoLoadPersisted: false,
+      trashExecutor: { _, _ in throw OhMyMacEngineError.operationFailed("permission denied") }
+    )
+    let failSummary = await failStore.executeSafeCleanup()
+    #expect(failSummary.succeededCount == 0)
+    #expect(failSummary.failedCount == 1)
+    #expect(failStore.notifications.first?.category == SmartCareNotificationCategory.healthAlert)
+
+    let skipReport = SmartCareReport(
+      cards: MockOhMyMacEngine.sampleSmartCareReport.cards,
+      healthScore: MockOhMyMacEngine.sampleHealthScore,
+      totalReclaimableBytes: protectedItem.sizeBytes,
+      safeReclaimableBytes: 0,
+      totalIssueCount: 1,
+      safeActionableItemIDs: [protectedItem.id],
+      cleanupReport: MockOhMyMacEngine.makeReport(
+        items: [protectedItem],
+        dockerRuntime: nil,
+        dockerAvailable: false
+      ),
+      recommendations: []
+    )
+    let skipStore = SmartCareStore(
+      engine: MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0),
+      initialReport: skipReport,
+      initialNotifications: [],
+      autoLoadPersisted: false,
+      trashExecutor: { path, _ in URL(fileURLWithPath: path) }
+    )
+    #expect(skipStore.safeExecutableItems.isEmpty)
+    let skipSummary = await skipStore.executeSafeCleanup()
+    #expect(skipSummary.succeededCount == 0)
+    #expect(skipSummary.skippedUnsafeCount == 1)
+    #expect(skipStore.notifications.first?.category == SmartCareNotificationCategory.healthAlert)
+  }
+
+  /// 验证用户主动取消扫描时正确复位扫描态且不展示失败错误横幅，并过滤禁用维度安全项。
+  @Test("User-cancelled scan clears state without error and mock filters disabled dimensions")
+  func userCancelledScanAndMockDimensionFiltering() async throws {
+    let slowEngine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 120)
+    let store = SmartCareStore(
+      engine: slowEngine,
+      initialReport: nil,
+      autoLoadPersisted: false
+    )
+    let task = Task {
+      await store.runScan()
+    }
+    try await Task.sleep(for: .milliseconds(25))
+    store.cancelScan()
+    task.cancel()
+    await task.value
+    #expect(!store.isScanning)
+    #expect(store.activeScanOperationID == nil)
+    #expect(store.lastError == nil)
+
+    let fastEngine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let prefs = SmartCarePreferences(
+      includeCleanup: false,
+      includeProtection: true,
+      includePerformance: true,
+      includeUpdates: true,
+      includeClutter: true,
+      deepScanEnabled: false
+    )
+    let report = try await fastEngine.runSmartCareScan(
+      operationID: nil,
+      preferences: prefs,
+      onProgress: nil
+    )
+    let cleanupItemsByID = Dictionary(
+      uniqueKeysWithValues: (report.cleanupReport?.items ?? []).map { ($0.id, $0) }
+    )
+    for id in report.safeActionableItemIDs {
+      let item = try #require(cleanupItemsByID[id])
+      #expect(item.category.isDeclutterCategory)
+    }
   }
 
   /// 验证通知中心未读计数、单条已读、全部已读与清空操作及活动模块筛选和趋势聚合。
@@ -221,9 +365,13 @@ struct SmartCareStoreUnitTests {
     }
     #expect(!SmartCareFormatting.formatBytes(1_048_576).isEmpty)
     #expect(SmartCareFormatting.formatTimestamp(0) == "—")
+    #expect(SmartCareFormatting.formatChartAxisBytes(0) == "0 B")
+    #expect(SmartCareFormatting.formatChartAxisBytes(512_000) == "512 KB")
+    #expect(SmartCareFormatting.formatChartAxisBytes(1_500_000) == "1.5 MB")
+    #expect(SmartCareFormatting.formatChartAxisBytes(2_500_000_000) == "2.5 GB")
   }
 
-  /// 构建包含 1 项安全废纸篓项与 8 项非安全或不可逆条目的对抗测试集合。
+  /// 构建包含 1 项安全废纸篓项与 14 项非法路径、受保护路径、非安全或不可逆条目的对抗集合。
   private func buildAdversarialMixedItems() -> [CleanupItem] {
     [
       makeCleanupItem(
@@ -232,7 +380,8 @@ struct SmartCareStoreUnitTests {
         path: "/private/tmp/safe-cache-1",
         risk: .safe,
         action: .moveToTrash
-      ),
+      )
+    ] + buildUnsafePathAdversarialItems() + [
       makeCleanupItem(
         id: "review:large",
         category: .largeOldFiles,
@@ -291,6 +440,27 @@ struct SmartCareStoreUnitTests {
         action: .advisoryOnly
       ),
     ]
+  }
+
+  /// 构建空路径、相对路径、目录穿越路径与系统或 Git 受保护路径对抗集合。
+  private func buildUnsafePathAdversarialItems() -> [CleanupItem] {
+    let cases: [(id: String, path: String)] = [
+      ("unsafe:empty-path", "   "),
+      ("unsafe:relative-path", "relative/cache"),
+      ("unsafe:parent-traversal", "/private/tmp/../System/Library"),
+      ("unsafe:dot-segment", "/private/tmp/./cache"),
+      ("unsafe:system-app", "/System/Applications/Safari.app"),
+      ("unsafe:git-dir", "/Users/demo/repo/.git/HEAD"),
+    ]
+    return cases.map { item in
+      makeCleanupItem(
+        id: item.id,
+        category: .systemAndAppCaches,
+        path: item.path,
+        risk: .safe,
+        action: .moveToTrash
+      )
+    }
   }
 
   /// 构造用于安全执行护栏验证的清理候选测试条目。

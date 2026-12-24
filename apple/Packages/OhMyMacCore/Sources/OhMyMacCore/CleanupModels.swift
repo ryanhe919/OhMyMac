@@ -60,6 +60,13 @@ public enum CleanupCategory: String, Sendable, CaseIterable, Identifiable, Hasha
     case .systemAndAppCaches: "sparkles.rectangle.stack"
     }
   }
+
+  public var isDeclutterCategory: Bool {
+    self == .duplicateFiles
+      || self == .largeOldFiles
+      || self == .oldInstallers
+      || self == .staleProjectArtifacts
+  }
 }
 
 /// 清理候选项对应的执行方式分类

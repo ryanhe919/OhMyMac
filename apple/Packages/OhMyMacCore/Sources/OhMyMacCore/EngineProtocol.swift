@@ -137,6 +137,8 @@ public protocol OhMyMacEngineProtocol: Sendable {
   ) async throws -> SmartCareReport
   /// 读取最近一次内存缓存或持久化的智能养护扫描报告
   func lastSmartCareReport() throws -> SmartCareReport?
+  /// 在安全清理完成后裁剪缓存与持久化智能养护报告并重算五维卡片、评分和建议
+  func pruneSmartCareReport(removedItemIDs: [String]) throws -> SmartCareReport?
   /// 计算并返回当前透明可解释的 Mac 综合健康评分
   func macHealthScore() throws -> MacHealthScore
 }
@@ -377,6 +379,11 @@ extension OhMyMacEngineProtocol {
 
   /// 默认返回空的最近一次智能养护报告
   public func lastSmartCareReport() throws -> SmartCareReport? { nil }
+
+  /// 默认直接回传最近一次智能养护报告作为裁剪兜底
+  public func pruneSmartCareReport(removedItemIDs: [String]) throws -> SmartCareReport? {
+    try lastSmartCareReport()
+  }
 
   /// 默认返回满分的占位 Mac 健康评分
   public func macHealthScore() throws -> MacHealthScore {

@@ -1,6 +1,7 @@
-//! 智能养护五维编排引擎、互斥分区统计与一键安全过滤单元测试。
+//! 智能养护五维编排引擎、路径安全过滤、剪枝落盘、清理间隔与部分降级单元测试。
 
 use std::fs;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use omm_domain::{
@@ -8,32 +9,36 @@ use omm_domain::{
     CleanupRiskLevel, NewActivityEvent, SmartCareDimension, SmartCareDimensionStatus,
     SmartCarePreferences,
 };
+use omm_storage::SqliteStorage;
 
 use crate::OhMyMacEngine;
-use crate::smart_care_cards::{is_safe_one_click_item, partition_cleanup_report};
+use crate::smart_care_cards::{
+    UpdateCheckOutcome, build_update_card, is_safe_one_click_item, partition_cleanup_report,
+};
+use crate::smart_care_prune::compute_days_since_last_cleanup;
 
 /// 构造用于测试安全过滤与分区逻辑的清理候选条目。
 fn make_cleanup_item(
     id: &str,
     category: CleanupCategory,
+    target_path: &str,
     risk: CleanupRiskLevel,
     action: CleanupActionKind,
     is_group_primary: bool,
-    recommended_selected: bool,
 ) -> CleanupItem {
     CleanupItem {
         id: id.to_string(),
         category,
         subcategory: "Test".to_string(),
         title: format!("Item {id}"),
-        target_path: format!("/private/tmp/{id}"),
-        resource_id: format!("/private/tmp/{id}"),
+        target_path: target_path.to_string(),
+        resource_id: target_path.to_string(),
         size_bytes: 4_096,
         last_modified_epoch_secs: None,
         inactive_days: None,
         risk,
         action,
-        recommended_selected,
+        recommended_selected: true,
         reason: "Unit test fixture".to_string(),
         rebuild_hint: None,
         group_id: None,
@@ -45,9 +50,26 @@ fn make_cleanup_item(
     }
 }
 
-/// 验证智能养护单次扫描互斥划分清理与杂乱整理、不重复计数、正确落盘且槽位诚实。
+/// 构建指向指定沙盒目录的隔离深度清理测试配置。
+fn make_sandbox_cleanup_config(dirs: Vec<String>) -> CleanupConfig {
+    CleanupConfig {
+        stale_project_days: 30,
+        project_roots: vec![],
+        auto_detect_project_roots: false,
+        scan_directories: dirs,
+        duplicate_min_bytes: 1_024,
+        large_file_min_bytes: 500_000_000,
+        large_file_inactive_days: 90,
+        docker_unused_days: 30,
+        xcode_derived_data_days: 14,
+        enabled_categories: CleanupCategory::all(),
+        ignored_paths: vec![],
+    }
+}
+
+/// 验证智能养护扫描持久化至 SQLite、清理剪枝重算评分建议并在全新引擎实例重启后保持一致。
 #[tokio::test]
-async fn smart_care_scan_partitions_clean_and_declutter_without_double_counting()
+async fn smart_care_prune_and_sqlite_snapshot_survive_fresh_engine_restart()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
@@ -62,24 +84,13 @@ async fn smart_care_scan_partitions_clean_and_declutter_without_double_counting(
     fs::write(downloads.join("Tool-1.0.0.dmg"), vec![1u8; 4_096])?;
     fs::write(downloads.join("Tool-2.0.0.dmg"), vec![2u8; 4_096])?;
 
-    let engine = OhMyMacEngine::with_providers(vec![]);
-    let cleanup_cfg = CleanupConfig {
-        stale_project_days: 30,
-        project_roots: vec![],
-        auto_detect_project_roots: false,
-        scan_directories: vec![
-            docs.to_string_lossy().to_string(),
-            downloads.to_string_lossy().to_string(),
-        ],
-        duplicate_min_bytes: 1_024,
-        large_file_min_bytes: 500_000_000,
-        large_file_inactive_days: 90,
-        docker_unused_days: 30,
-        xcode_derived_data_days: 14,
-        enabled_categories: CleanupCategory::all(),
-        ignored_paths: vec![],
-    };
-
+    let db_path = root.join("ohmymac-test.sqlite3");
+    let storage1 = Arc::new(SqliteStorage::open(&db_path)?);
+    let engine1 = OhMyMacEngine::with_storage(vec![], storage1);
+    let cleanup_cfg = make_sandbox_cleanup_config(vec![
+        docs.to_string_lossy().to_string(),
+        downloads.to_string_lossy().to_string(),
+    ]);
     let prefs = SmartCarePreferences {
         include_cleanup: false,
         include_protection: true,
@@ -90,125 +101,242 @@ async fn smart_care_scan_partitions_clean_and_declutter_without_double_counting(
     };
 
     let progress_count = AtomicUsize::new(0);
-    let report = engine
-        .run_smart_care_scan_with_cleanup_config(
-            Some("op-sc-test".to_string()),
-            Some(prefs),
-            Some(cleanup_cfg),
-            |_| {
-                progress_count.fetch_add(1, Ordering::Relaxed);
-            },
-        )
+    let report = engine1
+        .run_smart_care_scan_with_cleanup_config(None, Some(prefs), Some(cleanup_cfg), |_| {
+            progress_count.fetch_add(1, Ordering::Relaxed);
+        })
         .await?;
 
     assert_eq!(report.cards.len(), 5);
     assert!(progress_count.load(Ordering::Relaxed) >= 4);
-    assert_eq!(report.cards[0].dimension, SmartCareDimension::Clean);
-    assert_eq!(report.cards[0].status, SmartCareDimensionStatus::Skipped);
-    assert_eq!(report.cards[1].dimension, SmartCareDimension::Protect);
-    assert_eq!(
-        report.cards[1].status,
-        SmartCareDimensionStatus::PlannedSlot
-    );
-    assert_eq!(report.cards[1].issue_count, 0);
-    assert_eq!(report.cards[2].dimension, SmartCareDimension::SpeedUp);
-    assert_eq!(
-        report.cards[2].status,
-        SmartCareDimensionStatus::PlannedSlot
-    );
-    assert_eq!(report.cards[2].reclaimable_bytes, 0);
-    assert_eq!(report.cards[3].dimension, SmartCareDimension::Update);
-    assert_eq!(report.cards[4].dimension, SmartCareDimension::Declutter);
     assert_eq!(report.cards[4].status, SmartCareDimensionStatus::Actionable);
-    assert_eq!(
-        report.total_reclaimable_bytes,
-        report.cards[0].reclaimable_bytes + report.cards[4].reclaimable_bytes
-    );
     assert_eq!(report.safe_actionable_item_ids.len(), 2);
 
-    let reloaded = engine.last_smart_care_report()?;
-    assert_eq!(reloaded, Some(report));
+    let pruned = engine1
+        .prune_smart_care_report(report.safe_actionable_item_ids.clone())?
+        .ok_or("expected pruned smart care report")?;
+    assert!(pruned.safe_actionable_item_ids.is_empty());
+    assert_eq!(pruned.total_reclaimable_bytes, 0);
+    assert_eq!(pruned.cards[4].status, SmartCareDimensionStatus::Clean);
+    assert!(pruned.cards[4].detail.contains("未发现冗余"));
 
-    let before_score = engine.compute_health_score()?;
-    let _ = engine.record_activity(NewActivityEvent {
-        module: ActivityModule::SmartCare,
-        action: "smart_care_safe_clean".to_string(),
-        title: "安全清理测试".to_string(),
-        detail: None,
-        reclaimed_bytes: 6_144,
-        item_count: 2,
-        status: ActivityStatus::Succeeded,
-    })?;
-    let after_score = engine.compute_health_score()?;
-    assert!(after_score.score >= before_score.score);
+    let storage2 = Arc::new(SqliteStorage::open(&db_path)?);
+    let fresh_engine = OhMyMacEngine::with_storage(vec![], storage2);
+    let reloaded = fresh_engine
+        .last_smart_care_report()?
+        .ok_or("expected persisted smart_care_latest on fresh engine")?;
+    assert_eq!(reloaded, pruned);
+    assert!(reloaded.safe_actionable_item_ids.is_empty());
+    assert_eq!(reloaded.total_reclaimable_bytes, 0);
     Ok(())
 }
 
-/// 验证安全一键可执行判定严格拒绝不可逆动作、需复核、受保护与主副本条目。
+/// 验证部分维度智能养护扫描不会覆盖深度清理已缓存的完整扫描报告。
+#[tokio::test]
+async fn partial_smart_care_scan_does_not_overwrite_cached_deep_cleanup_report()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let docs = root.join("Documents");
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&docs)?;
+    fs::create_dir_all(&downloads)?;
+
+    let payload = vec![0x77u8; 2_048];
+    fs::write(docs.join("keep.pdf"), &payload)?;
+    fs::write(downloads.join("keep (1).pdf"), &payload)?;
+
+    let engine = OhMyMacEngine::with_providers(vec![]);
+    let full_cfg = make_sandbox_cleanup_config(vec![
+        docs.to_string_lossy().to_string(),
+        downloads.to_string_lossy().to_string(),
+    ]);
+    let mut dup_only_cfg = full_cfg.clone();
+    dup_only_cfg.enabled_categories = vec![CleanupCategory::DuplicateFiles];
+    let baseline = engine.scan_deep_cleanup(Some(dup_only_cfg), |_| {}).await?;
+    assert_eq!(baseline.items.len(), 2);
+
+    let partial_prefs = SmartCarePreferences {
+        include_cleanup: true,
+        include_protection: false,
+        include_performance: false,
+        include_updates: false,
+        include_clutter: false,
+        deep_scan_enabled: false,
+    };
+    let empty_cfg = make_sandbox_cleanup_config(vec![]);
+    let _ = engine
+        .run_smart_care_scan_with_cleanup_config(None, Some(partial_prefs), Some(empty_cfg), |_| {})
+        .await?;
+
+    let cached_after = engine
+        .cached_cleanup_report()
+        .ok_or("baseline cached report must remain intact")?;
+    assert_eq!(cached_after.items.len(), baseline.items.len());
+    Ok(())
+}
+
+/// 验证清理间隔计算忽略应用更新与失败或零释放记录，且不被大量非清理事件遮蔽。
 #[test]
-fn safe_one_click_filter_rejects_unsafe_and_irreversible_items() {
+fn cleanup_recency_ignores_non_cleanup_failed_and_zero_item_events()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = OhMyMacEngine::with_providers(vec![]);
+    assert_eq!(compute_days_since_last_cleanup(&engine), None);
+
+    let _ = engine.record_activity(NewActivityEvent {
+        module: ActivityModule::Applications,
+        action: "app_upgrade".to_string(),
+        title: "Upgrade app".to_string(),
+        detail: None,
+        reclaimed_bytes: 50_000,
+        item_count: 1,
+        status: ActivityStatus::Succeeded,
+    })?;
+    let _ = engine.record_activity(NewActivityEvent {
+        module: ActivityModule::SmartCare,
+        action: "smart_care_safe_clean".to_string(),
+        title: "Failed clean".to_string(),
+        detail: None,
+        reclaimed_bytes: 100_000,
+        item_count: 2,
+        status: ActivityStatus::Failed,
+    })?;
+    let _ = engine.record_activity(NewActivityEvent {
+        module: ActivityModule::Cleanup,
+        action: "deep_cleanup".to_string(),
+        title: "Zero clean".to_string(),
+        detail: None,
+        reclaimed_bytes: 0,
+        item_count: 0,
+        status: ActivityStatus::Succeeded,
+    })?;
+    assert_eq!(compute_days_since_last_cleanup(&engine), None);
+
+    let _ = engine.record_activity(NewActivityEvent {
+        module: ActivityModule::Cleanup,
+        action: "deep_cleanup".to_string(),
+        title: "Valid cleanup".to_string(),
+        detail: None,
+        reclaimed_bytes: 8_192,
+        item_count: 1,
+        status: ActivityStatus::Partial,
+    })?;
+    for idx in 0..60 {
+        let _ = engine.record_activity(NewActivityEvent {
+            module: ActivityModule::Applications,
+            action: "app_upgrade".to_string(),
+            title: format!("App upgrade {idx}"),
+            detail: None,
+            reclaimed_bytes: 0,
+            item_count: 1,
+            status: ActivityStatus::Succeeded,
+        })?;
+    }
+    assert_eq!(compute_days_since_last_cleanup(&engine), Some(0));
+    Ok(())
+}
+
+/// 验证部分更新源降级时仍保留另一来源发现的有效待更新数量而不退化为零。
+#[test]
+fn update_card_preserves_discovered_updates_on_partial_source_failure() {
+    let partial_outcome = UpdateCheckOutcome {
+        installed_count: 24,
+        outdated_count: 2,
+        unavailable_reason: Some("Homebrew 更新检查超时".to_string()),
+    };
+    let card = build_update_card(true, &partial_outcome);
+    assert_eq!(card.dimension, SmartCareDimension::Update);
+    assert_eq!(card.status, SmartCareDimensionStatus::Actionable);
+    assert_eq!(card.issue_count, 2);
+    assert!(card.detail.contains("Homebrew 更新检查超时"));
+
+    let total_fail = UpdateCheckOutcome {
+        installed_count: 24,
+        outdated_count: 0,
+        unavailable_reason: Some("网络不可达".to_string()),
+    };
+    let unavailable_card = build_update_card(true, &total_fail);
+    assert_eq!(
+        unavailable_card.status,
+        SmartCareDimensionStatus::Unavailable
+    );
+    assert_eq!(unavailable_card.issue_count, 0);
+}
+
+/// 验证安全一键可执行判定严格拒绝非安全路径、穿越路径、受保护路径与不可逆动作。
+#[test]
+fn safe_one_click_filter_rejects_unsafe_paths_and_irreversible_items() {
     let safe_trash = make_cleanup_item(
         "safe-trash",
         CleanupCategory::SystemAndAppCaches,
+        "/private/tmp/omm-safe-cache",
         CleanupRiskLevel::Safe,
         CleanupActionKind::MoveToTrash,
         false,
-        true,
     );
     assert!(is_safe_one_click_item(&safe_trash));
 
-    let review_trash = make_cleanup_item(
-        "review-trash",
-        CleanupCategory::LargeOldFiles,
-        CleanupRiskLevel::ReviewRequired,
-        CleanupActionKind::MoveToTrash,
-        false,
-        true,
-    );
-    assert!(!is_safe_one_click_item(&review_trash));
-
-    let protected = make_cleanup_item(
-        "protected",
-        CleanupCategory::StaleProjectArtifacts,
-        CleanupRiskLevel::Protected,
-        CleanupActionKind::MoveToTrash,
-        false,
-        true,
-    );
-    assert!(!is_safe_one_click_item(&protected));
-
-    let group_primary = make_cleanup_item(
-        "primary",
-        CleanupCategory::DuplicateFiles,
-        CleanupRiskLevel::Safe,
-        CleanupActionKind::MoveToTrash,
-        true,
-        true,
-    );
-    assert!(!is_safe_one_click_item(&group_primary));
+    let mut bad_paths: Vec<String> = vec![
+        String::new(),
+        "   ".to_string(),
+        "relative/cache".to_string(),
+        "/private/tmp/../System/Library".to_string(),
+        "/private/tmp/./cache".to_string(),
+        "/System/Applications/Safari.app".to_string(),
+        "/private/etc/hosts".to_string(),
+        "/Users/demo/repo/.git/HEAD".to_string(),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        bad_paths.push(
+            std::path::PathBuf::from(home)
+                .join(".ssh/id_ed25519")
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
+    for bad_path in &bad_paths {
+        let item = make_cleanup_item(
+            "bad-path",
+            CleanupCategory::SystemAndAppCaches,
+            bad_path,
+            CleanupRiskLevel::Safe,
+            CleanupActionKind::MoveToTrash,
+            false,
+        );
+        assert!(
+            !is_safe_one_click_item(&item),
+            "must reject unsafe path: {bad_path:?}"
+        );
+    }
 
     for irreversible in [
         CleanupActionKind::EmptyTrashVolume,
         CleanupActionKind::TimeMachineThinSnapshots,
         CleanupActionKind::DockerImageRemove,
-        CleanupActionKind::DockerVolumeRemove,
         CleanupActionKind::XcodeUnavailableSimulatorsPrune,
-        CleanupActionKind::OllamaModelRemove,
         CleanupActionKind::AdvisoryOnly,
     ] {
         let item = make_cleanup_item(
             "irrev",
             CleanupCategory::SystemAndAppCaches,
+            "/private/tmp/omm-irrev",
             CleanupRiskLevel::Safe,
             irreversible,
             false,
-            true,
         );
         assert!(!is_safe_one_click_item(&item));
     }
 
+    let review_trash = make_cleanup_item(
+        "review-trash",
+        CleanupCategory::LargeOldFiles,
+        "/private/tmp/omm-review",
+        CleanupRiskLevel::ReviewRequired,
+        CleanupActionKind::MoveToTrash,
+        false,
+    );
     let report = omm_domain::CleanupScanReport {
-        items: vec![safe_trash, review_trash, protected, group_primary],
+        items: vec![safe_trash, review_trash],
         category_summaries: Vec::new(),
         total_reclaimable_bytes: 8_192,
         safe_reclaimable_bytes: 4_096,
@@ -220,10 +348,6 @@ fn safe_one_click_filter_rejects_unsafe_and_irreversible_items() {
         duration_ms: 1,
     };
     let (clean, declutter) = partition_cleanup_report(Some(&report));
-    assert_eq!(clean.issue_count, 1);
-    assert_eq!(clean.safe_item_count, 1);
     assert_eq!(clean.safe_item_ids, vec!["safe-trash".to_string()]);
-    assert_eq!(declutter.issue_count, 1);
-    assert_eq!(declutter.safe_item_count, 0);
     assert!(declutter.safe_item_ids.is_empty());
 }

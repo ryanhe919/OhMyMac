@@ -1,12 +1,13 @@
-//! 实现智能养护清理报告互斥分区统计、一键安全过滤与五维状态卡片构造逻辑。
+//! 实现智能养护清理报告互斥分区统计、路径安全过滤、剪枝重建与五维状态卡片构造逻辑。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Component, Path};
 
 use omm_domain::{
-    CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
-    CleanupScanReport, SmartCareCard, SmartCareDimension, SmartCareDimensionStatus,
-    SmartCarePreferences, clean_dimension_categories, declutter_dimension_categories,
-    is_declutter_category,
+    CategorySummary, CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem,
+    CleanupRiskLevel, CleanupScanReport, MacOsSafetyGuard, SafetyGuard, SmartCareCard,
+    SmartCareDimension, SmartCareDimensionStatus, SmartCarePreferences, clean_dimension_categories,
+    declutter_dimension_categories, is_declutter_category,
 };
 
 use crate::smart_care_score::format_compact_bytes;
@@ -24,12 +25,35 @@ pub(crate) struct PartitionMetrics {
     pub(crate) safe_item_ids: Vec<String>,
 }
 
-/// 封装更新维度检查返回的软件总数、待更新数与降级说明。
+/// 封装更新维度检查返回的软件总数、待更新数与部分或完整降级说明。
 #[derive(Debug, Default)]
 pub(crate) struct UpdateCheckOutcome {
     pub(crate) installed_count: usize,
     pub(crate) outdated_count: u32,
     pub(crate) unavailable_reason: Option<String>,
+}
+
+/// 以具名字段持有五维状态卡片集合，消除按数组下标脆弱访问。
+#[derive(Debug)]
+pub(crate) struct BuiltDimensionCards {
+    pub(crate) clean: SmartCareCard,
+    pub(crate) protect: SmartCareCard,
+    pub(crate) speed_up: SmartCareCard,
+    pub(crate) update: SmartCareCard,
+    pub(crate) declutter: SmartCareCard,
+}
+
+impl BuiltDimensionCards {
+    /// 按固定五维展示顺序转换为卡片向量。
+    pub(crate) fn into_vec(self) -> Vec<SmartCareCard> {
+        vec![
+            self.clean,
+            self.protect,
+            self.speed_up,
+            self.update,
+            self.declutter,
+        ]
+    }
 }
 
 /// 根据智能养护偏好构造仅包含必要分类的单次深度清理配置。
@@ -82,12 +106,102 @@ pub(crate) fn partition_cleanup_report(
     (clean, declutter)
 }
 
-/// 判断单条清理项是否严格满足一键安全移入废纸篓执行条件。
+/// 从清理扫描报告中裁剪已移除条目并重新汇总各分类及全局可回收字节数。
+pub(crate) fn rebuild_pruned_cleanup_report(
+    report: &CleanupScanReport,
+    removed_ids: &HashSet<String>,
+) -> CleanupScanReport {
+    let remaining_items: Vec<CleanupItem> = report
+        .items
+        .iter()
+        .filter(|item| !removed_ids.contains(&item.id))
+        .cloned()
+        .collect();
+    let old_notes: HashMap<CleanupCategory, String> = report
+        .category_summaries
+        .iter()
+        .filter_map(|summary| {
+            summary
+                .status_note
+                .as_ref()
+                .map(|note| (summary.category, note.clone()))
+        })
+        .collect();
+
+    let mut category_summaries = Vec::new();
+    let mut total_reclaimable_bytes: u64 = 0;
+    let mut safe_reclaimable_bytes: u64 = 0;
+
+    for category in CleanupCategory::all() {
+        let mut item_count = 0u32;
+        let mut reclaimable = 0u64;
+        let mut protected_count = 0u32;
+
+        for item in remaining_items.iter().filter(|i| i.category == category) {
+            item_count = item_count.saturating_add(1);
+            if item.risk == CleanupRiskLevel::Protected
+                || item.action == CleanupActionKind::AdvisoryOnly
+            {
+                protected_count = protected_count.saturating_add(1);
+                continue;
+            }
+            if item.is_group_primary {
+                continue;
+            }
+            reclaimable = reclaimable.saturating_add(item.size_bytes);
+            if item.recommended_selected {
+                safe_reclaimable_bytes = safe_reclaimable_bytes.saturating_add(item.size_bytes);
+            }
+        }
+
+        total_reclaimable_bytes = total_reclaimable_bytes.saturating_add(reclaimable);
+        category_summaries.push(CategorySummary {
+            category,
+            item_count,
+            reclaimable_bytes: reclaimable,
+            protected_count,
+            status_note: old_notes.get(&category).cloned(),
+        });
+    }
+
+    CleanupScanReport {
+        items: remaining_items,
+        category_summaries,
+        total_reclaimable_bytes,
+        safe_reclaimable_bytes,
+        scanned_project_roots: report.scanned_project_roots.clone(),
+        scanned_directories: report.scanned_directories.clone(),
+        docker_runtime: report.docker_runtime.clone(),
+        docker_available: report.docker_available,
+        warnings: report.warnings.clone(),
+        duration_ms: report.duration_ms,
+    }
+}
+
+/// 严格校验单条清理项的风险、可逆动作、规范化绝对路径及系统安全守卫边界。
 pub(crate) fn is_safe_one_click_item(item: &CleanupItem) -> bool {
-    item.risk == CleanupRiskLevel::Safe
-        && item.action == CleanupActionKind::MoveToTrash
-        && item.recommended_selected
-        && !item.is_group_primary
+    if item.risk != CleanupRiskLevel::Safe
+        || item.action != CleanupActionKind::MoveToTrash
+        || !item.recommended_selected
+        || item.is_group_primary
+    {
+        return false;
+    }
+    let trimmed = item.target_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return false;
+    }
+    let has_traversal = path
+        .components()
+        .any(|comp| matches!(comp, Component::ParentDir | Component::CurDir));
+    if has_traversal {
+        return false;
+    }
+    MacOsSafetyGuard.validate_removable(path).is_ok()
 }
 
 /// 检查深度清理报告告警中是否包含受限目录或权限不足提示。
@@ -101,44 +215,24 @@ pub(crate) fn report_has_permission_warnings(report: &CleanupScanReport) -> bool
     })
 }
 
-/// 按固定五维顺序组装智能养护状态卡片列表。
+/// 按固定五维顺序以具名结构组装智能养护状态卡片。
 pub(crate) fn build_all_dimension_cards(
     prefs: &SmartCarePreferences,
     clean_metrics: &PartitionMetrics,
     declutter_metrics: &PartitionMetrics,
     update_outcome: &UpdateCheckOutcome,
-) -> Vec<SmartCareCard> {
-    vec![
-        build_clean_card(prefs.include_cleanup, clean_metrics),
-        build_protect_card(prefs.include_protection),
-        build_speed_up_card(prefs.include_performance),
-        build_update_card(prefs.include_updates, update_outcome),
-        build_declutter_card(prefs.include_clutter, declutter_metrics),
-    ]
-}
-
-/// 按安全与主副本保护规则累计单条清理项至对应维度指标。
-fn accumulate_partition_item(bucket: &mut PartitionMetrics, item: &CleanupItem) {
-    if item.risk == CleanupRiskLevel::Protected
-        || item.action == CleanupActionKind::AdvisoryOnly
-        || item.is_group_primary
-    {
-        return;
-    }
-    bucket.issue_count = bucket.issue_count.saturating_add(1);
-    bucket.reclaimable_bytes = bucket.reclaimable_bytes.saturating_add(item.size_bytes);
-
-    if is_safe_one_click_item(item) {
-        bucket.safe_item_count = bucket.safe_item_count.saturating_add(1);
-        bucket.safe_reclaimable_bytes = bucket
-            .safe_reclaimable_bytes
-            .saturating_add(item.size_bytes);
-        bucket.safe_item_ids.push(item.id.clone());
+) -> BuiltDimensionCards {
+    BuiltDimensionCards {
+        clean: build_clean_card(prefs.include_cleanup, clean_metrics),
+        protect: build_protect_card(prefs.include_protection),
+        speed_up: build_speed_up_card(prefs.include_performance),
+        update: build_update_card(prefs.include_updates, update_outcome),
+        declutter: build_declutter_card(prefs.include_clutter, declutter_metrics),
     }
 }
 
 /// 构建系统清理维度的状态卡片。
-fn build_clean_card(enabled: bool, metrics: &PartitionMetrics) -> SmartCareCard {
+pub(crate) fn build_clean_card(enabled: bool, metrics: &PartitionMetrics) -> SmartCareCard {
     if !enabled {
         return skipped_card(
             SmartCareDimension::Clean,
@@ -179,7 +273,7 @@ fn build_clean_card(enabled: bool, metrics: &PartitionMetrics) -> SmartCareCard 
 }
 
 /// 构建杂乱文件整理维度的状态卡片。
-fn build_declutter_card(enabled: bool, metrics: &PartitionMetrics) -> SmartCareCard {
+pub(crate) fn build_declutter_card(enabled: bool, metrics: &PartitionMetrics) -> SmartCareCard {
     if !enabled {
         return skipped_card(
             SmartCareDimension::Declutter,
@@ -217,13 +311,34 @@ fn build_declutter_card(enabled: bool, metrics: &PartitionMetrics) -> SmartCareC
     }
 }
 
-/// 构建应用资产与软件更新维度的状态卡片。
-fn build_update_card(enabled: bool, outcome: &UpdateCheckOutcome) -> SmartCareCard {
+/// 构建应用资产与软件更新维度的状态卡片，部分源失败时仍保留已发现的有效更新数。
+pub(crate) fn build_update_card(enabled: bool, outcome: &UpdateCheckOutcome) -> SmartCareCard {
     if !enabled {
         return skipped_card(
             SmartCareDimension::Update,
             "已在 Smart Care 设置中关闭应用更新检查。",
         );
+    }
+    if outcome.outdated_count > 0 {
+        let base_detail = format!(
+            "已盘点 {} 项软件资产，其中 {} 项可前往应用管理一键更新。",
+            outcome.installed_count, outcome.outdated_count
+        );
+        let detail = match outcome.unavailable_reason {
+            Some(ref warning) => format!("{base_detail}（部分更新源受限：{warning}）"),
+            None => base_detail,
+        };
+        return SmartCareCard {
+            dimension: SmartCareDimension::Update,
+            status: SmartCareDimensionStatus::Actionable,
+            headline: format!("{} 项可用更新", outcome.outdated_count),
+            detail,
+            reclaimable_bytes: 0,
+            safe_reclaimable_bytes: 0,
+            issue_count: outcome.outdated_count,
+            safe_item_count: 0,
+            target_section: SmartCareDimension::Update.target_section().to_string(),
+        };
     }
     if let Some(ref reason) = outcome.unavailable_reason {
         return SmartCareCard {
@@ -238,37 +353,39 @@ fn build_update_card(enabled: bool, outcome: &UpdateCheckOutcome) -> SmartCareCa
             target_section: SmartCareDimension::Update.target_section().to_string(),
         };
     }
-    let status = if outcome.outdated_count > 0 {
-        SmartCareDimensionStatus::Actionable
-    } else {
-        SmartCareDimensionStatus::Clean
-    };
-    let headline = if outcome.outdated_count > 0 {
-        format!("{} 项可用更新", outcome.outdated_count)
-    } else {
-        "全部软件已是最新".to_string()
-    };
-    let detail = if outcome.outdated_count > 0 {
-        format!(
-            "已盘点 {} 项软件资产，其中 {} 项可前往应用管理一键更新。",
-            outcome.installed_count, outcome.outdated_count
-        )
-    } else {
-        format!(
-            "已盘点 {} 项软件资产，当前未检测到待更新软件包。",
-            outcome.installed_count
-        )
-    };
     SmartCareCard {
         dimension: SmartCareDimension::Update,
-        status,
-        headline,
-        detail,
+        status: SmartCareDimensionStatus::Clean,
+        headline: "全部软件已是最新".to_string(),
+        detail: format!(
+            "已盘点 {} 项软件资产，当前未检测到待更新软件包。",
+            outcome.installed_count
+        ),
         reclaimable_bytes: 0,
         safe_reclaimable_bytes: 0,
-        issue_count: outcome.outdated_count,
+        issue_count: 0,
         safe_item_count: 0,
         target_section: SmartCareDimension::Update.target_section().to_string(),
+    }
+}
+
+/// 按安全与主副本保护规则累计单条清理项至对应维度指标。
+fn accumulate_partition_item(bucket: &mut PartitionMetrics, item: &CleanupItem) {
+    if item.risk == CleanupRiskLevel::Protected
+        || item.action == CleanupActionKind::AdvisoryOnly
+        || item.is_group_primary
+    {
+        return;
+    }
+    bucket.issue_count = bucket.issue_count.saturating_add(1);
+    bucket.reclaimable_bytes = bucket.reclaimable_bytes.saturating_add(item.size_bytes);
+
+    if is_safe_one_click_item(item) {
+        bucket.safe_item_count = bucket.safe_item_count.saturating_add(1);
+        bucket.safe_reclaimable_bytes = bucket
+            .safe_reclaimable_bytes
+            .saturating_add(item.size_bytes);
+        bucket.safe_item_ids.push(item.id.clone());
     }
 }
 
@@ -400,10 +517,49 @@ pub(crate) fn collect_brew_outdated_result(
             }
         }
         Ok(Err(err)) => {
-            *unavailable = Some(format!("Homebrew 更新检查暂时不可用：{err}"));
+            append_warning_reason(unavailable, format!("Homebrew 更新检查暂时不可用：{err}"));
         }
         Err(_) => {
-            *unavailable = Some("Homebrew 更新检查超时，可前往应用管理手动刷新".to_string());
+            append_warning_reason(
+                unavailable,
+                "Homebrew 更新检查超时，可前往应用管理手动刷新".to_string(),
+            );
         }
+    }
+}
+
+/// 处理带超时的 App Store 过期检查结果并写入待更新列表或降级提示。
+pub(crate) fn collect_mas_outdated_result(
+    result: Result<
+        Result<Vec<omm_domain::MasOutdatedEntry>, omm_domain::DomainError>,
+        tokio::time::error::Elapsed,
+    >,
+    ids: &mut Vec<String>,
+    unavailable: &mut Option<String>,
+) {
+    match result {
+        Ok(Ok(entries)) => {
+            ids.extend(
+                entries
+                    .into_iter()
+                    .map(|entry| format!("mas:{}", entry.app_id)),
+            );
+        }
+        Ok(Err(err)) => {
+            append_warning_reason(unavailable, format!("App Store 更新检查暂时不可用：{err}"));
+        }
+        Err(_) => {
+            append_warning_reason(unavailable, "App Store 更新检查超时".to_string());
+        }
+    }
+}
+
+/// 合并多软件源的更新检查降级提示文本。
+fn append_warning_reason(target: &mut Option<String>, message: String) {
+    if let Some(existing) = target.as_mut() {
+        existing.push('；');
+        existing.push_str(&message);
+    } else {
+        *target = Some(message);
     }
 }
