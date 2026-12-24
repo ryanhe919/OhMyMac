@@ -898,7 +898,10 @@ impl OhMyMacCoreHandle {
         Ok(saved.into())
     }
 
-    pub fn add_cleanup_ignored_path(&self, path_or_id: String) -> Result<FfiCleanupConfig, FfiError> {
+    pub fn add_cleanup_ignored_path(
+        &self,
+        path_or_id: String,
+    ) -> Result<FfiCleanupConfig, FfiError> {
         let saved = self.engine.add_cleanup_ignored_path(path_or_id)?;
         Ok(saved.into())
     }
@@ -932,16 +935,23 @@ impl OhMyMacCoreHandle {
         self.engine.execute_cleanup_action(&domain_req).await.into()
     }
 
-    pub async fn inspect_app_storage(&self, app_id: String) -> Result<FfiAppStorageBreakdown, FfiError> {
+    pub async fn inspect_app_storage(
+        &self,
+        app_id: String,
+    ) -> Result<FfiAppStorageBreakdown, FfiError> {
         let breakdown = self.engine.inspect_app_storage(&app_id).await?;
         Ok(breakdown.into())
     }
 
-    pub async fn inspect_app_launch_items(&self, app_id: String) -> Result<Vec<FfiLaunchItemRecord>, FfiError> {
+    pub async fn inspect_app_launch_items(
+        &self,
+        app_id: String,
+    ) -> Result<Vec<FfiLaunchItemRecord>, FfiError> {
         let items = self.engine.inspect_app_launch_items(&app_id).await?;
         Ok(items.into_iter().map(Into::into).collect())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_launch_item_enabled(
         &self,
         operation_id: String,
@@ -977,8 +987,14 @@ impl OhMyMacCoreHandle {
         Ok(ok)
     }
 
-    pub async fn reset_app_tcc_permission(&self, service: String, bundle_id: String) -> Result<bool, FfiError> {
-        self.engine.reset_app_tcc_permission(&service, &bundle_id).await?;
+    pub async fn reset_app_tcc_permission(
+        &self,
+        service: String,
+        bundle_id: String,
+    ) -> Result<bool, FfiError> {
+        self.engine
+            .reset_app_tcc_permission(&service, &bundle_id)
+            .await?;
         Ok(true)
     }
 
@@ -992,7 +1008,10 @@ impl OhMyMacCoreHandle {
         Ok(report.into())
     }
 
-    pub async fn check_brew_outdated(&self, greedy: bool) -> Result<Vec<FfiBrewOutdatedEntry>, FfiError> {
+    pub async fn check_brew_outdated(
+        &self,
+        greedy: bool,
+    ) -> Result<Vec<FfiBrewOutdatedEntry>, FfiError> {
         let entries = self.engine.check_brew_outdated(greedy).await?;
         Ok(entries.into_iter().map(Into::into).collect())
     }
@@ -1002,7 +1021,12 @@ impl OhMyMacCoreHandle {
         Ok(entries.into_iter().map(Into::into).collect())
     }
 
-    pub async fn run_brew_pin(&self, token: String, is_cask: bool, pin: bool) -> Result<bool, FfiError> {
+    pub async fn run_brew_pin(
+        &self,
+        token: String,
+        is_cask: bool,
+        pin: bool,
+    ) -> Result<bool, FfiError> {
         self.engine.run_brew_pin(&token, is_cask, pin).await?;
         Ok(true)
     }

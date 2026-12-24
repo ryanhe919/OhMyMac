@@ -1,0 +1,212 @@
+name: Release DMG
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (e.g. v0.2.0). Must already exist on the repo."
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Pre-Release Style & Tests
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Ensure shellcheck is available
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            brew install shellcheck
+          fi
+
+      - name: Run Google style & naming checks
+        run: ./scripts/check-style.sh
+
+      - name: Run Rust workspace tests
+        working-directory: rust
+        run: cargo test --workspace --all-targets
+
+      - name: Build Rust core (debug) for Swift tests
+        run: ./scripts/build-rust-core.sh
+
+      - name: Run OhMyMacCore tests
+        working-directory: apple/Packages/OhMyMacCore
+        run: swift test
+
+      - name: Run OhMyMacShell visual tests
+        working-directory: apple/Packages/OhMyMacShell
+        run: swift test
+
+  package-and-release:
+    name: Build DMG & Publish GitHub Release
+    needs: verify
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve release tag and version metadata
+        id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Tag '$TAG' does not match SemVer format vX.Y.Z or vX.Y.Z-prerelease" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          BUILD_NUMBER="$(git rev-list --count HEAD)"
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *"-"* ]]; then
+            IS_PRERELEASE="true"
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "build_number=$BUILD_NUMBER"
+            echo "is_prerelease=$IS_PRERELEASE"
+            echo "dmg_name=OhMyMac-${VERSION}-arm64.dmg"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust toolchain (aarch64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Import optional Apple Developer ID certificate
+        id: signing
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          DEVELOPER_ID_APPLICATION: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+        run: |
+          if [[ -n "$MACOS_CERTIFICATE_P12" && -n "$MACOS_CERTIFICATE_PASSWORD" && -n "$DEVELOPER_ID_APPLICATION" ]]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/ohmymac-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+
+            echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            rm -f "$CERT_PATH"
+
+            echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=developer-id" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Developer ID certificate secrets configured; falling back to Ad-hoc signing."
+            echo "signing_mode=ad-hoc" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and package release DMG
+        env:
+          DEVELOPER_ID_APPLICATION: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          ./scripts/package-dmg.sh \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build-number "${{ steps.meta.outputs.build_number }}" \
+            --output-dir dist
+
+      - name: Cleanup temporary signing keychain
+        if: always() && steps.signing.outputs.keychain_path != ''
+        run: |
+          security delete-keychain "${{ steps.signing.outputs.keychain_path }}" || true
+
+      - name: Upload DMG build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OhMyMac-${{ steps.meta.outputs.version }}-arm64
+          path: |
+            dist/${{ steps.meta.outputs.dmg_name }}
+            dist/${{ steps.meta.outputs.dmg_name }}.sha256
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          DMG_NAME="${{ steps.meta.outputs.dmg_name }}"
+          SIGNING_MODE="${{ steps.signing.outputs.signing_mode }}"
+          SHA256="$(awk '{print $1}' "dist/${DMG_NAME}.sha256")"
+
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ### 安装包信息 (Apple Silicon \`arm64\`)
+
+          - **文件**：\`${DMG_NAME}\`
+          - **SHA-256**：\`${SHA256}\`
+          - **签名模式**：\`${SIGNING_MODE}\`
+
+          ### 安装与更新说明
+          1. 在 **OhMyMac** 内可直接检测并下载本版本 \`.dmg\`（应用会自动校验 SHA-256），或手动下载下方附件。
+          2. 打开 \`.dmg\` 后，将 \`OhMyMac.app\` 拖入 \`Applications\` 覆盖即可完成安装/升级。
+          EOF
+
+          if [[ "$SIGNING_MODE" == "ad-hoc" ]]; then
+            cat >> "$NOTES_FILE" <<'EOF'
+          3. 当前版本使用 Ad-hoc 签名；若首次打开被 macOS Gatekeeper 提示，可在「系统设置 → 隐私与安全性」点击“仍要打开”，或在终端执行 `xattr -dr com.apple.quarantine /Applications/OhMyMac.app`。
+          EOF
+          fi
+
+          PRERELEASE_ARGS=()
+          if [[ "${{ steps.meta.outputs.is_prerelease }}" == "true" ]]; then
+            PRERELEASE_ARGS=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/${DMG_NAME}" \
+              "dist/${DMG_NAME}.sha256" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "dist/${DMG_NAME}" \
+              "dist/${DMG_NAME}.sha256" \
+              --title "OhMyMac ${TAG}" \
+              --generate-notes \
+              --notes-file "$NOTES_FILE" \
+              ${PRERELEASE_ARGS[@]+"${PRERELEASE_ARGS[@]}"}
+          fi

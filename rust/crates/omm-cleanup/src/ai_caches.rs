@@ -176,7 +176,11 @@ pub fn scan_ai_models_and_caches_in(
         }
     }
 
-    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.title.cmp(&b.title)));
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     items
 }
 

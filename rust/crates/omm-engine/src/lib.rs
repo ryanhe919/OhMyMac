@@ -100,8 +100,11 @@ impl OhMyMacEngine {
     }
 
     pub fn health(&self) -> CoreHealthInfo {
+        let engine_version = option_env!("OHMYMAC_RELEASE_VERSION")
+            .filter(|v| !v.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
         CoreHealthInfo {
-            engine_version: env!("CARGO_PKG_VERSION").to_string(),
+            engine_version: engine_version.to_string(),
             rust_target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             host_arch: std::env::consts::ARCH.to_string(),
             registered_providers: self
@@ -172,28 +175,27 @@ impl OhMyMacEngine {
 
         let mut merged = merge_software_items(all_items);
         // Enrich Mac App Store apps with exact numeric track IDs when `mas` CLI is installed.
-        if HomebrewProvider::find_mas_binary().is_some() {
-            if let Ok(mas_map) = tokio::task::spawn_blocking(HomebrewProvider::list_mas_installed_map).await {
-                if !mas_map.is_empty() {
-                    for item in &mut merged {
-                        if item.source == InstallSource::AppStore && item.mas_app_id.is_none() {
-                            if let Some(&id) = mas_map.get(&item.name.to_ascii_lowercase()) {
-                                item.mas_app_id = Some(id);
-                            } else if let Some(stem) = Path::new(&item.install_path)
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .map(str::to_ascii_lowercase)
-                            {
-                                if let Some(&id) = mas_map.get(&stem) {
-                                    item.mas_app_id = Some(id);
-                                }
-                            }
-                        }
+        if HomebrewProvider::find_mas_binary().is_some()
+            && let Ok(mas_map) =
+                tokio::task::spawn_blocking(HomebrewProvider::list_mas_installed_map).await
+            && !mas_map.is_empty()
+        {
+            for item in &mut merged {
+                if item.source == InstallSource::AppStore && item.mas_app_id.is_none() {
+                    if let Some(&id) = mas_map.get(&item.name.to_ascii_lowercase()) {
+                        item.mas_app_id = Some(id);
+                    } else if let Some(stem) = Path::new(&item.install_path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_ascii_lowercase)
+                        && let Some(&id) = mas_map.get(&stem)
+                    {
+                        item.mas_app_id = Some(id);
                     }
                 }
             }
         }
-        merged.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        merged.sort_by_key(|a| a.name.to_lowercase());
         self.storage.replace_all(merged.clone());
 
         on_progress(ScanProgressEvent {
@@ -209,13 +211,18 @@ impl OhMyMacEngine {
 
     /// Deeply inspects all associated directories, caches, preferences, containers, and zap items
     /// for a cached software item, excluding paths owned by more specific sibling Bundle IDs.
-    pub async fn inspect_app_storage(&self, app_id: &str) -> Result<AppStorageBreakdown, DomainError> {
+    pub async fn inspect_app_storage(
+        &self,
+        app_id: &str,
+    ) -> Result<AppStorageBreakdown, DomainError> {
         let items = self.storage.list_all();
         let target = items
             .iter()
             .find(|i| i.id == app_id)
             .cloned()
-            .ok_or_else(|| DomainError::InvalidArgument(format!("unknown software id: {app_id}")))?;
+            .ok_or_else(|| {
+                DomainError::InvalidArgument(format!("unknown software id: {app_id}"))
+            })?;
 
         let breakdown = tokio::task::spawn_blocking(move || {
             let svc = UninstallerService::default();
@@ -231,12 +238,14 @@ impl OhMyMacEngine {
     }
 
     /// Discovers macOS `LaunchAgents`, `LaunchDaemons`, and embedded `LoginItems` belonging to an app.
-    pub async fn inspect_app_launch_items(&self, app_id: &str) -> Result<Vec<LaunchItemRecord>, DomainError> {
+    pub async fn inspect_app_launch_items(
+        &self,
+        app_id: &str,
+    ) -> Result<Vec<LaunchItemRecord>, DomainError> {
         let items = self.storage.list_all();
-        let target = items
-            .into_iter()
-            .find(|i| i.id == app_id)
-            .ok_or_else(|| DomainError::InvalidArgument(format!("unknown software id: {app_id}")))?;
+        let target = items.into_iter().find(|i| i.id == app_id).ok_or_else(|| {
+            DomainError::InvalidArgument(format!("unknown software id: {app_id}"))
+        })?;
 
         let records = tokio::task::spawn_blocking(move || {
             let svc = UninstallerService::default();
@@ -253,6 +262,7 @@ impl OhMyMacEngine {
 
     /// Enables or disables a macOS `LaunchAgent` / `LaunchDaemon` via `launchctl`.
     /// User agents execute without root; global agents/daemons use `sudo -A /bin/launchctl` via `AskpassBridge`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_launch_item_enabled_with_askpass<F>(
         &self,
         operation_id: String,
@@ -267,21 +277,27 @@ impl OhMyMacEngine {
         F: Fn(OperationLogEvent) + Send + Sync + 'static,
     {
         if !is_valid_launch_label(&label) {
-            return Err(DomainError::InvalidArgument(format!("无效的 LaunchAgent Label: {label}")));
+            return Err(DomainError::InvalidArgument(format!(
+                "无效的 LaunchAgent Label: {label}"
+            )));
         }
         if scope == LaunchItemScope::LoginItem {
             return Err(DomainError::InvalidArgument(
                 "应用内嵌 LoginItem 请在「系统设置 › 通用 › 登录项与扩展」中管理".to_string(),
             ));
         }
-        if !plist_path.is_file() || plist_path.extension().and_then(|s| s.to_str()) != Some("plist") {
+        if !plist_path.is_file() || plist_path.extension().and_then(|s| s.to_str()) != Some("plist")
+        {
             return Err(DomainError::InvalidArgument(format!(
                 "无效的 plist 文件路径: {}",
                 plist_path.display()
             )));
         }
 
-        let needs_sudo = matches!(scope, LaunchItemScope::GlobalAgent | LaunchItemScope::GlobalDaemon);
+        let needs_sudo = matches!(
+            scope,
+            LaunchItemScope::GlobalAgent | LaunchItemScope::GlobalDaemon
+        );
         let domain = if scope == LaunchItemScope::GlobalDaemon {
             "system".to_string()
         } else {
@@ -501,7 +517,10 @@ impl OhMyMacEngine {
 
     /// Runs `brew outdated --json=v2 [--greedy]` asynchronously and cross-references
     /// `installed_on_request` from cached Cellar/Caskroom receipts.
-    pub async fn check_brew_outdated(&self, greedy: bool) -> Result<Vec<BrewOutdatedEntry>, DomainError> {
+    pub async fn check_brew_outdated(
+        &self,
+        greedy: bool,
+    ) -> Result<Vec<BrewOutdatedEntry>, DomainError> {
         let Some(brew_bin) = HomebrewProvider::find_brew_binary() else {
             return Ok(Vec::new());
         };
@@ -528,7 +547,11 @@ impl OhMyMacEngine {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(DomainError::ProviderFailure {
                 provider: "homebrew".to_string(),
-                message: format!("brew outdated exited with {}: {}", output.status, stderr.trim()),
+                message: format!(
+                    "brew outdated exited with {}: {}",
+                    output.status,
+                    stderr.trim()
+                ),
             });
         }
 
@@ -539,12 +562,11 @@ impl OhMyMacEngine {
             .map(|idx| &stdout[idx..])
             .unwrap_or(stdout.as_ref());
 
-        let parsed: Value = serde_json::from_str(json_slice).map_err(|err| {
-            DomainError::ProviderFailure {
+        let parsed: Value =
+            serde_json::from_str(json_slice).map_err(|err| DomainError::ProviderFailure {
                 provider: "homebrew".to_string(),
                 message: format!("failed to parse brew outdated JSON: {err}"),
-            }
-        })?;
+            })?;
 
         let requested_formulae: HashSet<String> = self
             .storage
@@ -628,11 +650,11 @@ impl OhMyMacEngine {
 
     /// Cancels an active streaming Homebrew operation by ID.
     pub fn cancel_operation(&self, operation_id: &str) -> bool {
-        if let Ok(map) = self.cancellations.lock() {
-            if let Some(signal) = map.get(operation_id) {
-                signal.trigger();
-                return true;
-            }
+        if let Ok(map) = self.cancellations.lock()
+            && let Some(signal) = map.get(operation_id)
+        {
+            signal.trigger();
+            return true;
         }
         false
     }
@@ -773,7 +795,9 @@ impl OhMyMacEngine {
         pin: bool,
     ) -> Result<(), DomainError> {
         if !is_valid_brew_token(token) {
-            return Err(DomainError::InvalidArgument(format!("invalid brew token: {token}")));
+            return Err(DomainError::InvalidArgument(format!(
+                "invalid brew token: {token}"
+            )));
         }
         let Some(brew_bin) = HomebrewProvider::find_brew_binary() else {
             return Err(DomainError::ProviderFailure {
@@ -803,7 +827,11 @@ impl OhMyMacEngine {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(DomainError::ProviderFailure {
                 provider: "homebrew".to_string(),
-                message: format!("brew {} 失败: {}", if pin { "pin" } else { "unpin" }, stderr.trim()),
+                message: format!(
+                    "brew {} 失败: {}",
+                    if pin { "pin" } else { "unpin" },
+                    stderr.trim()
+                ),
             });
         }
         Ok(())
@@ -825,7 +853,9 @@ impl OhMyMacEngine {
         }
         for token in &tokens {
             if !is_valid_brew_token(token) {
-                return Err(DomainError::InvalidArgument(format!("invalid brew token: {token}")));
+                return Err(DomainError::InvalidArgument(format!(
+                    "invalid brew token: {token}"
+                )));
             }
         }
         let Some(brew_bin) = HomebrewProvider::find_brew_binary() else {
@@ -926,7 +956,9 @@ impl OhMyMacEngine {
         F: Fn(OperationLogEvent) + Send + Sync + 'static,
     {
         if app_ids.is_empty() || (subcommand != "upgrade" && subcommand != "install") {
-            return Err(DomainError::InvalidArgument("invalid mas command or empty app_ids".to_string()));
+            return Err(DomainError::InvalidArgument(
+                "invalid mas command or empty app_ids".to_string(),
+            ));
         }
         let Some(mas_bin) = HomebrewProvider::find_mas_binary() else {
             return Err(DomainError::ProviderFailure {
@@ -1108,7 +1140,10 @@ impl OhMyMacEngine {
         on_log(OperationLogEvent {
             operation_id: operation_id.clone(),
             stream: "status".to_string(),
-            line: format!("$ sudo -A /usr/sbin/installer -verboseR -pkg '{}' -target /", pkg_str),
+            line: format!(
+                "$ sudo -A /usr/sbin/installer -verboseR -pkg '{}' -target /",
+                pkg_str
+            ),
             progress: Some(0.68),
             is_finished: false,
             succeeded: None,
@@ -1206,7 +1241,8 @@ impl OhMyMacEngine {
         self.cleanup_cancellation(&operation_id);
 
         let final_line = if cancelled && root_kill_denied {
-            "系统安装器已进入特权安装阶段（无法从普通用户强行中止），请在完成或退出后刷新检查版本".to_string()
+            "系统安装器已进入特权安装阶段（无法从普通用户强行中止），请在完成或退出后刷新检查版本"
+                .to_string()
         } else if cancelled {
             "安装已由用户取消".to_string()
         } else if succeeded {
@@ -1583,9 +1619,17 @@ impl OhMyMacEngine {
 }
 
 enum BrewCommandMode {
-    Upgrade { is_cask: bool },
-    AdoptCask { appdir: Option<PathBuf>, force_overwrite: bool },
-    Install { is_cask: bool, appdir: Option<PathBuf> },
+    Upgrade {
+        is_cask: bool,
+    },
+    AdoptCask {
+        appdir: Option<PathBuf>,
+        force_overwrite: bool,
+    },
+    Install {
+        is_cask: bool,
+        appdir: Option<PathBuf>,
+    },
 }
 
 /// Strictly validates Homebrew Formula/Cask tokens (`pkg` or `user/repo/pkg`),
@@ -1634,9 +1678,12 @@ fn is_valid_bundle_id(bundle_id: &str) -> bool {
 
 fn validate_brew_appdir(dir: &Path) -> Result<(), DomainError> {
     if !dir.is_absolute()
-        || dir
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+        || dir.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
     {
         return Err(DomainError::InvalidArgument(format!(
             "非法的 appdir 路径: {}",
@@ -1674,11 +1721,17 @@ pub(crate) fn parse_mas_outdated_output(stdout: &str) -> Vec<MasOutdatedEntry> {
         // Format: `497799835  Xcode  (16.2 -> 16.3)`
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let Some(id_str) = parts.next() else { continue };
-        let Ok(app_id) = id_str.parse::<u64>() else { continue };
+        let Ok(app_id) = id_str.parse::<u64>() else {
+            continue;
+        };
         let Some(rest) = parts.next() else { continue };
         let rest = rest.trim();
-        let Some(open) = rest.rfind('(') else { continue };
-        let Some(close) = rest.rfind(')') else { continue };
+        let Some(open) = rest.rfind('(') else {
+            continue;
+        };
+        let Some(close) = rest.rfind(')') else {
+            continue;
+        };
         if close <= open {
             continue;
         }
@@ -1699,11 +1752,11 @@ pub(crate) fn parse_mas_outdated_output(stdout: &str) -> Vec<MasOutdatedEntry> {
 
 fn parse_installer_progress(line: &str) -> Option<f64> {
     let trimmed = line.trim();
-    if let Some(rest) = trimmed.strip_prefix("installer:%") {
-        if let Ok(pct) = rest.trim().parse::<f64>() {
-            let clamped = (pct / 100.0).clamp(0.0, 1.0);
-            return Some(0.68 + 0.30 * clamped);
-        }
+    if let Some(rest) = trimmed.strip_prefix("installer:%")
+        && let Ok(pct) = rest.trim().parse::<f64>()
+    {
+        let clamped = (pct / 100.0).clamp(0.0, 1.0);
+        return Some(0.68 + 0.30 * clamped);
     }
     None
 }
@@ -1731,15 +1784,18 @@ fn apply_homebrew_env(cmd: &mut Command) {
 }
 
 fn resolve_homebrew_cache_dir() -> Option<PathBuf> {
-    if let Some(custom) = std::env::var_os("HOMEBREW_CACHE") {
-        if !custom.is_empty() {
-            return Some(PathBuf::from(custom));
-        }
+    if let Some(custom) = std::env::var_os("HOMEBREW_CACHE")
+        && !custom.is_empty()
+    {
+        return Some(PathBuf::from(custom));
     }
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/Homebrew"))
 }
 
-async fn terminate_process_group(child: &mut tokio::process::Child, child_pid: Option<u32>) -> bool {
+async fn terminate_process_group(
+    child: &mut tokio::process::Child,
+    child_pid: Option<u32>,
+) -> bool {
     #[cfg(unix)]
     if let Some(pid) = child_pid {
         let pgid = -(pid as libc::pid_t);
@@ -1794,10 +1850,9 @@ fn snapshot_incomplete_sizes(downloads_dir: &Path) -> HashMap<PathBuf, u64> {
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.ends_with(".incomplete"))
+            && let Ok(meta) = entry.metadata()
         {
-            if let Ok(meta) = entry.metadata() {
-                map.insert(path, meta.len());
-            }
+            map.insert(path, meta.len());
         }
     }
     map
@@ -1840,7 +1895,7 @@ fn scan_active_incomplete_downloads(
             active.push((pkg_name, len));
         }
     }
-    active.sort_by(|a, b| b.1.cmp(&a.1));
+    active.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     active
 }
 
@@ -1848,10 +1903,10 @@ fn parse_incomplete_package_name(filename: &str) -> String {
     let trimmed = filename.trim_end_matches(".incomplete");
     let mut parts = trimmed.split("--");
     let first = parts.next().unwrap_or(trimmed);
-    if let Some(second) = parts.next() {
-        if !second.is_empty() {
-            return second.to_string();
-        }
+    if let Some(second) = parts.next()
+        && !second.is_empty()
+    {
+        return second.to_string();
     }
     first.to_string()
 }
@@ -1929,7 +1984,11 @@ impl BrewProgressTracker {
                 let frac = (self.manifests_done as f64) / (self.expected_tokens as f64 + 1.0);
                 return Some(self.advance(0.16 + 0.12 * frac.min(1.0)));
             }
-            if lower.contains("bottle") || lower.contains("cask") || lower.contains("formula") || lower.contains("download") {
+            if lower.contains("bottle")
+                || lower.contains("cask")
+                || lower.contains("formula")
+                || lower.contains("download")
+            {
                 self.artifacts_done += 1;
                 let ratio = (self.artifacts_done as f64) / (self.expected_tokens as f64);
                 // Smoothly climb from 0.24 up to 0.64 across single or multi-bottle fetches.
@@ -2058,7 +2117,10 @@ impl OhMyMacEngine {
         self.cleanup.update_config(config, true)
     }
 
-    pub fn add_cleanup_ignored_path(&self, path_or_id: String) -> Result<CleanupConfig, DomainError> {
+    pub fn add_cleanup_ignored_path(
+        &self,
+        path_or_id: String,
+    ) -> Result<CleanupConfig, DomainError> {
         self.cleanup.add_ignored_path(path_or_id, true)
     }
 
@@ -2100,9 +2162,8 @@ mod tests {
 
     #[tokio::test]
     async fn engine_scans_with_progress_events() {
-        let engine = OhMyMacEngine::with_providers(vec![Arc::new(
-            AppBundleProvider::with_roots(vec![]),
-        )]);
+        let engine =
+            OhMyMacEngine::with_providers(vec![Arc::new(AppBundleProvider::with_roots(vec![]))]);
         let event_count = AtomicUsize::new(0);
         let items = engine
             .scan_all(|_| {
@@ -2150,7 +2211,11 @@ mod tests {
                 window[1]
             );
         }
-        assert!(seen[4] >= 0.40, "completed bottles should climb toward install phase, got {}", seen[4]);
+        assert!(
+            seen[4] >= 0.40,
+            "completed bottles should climb toward install phase, got {}",
+            seen[4]
+        );
         assert!(seen.last().copied().unwrap_or(0.0) >= 0.95);
         assert!(estimate_brew_progress("==> Fetching downloads for: act").unwrap_or(0.0) > 0.05);
     }
@@ -2208,16 +2273,16 @@ mod tests {
 
         assert!(ok);
         let recorded = events.lock().unwrap();
-        let progress_events: Vec<&OperationLogEvent> = recorded
-            .iter()
-            .filter(|e| e.stream == "progress")
-            .collect();
+        let progress_events: Vec<&OperationLogEvent> =
+            recorded.iter().filter(|e| e.stream == "progress").collect();
         assert!(
             !progress_events.is_empty(),
             "expected live byte progress heartbeat during silent curl download"
         );
         assert!(
-            progress_events.iter().any(|e| e.line.contains("openjdk@21") && e.progress.unwrap_or(0.0) > 0.20),
+            progress_events
+                .iter()
+                .any(|e| e.line.contains("openjdk@21") && e.progress.unwrap_or(0.0) > 0.20),
             "expected progress event mentioning openjdk@21 and >20% progress, got: {:?}",
             progress_events
         );
@@ -2249,13 +2314,12 @@ mod tests {
 
         let cancel_handle = tokio::spawn(async move {
             for _ in 0..50 {
-                if pid_file_wait.exists() {
-                    if let Ok(text) = fs::read_to_string(&pid_file_wait) {
-                        if let Ok(pid) = text.trim().parse::<i32>() {
-                            engine_cancel.cancel_operation("op-cancel-pg");
-                            return Some(pid);
-                        }
-                    }
+                if pid_file_wait.exists()
+                    && let Ok(text) = fs::read_to_string(&pid_file_wait)
+                    && let Ok(pid) = text.trim().parse::<i32>()
+                {
+                    engine_cancel.cancel_operation("op-cancel-pg");
+                    return Some(pid);
                 }
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
@@ -2277,16 +2341,25 @@ mod tests {
             .await
             .expect("cancelled op returns Ok(false)");
 
-        let grandchild_pid = cancel_handle.await.unwrap().expect("grandchild pid should be recorded");
+        let grandchild_pid = cancel_handle
+            .await
+            .unwrap()
+            .expect("grandchild pid should be recorded");
         let _ = fs::remove_dir_all(&tmp);
 
         assert!(!ok, "cancelled operation must report succeeded = false");
-        assert!(started.elapsed() < Duration::from_secs(4), "cancel should complete quickly");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "cancel should complete quickly"
+        );
 
         // Verify grandchild process in the process group was terminated (not orphaned).
         tokio::time::sleep(Duration::from_millis(100)).await;
         let still_alive = unsafe { libc::kill(grandchild_pid, 0) } == 0;
-        assert!(!still_alive, "grandchild pid {grandchild_pid} must not survive cancellation");
+        assert!(
+            !still_alive,
+            "grandchild pid {grandchild_pid} must not survive cancellation"
+        );
     }
 
     #[tokio::test]
@@ -2343,7 +2416,9 @@ mod tests {
         assert!(ok, "fake sudo cask upgrade must succeed via SUDO_ASKPASS");
         let recorded = events.lock().unwrap();
         assert!(
-            recorded.iter().all(|e| !e.line.contains("my-admin-pass-99")),
+            recorded
+                .iter()
+                .all(|e| !e.line.contains("my-admin-pass-99")),
             "password must NEVER appear in streamed operation logs"
         );
     }
@@ -2436,6 +2511,9 @@ mod tests {
         assert_eq!(parse_installer_progress("installer:%0.000000"), Some(0.68));
         assert!((parse_installer_progress("installer:%50.0").unwrap() - 0.83).abs() < 1e-6);
         assert!((parse_installer_progress("installer:%100.0").unwrap() - 0.98).abs() < 1e-6);
-        assert_eq!(parse_installer_progress("installer:PHASE:Moving items"), None);
+        assert_eq!(
+            parse_installer_progress("installer:PHASE:Moving items"),
+            None
+        );
     }
 }

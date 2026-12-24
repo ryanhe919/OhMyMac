@@ -182,8 +182,8 @@ async fn main() -> ExitCode {
                             formula_req
                         );
                         println!(
-                            "{:<28} {:<16} {:<14} {:<10} {}",
-                            "NAME", "SOURCE", "VERSION", "SIZE", "PATH"
+                            "{:<28} {:<16} {:<14} {:<10} PATH",
+                            "NAME", "SOURCE", "VERSION", "SIZE"
                         );
                         println!("{}", "-".repeat(104));
                         for item in items.iter().take(limit) {
@@ -336,7 +336,13 @@ async fn main() -> ExitCode {
                     } else {
                         println!("Found {} outdated Homebrew entries:", entries.len());
                         for e in &entries {
-                            let kind = if e.is_cask { "Cask" } else if e.installed_on_request { "Formula (explicit)" } else { "Formula (dep)" };
+                            let kind = if e.is_cask {
+                                "Cask"
+                            } else if e.installed_on_request {
+                                "Formula (explicit)"
+                            } else {
+                                "Formula (dep)"
+                            };
                             println!(
                                 "  {:<26} {:<20} {} -> {}",
                                 e.token,
@@ -437,23 +443,22 @@ async fn handle_cleanup(engine: &OhMyMacEngine, action: CleanupCommand, json: bo
             );
             ExitCode::SUCCESS
         }
-        CleanupCommand::Ignore { path_or_id } => match engine.add_cleanup_ignored_path(path_or_id) {
-            Ok(cfg) => {
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&cfg).expect("serialize"));
-                } else {
-                    println!(
-                        "Updated ignore list ({} entries).",
-                        cfg.ignored_paths.len()
-                    );
+        CleanupCommand::Ignore { path_or_id } => {
+            match engine.add_cleanup_ignored_path(path_or_id) {
+                Ok(cfg) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&cfg).expect("serialize"));
+                    } else {
+                        println!("Updated ignore list ({} entries).", cfg.ignored_paths.len());
+                    }
+                    ExitCode::SUCCESS
                 }
-                ExitCode::SUCCESS
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    ExitCode::FAILURE
+                }
             }
-            Err(err) => {
-                eprintln!("Error: {err}");
-                ExitCode::FAILURE
-            }
-        },
+        }
         CleanupCommand::Scan {
             stale_days,
             categories,
@@ -478,7 +483,10 @@ async fn handle_cleanup(engine: &OhMyMacEngine, action: CleanupCommand, json: bo
                     match parse_category(raw) {
                         Some(cat) => parsed.push(cat),
                         None => {
-                            eprintln!("Unknown category '{raw}'. Valid IDs: {}", valid_category_ids());
+                            eprintln!(
+                                "Unknown category '{raw}'. Valid IDs: {}",
+                                valid_category_ids()
+                            );
                             return ExitCode::from(2);
                         }
                     }
@@ -539,8 +547,8 @@ async fn handle_cleanup(engine: &OhMyMacEngine, action: CleanupCommand, json: bo
                             );
                         }
                         println!(
-                            "\n{:<12} {:<10} {:<26} {:<30} {}",
-                            "SIZE", "RISK", "CATEGORY", "TITLE", "TARGET"
+                            "\n{:<12} {:<10} {:<26} {:<30} TARGET",
+                            "SIZE", "RISK", "CATEGORY", "TITLE"
                         );
                         println!("{}", "-".repeat(118));
                         for item in report.items.iter().take(limit) {
@@ -578,9 +586,7 @@ async fn handle_cleanup(engine: &OhMyMacEngine, action: CleanupCommand, json: bo
 
 fn parse_category(raw: &str) -> Option<CleanupCategory> {
     let lower = raw.trim().to_lowercase();
-    CleanupCategory::all()
-        .into_iter()
-        .find(|c| c.id() == lower)
+    CleanupCategory::all().into_iter().find(|c| c.id() == lower)
 }
 
 fn valid_category_ids() -> String {

@@ -146,7 +146,9 @@ impl InstalledSignatures {
         }
         // Prefix match for helper/group bundle IDs of an installed app
         for bid in &self.bundle_ids_lower {
-            if trimmed_state.starts_with(&format!("{bid}.")) || bid.starts_with(&format!("{trimmed_state}.")) {
+            if trimmed_state.starts_with(&format!("{bid}."))
+                || bid.starts_with(&format!("{trimmed_state}."))
+            {
                 return true;
             }
         }
@@ -224,10 +226,16 @@ pub fn scan_orphaned_leftovers_in(
 ) -> Vec<CleanupItem> {
     let now = now_epoch_secs();
     let scan_roots = [
-        ("Application Support", home.join("Library/Application Support")),
+        (
+            "Application Support",
+            home.join("Library/Application Support"),
+        ),
         ("Caches", home.join("Library/Caches")),
         ("Containers", home.join("Library/Containers")),
-        ("Saved Application State", home.join("Library/Saved Application State")),
+        (
+            "Saved Application State",
+            home.join("Library/Saved Application State"),
+        ),
         ("HTTPStorages", home.join("Library/HTTPStorages")),
     ];
 
@@ -303,7 +311,11 @@ pub fn scan_orphaned_leftovers_in(
         })
         .collect();
 
-    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.title.cmp(&b.title)));
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     items.truncate(80);
     items
 }

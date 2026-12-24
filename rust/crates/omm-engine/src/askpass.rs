@@ -273,16 +273,16 @@ async fn read_bounded_http_request(stream: &mut UnixStream, max_bytes: usize) ->
         }
         buf.extend_from_slice(&chunk[..n]);
 
-        if header_end.is_none() {
-            if let Some(pos) = find_subsequence(&buf, b"\r\n\r\n") {
-                header_end = Some(pos + 4);
-                let headers_str = String::from_utf8_lossy(&buf[..pos]);
-                for line in headers_str.lines() {
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            content_length = v.trim().parse::<usize>().ok();
-                        }
-                    }
+        if header_end.is_none()
+            && let Some(pos) = find_subsequence(&buf, b"\r\n\r\n")
+        {
+            header_end = Some(pos + 4);
+            let headers_str = String::from_utf8_lossy(&buf[..pos]);
+            for line in headers_str.lines() {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = v.trim().parse::<usize>().ok();
                 }
             }
         }
@@ -302,11 +302,11 @@ fn parse_askpass_http_request(raw: &str) -> Option<(String, String)> {
     let (headers, body) = raw.split_once("\r\n\r\n")?;
     let mut token: Option<String> = None;
     for line in headers.lines().skip(1) {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("x-omm-token") {
-                token = Some(v.trim().to_string());
-                break;
-            }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("x-omm-token")
+        {
+            token = Some(v.trim().to_string());
+            break;
         }
     }
     Some((token?, body.to_string()))
@@ -426,7 +426,10 @@ mod tests {
         assert!(!logs.lock().unwrap().is_empty());
 
         drop(bridge);
-        assert!(!dir_path.exists(), "ephemeral askpass directory must be deleted on drop");
+        assert!(
+            !dir_path.exists(),
+            "ephemeral askpass directory must be deleted on drop"
+        );
     }
 
     #[tokio::test]
@@ -448,7 +451,13 @@ mod tests {
             .await
             .expect("askpass helper should run");
 
-        assert!(!output.status.success(), "cancelled prompt must exit non-zero so sudo aborts");
-        assert!(output.stdout.is_empty(), "cancelled prompt must write nothing to stdout");
+        assert!(
+            !output.status.success(),
+            "cancelled prompt must exit non-zero so sudo aborts"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "cancelled prompt must write nothing to stdout"
+        );
     }
 }

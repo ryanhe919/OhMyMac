@@ -26,6 +26,7 @@ targets:
     sources:
       - path: apple/OhMyMacApp
         excludes:
+          - Resources/Info.plist
           - Resources/OhMyMac.entitlements
     dependencies:
       - package: OhMyMacCore
@@ -38,7 +39,10 @@ targets:
       base:
         PRODUCT_NAME: OhMyMac
         PRODUCT_BUNDLE_IDENTIFIER: dev.ohmymac.app
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: apple/OhMyMacApp/Resources/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: OhMyMac
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 OhMyMac"

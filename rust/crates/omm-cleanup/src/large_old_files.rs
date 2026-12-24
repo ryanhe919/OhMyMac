@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
 };
-use omm_scanner::{days_since, file_disk_bytes, is_macos_package_bundle, mtime_epoch_secs, now_epoch_secs};
+use omm_scanner::{
+    days_since, file_disk_bytes, is_macos_package_bundle, mtime_epoch_secs, now_epoch_secs,
+};
 
 const MAX_LARGE_FILE_RESULTS: usize = 100;
 
@@ -112,7 +114,11 @@ pub fn scan_large_old_files(directories: &[PathBuf], config: &CleanupConfig) -> 
         }
     }
 
-    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.title.cmp(&b.title)));
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     items.truncate(MAX_LARGE_FILE_RESULTS);
     items
 }

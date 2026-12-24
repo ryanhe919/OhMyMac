@@ -9,10 +9,10 @@ FRAMEWORKS_DIR="$CORE_PKG_DIR/Frameworks"
 XCFRAMEWORK_PATH="$FRAMEWORKS_DIR/OhMyMacCoreFFI.xcframework"
 
 PROFILE="debug"
-CARGO_PROFILE_FLAG=""
+CARGO_PROFILE_ARGS=()
 if [[ "${1:-}" == "--release" ]]; then
   PROFILE="release"
-  CARGO_PROFILE_FLAG="--release"
+  CARGO_PROFILE_ARGS=(--release)
 fi
 
 TARGET="aarch64-apple-darwin"
@@ -21,7 +21,7 @@ export MACOSX_DEPLOYMENT_TARGET="15.0"
 echo "==> [1/4] Building Rust omm-ffi ($PROFILE, $TARGET)..."
 (
   cd "$RUST_DIR"
-  cargo build -p omm-ffi --target "$TARGET" $CARGO_PROFILE_FLAG
+  cargo build -p omm-ffi --target "$TARGET" ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"}
 )
 
 LIB_DIR="$RUST_DIR/target/$TARGET/$PROFILE"
@@ -51,8 +51,8 @@ echo "==> [2/4] Generating UniFFI Swift bindings..."
 
 echo "==> [3/4] Staging headers and modulemap..."
 cp "$BINDINGS_OUT"/*.h "$HEADERS_DIR/"
-MODULEMAP_SRC="$(ls "$BINDINGS_OUT"/*.modulemap | head -n 1)"
-cp "$MODULEMAP_SRC" "$HEADERS_DIR/module.modulemap"
+MODULEMAP_FILES=("$BINDINGS_OUT"/*.modulemap)
+cp "${MODULEMAP_FILES[0]}" "$HEADERS_DIR/module.modulemap"
 
 mkdir -p "$GENERATED_DIR" "$FRAMEWORKS_DIR"
 rm -rf "$GENERATED_DIR"/*.swift "$XCFRAMEWORK_PATH"

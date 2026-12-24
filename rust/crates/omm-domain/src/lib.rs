@@ -446,8 +446,8 @@ impl CleanupConfig {
             project_roots: Vec::new(),
             auto_detect_project_roots: true,
             scan_directories,
-            duplicate_min_bytes: 1_048_576,      // 1 MB
-            large_file_min_bytes: 524_288_000,   // 500 MB
+            duplicate_min_bytes: 1_048_576,    // 1 MB
+            large_file_min_bytes: 524_288_000, // 500 MB
             large_file_inactive_days: 90,
             docker_unused_days: 30,
             xcode_derived_data_days: 14,
@@ -647,11 +647,8 @@ impl MacOsSafetyGuard {
         ".gnupg",
     ];
 
-    const PROTECTED_HOME_PREFIXES: &'static [&'static str] = &[
-        "library/keychains/",
-        ".ssh/",
-        ".gnupg/",
-    ];
+    const PROTECTED_HOME_PREFIXES: &'static [&'static str] =
+        &["library/keychains/", ".ssh/", ".gnupg/"];
 
     fn lexical_normalize_lower(candidate: &Path) -> String {
         let raw = candidate.to_string_lossy();
@@ -717,7 +714,9 @@ impl MacOsSafetyGuard {
             }
             for sub_prefix in Self::PROTECTED_HOME_PREFIXES {
                 let protected_prefix = format!("{home_norm}/{sub_prefix}");
-                if normalized.starts_with(&protected_prefix) || with_slash.starts_with(&protected_prefix) {
+                if normalized.starts_with(&protected_prefix)
+                    || with_slash.starts_with(&protected_prefix)
+                {
                     return Err(DomainError::ProtectedPath {
                         path: candidate.to_path_buf(),
                         reason: format!("protected sensitive user directory ({sub_prefix})"),
@@ -738,13 +737,13 @@ impl MacOsSafetyGuard {
         {
             return true;
         }
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if meta.uid() == 0 {
-                // Check if parent directory is writable by current user (e.g., `/Applications` often
-                // allows admin group writes even when a bundle is root-owned, whereas `/Library/...` does not).
-                if raw.starts_with("/Library/") {
-                    return true;
-                }
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.uid() == 0
+        {
+            // Check if parent directory is writable by current user (e.g., `/Applications` often
+            // allows admin group writes even when a bundle is root-owned, whereas `/Library/...` does not).
+            if raw.starts_with("/Library/") {
+                return true;
             }
         }
         false
@@ -822,15 +821,14 @@ impl SafetyGuard for MacOsSafetyGuard {
         // so Cryptex/SIP system targets cannot bypass prefix checks.
         if let Ok(canonical) = std::fs::canonicalize(path) {
             if canonical != path {
-                self.check_normalized(&canonical).map_err(|_| {
-                    DomainError::ProtectedPath {
+                self.check_normalized(&canonical)
+                    .map_err(|_| DomainError::ProtectedPath {
                         path: path.to_path_buf(),
                         reason: format!(
                             "symlink resolves to protected macOS system path ({})",
                             canonical.display()
                         ),
-                    }
-                })?;
+                    })?;
                 if Self::is_self_bundle(&canonical) {
                     return Err(DomainError::ProtectedPath {
                         path: path.to_path_buf(),
@@ -845,29 +843,27 @@ impl SafetyGuard for MacOsSafetyGuard {
             } else {
                 path.parent().unwrap_or(Path::new("/")).join(link_target)
             };
-            self.check_normalized(&resolved).map_err(|_| {
-                DomainError::ProtectedPath {
+            self.check_normalized(&resolved)
+                .map_err(|_| DomainError::ProtectedPath {
                     path: path.to_path_buf(),
                     reason: format!(
                         "symlink points to protected macOS system path ({})",
                         resolved.display()
                     ),
-                }
-            })?;
-        } else if let (Some(parent), Some(leaf)) = (path.parent(), path.file_name()) {
-            if let Ok(canon_parent) = std::fs::canonicalize(parent) {
-                let candidate = canon_parent.join(leaf);
-                if candidate != path {
-                    self.check_normalized(&candidate).map_err(|_| {
-                        DomainError::ProtectedPath {
-                            path: path.to_path_buf(),
-                            reason: format!(
-                                "parent symlink resolves to protected path ({})",
-                                candidate.display()
-                            ),
-                        }
+                })?;
+        } else if let (Some(parent), Some(leaf)) = (path.parent(), path.file_name())
+            && let Ok(canon_parent) = std::fs::canonicalize(parent)
+        {
+            let candidate = canon_parent.join(leaf);
+            if candidate != path {
+                self.check_normalized(&candidate)
+                    .map_err(|_| DomainError::ProtectedPath {
+                        path: path.to_path_buf(),
+                        reason: format!(
+                            "parent symlink resolves to protected path ({})",
+                            candidate.display()
+                        ),
                     })?;
-                }
             }
         }
 
@@ -1050,22 +1046,48 @@ mod tests {
     fn safety_guard_blocks_system_and_root_paths() {
         let guard = MacOsSafetyGuard;
         assert!(guard.validate_removable(Path::new("/")).is_err());
-        assert!(guard
-            .validate_removable(Path::new("/System/Applications/Safari.app"))
-            .is_err());
-        assert!(guard
-            .validate_removable(Path::new(
-                "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
-            ))
-            .is_err());
-        assert!(guard.validate_removable(Path::new("/Applications")).is_err());
-        assert!(guard
-            .validate_removable(Path::new("/Applications/../System/Applications/Safari.app"))
-            .is_err());
-        assert!(guard.validate_removable(Path::new("relative/path")).is_err());
-        assert!(guard.validate_removable(Path::new("/tmp/foo/../bar")).is_err());
-        assert!(guard.validate_removable(Path::new("/Users/example/project/.git")).is_err());
-        assert!(guard.validate_removable(Path::new("/Users/example/project/.git/objects")).is_err());
+        assert!(
+            guard
+                .validate_removable(Path::new("/System/Applications/Safari.app"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new(
+                    "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
+                ))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/Applications"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/Applications/../System/Applications/Safari.app"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("relative/path"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/tmp/foo/../bar"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/Users/example/project/.git"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/Users/example/project/.git/objects"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -1077,11 +1099,27 @@ mod tests {
             assert!(guard.validate_removable(&home.join("Documents")).is_err());
             assert!(guard.validate_removable(&home.join("Downloads")).is_err());
             assert!(guard.validate_removable(&home.join(".ssh")).is_err());
-            assert!(guard.validate_removable(&home.join(".ssh/id_ed25519")).is_err());
-            assert!(guard.validate_removable(&home.join("Library/Keychains/login.keychain-db")).is_err());
+            assert!(
+                guard
+                    .validate_removable(&home.join(".ssh/id_ed25519"))
+                    .is_err()
+            );
+            assert!(
+                guard
+                    .validate_removable(&home.join("Library/Keychains/login.keychain-db"))
+                    .is_err()
+            );
             // Specific files inside Downloads/Documents ARE allowed
-            assert!(guard.validate_removable(&home.join("Downloads/old-installer.dmg")).is_ok());
-            assert!(guard.validate_removable(&home.join("Documents/copy.pdf")).is_ok());
+            assert!(
+                guard
+                    .validate_removable(&home.join("Downloads/old-installer.dmg"))
+                    .is_ok()
+            );
+            assert!(
+                guard
+                    .validate_removable(&home.join("Documents/copy.pdf"))
+                    .is_ok()
+            );
         }
     }
 
@@ -1111,26 +1149,46 @@ mod tests {
     #[test]
     fn safety_guard_allows_specific_user_app_and_cache_paths() {
         let guard = MacOsSafetyGuard;
-        assert!(guard
-            .validate_removable(Path::new("/Applications/Example.app"))
-            .is_ok());
-        assert!(guard
-            .validate_removable(Path::new("/Users/example/Library/Caches/com.example.app"))
-            .is_ok());
+        assert!(
+            guard
+                .validate_removable(Path::new("/Applications/Example.app"))
+                .is_ok()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/Users/example/Library/Caches/com.example.app"))
+                .is_ok()
+        );
     }
 
     #[test]
     fn safety_guard_blocks_case_variants_and_double_slashes() {
         let guard = MacOsSafetyGuard;
-        assert!(guard
-            .validate_removable(Path::new("/system/applications/Safari.app"))
-            .is_err());
-        assert!(guard
-            .validate_removable(Path::new("//System/Applications/Safari.app"))
-            .is_err());
-        assert!(guard.validate_removable(Path::new("/APPLICATIONS")).is_err());
-        assert!(guard.validate_removable(Path::new("/Applications/.")).is_err());
-        assert!(guard.validate_removable(Path::new("/private/etc/hosts")).is_err());
+        assert!(
+            guard
+                .validate_removable(Path::new("/system/applications/Safari.app"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("//System/Applications/Safari.app"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/APPLICATIONS"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/Applications/."))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/private/etc/hosts"))
+                .is_err()
+        );
         if let Some(home) = std::env::var_os("HOME") {
             let ssh = PathBuf::from(&home).join(".ssh/id_ed25519");
             assert!(guard.validate_removable(&ssh).is_err());
@@ -1142,7 +1200,10 @@ mod tests {
     #[test]
     fn version_comparison_handles_macos_and_brew_formats() {
         assert_eq!(compare_versions("3.7.10", "3.6.11"), Ordering::Greater);
-        assert_eq!(compare_versions("2026.2.4,47", "2026.2.2,46"), Ordering::Greater);
+        assert_eq!(
+            compare_versions("2026.2.4,47", "2026.2.2,46"),
+            Ordering::Greater
+        );
         assert_eq!(compare_versions("2.0,47", "2.0.1"), Ordering::Less);
         assert_eq!(compare_versions("3.8a", "3.8"), Ordering::Greater);
         assert_eq!(compare_versions("1.1.1w", "1.1.1"), Ordering::Greater);
@@ -1150,15 +1211,22 @@ mod tests {
         assert_eq!(compare_versions("9.1_1", "9.1"), Ordering::Greater);
         assert_eq!(compare_versions("1.99.0", "1.99"), Ordering::Equal);
         assert_eq!(compare_versions("16.2", "16.3"), Ordering::Less);
-        assert_eq!(compare_versions("1.0.0-alpha.1", "1.0.0-beta.1"), Ordering::Less);
-        assert_eq!(compare_versions("1.0.0-beta.1", "1.0.0-rc.1"), Ordering::Less);
+        assert_eq!(
+            compare_versions("1.0.0-alpha.1", "1.0.0-beta.1"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("1.0.0-beta.1", "1.0.0-rc.1"),
+            Ordering::Less
+        );
         assert_eq!(compare_versions("1.0.0-rc.1", "1.0.0"), Ordering::Less);
     }
 
     #[test]
     fn cleanup_config_ignore_matching_handles_subpaths() {
         let mut cfg = CleanupConfig::default_macos();
-        cfg.ignored_paths.push("/Users/demo/Projects/keep-me/".to_string());
+        cfg.ignored_paths
+            .push("/Users/demo/Projects/keep-me/".to_string());
         assert!(cfg.is_ignored("/Users/demo/Projects/keep-me"));
         assert!(cfg.is_ignored("/Users/demo/Projects/keep-me/.venv"));
         assert!(!cfg.is_ignored("/Users/demo/Projects/keep-me-not/.venv"));

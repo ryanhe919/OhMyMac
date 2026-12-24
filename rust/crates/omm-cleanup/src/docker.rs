@@ -32,20 +32,31 @@ pub async fn scan_docker(config: &CleanupConfig, scan_cleanup_items: bool) -> Do
             binary: None,
             available: false,
             runtime_name: None,
-            status_note: Some("未检测到 Docker CLI（支持 Docker Desktop / OrbStack / Colima / Rancher Desktop）".into()),
+            status_note: Some(
+                "未检测到 Docker CLI（支持 Docker Desktop / OrbStack / Colima / Rancher Desktop）"
+                    .into(),
+            ),
             bind_mounts: Vec::new(),
             items: Vec::new(),
         };
     };
 
     // Probe daemon health & runtime name
-    let info_out = run_docker(&binary, &["info", "--format", "{{.OperatingSystem}}|{{.Name}}"], Duration::from_secs(5)).await;
+    let info_out = run_docker(
+        &binary,
+        &["info", "--format", "{{.OperatingSystem}}|{{.Name}}"],
+        Duration::from_secs(5),
+    )
+    .await;
     let Ok(info_stdout) = info_out else {
         return DockerDiscovery {
             binary: Some(binary),
             available: false,
             runtime_name: None,
-            status_note: Some("Docker 守护进程未运行，启动 Docker Desktop / OrbStack / Colima 后可扫描瘦身".into()),
+            status_note: Some(
+                "Docker 守护进程未运行，启动 Docker Desktop / OrbStack / Colima 后可扫描瘦身"
+                    .into(),
+            ),
             bind_mounts: Vec::new(),
             items: Vec::new(),
         };
@@ -86,10 +97,8 @@ pub async fn scan_docker(config: &CleanupConfig, scan_cleanup_items: bool) -> Do
                         used_volumes.insert(m.name.clone());
                     }
                 }
-                "bind" => {
-                    if !m.source.is_empty() {
-                        bind_mounts.push((cname.clone(), PathBuf::from(&m.source)));
-                    }
+                "bind" if !m.source.is_empty() => {
+                    bind_mounts.push((cname.clone(), PathBuf::from(&m.source)));
                 }
                 _ => {}
             }
@@ -185,7 +194,10 @@ pub async fn scan_docker(config: &CleanupConfig, scan_cleanup_items: bool) -> Do
             action: CleanupActionKind::DockerImageRemove,
             recommended_selected: true,
             reason,
-            rebuild_hint: Some("若后续需要，可通过 `docker pull` 或重新 `docker build` 恢复（清理不可移入废纸篓）".to_string()),
+            rebuild_hint: Some(
+                "若后续需要，可通过 `docker pull` 或重新 `docker build` 恢复（清理不可移入废纸篓）"
+                    .to_string(),
+            ),
             group_id: Some("docker:images".to_string()),
             group_title: Some(format!("Docker 闲置镜像（{runtime_name}）")),
             is_group_primary: false,
@@ -277,7 +289,10 @@ pub async fn scan_docker(config: &CleanupConfig, scan_cleanup_items: bool) -> Do
                 c.status,
                 inactive.unwrap_or(0)
             ),
-            rebuild_hint: Some("清理仅移除容器实例，不会自动删除关联命名数据卷；如需恢复可重新运行镜像".to_string()),
+            rebuild_hint: Some(
+                "清理仅移除容器实例，不会自动删除关联命名数据卷；如需恢复可重新运行镜像"
+                    .to_string(),
+            ),
             group_id: Some("docker:containers".to_string()),
             group_title: Some(format!("Docker 长期停止容器（{runtime_name}）")),
             is_group_primary: false,
@@ -306,7 +321,8 @@ pub async fn scan_docker(config: &CleanupConfig, scan_cleanup_items: bool) -> Do
             risk: CleanupRiskLevel::Safe,
             action: CleanupActionKind::DockerBuildCachePrune,
             recommended_selected: true,
-            reason: "镜像构建阶段产生的可回收缓存层，清理不影响任何已构建镜像和运行容器".to_string(),
+            reason: "镜像构建阶段产生的可回收缓存层，清理不影响任何已构建镜像和运行容器"
+                .to_string(),
             rebuild_hint: Some("下次执行 `docker build` 时会自动按需重新缓存层".to_string()),
             group_id: None,
             group_title: None,
@@ -320,7 +336,11 @@ pub async fn scan_docker(config: &CleanupConfig, scan_cleanup_items: bool) -> Do
         });
     }
 
-    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.title.cmp(&b.title)));
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.title.cmp(&b.title))
+    });
 
     DockerDiscovery {
         binary: Some(binary),
@@ -571,7 +591,13 @@ async fn list_images(binary: &Path) -> Vec<DockerImageRow> {
 }
 
 async fn list_volumes(binary: &Path) -> Vec<DockerVolumeRow> {
-    let Ok(out) = run_docker(binary, &["volume", "ls", "--format", "{{json .}}"], DOCKER_CMD_TIMEOUT).await else {
+    let Ok(out) = run_docker(
+        binary,
+        &["volume", "ls", "--format", "{{json .}}"],
+        DOCKER_CMD_TIMEOUT,
+    )
+    .await
+    else {
         return Vec::new();
     };
     out.lines()
@@ -583,12 +609,22 @@ async fn query_system_df(binary: &Path) -> (HashMap<String, u64>, u64) {
     let mut volume_sizes = HashMap::new();
     let mut build_cache_reclaimable = 0u64;
 
-    if let Ok(df_json) = run_docker(binary, &["system", "df", "--format", "{{json .}}"], DOCKER_CMD_TIMEOUT).await {
+    if let Ok(df_json) = run_docker(
+        binary,
+        &["system", "df", "--format", "{{json .}}"],
+        DOCKER_CMD_TIMEOUT,
+    )
+    .await
+    {
         for line in df_json.lines() {
             if let Ok(row) = serde_json::from_str::<DockerSystemDfRow>(line)
                 && row.kind.to_lowercase().contains("build")
             {
-                let size_token = row.reclaimable.split_whitespace().next().unwrap_or(&row.size);
+                let size_token = row
+                    .reclaimable
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or(&row.size);
                 build_cache_reclaimable = parse_human_size(size_token);
             }
         }
@@ -685,7 +721,10 @@ pub fn parse_docker_timestamp(raw: &str) -> Option<i64> {
     // Optional timezone offset like +0800 / -0500 / +08:00
     let rest = trimmed[19..].trim();
     if let Some(sign) = rest.chars().next().filter(|c| *c == '+' || *c == '-') {
-        let digits: String = rest[1..].chars().take_while(|c| c.is_ascii_digit() || *c == ':').collect();
+        let digits: String = rest[1..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == ':')
+            .collect();
         let clean = digits.replace(':', "");
         if clean.len() >= 4
             && let (Ok(oh), Ok(om)) = (clean[0..2].parse::<i64>(), clean[2..4].parse::<i64>())

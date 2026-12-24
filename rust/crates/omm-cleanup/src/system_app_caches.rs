@@ -190,7 +190,9 @@ pub fn scan_system_and_app_caches_in(
                     action: CleanupActionKind::MoveToTrash,
                     recommended_selected: false,
                     reason: "体积超过 30 MB 的历史应用日志，确认无需排障后可清理".to_string(),
-                    rebuild_hint: Some("移入废纸篓可还原；应用继续运行时会自动创建新日志文件".to_string()),
+                    rebuild_hint: Some(
+                        "移入废纸篓可还原；应用继续运行时会自动创建新日志文件".to_string(),
+                    ),
                     group_id: None,
                     group_title: None,
                     is_group_primary: false,
@@ -237,7 +239,12 @@ pub fn scan_system_and_app_caches_in(
         && !snapshots.is_empty()
     {
         let count = snapshots.len();
-        let preview = snapshots.iter().take(3).cloned().collect::<Vec<_>>().join("、");
+        let preview = snapshots
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
         items.push(CleanupItem {
             id: "advisory:tm_snapshots".to_string(),
             category: CleanupCategory::SystemAndAppCaches,
@@ -265,7 +272,11 @@ pub fn scan_system_and_app_caches_in(
         });
     }
 
-    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.title.cmp(&b.title)));
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     items
 }
 

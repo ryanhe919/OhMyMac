@@ -60,15 +60,28 @@ impl ActiveUsageSnapshot {
 
         for entry in &self.references {
             // Direct hit: an active process / library / service resides inside the artifact itself
-            if path_matches_scope(&entry.path, entry.canonical_path.as_deref(), artifact_path, artifact_canon.as_deref()) {
+            if path_matches_scope(
+                &entry.path,
+                entry.canonical_path.as_deref(),
+                artifact_path,
+                artifact_canon.as_deref(),
+            ) {
                 return Some(format!("依赖目录正在被使用：{}", entry.source_description));
             }
 
             // Project-level hit: a running process / Launchd service / Docker container is rooted in this project
             if let Some(root) = project_root
-                && path_matches_scope(&entry.path, entry.canonical_path.as_deref(), root, project_canon.as_deref())
+                && path_matches_scope(
+                    &entry.path,
+                    entry.canonical_path.as_deref(),
+                    root,
+                    project_canon.as_deref(),
+                )
             {
-                return Some(format!("项目为运行中/常驻服务：{}", entry.source_description));
+                return Some(format!(
+                    "项目为运行中/常驻服务：{}",
+                    entry.source_description
+                ));
             }
         }
         None
@@ -117,7 +130,7 @@ fn push_reference(refs: &mut Vec<ActivePathReference>, path: PathBuf, source_des
         return;
     }
     if let Some(home) = std::env::var_os("HOME")
-        && path == PathBuf::from(home)
+        && path == home
     {
         return;
     }

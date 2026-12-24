@@ -146,7 +146,10 @@ impl UninstallerService {
                     ("Library/WebKit", ArtifactCategory::Cache),
                     ("Library/Application Support", ArtifactCategory::UserData),
                     ("Library/Preferences", ArtifactCategory::Preferences),
-                    ("Library/Saved Application State", ArtifactCategory::UserData),
+                    (
+                        "Library/Saved Application State",
+                        ArtifactCategory::UserData,
+                    ),
                     ("Library/Cookies", ArtifactCategory::UserData),
                     ("Library/Application Scripts", ArtifactCategory::UserData),
                     ("Library/Containers", ArtifactCategory::Container),
@@ -268,9 +271,7 @@ impl UninstallerService {
                 ArtifactCategory::Cache
                 | ArtifactCategory::Logs
                 | ArtifactCategory::ShipItUpdater
-                | ArtifactCategory::HomebrewCache => {
-                    cache_bytes = cache_bytes.saturating_add(sz)
-                }
+                | ArtifactCategory::HomebrewCache => cache_bytes = cache_bytes.saturating_add(sz),
                 ArtifactCategory::UserData
                 | ArtifactCategory::Preferences
                 | ArtifactCategory::Container
@@ -318,9 +319,15 @@ impl UninstallerService {
             restricted_dir_count = restricted_dir_count.saturating_add(r);
             if let Some(mut summary) = summary_opt {
                 // Deduplicate shared cache paths across apps so total bytes & trash targets never double-count.
-                summary.artifacts.retain(|art| claimed_cache_paths.insert(art.path.clone()));
+                summary
+                    .artifacts
+                    .retain(|art| claimed_cache_paths.insert(art.path.clone()));
                 if !summary.artifacts.is_empty() {
-                    summary.cache_bytes = summary.artifacts.iter().map(|a| a.size_bytes.unwrap_or(0)).sum();
+                    summary.cache_bytes = summary
+                        .artifacts
+                        .iter()
+                        .map(|a| a.size_bytes.unwrap_or(0))
+                        .sum();
                     summary.artifact_count = summary.artifacts.len() as u32;
                     if summary.cache_bytes >= 512 * 1024 {
                         app_cache_summaries.push(summary);
@@ -328,7 +335,7 @@ impl UninstallerService {
                 }
             }
         }
-        app_cache_summaries.sort_by(|a, b| b.cache_bytes.cmp(&a.cache_bytes));
+        app_cache_summaries.sort_by_key(|s| std::cmp::Reverse(s.cache_bytes));
         let total_cache_bytes: u64 = app_cache_summaries.iter().map(|s| s.cache_bytes).sum();
 
         // 2. Standalone Quick-Clean Caches: Electron *.ShipIt / *-updater & Homebrew download cache
@@ -491,7 +498,7 @@ impl UninstallerService {
             return (None, restricted);
         }
 
-        artifacts.sort_by(|a, b| b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)));
+        artifacts.sort_by_key(|a| std::cmp::Reverse(a.size_bytes.unwrap_or(0)));
         let summary_text = cat_labels.into_iter().collect::<Vec<_>>().join(" · ");
 
         (
@@ -591,7 +598,7 @@ impl UninstallerService {
                 items.push(item);
             }
         }
-        items.sort_by(|a, b| b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)));
+        items.sort_by_key(|a| std::cmp::Reverse(a.size_bytes.unwrap_or(0)));
         (items, restricted)
     }
 
@@ -663,7 +670,11 @@ impl UninstallerService {
         // Only scan reverse-DNS bundle IDs inside `Application Support` (plain folder names in Application Support
         // are frequently active user projects, Electron profiles, or CLI tool data that must not be falsely flagged).
         let orphan_roots: &[(&str, ArtifactCategory, bool)] = &[
-            ("Library/Application Support", ArtifactCategory::UserData, true),
+            (
+                "Library/Application Support",
+                ArtifactCategory::UserData,
+                true,
+            ),
             ("Library/Caches", ArtifactCategory::Cache, false),
             ("Library/Containers", ArtifactCategory::Container, true),
         ];
@@ -713,7 +724,12 @@ impl UninstallerService {
                 if *require_bundle_id && !is_reverse_dns {
                     continue;
                 }
-                if matches_installed(&lower, is_reverse_dns, &installed_bundles, &installed_tokens) {
+                if matches_installed(
+                    &lower,
+                    is_reverse_dns,
+                    &installed_bundles,
+                    &installed_tokens,
+                ) {
                     continue;
                 }
 
@@ -730,8 +746,10 @@ impl UninstallerService {
             }
         }
 
+        type SizedOrphanEntry = (Option<(String, bool, AssociatedArtifact)>, u32);
+
         // Compute sizes in parallel; filter out tiny folders (< 2 MB) to keep leftovers high-signal.
-        let sized: Vec<(Option<(String, bool, AssociatedArtifact)>, u32)> = raw_candidates
+        let sized: Vec<SizedOrphanEntry> = raw_candidates
             .into_par_iter()
             .map(|(path, category, group_key, is_reverse_dns)| {
                 if self.guard.validate_removable(&path).is_err() {
@@ -792,7 +810,7 @@ impl UninstallerService {
         let mut groups: Vec<OrphanLeftoverGroup> = grouped
             .into_iter()
             .map(|(key, (is_rdns, mut artifacts))| {
-                artifacts.sort_by(|a, b| b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)));
+                artifacts.sort_by_key(|a| std::cmp::Reverse(a.size_bytes.unwrap_or(0)));
                 let total_bytes: u64 = artifacts.iter().map(|a| a.size_bytes.unwrap_or(0)).sum();
                 let inferred_name = if is_rdns {
                     humanize_bundle_id(&key)
@@ -817,7 +835,7 @@ impl UninstallerService {
             })
             .collect();
 
-        groups.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+        groups.sort_by_key(|g| std::cmp::Reverse(g.total_bytes));
         groups.truncate(40);
         (groups, restricted)
     }
@@ -833,10 +851,22 @@ impl UninstallerService {
 
         let mut scan_dirs: Vec<(PathBuf, LaunchItemScope, bool)> = Vec::new();
         if let Some(ref h) = home {
-            scan_dirs.push((h.join("Library/LaunchAgents"), LaunchItemScope::UserAgent, false));
+            scan_dirs.push((
+                h.join("Library/LaunchAgents"),
+                LaunchItemScope::UserAgent,
+                false,
+            ));
         }
-        scan_dirs.push((PathBuf::from("/Library/LaunchAgents"), LaunchItemScope::GlobalAgent, true));
-        scan_dirs.push((PathBuf::from("/Library/LaunchDaemons"), LaunchItemScope::GlobalDaemon, true));
+        scan_dirs.push((
+            PathBuf::from("/Library/LaunchAgents"),
+            LaunchItemScope::GlobalAgent,
+            true,
+        ));
+        scan_dirs.push((
+            PathBuf::from("/Library/LaunchDaemons"),
+            LaunchItemScope::GlobalDaemon,
+            true,
+        ));
 
         let mut seen_paths = HashSet::new();
 
@@ -846,7 +876,12 @@ impl UninstallerService {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("plist")) != Some(true) {
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("plist"))
+                    != Some(true)
+                {
                     continue;
                 }
                 let Ok(plist::Value::Dictionary(dict)) = plist::Value::from_file(&path) else {
@@ -900,7 +935,9 @@ impl UninstallerService {
                     label_lower == bid
                         || label_lower.starts_with(&format!("{bid}."))
                         || filename_lower.starts_with(&format!("{bid}."))
-                        || assoc_bundles.iter().any(|b| b == bid || b.starts_with(&format!("{bid}.")))
+                        || assoc_bundles
+                            .iter()
+                            .any(|b| b == bid || b.starts_with(&format!("{bid}.")))
                 });
                 let matches_path = item.install_path.ends_with(".app")
                     && program_args
@@ -916,13 +953,19 @@ impl UninstallerService {
                     continue;
                 }
 
-                let run_at_load = dict.get("RunAtLoad").and_then(|v| v.as_boolean()).unwrap_or(false);
+                let run_at_load = dict
+                    .get("RunAtLoad")
+                    .and_then(|v| v.as_boolean())
+                    .unwrap_or(false);
                 let keep_alive = match dict.get("KeepAlive") {
                     Some(plist::Value::Boolean(b)) => *b,
                     Some(plist::Value::Dictionary(_)) => true,
                     _ => false,
                 };
-                let plist_disabled = dict.get("Disabled").and_then(|v| v.as_boolean()).unwrap_or(false);
+                let plist_disabled = dict
+                    .get("Disabled")
+                    .and_then(|v| v.as_boolean())
+                    .unwrap_or(false);
                 let is_disabled = disabled_overrides
                     .get(&label)
                     .copied()
@@ -946,7 +989,8 @@ impl UninstallerService {
 
         // Also discover embedded LoginItems inside `<App>.app/Contents/Library/LoginItems`
         if item.install_path.ends_with(".app") {
-            let login_items_dir = PathBuf::from(&item.install_path).join("Contents/Library/LoginItems");
+            let login_items_dir =
+                PathBuf::from(&item.install_path).join("Contents/Library/LoginItems");
             if let Ok(entries) = fs::read_dir(&login_items_dir) {
                 for entry in entries.flatten() {
                     let helper_path = entry.path();
@@ -959,16 +1003,13 @@ impl UninstallerService {
                         continue;
                     }
                     let meta = omm_scanner::parse_app_bundle_metadata(&helper_path);
-                    let label = meta
-                        .bundle_id
-                        .or(meta.display_name)
-                        .unwrap_or_else(|| {
-                            helper_path
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("LoginItem")
-                                .to_string()
-                        });
+                    let label = meta.bundle_id.or(meta.display_name).unwrap_or_else(|| {
+                        helper_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("LoginItem")
+                            .to_string()
+                    });
                     let path_str = helper_path.to_string_lossy().to_string();
                     let is_loaded = loaded_labels.contains(&label);
                     let is_disabled = disabled_overrides.get(&label).copied().unwrap_or(false);
@@ -1058,13 +1099,11 @@ struct CandidateSpec {
     known_size: Option<u64>,
 }
 
-fn insert_candidate(
-    map: &mut HashMap<PathBuf, CandidateSpec>,
-    path: PathBuf,
-    spec: CandidateSpec,
-) {
+fn insert_candidate(map: &mut HashMap<PathBuf, CandidateSpec>, path: PathBuf, spec: CandidateSpec) {
     match map.get(&path) {
-        Some(existing) if existing.confidence == ConfidenceLevel::Exact && spec.confidence == ConfidenceLevel::Heuristic => {}
+        Some(existing)
+            if existing.confidence == ConfidenceLevel::Exact
+                && spec.confidence == ConfidenceLevel::Heuristic => {}
         _ => {
             map.insert(path, spec);
         }
@@ -1099,29 +1138,29 @@ fn scan_directory_for_app(
         let lower = name.to_ascii_lowercase();
 
         // 1. Exact App Group match (for Group Containers)
-        if default_cat == ArtifactCategory::GroupContainer {
-            if group_lowers
+        if default_cat == ArtifactCategory::GroupContainer
+            && group_lowers
                 .iter()
                 .any(|g| lower == *g || lower.ends_with(&format!(".{g}")))
-            {
-                insert_candidate(
-                    out,
-                    path,
-                    CandidateSpec {
-                        category: ArtifactCategory::GroupContainer,
-                        confidence: ConfidenceLevel::Exact,
-                        reason: "精确匹配应用 App Group 共享容器".to_string(),
-                        known_size: None,
-                    },
-                );
-                continue;
-            }
+        {
+            insert_candidate(
+                out,
+                path,
+                CandidateSpec {
+                    category: ArtifactCategory::GroupContainer,
+                    confidence: ConfidenceLevel::Exact,
+                    reason: "精确匹配应用 App Group 共享容器".to_string(),
+                    known_size: None,
+                },
+            );
+            continue;
         }
 
         // 2. Exact Bundle ID match
         if let Some(bid) = bundle_lower {
             let is_shipit = default_cat == ArtifactCategory::Cache
-                && (lower == format!("{bid}.shipit") || lower.starts_with(&format!("{bid}.shipit.")));
+                && (lower == format!("{bid}.shipit")
+                    || lower.starts_with(&format!("{bid}.shipit.")));
             if is_shipit {
                 insert_candidate(
                     out,
@@ -1172,10 +1211,7 @@ fn scan_directory_for_app(
                 | ArtifactCategory::Preferences
         ) {
             let norm = normalize_name(name.trim_end_matches(".plist"));
-            if norm.len() >= 4
-                && !is_generic_token(&norm)
-                && heuristic_keys.iter().any(|k| norm == *k)
-            {
+            if norm.len() >= 4 && !is_generic_token(&norm) && heuristic_keys.contains(&norm) {
                 insert_candidate(
                     out,
                     path,
@@ -1361,8 +1397,25 @@ fn looks_like_bundle_id(lower: &str) -> bool {
     }
     matches!(
         parts[0],
-        "com" | "org" | "net" | "io" | "dev" | "app" | "cn" | "eu" | "me" | "ru" | "co" | "ai" | "tv" | "us"
-    ) && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        "com"
+            | "org"
+            | "net"
+            | "io"
+            | "dev"
+            | "app"
+            | "cn"
+            | "eu"
+            | "me"
+            | "ru"
+            | "co"
+            | "ai"
+            | "tv"
+            | "us"
+    ) && parts.iter().all(|p| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 fn matches_installed(
@@ -1411,10 +1464,10 @@ fn humanize_bundle_id(bid: &str) -> String {
 }
 
 fn expand_tilde(raw: &str, home: Option<&Path>) -> String {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(h) = home {
-            return h.join(rest).to_string_lossy().to_string();
-        }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(h) = home
+    {
+        return h.join(rest).to_string_lossy().to_string();
     }
     raw.to_string()
 }
@@ -1426,9 +1479,14 @@ fn is_overly_broad_library_glob(pattern: &str, home: Option<&Path>) -> bool {
     let Some(wildcard_pos) = pattern.find(['*', '?', '[']) else {
         return false;
     };
-    let static_prefix = pattern[..wildcard_pos].trim_end_matches('/').to_ascii_lowercase();
+    let static_prefix = pattern[..wildcard_pos]
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
     let Some(h) = home else { return false };
-    let home_lower = h.to_string_lossy().trim_end_matches('/').to_ascii_lowercase();
+    let home_lower = h
+        .to_string_lossy()
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
     let dangerous_roots = [
         home_lower.clone(),
         format!("{home_lower}/library"),
@@ -1444,7 +1502,7 @@ fn is_overly_broad_library_glob(pattern: &str, home: Option<&Path>) -> bool {
         "/library/application support".to_string(),
         "/applications".to_string(),
     ];
-    dangerous_roots.iter().any(|r| static_prefix == *r)
+    dangerous_roots.contains(&static_prefix)
 }
 
 fn expand_safe_glob(pattern: &str) -> Vec<PathBuf> {
@@ -1485,17 +1543,18 @@ fn classify_path_category(path: &Path, home: Option<&Path>) -> ArtifactCategory 
     if lower.contains("/library/containers/") {
         return ArtifactCategory::Container;
     }
-    if lower.contains("/library/launchdaemons/") || lower.contains("/library/privilegedhelpertools/")
+    if lower.contains("/library/launchdaemons/")
+        || lower.contains("/library/privilegedhelpertools/")
     {
         return ArtifactCategory::PrivilegedHelper;
     }
     if lower.contains("/library/launchagents/") {
         return ArtifactCategory::LaunchAgent;
     }
-    if let Some(h) = home {
-        if path.starts_with(h) {
-            return ArtifactCategory::UserData;
-        }
+    if let Some(h) = home
+        && path.starts_with(h)
+    {
+        return ArtifactCategory::UserData;
     }
     ArtifactCategory::UserData
 }

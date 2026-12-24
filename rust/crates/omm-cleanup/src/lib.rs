@@ -56,7 +56,11 @@ impl DeepCleanupService {
             .unwrap_or_else(|_| CleanupConfig::default_macos())
     }
 
-    pub fn update_config(&self, next: CleanupConfig, persist: bool) -> Result<CleanupConfig, DomainError> {
+    pub fn update_config(
+        &self,
+        next: CleanupConfig,
+        persist: bool,
+    ) -> Result<CleanupConfig, DomainError> {
         if persist {
             save_default_config(&next)?;
         }
@@ -66,7 +70,11 @@ impl DeepCleanupService {
         Ok(next)
     }
 
-    pub fn add_ignored_path(&self, path_or_id: String, persist: bool) -> Result<CleanupConfig, DomainError> {
+    pub fn add_ignored_path(
+        &self,
+        path_or_id: String,
+        persist: bool,
+    ) -> Result<CleanupConfig, DomainError> {
         let mut cfg = self.config();
         let trimmed = path_or_id.trim().to_string();
         if !trimmed.is_empty() && !cfg.ignored_paths.contains(&trimmed) {
@@ -111,7 +119,11 @@ impl DeepCleanupService {
             || cfg.is_category_enabled(CleanupCategory::StaleProjectArtifacts);
 
         let docker_discovery = if need_docker_probe {
-            docker::scan_docker(&cfg, cfg.is_category_enabled(CleanupCategory::DockerSlimming)).await
+            docker::scan_docker(
+                &cfg,
+                cfg.is_category_enabled(CleanupCategory::DockerSlimming),
+            )
+            .await
         } else {
             docker::DockerDiscovery {
                 binary: None,
@@ -134,7 +146,6 @@ impl DeepCleanupService {
             ActiveUsageSnapshot::default()
         };
 
-        let mut completed_steps: u32 = 1;
         let mut all_items: Vec<CleanupItem> = Vec::new();
         let mut category_notes: HashMap<CleanupCategory, String> = HashMap::new();
         let mut warnings: Vec<String> = Vec::new();
@@ -145,17 +156,21 @@ impl DeepCleanupService {
             category_notes.insert(CleanupCategory::DockerSlimming, format!("已连接 {rt}"));
         }
 
-        if cfg.is_category_enabled(CleanupCategory::StaleProjectArtifacts) && project_roots.is_empty() {
-            let msg = "未自动发现常见代码目录，可在「扫描设置」中手动添加你的项目文件夹".to_string();
+        if cfg.is_category_enabled(CleanupCategory::StaleProjectArtifacts)
+            && project_roots.is_empty()
+        {
+            let msg =
+                "未自动发现常见代码目录，可在「扫描设置」中手动添加你的项目文件夹".to_string();
             category_notes.insert(CleanupCategory::StaleProjectArtifacts, msg.clone());
             warnings.push(msg);
         }
 
-        for category in &enabled {
+        for (idx, category) in enabled.iter().enumerate() {
+            let step_before = (idx + 1) as u32;
             on_progress(ScanProgressEvent {
                 stage: category.id().to_string(),
                 message: format!("正在扫描 {}...", category.display_name()),
-                completed_steps,
+                completed_steps: step_before,
                 total_steps,
                 discovered_count: all_items.len() as u32,
             });
@@ -216,29 +231,35 @@ impl DeepCleanupService {
                 CleanupCategory::LargeOldFiles => {
                     let dirs = scan_dirs.clone();
                     let c = cfg.clone();
-                    tokio::task::spawn_blocking(move || large_old_files::scan_large_old_files(&dirs, &c))
-                        .await
-                        .unwrap_or_default()
+                    tokio::task::spawn_blocking(move || {
+                        large_old_files::scan_large_old_files(&dirs, &c)
+                    })
+                    .await
+                    .unwrap_or_default()
                 }
                 CleanupCategory::SystemAndAppCaches => {
                     let c = cfg.clone();
-                    tokio::task::spawn_blocking(move || system_app_caches::scan_system_and_app_caches(&c))
-                        .await
-                        .unwrap_or_default()
+                    tokio::task::spawn_blocking(move || {
+                        system_app_caches::scan_system_and_app_caches(&c)
+                    })
+                    .await
+                    .unwrap_or_default()
                 }
             };
 
             // Enforce SafetyGuard on all MoveToTrash items before ever exposing them to UI
             discovered.retain(|item| {
                 if item.action == CleanupActionKind::MoveToTrash {
-                    self.guard.validate_removable(Path::new(&item.target_path)).is_ok()
+                    self.guard
+                        .validate_removable(Path::new(&item.target_path))
+                        .is_ok()
                 } else {
                     true
                 }
             });
 
             all_items.append(&mut discovered);
-            completed_steps += 1;
+            let completed_steps = (idx + 2) as u32;
 
             on_progress(ScanProgressEvent {
                 stage: category.id().to_string(),
@@ -277,21 +298,21 @@ impl DeepCleanupService {
 
     /// Executes a CLI-backed cleanup action (Docker or Ollama). Filesystem deletions are
     /// intentionally executed on the Swift host via `FileManager.trashItem` after `SafetyGuard` validation.
-    pub async fn execute_cli_action(
-        &self,
-        request: &CleanupActionRequest,
-    ) -> CleanupActionOutcome {
+    pub async fn execute_cli_action(&self, request: &CleanupActionRequest) -> CleanupActionOutcome {
         match request.action {
             CleanupActionKind::DockerImageRemove
             | CleanupActionKind::DockerVolumeRemove
             | CleanupActionKind::DockerContainerRemove
-            | CleanupActionKind::DockerBuildCachePrune => docker::execute_docker_action(request).await,
+            | CleanupActionKind::DockerBuildCachePrune => {
+                docker::execute_docker_action(request).await
+            }
             CleanupActionKind::OllamaModelRemove => ai_caches::execute_ollama_remove(request).await,
             CleanupActionKind::MoveToTrash => CleanupActionOutcome {
                 item_id: request.item_id.clone(),
                 succeeded: false,
                 reclaimed_bytes: 0,
-                message: "文件类清理应通过 macOS 废纸篓（FileManager.trashItem）执行以保证可撤销".to_string(),
+                message: "文件类清理应通过 macOS 废纸篓（FileManager.trashItem）执行以保证可撤销"
+                    .to_string(),
             },
             CleanupActionKind::AdvisoryOnly => CleanupActionOutcome {
                 item_id: request.item_id.clone(),
@@ -407,8 +428,18 @@ mod tests {
         let service = DeepCleanupService::new(Arc::new(MacOsSafetyGuard), cfg.clone());
         let report = service.scan(Some(cfg), |_| {}).await.unwrap();
 
-        assert!(report.items.iter().any(|i| i.category == CleanupCategory::DuplicateFiles));
-        assert!(report.items.iter().any(|i| i.category == CleanupCategory::OldInstallers));
+        assert!(
+            report
+                .items
+                .iter()
+                .any(|i| i.category == CleanupCategory::DuplicateFiles)
+        );
+        assert!(
+            report
+                .items
+                .iter()
+                .any(|i| i.category == CleanupCategory::OldInstallers)
+        );
         // Primary copies must NOT be counted in total_reclaimable_bytes
         assert!(report.total_reclaimable_bytes > 0);
         assert!(report.safe_reclaimable_bytes > 0);
@@ -426,7 +457,8 @@ mod tests {
         fs::write(uv_cache.join("wheel.bin"), vec![1u8; 8192]).unwrap();
 
         // Xcode DerivedData
-        let derived = home.join("Library/Developer/Xcode/DerivedData/MyApp-aaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let derived =
+            home.join("Library/Developer/Xcode/DerivedData/MyApp-aaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         fs::create_dir_all(&derived).unwrap();
         fs::write(derived.join("build.dat"), vec![2u8; 8192]).unwrap();
 
@@ -446,7 +478,12 @@ mod tests {
         let old_iso = dl.join("ubuntu-old.iso");
         fs::write(&old_iso, vec![5u8; 8192]).unwrap();
         let old_time = SystemTime::now() - Duration::from_secs(120 * 86_400);
-        fs::OpenOptions::new().write(true).open(&old_iso).unwrap().set_modified(old_time).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&old_iso)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
 
         // Safe browser cache
         let chrome = home.join("Library/Caches/Google/Chrome");
@@ -464,7 +501,10 @@ mod tests {
         assert!(xcode_items.iter().any(|i| i.title.contains("MyApp")));
 
         let ai_items = ai_caches::scan_ai_models_and_caches_in(home, &cfg, 0);
-        let hf_item = ai_items.iter().find(|i| i.title == "Qwen/Qwen2.5-7B").expect("HF model formatted");
+        let hf_item = ai_items
+            .iter()
+            .find(|i| i.title == "Qwen/Qwen2.5-7B")
+            .expect("HF model formatted");
         assert_eq!(hf_item.risk, CleanupRiskLevel::ReviewRequired);
         assert!(!hf_item.recommended_selected);
 

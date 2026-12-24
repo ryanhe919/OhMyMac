@@ -85,7 +85,9 @@ pub fn scan_xcode_apple_dev_in(
                             inactive.unwrap_or(0)
                         )
                     },
-                    rebuild_hint: Some("Xcode 打开工程编译时会自动重新生成 DerivedData".to_string()),
+                    rebuild_hint: Some(
+                        "Xcode 打开工程编译时会自动重新生成 DerivedData".to_string(),
+                    ),
                     group_id: Some("xcode:derived_data".to_string()),
                     group_title: Some("Xcode DerivedData 项目构建缓存".to_string()),
                     is_group_primary: false,
@@ -104,9 +106,18 @@ pub fn scan_xcode_apple_dev_in(
 
     // 2. DeviceSupport directories (iOS / watchOS / tvOS)
     for (label, rel) in [
-        ("iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport"),
-        ("watchOS DeviceSupport", "Library/Developer/Xcode/watchOS DeviceSupport"),
-        ("tvOS DeviceSupport", "Library/Developer/Xcode/tvOS DeviceSupport"),
+        (
+            "iOS DeviceSupport",
+            "Library/Developer/Xcode/iOS DeviceSupport",
+        ),
+        (
+            "watchOS DeviceSupport",
+            "Library/Developer/Xcode/watchOS DeviceSupport",
+        ),
+        (
+            "tvOS DeviceSupport",
+            "Library/Developer/Xcode/tvOS DeviceSupport",
+        ),
     ] {
         let support_root = home.join(rel);
         if support_root.is_dir()
@@ -146,7 +157,8 @@ pub fn scan_xcode_apple_dev_in(
                         risk: CleanupRiskLevel::Safe,
                         action: CleanupActionKind::MoveToTrash,
                         recommended_selected: true,
-                        reason: "历史真机系统版本调试符号缓存，连接对应设备时 Xcode 会自动重新提取".to_string(),
+                        reason: "历史真机系统版本调试符号缓存，连接对应设备时 Xcode 会自动重新提取"
+                            .to_string(),
                         rebuild_hint: Some("重新连接对应 iOS/watchOS 设备即可自动重建".to_string()),
                         group_id: None,
                         group_title: None,
@@ -236,7 +248,10 @@ pub fn scan_xcode_apple_dev_in(
             if size_bytes < min_bytes {
                 continue;
             }
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Archives");
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Archives");
             let mtime = mtime_epoch_secs(&path);
             items.push(CleanupItem {
                 id: format!("xcode:archive:{path_str}"),
@@ -251,8 +266,11 @@ pub fn scan_xcode_apple_dev_in(
                 risk: CleanupRiskLevel::ReviewRequired,
                 action: CleanupActionKind::MoveToTrash,
                 recommended_selected: false,
-                reason: "Xcode 历史发布归档（含 dSYM 符号表），请确认不再需要排查线上崩溃后再清理".to_string(),
-                rebuild_hint: Some("移入废纸篓可撤销；线上版本建议确认已上传 dSYM 后再清理".to_string()),
+                reason: "Xcode 历史发布归档（含 dSYM 符号表），请确认不再需要排查线上崩溃后再清理"
+                    .to_string(),
+                rebuild_hint: Some(
+                    "移入废纸篓可撤销；线上版本建议确认已上传 dSYM 后再清理".to_string(),
+                ),
                 group_id: None,
                 group_title: None,
                 is_group_primary: false,
@@ -296,7 +314,11 @@ pub fn scan_xcode_apple_dev_in(
         });
     }
 
-    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.title.cmp(&b.title)));
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     items
 }
 

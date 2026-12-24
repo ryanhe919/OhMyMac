@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
 };
-use omm_scanner::{days_since, file_disk_bytes, is_macos_package_bundle, mtime_epoch_secs, now_epoch_secs};
+use omm_scanner::{
+    days_since, file_disk_bytes, is_macos_package_bundle, mtime_epoch_secs, now_epoch_secs,
+};
 use rayon::prelude::*;
 
 const QUICK_SAMPLE_BYTES: usize = 8192;
@@ -116,7 +118,9 @@ pub fn scan_duplicate_files(directories: &[PathBuf], config: &CleanupConfig) -> 
             let inactive = entry.mtime_secs.map(|ts| days_since(ts, now));
 
             let reason = if is_primary {
-                format!("同组共 {copy_count} 份完全一致文件（BLAKE3 校验一致），建议保留此份为主副本")
+                format!(
+                    "同组共 {copy_count} 份完全一致文件（BLAKE3 校验一致），建议保留此份为主副本"
+                )
             } else {
                 format!("与主副本「{primary_name}」字节 100% 一致，可安全移入废纸篓释放空间")
             };

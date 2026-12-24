@@ -74,7 +74,8 @@ impl SoftwareProvider for AppBundleProvider {
                         || resolved_str
                             .as_deref()
                             .is_some_and(|r| r.starts_with("/System/"));
-                    let is_protected = is_system || guard.validate_removable(&display_path).is_err();
+                    let is_protected =
+                        is_system || guard.validate_removable(&display_path).is_err();
 
                     let source = if is_system {
                         InstallSource::System
@@ -197,10 +198,7 @@ impl HomebrewProvider {
         let Some(mas_bin) = Self::find_mas_binary() else {
             return HashMap::new();
         };
-        let Ok(output) = std::process::Command::new(mas_bin)
-            .arg("list")
-            .output()
-        else {
+        let Ok(output) = std::process::Command::new(mas_bin).arg("list").output() else {
             return HashMap::new();
         };
         if !output.status.success() {
@@ -304,21 +302,19 @@ fn parse_formula_item(
 
     if let Some(ref ver_dir) = latest_dir {
         let receipt_path = ver_dir.join("INSTALL_RECEIPT.json");
-        if let Ok(raw) = fs::read_to_string(&receipt_path) {
-            if let Ok(json) = serde_json::from_str::<Value>(&raw) {
-                installed_on_request = json
-                    .get("installed_on_request")
-                    .and_then(|v| v.as_bool());
-                brew_tap = json
-                    .pointer("/source/tap")
-                    .and_then(|v| v.as_str())
-                    .map(ToOwned::to_owned);
-                if let Some(t) = json.get("time").and_then(|v| v.as_u64()) {
-                    last_used = Some(t);
-                }
-                if let Some(a) = json.get("arch").and_then(|v| v.as_str()) {
-                    arch = parse_brew_arch(a);
-                }
+        if let Ok(raw) = fs::read_to_string(&receipt_path)
+            && let Ok(json) = serde_json::from_str::<Value>(&raw)
+        {
+            installed_on_request = json.get("installed_on_request").and_then(|v| v.as_bool());
+            brew_tap = json
+                .pointer("/source/tap")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            if let Some(t) = json.get("time").and_then(|v| v.as_u64()) {
+                last_used = Some(t);
+            }
+            if let Some(a) = json.get("arch").and_then(|v| v.as_str()) {
+                arch = parse_brew_arch(a);
             }
         }
     }
@@ -493,10 +489,9 @@ fn uninstall_entry_requires_admin(value: &Value) -> bool {
                 }
                 _ => {}
             }
-            if paths
-                .iter()
-                .any(|p| p.starts_with("/Library/") || p.starts_with("/usr/") || p.starts_with("/etc/"))
-            {
+            if paths.iter().any(|p| {
+                p.starts_with("/Library/") || p.starts_with("/usr/") || p.starts_with("/etc/")
+            }) {
                 return true;
             }
         }
@@ -537,7 +532,9 @@ pub fn parse_mas_list_output(stdout: &str) -> HashMap<String, u64> {
         }
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let Some(id_str) = parts.next() else { continue };
-        let Ok(app_id) = id_str.parse::<u64>() else { continue };
+        let Ok(app_id) = id_str.parse::<u64>() else {
+            continue;
+        };
         let Some(rest) = parts.next() else { continue };
         let rest = rest.trim();
         // Strip trailing ` (version)` from `mas list` lines, e.g. `497799835  Xcode  (16.2)`
@@ -578,13 +575,11 @@ pub fn merge_software_items(items: Vec<SoftwareItem>) -> Vec<SoftwareItem> {
             if matches!(
                 item.source,
                 InstallSource::AppBundle | InstallSource::AppStore | InstallSource::System
-            ) {
-                if let Some(fname) = Path::new(&item.install_path)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                {
-                    apps_by_filename.insert(fname.to_ascii_lowercase(), merged.len());
-                }
+            ) && let Some(fname) = Path::new(&item.install_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+            {
+                apps_by_filename.insert(fname.to_ascii_lowercase(), merged.len());
             }
             merged.push(item);
         }
@@ -592,15 +587,13 @@ pub fn merge_software_items(items: Vec<SoftwareItem>) -> Vec<SoftwareItem> {
 
     for mut cask in deferred_casks {
         let linked_app_name = cask.resolved_path.take();
-        let matched_idx = linked_app_name
-            .as_deref()
-            .and_then(|name| {
-                let fname = Path::new(name)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(name);
-                apps_by_filename.get(&fname.to_ascii_lowercase()).copied()
-            });
+        let matched_idx = linked_app_name.as_deref().and_then(|name| {
+            let fname = Path::new(name)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(name);
+            apps_by_filename.get(&fname.to_ascii_lowercase()).copied()
+        });
 
         if let Some(idx) = matched_idx {
             let app = &mut merged[idx];
@@ -747,7 +740,8 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(out.iter().all(|p| !p.ends_with("/Google")));
 
-        let mas = parse_mas_list_output("497799835  Xcode  (16.2)\n1295203466 Windows App (11.1.0)\n");
+        let mas =
+            parse_mas_list_output("497799835  Xcode  (16.2)\n1295203466 Windows App (11.1.0)\n");
         assert_eq!(mas.get("xcode"), Some(&497799835));
         assert_eq!(mas.get("windows app"), Some(&1295203466));
     }

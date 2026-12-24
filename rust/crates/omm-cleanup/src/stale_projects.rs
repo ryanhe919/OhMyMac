@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
 };
-use omm_scanner::{calculate_path_size_bytes, days_since, is_macos_package_bundle, mtime_epoch_secs, now_epoch_secs};
+use omm_scanner::{
+    calculate_path_size_bytes, days_since, is_macos_package_bundle, mtime_epoch_secs,
+    now_epoch_secs,
+};
 use rayon::prelude::*;
 
 use crate::active_guard::ActiveUsageSnapshot;
@@ -93,7 +96,12 @@ const ARTIFACT_RULES: &[ArtifactRule] = &[
         language: "Python",
         dir_name: ".mypy_cache",
         is_prefix: false,
-        required_manifests: &["pyproject.toml", "mypy.ini", "setup.cfg", "requirements.txt"],
+        required_manifests: &[
+            "pyproject.toml",
+            "mypy.ini",
+            "setup.cfg",
+            "requirements.txt",
+        ],
         required_manifest_exts: &[],
         safe_by_default: true,
         rebuild_hint: "mypy 类型检查缓存，运行 `mypy` 时自动重建",
@@ -241,7 +249,12 @@ const ARTIFACT_RULES: &[ArtifactRule] = &[
         language: "Gradle",
         dir_name: ".gradle",
         is_prefix: false,
-        required_manifests: &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
+        required_manifests: &[
+            "build.gradle",
+            "build.gradle.kts",
+            "settings.gradle",
+            "settings.gradle.kts",
+        ],
         required_manifest_exts: &[],
         safe_by_default: true,
         rebuild_hint: "Gradle 项目级缓存，下次构建自动重建",
@@ -409,7 +422,13 @@ pub fn scan_stale_projects(
     config: &CleanupConfig,
     active_guard: &ActiveUsageSnapshot,
 ) -> Vec<CleanupItem> {
-    scan_stale_projects_with_threshold(roots, config, active_guard, DEFAULT_MIN_ARTIFACT_BYTES, now_epoch_secs())
+    scan_stale_projects_with_threshold(
+        roots,
+        config,
+        active_guard,
+        DEFAULT_MIN_ARTIFACT_BYTES,
+        now_epoch_secs(),
+    )
 }
 
 pub fn scan_stale_projects_with_threshold(
@@ -436,10 +455,16 @@ pub fn scan_stale_projects_with_threshold(
     // Evaluate project activity, size, and active service protection in parallel
     let mut items: Vec<CleanupItem> = candidates
         .into_par_iter()
-        .filter_map(|cand| evaluate_candidate(cand, config, active_guard, min_artifact_bytes, now_secs))
+        .filter_map(|cand| {
+            evaluate_candidate(cand, config, active_guard, min_artifact_bytes, now_secs)
+        })
         .collect();
 
-    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.title.cmp(&b.title)));
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.title.cmp(&b.title))
+    });
     items
 }
 
@@ -497,13 +522,13 @@ fn discover_candidates(
         }
         if let Some(rule) = match_artifact_rule(child_name, &file_names) {
             // Extra check for Python `venv`: make sure it actually contains pyvenv.cfg or bin/python
-            if rule.language == "Python" && matches!(rule.dir_name, ".venv" | "venv") {
-                if !child_path.join("pyvenv.cfg").exists()
-                    && !child_path.join("bin/python").exists()
-                    && !child_path.join("bin/python3").exists()
-                {
-                    continue;
-                }
+            if rule.language == "Python"
+                && matches!(rule.dir_name, ".venv" | "venv")
+                && !child_path.join("pyvenv.cfg").exists()
+                && !child_path.join("bin/python").exists()
+                && !child_path.join("bin/python3").exists()
+            {
+                continue;
             }
             matched_artifact_paths.insert(child_path.clone());
             out.push(CandidateArtifact {
@@ -522,7 +547,19 @@ fn discover_candidates(
         // Skip heavy known dependency/hidden folders even if manifest wasn't matched at this exact level
         if matches!(
             child_name.as_str(),
-            "node_modules" | ".venv" | "venv" | "target" | ".build" | "Pods" | ".git" | "__pycache__" | ".next" | ".nuxt" | ".gradle" | ".dart_tool" | ".terraform"
+            "node_modules"
+                | ".venv"
+                | "venv"
+                | "target"
+                | ".build"
+                | "Pods"
+                | ".git"
+                | "__pycache__"
+                | ".next"
+                | ".nuxt"
+                | ".gradle"
+                | ".dart_tool"
+                | ".terraform"
         ) {
             continue;
         }
@@ -604,7 +641,9 @@ fn evaluate_candidate(
             CleanupRiskLevel::Protected,
             CleanupActionKind::AdvisoryOnly,
             false,
-            format!("项目已 {inactive_days} 天未修改，但检测到正在运行或已配置为本地服务，已自动保护：{prot}"),
+            format!(
+                "项目已 {inactive_days} 天未修改，但检测到正在运行或已配置为本地服务，已自动保护：{prot}"
+            ),
         )
     } else if cand.rule.safe_by_default {
         (
@@ -652,7 +691,9 @@ fn evaluate_candidate(
         reason,
         rebuild_hint: Some(cand.rule.rebuild_hint.to_string()),
         group_id: Some(format!("project:{project_root_str}")),
-        group_title: Some(format!("休眠项目 · {project_name}（{inactive_days} 天未开发）")),
+        group_title: Some(format!(
+            "休眠项目 · {project_name}（{inactive_days} 天未开发）"
+        )),
         is_group_primary: false,
         project_root: Some(project_root_str),
         protection_reason: protection,
@@ -666,7 +707,12 @@ fn compute_project_latest_activity(project_root: &Path) -> Option<i64> {
     let mut latest: Option<i64> = None;
 
     // 1. Always inspect git activity signals if `.git` exists
-    for rel in [".git/HEAD", ".git/index", ".git/logs/HEAD", ".git/FETCH_HEAD"] {
+    for rel in [
+        ".git/HEAD",
+        ".git/index",
+        ".git/logs/HEAD",
+        ".git/FETCH_HEAD",
+    ] {
         if let Some(ts) = mtime_epoch_secs(&project_root.join(rel)) {
             latest = Some(latest.map_or(ts, |cur| cur.max(ts)));
         }
@@ -698,7 +744,10 @@ fn compute_project_latest_activity(project_root: &Path) -> Option<i64> {
             };
 
             if meta.is_dir() {
-                if name == ".git" || is_excluded_artifact_dir_name(name) || is_macos_package_bundle(&path) {
+                if name == ".git"
+                    || is_excluded_artifact_dir_name(name)
+                    || is_macos_package_bundle(&path)
+                {
                     continue;
                 }
                 stack.push((path, depth + 1));
@@ -785,7 +834,11 @@ mod tests {
         let active_js = tmp.path().join("active-webapp");
         fs::create_dir_all(active_js.join("node_modules/pkg")).unwrap();
         fs::write(active_js.join("package.json"), "{}").unwrap();
-        fs::write(active_js.join("node_modules/pkg/index.js"), "console.log(1)").unwrap();
+        fs::write(
+            active_js.join("node_modules/pkg/index.js"),
+            "console.log(1)",
+        )
+        .unwrap();
 
         // 3. Stale locally deployed Python service (90 days old, BUT running process uses .venv)
         let live_svc = tmp.path().join("local-bot-service");
@@ -803,10 +856,14 @@ mod tests {
         let mut cfg = CleanupConfig::default_macos();
         cfg.stale_project_days = 30;
 
-        let items = scan_stale_projects_with_threshold(&[tmp.path().to_path_buf()], &cfg, &guard, 0, now);
+        let items =
+            scan_stale_projects_with_threshold(&[tmp.path().to_path_buf()], &cfg, &guard, 0, now);
 
         // old-ml-script/.venv should be Safe & recommended
-        let py_item = items.iter().find(|i| i.title.contains("old-ml-script")).expect("stale python detected");
+        let py_item = items
+            .iter()
+            .find(|i| i.title.contains("old-ml-script"))
+            .expect("stale python detected");
         assert_eq!(py_item.risk, CleanupRiskLevel::Safe);
         assert_eq!(py_item.action, CleanupActionKind::MoveToTrash);
         assert!(py_item.recommended_selected);
@@ -816,7 +873,10 @@ mod tests {
         assert!(!items.iter().any(|i| i.title.contains("active-webapp")));
 
         // local-bot-service/.venv MUST be Protected & AdvisoryOnly & NOT selected
-        let svc_item = items.iter().find(|i| i.title.contains("local-bot-service")).expect("protected service surfaced");
+        let svc_item = items
+            .iter()
+            .find(|i| i.title.contains("local-bot-service"))
+            .expect("protected service surfaced");
         assert_eq!(svc_item.risk, CleanupRiskLevel::Protected);
         assert_eq!(svc_item.action, CleanupActionKind::AdvisoryOnly);
         assert!(!svc_item.recommended_selected);

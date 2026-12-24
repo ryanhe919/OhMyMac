@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  style-and-naming:
+    name: Google Style & Naming
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Ensure shellcheck is available
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            brew install shellcheck
+          fi
+
+      - name: Run Google style, formatting, and naming checks
+        run: ./scripts/check-style.sh
+
+  rust-tests:
+    name: Rust Workspace Tests & CLI Smoke
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Run Rust workspace tests
+        working-directory: rust
+        run: cargo test --workspace --all-targets
+
+      - name: Run omm CLI smoke checks
+        working-directory: rust
+        run: |
+          cargo run --quiet --bin omm -- ping --json
+          cargo run --quiet --bin omm -- check-safety /Applications/Example.app --json
+          set +e
+          cargo run --quiet --bin omm -- check-safety /System/Applications/Safari.app --json
+          status=$?
+          set -e
+          if [[ "$status" -ne 2 ]]; then
+            echo "Expected exit code 2 for protected path, got $status" >&2
+            exit 1
+          fi
+
+  swift-tests-and-build:
+    name: Swift Tests, Visual Verification & App Build
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (aarch64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Build Rust FFI core & UniFFI XCFramework
+        run: ./scripts/build-rust-core.sh
+
+      - name: Run OhMyMacCore Swift tests (UniFFI + Updater)
+        working-directory: apple/Packages/OhMyMacCore
+        run: swift test
+
+      - name: Run OhMyMacShell visual & stability tests
+        working-directory: apple/Packages/OhMyMacShell
+        run: swift test
+
+      - name: Upload visual test snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-test-snapshots
+          path: build/visual-tests
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Generate Xcode project and build OhMyMac.app
+        run: |
+          xcodegen generate --spec project.yml
+          xcodebuild \
+            -project OhMyMac.xcodeproj \
+            -scheme OhMyMac \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build

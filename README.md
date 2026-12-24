@@ -9,9 +9,10 @@
 - **跨语言桥接**：Mozilla UniFFI → `OhMyMacCoreFFI.xcframework`
 - **工程与构建**：XcodeGen（`project.yml`）+ `justfile`（非沙盒、默认面向 Apple Silicon `arm64`）
 
-## 架构文档
+## 文档
 
-完整架构设计、ADR 决策记录、数据流与模块边界见 [docs/architecture.md](docs/architecture.md)。
+- 架构设计与 ADR 决策记录：[docs/architecture.md](docs/architecture.md)
+- CI/CD、Google 规范检查、Tag 发布 `.dmg` 与应用内更新：[docs/cicd-and-release.md](docs/cicd-and-release.md)
 
 ## 快速开始
 
@@ -30,10 +31,16 @@ just build-core
 just gen-xcode
 open OhMyMac.xcodeproj
 
-# 3. 运行 Rust 测试与 Swift 包测试
+# 3. 检查 Google 代码风格与命名规范（自动格式化使用 `just format`）
+just lint
+
+# 4. 运行全部测试（Rust + Swift Core/更新器 + 视觉稳定测试）
 just test
 
-# 4. 直接运行复用同一内核的 CLI
+# 5. 本地构建并打包带 SHA-256 校验的 Apple Silicon .dmg 安装包
+just package-dmg 0.1.0
+
+# 6. 直接运行复用同一内核的 CLI
 just cli -- --help
 just cli -- ping
 ```

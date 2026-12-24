@@ -3,22 +3,22 @@
 import PackageDescription
 
 let package = Package(
-    name: "FeatureSoftware",
-    platforms: [
-        .macOS(.v15)
-    ],
-    products: [
-        .library(name: "FeatureSoftware", targets: ["FeatureSoftware"])
-    ],
-    dependencies: [
-        .package(path: "../OhMyMacCore"),
-        .package(path: "../OhMyMacUI"),
-    ],
-    targets: [
-        .target(
-            name: "FeatureSoftware",
-            dependencies: ["OhMyMacCore", "OhMyMacUI"],
-            path: "Sources/FeatureSoftware"
-        )
-    ]
+  name: "FeatureSoftware",
+  platforms: [
+    .macOS(.v15)
+  ],
+  products: [
+    .library(name: "FeatureSoftware", targets: ["FeatureSoftware"])
+  ],
+  dependencies: [
+    .package(path: "../OhMyMacCore"),
+    .package(path: "../OhMyMacUI"),
+  ],
+  targets: [
+    .target(
+      name: "FeatureSoftware",
+      dependencies: ["OhMyMacCore", "OhMyMacUI"],
+      path: "Sources/FeatureSoftware"
+    )
+  ]
 )

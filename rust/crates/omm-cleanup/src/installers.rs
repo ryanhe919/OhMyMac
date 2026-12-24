@@ -106,7 +106,9 @@ pub fn scan_old_installers(directories: &[PathBuf], config: &CleanupConfig) -> V
                 let reason = if is_primary {
                     format!("该组共 {count} 个安装包，此文件为最新版本（{ver_str}），默认保留")
                 } else {
-                    format!("已存在更新版本安装包（{newest_ver_label}），此旧版本（{ver_str}）可移入废纸篓")
+                    format!(
+                        "已存在更新版本安装包（{newest_ver_label}），此旧版本（{ver_str}）可移入废纸篓"
+                    )
                 };
 
                 items.push(CleanupItem {
@@ -127,7 +129,9 @@ pub fn scan_old_installers(directories: &[PathBuf], config: &CleanupConfig) -> V
                     action: CleanupActionKind::MoveToTrash,
                     recommended_selected: !is_primary,
                     reason,
-                    rebuild_hint: Some("移入废纸篓可随时恢复，需要时也可从官网或 Homebrew 重新获取".to_string()),
+                    rebuild_hint: Some(
+                        "移入废纸篓可随时恢复，需要时也可从官网或 Homebrew 重新获取".to_string(),
+                    ),
                     group_id: Some(group_id.clone()),
                     group_title: Some(group_title.clone()),
                     is_group_primary: is_primary,
@@ -242,12 +246,12 @@ fn collect_installers(directories: &[PathBuf], config: &CleanupConfig) -> Vec<In
                     continue;
                 }
                 stack.push((path, depth + 1));
-            } else if meta.is_file() {
-                if let Some(parsed) = parse_installer_file(&path, name, &meta) {
-                    let canon_file = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                    if visited_files.insert(canon_file) {
-                        result.push(parsed);
-                    }
+            } else if meta.is_file()
+                && let Some(parsed) = parse_installer_file(&path, name, &meta)
+            {
+                let canon_file = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if visited_files.insert(canon_file) {
+                    result.push(parsed);
                 }
             }
         }
@@ -256,7 +260,11 @@ fn collect_installers(directories: &[PathBuf], config: &CleanupConfig) -> Vec<In
     result
 }
 
-fn parse_installer_file(path: &Path, file_name: &str, meta: &fs::Metadata) -> Option<InstallerEntry> {
+fn parse_installer_file(
+    path: &Path,
+    file_name: &str,
+    meta: &fs::Metadata,
+) -> Option<InstallerEntry> {
     let lower = file_name.to_lowercase();
     let (stem, ext, is_archive) = if let Some(s) = lower.strip_suffix(".tar.gz") {
         (&file_name[..s.len()], "tar.gz".to_string(), true)
@@ -334,7 +342,11 @@ fn parse_app_and_version(stem: &str) -> Option<(String, String, Option<ParsedVer
             if !before.is_empty() {
                 name_part = before.to_string();
             } else {
-                name_part = format!("{}{}", &cleaned[..full_match.start()], &cleaned[full_match.end()..]);
+                name_part = format!(
+                    "{}{}",
+                    &cleaned[..full_match.start()],
+                    &cleaned[full_match.end()..]
+                );
             }
         }
     }
@@ -350,7 +362,7 @@ fn parse_app_and_version(stem: &str) -> Option<(String, String, Option<ParsedVer
     }
 
     let display_app = stripped
-        .split(|c: char| matches!(c, '-' | '_' | '.'))
+        .split(['-', '_', '.'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -413,7 +425,9 @@ fn discover_installed_app_versions() -> HashMap<String, InstalledAppVersion> {
 
 fn parse_bare_version(raw: &str) -> Option<ParsedVersion> {
     let cleaned = raw.trim().trim_start_matches('v').trim_start_matches('V');
-    let numeric_part = cleaned.split(|c: char| !c.is_ascii_digit() && c != '.').next()?;
+    let numeric_part = cleaned
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?;
     let nums: Vec<u64> = numeric_part
         .split('.')
         .filter_map(|p| p.parse::<u64>().ok())
@@ -457,7 +471,13 @@ mod tests {
         let kept_docker = docker_items.iter().find(|i| i.is_group_primary).unwrap();
         assert_eq!(kept_docker.title, "Docker-4.38.1-arm64.dmg");
         assert!(!kept_docker.recommended_selected);
-        assert_eq!(docker_items.iter().filter(|i| i.recommended_selected).count(), 2);
+        assert_eq!(
+            docker_items
+                .iter()
+                .filter(|i| i.recommended_selected)
+                .count(),
+            2
+        );
 
         let surge_items: Vec<_> = items
             .iter()

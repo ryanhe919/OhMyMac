@@ -25,10 +25,7 @@ const COMMON_PROJECT_DIRS: &[&str] = &[
 /// Returns the default config file path under `~/Library/Application Support/OhMyMac/cleanup_config.json`.
 pub fn default_config_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(
-        PathBuf::from(home)
-            .join("Library/Application Support/OhMyMac/cleanup_config.json"),
-    )
+    Some(PathBuf::from(home).join("Library/Application Support/OhMyMac/cleanup_config.json"))
 }
 
 /// Loads persisted `CleanupConfig`, falling back to `CleanupConfig::default_macos()` if missing or unreadable.
@@ -83,8 +80,9 @@ pub fn save_config_to(path: &Path, config: &CleanupConfig) -> Result<(), DomainE
 
 /// Saves `CleanupConfig` to the default macOS Application Support location.
 pub fn save_default_config(config: &CleanupConfig) -> Result<(), DomainError> {
-    let path = default_config_path()
-        .ok_or_else(|| DomainError::InvalidArgument("HOME environment variable is not set".into()))?;
+    let path = default_config_path().ok_or_else(|| {
+        DomainError::InvalidArgument("HOME environment variable is not set".into())
+    })?;
     save_config_to(&path, config)
 }
 

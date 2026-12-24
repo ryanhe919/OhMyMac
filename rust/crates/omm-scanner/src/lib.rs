@@ -147,14 +147,13 @@ pub fn parse_app_bundle_metadata(app_path: &Path) -> AppBundleMetadata {
         meta.sparkle_public_ed_key = get_str("SUPublicEDKey");
 
         // Extract explicit application group identifiers if declared in Info.plist.
-        if let Some(plist::Value::Array(groups)) =
-            dict.get("com.apple.security.application-groups")
+        if let Some(plist::Value::Array(groups)) = dict.get("com.apple.security.application-groups")
         {
             for g in groups {
-                if let Some(s) = g.as_string() {
-                    if !s.trim().is_empty() {
-                        meta.app_group_ids.push(s.trim().to_string());
-                    }
+                if let Some(s) = g.as_string()
+                    && !s.trim().is_empty()
+                {
+                    meta.app_group_ids.push(s.trim().to_string());
                 }
             }
         }
@@ -242,15 +241,25 @@ pub fn detect_macho_architecture(binary_path: &Path) -> BinaryArchitecture {
     // Single-architecture Mach-O
     if magic_le == MH_MAGIC_64 || magic_le == MH_MAGIC {
         let cpu = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-        return classify_cpu_flags(cpu == CPU_TYPE_ARM64, cpu == CPU_TYPE_X86_64 || cpu == CPU_TYPE_X86);
+        return classify_cpu_flags(
+            cpu == CPU_TYPE_ARM64,
+            cpu == CPU_TYPE_X86_64 || cpu == CPU_TYPE_X86,
+        );
     }
     if magic_be == MH_CIGAM_64 || magic_be == MH_CIGAM {
         let cpu = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
-        return classify_cpu_flags(cpu == CPU_TYPE_ARM64, cpu == CPU_TYPE_X86_64 || cpu == CPU_TYPE_X86);
+        return classify_cpu_flags(
+            cpu == CPU_TYPE_ARM64,
+            cpu == CPU_TYPE_X86_64 || cpu == CPU_TYPE_X86,
+        );
     }
 
     // Universal FAT Mach-O (FAT headers are always big-endian on disk)
-    if magic_be == FAT_MAGIC || magic_be == FAT_MAGIC_64 || magic_le == FAT_CIGAM || magic_le == FAT_CIGAM_64 {
+    if magic_be == FAT_MAGIC
+        || magic_be == FAT_MAGIC_64
+        || magic_le == FAT_CIGAM
+        || magic_le == FAT_CIGAM_64
+    {
         let is_fat64 = magic_be == FAT_MAGIC_64 || magic_le == FAT_CIGAM_64;
         let stride = if is_fat64 { 32usize } else { 20usize };
         let count = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
@@ -291,7 +300,10 @@ fn classify_cpu_flags(has_arm64: bool, has_intel: bool) -> BinaryArchitecture {
 }
 
 /// Detects architecture of an `.app` bundle by inspecting its main Mach-O executable.
-pub fn detect_app_architecture(app_path: &Path, executable_name: Option<&str>) -> BinaryArchitecture {
+pub fn detect_app_architecture(
+    app_path: &Path,
+    executable_name: Option<&str>,
+) -> BinaryArchitecture {
     let macos_dir = app_path.join("Contents/MacOS");
     if let Some(exec) = executable_name {
         let candidate = macos_dir.join(exec);
@@ -401,11 +413,7 @@ fn walk_disk_usage_serial(path: &Path) -> (u64, u32) {
 pub fn file_mtime_epoch(path: &Path) -> Option<u64> {
     let meta = fs::metadata(path).ok()?;
     let mtime = meta.mtime();
-    if mtime > 0 {
-        Some(mtime as u64)
-    } else {
-        None
-    }
+    if mtime > 0 { Some(mtime as u64) } else { None }
 }
 
 /// Lists immediate child directory names inside a directory (used for fast Homebrew metadata discovery).
@@ -435,11 +443,7 @@ pub fn list_child_directories(dir: &Path) -> Vec<(String, PathBuf)> {
 /// Returns actual on-disk bytes for a single file metadata (APFS `st_blocks * 512`, falling back to logical size).
 pub fn file_disk_bytes(meta: &fs::Metadata) -> u64 {
     let allocated = meta.blocks().saturating_mul(512);
-    if allocated > 0 {
-        allocated
-    } else {
-        meta.len()
-    }
+    if allocated > 0 { allocated } else { meta.len() }
 }
 
 /// Returns current Unix timestamp in seconds.
@@ -655,10 +659,18 @@ mod tests {
 
     #[test]
     fn detects_macos_package_bundles() {
-        assert!(is_macos_package_bundle(Path::new("/Applications/Safari.app")));
-        assert!(is_macos_package_bundle(Path::new("/Users/a/Pictures/Photos Library.photoslibrary")));
-        assert!(is_macos_package_bundle(Path::new("/Users/a/MyApp.xcodeproj")));
-        assert!(!is_macos_package_bundle(Path::new("/Users/a/Downloads/folder")));
+        assert!(is_macos_package_bundle(Path::new(
+            "/Applications/Safari.app"
+        )));
+        assert!(is_macos_package_bundle(Path::new(
+            "/Users/a/Pictures/Photos Library.photoslibrary"
+        )));
+        assert!(is_macos_package_bundle(Path::new(
+            "/Users/a/MyApp.xcodeproj"
+        )));
+        assert!(!is_macos_package_bundle(Path::new(
+            "/Users/a/Downloads/folder"
+        )));
     }
 
     #[test]
@@ -702,8 +714,7 @@ mod tests {
             assert!(
                 is_system,
                 "Safari should resolve under /System/ (path={:?}, resolved={:?})",
-                safaris[0].path,
-                safaris[0].resolved_path
+                safaris[0].path, safaris[0].resolved_path
             );
         }
     }
