@@ -1,14 +1,18 @@
+// 提供深度清理扫描阈值、目录范围、启用规则与忽略列表的配置弹窗。
+
 import AppKit
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
+/// 允许用户编辑并保存深度清理规则、扫描目录与忽略路径的设置弹窗。
 public struct CleanupSettingsSheet: View {
   @State private var draft: CleanupConfig
   private let onSave: (CleanupConfig) -> Void
   private let onReset: () -> Void
   private let onCancel: () -> Void
 
+  /// 使用当前配置与保存、重置、取消回调初始化设置弹窗。
   public init(
     initialConfig: CleanupConfig,
     onSave: @escaping (CleanupConfig) -> Void,
@@ -78,8 +82,6 @@ public struct CleanupSettingsSheet: View {
       }
     }
   }
-
-  // MARK: - Thresholds
 
   private var thresholdsCard: some View {
     GlassSurfaceCard(padding: 14, cornerRadius: 15) {
@@ -194,8 +196,6 @@ public struct CleanupSettingsSheet: View {
     }
   }
 
-  // MARK: - Project Roots
-
   private var projectRootsCard: some View {
     GlassSurfaceCard(padding: 14, cornerRadius: 15) {
       VStack(alignment: .leading, spacing: 10) {
@@ -238,8 +238,6 @@ public struct CleanupSettingsSheet: View {
     }
   }
 
-  // MARK: - Duplicate / Installer / Large File Directories
-
   private var scanDirectoriesCard: some View {
     GlassSurfaceCard(padding: 14, cornerRadius: 15) {
       VStack(alignment: .leading, spacing: 10) {
@@ -276,8 +274,6 @@ public struct CleanupSettingsSheet: View {
       }
     }
   }
-
-  // MARK: - Categories Toggle Grid
 
   private var categoriesCard: some View {
     GlassSurfaceCard(padding: 14, cornerRadius: 15) {
@@ -325,8 +321,6 @@ public struct CleanupSettingsSheet: View {
     }
   }
 
-  // MARK: - Ignore List
-
   private var ignoredPathsCard: some View {
     GlassSurfaceCard(padding: 14, cornerRadius: 15) {
       VStack(alignment: .leading, spacing: 8) {
@@ -357,8 +351,7 @@ public struct CleanupSettingsSheet: View {
     }
   }
 
-  // MARK: - Reusable Row Builders
-
+  /// 构建单个阈值配置项的标题说明与右侧预设选项区。
   private func thresholdRow<Controls: View>(
     title: String,
     subtitle: String,
@@ -386,6 +379,7 @@ public struct CleanupSettingsSheet: View {
     }
   }
 
+  /// 渲染单个阈值预设胶囊按钮。
   private func presetChip(_ label: String, isSelected: Bool, action: @escaping () -> Void)
     -> some View
   {
@@ -405,6 +399,7 @@ public struct CleanupSettingsSheet: View {
     .buttonStyle(.plain)
   }
 
+  /// 渲染带单项移除按钮的目录路径列表。
   private func directoryChipList(paths: [String], onRemove: @escaping (String) -> Void) -> some View
   {
     VStack(spacing: 5) {
@@ -438,6 +433,7 @@ public struct CleanupSettingsSheet: View {
     }
   }
 
+  /// 打开系统目录选择器并返回用户选定的目录路径。
   @MainActor
   private func pickFolder(prompt: String) -> String? {
     let panel = NSOpenPanel()

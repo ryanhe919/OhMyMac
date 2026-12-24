@@ -19,6 +19,11 @@ let package = Package(
       name: "FeatureCleanup",
       dependencies: ["OhMyMacCore", "OhMyMacUI"],
       path: "Sources/FeatureCleanup"
-    )
+    ),
+    .testTarget(
+      name: "FeatureCleanupTests",
+      dependencies: ["FeatureCleanup", "OhMyMacCore", "OhMyMacUI"],
+      path: "Tests/FeatureCleanupTests"
+    ),
   ]
 )

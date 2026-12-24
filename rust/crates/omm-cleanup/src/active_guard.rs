@@ -1,9 +1,28 @@
+//! 活跃进程、常驻服务与容器挂载路径的保护状态采集与匹配。
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Describes an active process, persistent macOS service, cron job, or Docker container
-/// currently using or referencing a filesystem path.
+const EXCLUDED_SYSTEM_ROOTS: &[&str] = &[
+    // 排除匹配过宽的系统根目录路径
+    "/",
+    "/Users",
+    "/Applications",
+    "/tmp",
+    "/private/tmp",
+    "/var",
+];
+
+const EXCLUDED_SYSTEM_PREFIXES: &[&str] = &[
+    // 排除系统内置库与框架目录前缀
+    "/System/",
+    "/usr/lib/",
+    "/usr/libexec/",
+    "/Library/Apple/",
+];
+
+/// 描述被活跃进程、系统服务、定时任务或容器引用的路径信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivePathReference {
     pub path: PathBuf,
@@ -11,16 +30,14 @@ pub struct ActivePathReference {
     pub source_description: String,
 }
 
-/// Point-in-time snapshot of live processes, LaunchAgents/Daemons, crontab entries,
-/// and Docker container bind mounts used to protect locally deployed services and live libraries.
+/// 某一时刻系统活跃进程、常驻服务与容器挂载路径的保护快照。
 #[derive(Debug, Default, Clone)]
 pub struct ActiveUsageSnapshot {
     references: Vec<ActivePathReference>,
 }
 
 impl ActiveUsageSnapshot {
-    /// Captures live system usage across running processes, LaunchAgents/Daemons, crontab,
-    /// and optional Docker container bind mounts.
+    /// 采集当前系统的活跃进程、常驻服务、定时任务及容器挂载路径快照。
     pub fn collect(docker_bind_mounts: Vec<(String, PathBuf)>) -> Self {
         let mut refs = Vec::new();
         collect_running_processes(&mut refs);
@@ -39,7 +56,7 @@ impl ActiveUsageSnapshot {
         Self { references: refs }
     }
 
-    /// Creates a deterministic snapshot from explicit references (for unit tests).
+    /// 根据显式路径引用列表构建确定性的活跃占用快照。
     pub fn from_references(entries: Vec<(PathBuf, String)>) -> Self {
         let mut refs = Vec::new();
         for (path, desc) in entries {
@@ -48,8 +65,7 @@ impl ActiveUsageSnapshot {
         Self { references: refs }
     }
 
-    /// Checks whether either `artifact_path` or its parent `project_root` is actively used
-    /// by a running process, loaded library, LaunchAgent/Daemon, cron job, or Docker bind mount.
+    /// 检查目标产物路径或其所属项目根目录是否受活跃占用保护。
     pub fn check_protection(
         &self,
         project_root: Option<&Path>,
@@ -59,7 +75,6 @@ impl ActiveUsageSnapshot {
         let project_canon = project_root.and_then(|p| fs::canonicalize(p).ok());
 
         for entry in &self.references {
-            // Direct hit: an active process / library / service resides inside the artifact itself
             if path_matches_scope(
                 &entry.path,
                 entry.canonical_path.as_deref(),
@@ -69,7 +84,6 @@ impl ActiveUsageSnapshot {
                 return Some(format!("依赖目录正在被使用：{}", entry.source_description));
             }
 
-            // Project-level hit: a running process / Launchd service / Docker container is rooted in this project
             if let Some(root) = project_root
                 && path_matches_scope(
                     &entry.path,
@@ -87,17 +101,13 @@ impl ActiveUsageSnapshot {
         None
     }
 
-    /// Checks whether a standalone directory (e.g. a ~/Library app directory) is currently used by a live process.
+    /// 检查单个独立目录路径是否正在被活跃进程或服务使用。
     pub fn is_path_in_use(&self, path: &Path) -> Option<String> {
         self.check_protection(None, path)
     }
-
-    pub fn reference_count(&self) -> usize {
-        self.references.len()
-    }
 }
 
-/// Returns true if `active_path` is equal to `scope` or lives inside `scope` (e.g., `/proj/.venv/bin/python` inside `/proj/.venv`).
+/// 判断活跃路径是否命中或位于指定作用域目录内。
 fn path_matches_scope(
     active_raw: &Path,
     active_canon: Option<&Path>,
@@ -115,17 +125,14 @@ fn path_matches_scope(
     false
 }
 
+/// 过滤无效或过宽的路径并向引用列表追加一条活跃路径记录。
 fn push_reference(refs: &mut Vec<ActivePathReference>, path: PathBuf, source_description: String) {
     if !path.is_absolute() {
         return;
     }
-    // Ignore overly broad system roots that would cause false protection matches
-    if path == Path::new("/")
-        || path == Path::new("/Users")
-        || path == Path::new("/Applications")
-        || path == Path::new("/tmp")
-        || path == Path::new("/private/tmp")
-        || path == Path::new("/var")
+    if EXCLUDED_SYSTEM_ROOTS
+        .iter()
+        .any(|root| path == Path::new(root))
     {
         return;
     }
@@ -142,6 +149,7 @@ fn push_reference(refs: &mut Vec<ActivePathReference>, path: PathBuf, source_des
     });
 }
 
+/// 采集当前运行中进程命令行引用的绝对路径。
 fn collect_running_processes(refs: &mut Vec<ActivePathReference>) {
     let Ok(output) = Command::new("/bin/ps")
         .args(["-axo", "pid=,comm=,args="])
@@ -156,39 +164,43 @@ fn collect_running_processes(refs: &mut Vec<ActivePathReference>) {
     let current_pid = std::process::id().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout);
     for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(pid) = parts.next() else {
-            continue;
-        };
-        if pid == current_pid {
-            continue;
-        }
-        let Some(comm) = parts.next() else {
-            continue;
-        };
-        let proc_name = Path::new(comm)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(comm);
+        collect_process_line(line, &current_pid, refs);
+    }
+}
 
-        for token in trimmed.split_whitespace().skip(1) {
-            for candidate in extract_paths_from_token(token) {
-                push_reference(
-                    refs,
-                    candidate,
-                    format!("运行中进程 {proc_name} (PID {pid})"),
-                );
-            }
+/// 解析单行进程信息并提取其中引用的路径记录。
+fn collect_process_line(line: &str, current_pid: &str, refs: &mut Vec<ActivePathReference>) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let Some(pid) = parts.next() else {
+        return;
+    };
+    if pid == current_pid {
+        return;
+    }
+    let Some(comm) = parts.next() else {
+        return;
+    };
+    let proc_name = Path::new(comm)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(comm);
+
+    for token in trimmed.split_whitespace().skip(1) {
+        for candidate in extract_paths_from_token(token) {
+            push_reference(
+                refs,
+                candidate,
+                format!("运行中进程 {proc_name} (PID {pid})"),
+            );
         }
     }
 }
 
-/// Captures current working directories (`cwd`) and memory-mapped binaries/shared libraries (`txt`)
-/// of user processes via a single lightweight `lsof` pass — catches live `.venv/lib/*.so` and `node_modules/*.node`.
+/// 采集用户进程当前工作目录及已加载可执行与动态库路径。
 fn collect_lsof_cwd_and_txt(refs: &mut Vec<ActivePathReference>) {
     let Ok(output) = Command::new("/usr/sbin/lsof")
         .args(["-nP", "-d", "cwd,txt", "-F", "pcn"])
@@ -212,11 +224,9 @@ fn collect_lsof_cwd_and_txt(refs: &mut Vec<ActivePathReference>) {
             if active_pid == current_pid || !name.starts_with('/') {
                 continue;
             }
-            // Skip Apple system libraries to keep snapshot compact and fast
-            if name.starts_with("/System/")
-                || name.starts_with("/usr/lib/")
-                || name.starts_with("/usr/libexec/")
-                || name.starts_with("/Library/Apple/")
+            if EXCLUDED_SYSTEM_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
             {
                 continue;
             }
@@ -229,6 +239,7 @@ fn collect_lsof_cwd_and_txt(refs: &mut Vec<ActivePathReference>) {
     }
 }
 
+/// 采集已启用的系统与用户常驻服务配置中引用的路径。
 fn collect_launchd_services(refs: &mut Vec<ActivePathReference>) {
     let mut plist_dirs = vec![
         PathBuf::from("/Library/LaunchAgents"),
@@ -239,55 +250,75 @@ fn collect_launchd_services(refs: &mut Vec<ActivePathReference>) {
     }
 
     for dir in plist_dirs {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("plist") {
-                continue;
-            }
-            let Ok(val) = plist::Value::from_file(&path) else {
-                continue;
-            };
-            let Some(dict) = val.as_dictionary() else {
-                continue;
-            };
-            // Skip explicitly disabled LaunchAgents
-            if dict.get("Disabled").and_then(|v| v.as_boolean()) == Some(true) {
-                continue;
-            }
-            let label = dict
-                .get("Label")
-                .and_then(|v| v.as_string())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| {
-                    path.file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("launchd")
-                        .to_string()
-                });
-            let desc = format!("系统常驻服务 Launchd ({label})");
+        collect_launchd_dir(&dir, refs);
+    }
+}
 
-            if let Some(wd) = dict.get("WorkingDirectory").and_then(|v| v.as_string()) {
-                push_reference(refs, PathBuf::from(wd), desc.clone());
-            }
-            if let Some(prog) = dict.get("Program").and_then(|v| v.as_string()) {
-                push_reference(refs, PathBuf::from(prog), desc.clone());
-            }
-            if let Some(args) = dict.get("ProgramArguments").and_then(|v| v.as_array()) {
-                for arg in args {
-                    if let Some(s) = arg.as_string() {
-                        for candidate in extract_paths_from_token(s) {
-                            push_reference(refs, candidate, desc.clone());
-                        }
-                    }
-                }
-            }
+/// 遍历单个常驻服务配置目录并收集其中的有效路径引用。
+fn collect_launchd_dir(dir: &Path, refs: &mut Vec<ActivePathReference>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("plist") {
+            collect_launchd_plist(&path, refs);
         }
     }
 }
 
+/// 解析单个常驻服务配置文件并记录其工作目录与启动路径。
+fn collect_launchd_plist(path: &Path, refs: &mut Vec<ActivePathReference>) {
+    let Ok(val) = plist::Value::from_file(path) else {
+        return;
+    };
+    let Some(dict) = val.as_dictionary() else {
+        return;
+    };
+    if dict.get("Disabled").and_then(|v| v.as_boolean()) == Some(true) {
+        return;
+    }
+    let label = dict
+        .get("Label")
+        .and_then(|v| v.as_string())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("launchd")
+                .to_string()
+        });
+    let desc = format!("系统常驻服务 Launchd ({label})");
+
+    if let Some(wd) = dict.get("WorkingDirectory").and_then(|v| v.as_string()) {
+        push_reference(refs, PathBuf::from(wd), desc.clone());
+    }
+    if let Some(prog) = dict.get("Program").and_then(|v| v.as_string()) {
+        push_reference(refs, PathBuf::from(prog), desc.clone());
+    }
+    collect_launchd_program_args(dict, &desc, refs);
+}
+
+/// 从常驻服务启动参数列表中提取绝对路径引用。
+fn collect_launchd_program_args(
+    dict: &plist::Dictionary,
+    desc: &str,
+    refs: &mut Vec<ActivePathReference>,
+) {
+    let Some(args) = dict.get("ProgramArguments").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for arg in args {
+        let Some(text) = arg.as_string() else {
+            continue;
+        };
+        for candidate in extract_paths_from_token(text) {
+            push_reference(refs, candidate, desc.to_string());
+        }
+    }
+}
+
+/// 采集当前用户定时任务配置中引用的绝对路径。
 fn collect_crontab_paths(refs: &mut Vec<ActivePathReference>) {
     let Ok(output) = Command::new("/usr/bin/crontab").arg("-l").output() else {
         return;
@@ -309,6 +340,7 @@ fn collect_crontab_paths(refs: &mut Vec<ActivePathReference>) {
     }
 }
 
+/// 从命令行片段中提取可能存在的绝对文件系统路径。
 fn extract_paths_from_token(token: &str) -> Vec<PathBuf> {
     let mut results = Vec::new();
     let cleaned = token.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')'));
@@ -326,6 +358,7 @@ fn extract_paths_from_token(token: &str) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    /// 验证活跃保护快照能够准确保护运行中产物与常驻项目服务。
     #[test]
     fn active_guard_protects_matching_artifact_and_project_service() {
         let snapshot = ActiveUsageSnapshot::from_references(vec![
@@ -343,7 +376,6 @@ mod tests {
             ),
         ]);
 
-        // Direct venv binary hit
         let hit1 = snapshot.check_protection(
             Some(Path::new("/Users/dev/Projects/api-service")),
             Path::new("/Users/dev/Projects/api-service/.venv"),
@@ -351,7 +383,6 @@ mod tests {
         assert!(hit1.is_some());
         assert!(hit1.unwrap().contains("python3"));
 
-        // Project-level Launchd service hit protects sibling node_modules
         let hit2 = snapshot.check_protection(
             Some(Path::new("/Users/dev/Projects/cron-worker")),
             Path::new("/Users/dev/Projects/cron-worker/node_modules"),
@@ -359,7 +390,6 @@ mod tests {
         assert!(hit2.is_some());
         assert!(hit2.unwrap().contains("Launchd"));
 
-        // Docker bind mount protects project target
         let hit3 = snapshot.check_protection(
             Some(Path::new("/Users/dev/Projects/web-docker")),
             Path::new("/Users/dev/Projects/web-docker/target"),
@@ -367,7 +397,6 @@ mod tests {
         assert!(hit3.is_some());
         assert!(hit3.unwrap().contains("Docker"));
 
-        // Unrelated dormant project is NOT blocked
         let miss = snapshot.check_protection(
             Some(Path::new("/Users/dev/Projects/old-demo")),
             Path::new("/Users/dev/Projects/old-demo/.venv"),

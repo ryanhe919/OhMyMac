@@ -1,0 +1,271 @@
+// 提供完全磁盘访问权限检测、系统设置跳转、应用重启与引导浮窗停靠定位服务
+import AppKit
+import Darwin
+import Foundation
+
+/// 完全磁盘访问权限的检测结果与宿主上下文信息
+public struct FullDiskAccessStatus: Equatable, Sendable {
+  public let isGranted: Bool
+  public let checkedProbePath: String
+  public let appBundleURL: URL
+  public let isInApplicationsFolder: Bool
+
+  /// 创建完全磁盘访问权限检测状态实例
+  public init(
+    isGranted: Bool,
+    checkedProbePath: String,
+    appBundleURL: URL,
+    isInApplicationsFolder: Bool
+  ) {
+    self.isGranted = isGranted
+    self.checkedProbePath = checkedProbePath
+    self.appBundleURL = appBundleURL
+    self.isInApplicationsFolder = isInApplicationsFolder
+  }
+
+  public var appDisplayName: String {
+    let raw = appBundleURL.deletingPathExtension().lastPathComponent
+    return raw.isEmpty ? "OhMyMac" : raw
+  }
+
+  public var appPath: String {
+    appBundleURL.path
+  }
+}
+
+extension MacOSHostServices {
+  /// 系统设置窗口当前在屏幕上的位置与前台激活状态快照
+  public struct SystemSettingsWindowInfo: Equatable, Sendable {
+    public let frame: CGRect
+    public let isFrontmost: Bool
+
+    /// 创建系统设置窗口位置快照
+    public init(frame: CGRect, isFrontmost: Bool) {
+      self.frame = frame
+      self.isFrontmost = isFrontmost
+    }
+  }
+
+  /// 引导浮窗相对于目标窗口的停靠侧边方向
+  public enum DockEdge: Equatable, Sendable {
+    case trailingOfTarget
+    case leadingOfTarget
+  }
+
+  /// 引导浮窗计算后的屏幕坐标与停靠侧边结果
+  public struct CoachDockPlacement: Equatable, Sendable {
+    public let frame: CGRect
+    public let edge: DockEdge
+
+    /// 创建引导浮窗停靠位置结果
+    public init(frame: CGRect, edge: DockEdge) {
+      self.frame = frame
+      self.edge = edge
+    }
+  }
+
+  /// 检测当前应用的完全磁盘访问权限授权状态及探测路径上下文
+  public static func fullDiskAccessStatus() -> FullDiskAccessStatus {
+    let bundleURL = currentAppBundleURL
+    let path = bundleURL.path
+    let inApplications =
+      path.hasPrefix("/Applications/")
+      || path.hasPrefix(
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/").path
+      )
+
+    let systemTCC = "/Library/Application Support/com.apple.TCC/TCC.db"
+    if FileManager.default.fileExists(atPath: systemTCC) {
+      let granted = canReadFileUnderTCC(path: systemTCC)
+      return FullDiskAccessStatus(
+        isGranted: granted,
+        checkedProbePath: systemTCC,
+        appBundleURL: bundleURL,
+        isInApplicationsFolder: inApplications
+      )
+    }
+
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let fallbackDirs = [
+      home.appendingPathComponent("Library/Safari").path,
+      home.appendingPathComponent("Library/Mail").path,
+    ]
+    for dir in fallbackDirs where FileManager.default.fileExists(atPath: dir) {
+      let granted = canReadDirectoryUnderTCC(path: dir)
+      return FullDiskAccessStatus(
+        isGranted: granted,
+        checkedProbePath: dir,
+        appBundleURL: bundleURL,
+        isInApplicationsFolder: inApplications
+      )
+    }
+
+    return FullDiskAccessStatus(
+      isGranted: false,
+      checkedProbePath: systemTCC,
+      appBundleURL: bundleURL,
+      isInApplicationsFolder: inApplications
+    )
+  }
+
+  /// 判断当前应用是否已具备完全磁盘访问权限
+  public static func hasFullDiskAccess() -> Bool {
+    fullDiskAccessStatus().isGranted
+  }
+
+  public static var requiresManualFullDiskAccessDrillDown: Bool {
+    ProcessInfo.processInfo.isOperatingSystemAtLeast(
+      OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+    )
+  }
+
+  /// 打开系统设置的隐私与安全性完全磁盘访问权限界面
+  @MainActor
+  public static func openFullDiskAccessSettings() {
+    _ = fullDiskAccessStatus()
+
+    let modernURL = URL(
+      string:
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
+    let legacyURL = URL(
+      string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+
+    if let modernURL, NSWorkspace.shared.open(modernURL) {
+      if !requiresManualFullDiskAccessDrillDown {
+        Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(450))
+          NSWorkspace.shared.open(modernURL)
+        }
+      }
+      return
+    }
+    if let legacyURL {
+      NSWorkspace.shared.open(legacyURL)
+    }
+  }
+
+  /// 重新启动当前运行的应用实例并在新实例拉起成功后退出旧进程
+  @MainActor
+  public static func relaunchCurrentApp() {
+    let bundleURL = currentAppBundleURL
+    guard bundleURL.pathExtension == "app" else { return }
+
+    let config = NSWorkspace.OpenConfiguration()
+    config.createsNewApplicationInstance = true
+    NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
+      guard error == nil else { return }
+      Task { @MainActor in
+        NSApp.terminate(nil)
+      }
+    }
+  }
+
+  /// 读取当前屏幕上系统设置窗口的坐标区域与前台状态
+  @MainActor
+  public static func systemSettingsWindowInfo() -> SystemSettingsWindowInfo? {
+    let bundleID = "com.apple.systempreferences"
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
+      !app.isTerminated,
+      !app.isHidden
+    else {
+      return nil
+    }
+
+    let targetPID = app.processIdentifier
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard let rawList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]
+    else {
+      return nil
+    }
+
+    let mainScreenHeight = CGDisplayBounds(CGMainDisplayID()).height
+    var bestFrame: CGRect?
+    var bestArea: CGFloat = 0
+
+    for entry in rawList {
+      guard let pid = entry[kCGWindowOwnerPID as String] as? Int32, pid == targetPID,
+        let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
+        let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+        let cgRect = CGRect(dictionaryRepresentation: boundsDict),
+        cgRect.width >= 380, cgRect.height >= 260
+      else {
+        continue
+      }
+
+      let area = cgRect.width * cgRect.height
+      if area > bestArea {
+        bestArea = area
+        let appKitY = mainScreenHeight - cgRect.origin.y - cgRect.height
+        bestFrame = CGRect(
+          x: cgRect.origin.x, y: appKitY, width: cgRect.width, height: cgRect.height)
+      }
+    }
+
+    guard let frame = bestFrame else { return nil }
+    let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    let isFrontmost = (frontBundle == bundleID || frontBundle == Bundle.main.bundleIdentifier)
+    return SystemSettingsWindowInfo(frame: frame, isFrontmost: isFrontmost)
+  }
+
+  /// 计算紧邻目标窗口停靠且受限于可见屏幕边界的引导浮窗位置
+  public static func computeCoachDockPlacement(
+    targetFrame: CGRect,
+    panelSize: CGSize,
+    visibleScreenFrame: CGRect,
+    gap: CGFloat = 14
+  ) -> CoachDockPlacement {
+    let margin: CGFloat = 12
+    let rightX = targetFrame.maxX + gap
+    let leftX = targetFrame.minX - gap - panelSize.width
+
+    let fitsRight = rightX + panelSize.width <= visibleScreenFrame.maxX - margin
+    let fitsLeft = leftX >= visibleScreenFrame.minX + margin
+
+    let chosenX: CGFloat
+    let edge: DockEdge
+    if fitsRight {
+      chosenX = rightX
+      edge = .trailingOfTarget
+    } else if fitsLeft {
+      chosenX = leftX
+      edge = .leadingOfTarget
+    } else {
+      let spaceRight = visibleScreenFrame.maxX - targetFrame.maxX
+      let spaceLeft = targetFrame.minX - visibleScreenFrame.minX
+      if spaceRight >= spaceLeft {
+        chosenX = max(
+          visibleScreenFrame.minX + margin, visibleScreenFrame.maxX - panelSize.width - margin)
+        edge = .trailingOfTarget
+      } else {
+        chosenX = min(
+          visibleScreenFrame.maxX - panelSize.width - margin, visibleScreenFrame.minX + margin)
+        edge = .leadingOfTarget
+      }
+    }
+
+    let idealY = targetFrame.maxY - panelSize.height - 8
+    let minY = visibleScreenFrame.minY + margin
+    let maxY = max(minY, visibleScreenFrame.maxY - panelSize.height - margin)
+    let clampedY = min(max(idealY, minY), maxY)
+
+    return CoachDockPlacement(
+      frame: CGRect(x: chosenX, y: clampedY, width: panelSize.width, height: panelSize.height),
+      edge: edge
+    )
+  }
+
+  /// 探测当前进程是否具备受隐私保护文件的只读访问权限
+  private static func canReadFileUnderTCC(path: String) -> Bool {
+    let fd = Darwin.open(path, O_RDONLY)
+    if fd >= 0 {
+      Darwin.close(fd)
+      return true
+    }
+    return false
+  }
+
+  /// 探测当前进程是否具备受隐私保护目录的读取访问权限
+  private static func canReadDirectoryUnderTCC(path: String) -> Bool {
+    (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil
+  }
+}

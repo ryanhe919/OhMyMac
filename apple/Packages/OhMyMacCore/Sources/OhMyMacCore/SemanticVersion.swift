@@ -1,11 +1,15 @@
+// 提供遵循语义化版本规范的版本号解析、格式化与比较模型。
+
 import Foundation
 
-/// SemVer 2.0.0 version model used for comparing the installed app against GitHub Release tags.
+/// 表示并比较遵循语义化版本规范的应用版本号。
 public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, CustomStringConvertible {
+  /// 表示语义化版本号中的单个预发布标识符。
   public enum PrereleaseIdentifier: Equatable, Hashable, Comparable, Sendable {
     case numeric(Int)
     case alphanumeric(String)
 
+    /// 从原始文本构造数字或字母数字预发布标识符。
     public init(_ raw: String) {
       if !raw.isEmpty, raw.allSatisfy(\.isASCII), raw.allSatisfy(\.isNumber), let value = Int(raw) {
         self = .numeric(value)
@@ -14,6 +18,7 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
       }
     }
 
+    /// 返回预发布标识符的原始文本形式。
     public var rawValue: String {
       switch self {
       case .numeric(let value): String(value)
@@ -21,16 +26,17 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
       }
     }
 
+    /// 按语义化版本优先级比较两个预发布标识符的大小。
     public static func < (lhs: Self, rhs: Self) -> Bool {
       switch (lhs, rhs) {
-      case (.numeric(let l), .numeric(let r)):
-        return l < r
+      case (.numeric(let left), .numeric(let right)):
+        return left < right
       case (.numeric, .alphanumeric):
         return true
       case (.alphanumeric, .numeric):
         return false
-      case (.alphanumeric(let l), .alphanumeric(let r)):
-        return l < r
+      case (.alphanumeric(let left), .alphanumeric(let right)):
+        return left < right
       }
     }
   }
@@ -41,6 +47,7 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
   public let prerelease: [PrereleaseIdentifier]
   public let buildMetadata: String?
 
+  /// 使用显式版本分段创建语义化版本实例。
   public init(
     major: Int,
     minor: Int,
@@ -55,6 +62,7 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
     self.buildMetadata = buildMetadata
   }
 
+  /// 从版本标签或版本字符串解析语义化版本实例。
   public init?(_ rawString: String) {
     var trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
@@ -116,8 +124,10 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
     self.buildMetadata = buildMeta
   }
 
+  /// 指示当前版本号是否属于预发布版本。
   public var isPrerelease: Bool { !prerelease.isEmpty }
 
+  /// 返回不包含前缀的标准版本号字符串。
   public var description: String {
     var result = "\(major).\(minor).\(patch)"
     if !prerelease.isEmpty {
@@ -129,8 +139,10 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
     return result
   }
 
+  /// 返回带版本前缀的发布标签字符串。
   public var tagString: String { "v\(description)" }
 
+  /// 判断两个版本号在核心版本与预发布段上是否相等。
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.major == rhs.major
       && lhs.minor == rhs.minor
@@ -138,6 +150,7 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
       && lhs.prerelease == rhs.prerelease
   }
 
+  /// 将参与相等性判定的版本分段写入哈希器。
   public func hash(into hasher: inout Hasher) {
     hasher.combine(major)
     hasher.combine(minor)
@@ -145,6 +158,7 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
     hasher.combine(prerelease)
   }
 
+  /// 按语义化版本优先级比较两个版本号的先后顺序。
   public static func < (lhs: Self, rhs: Self) -> Bool {
     if lhs.major != rhs.major { return lhs.major < rhs.major }
     if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
@@ -158,8 +172,8 @@ public struct SemanticVersion: Equatable, Hashable, Comparable, Sendable, Custom
     case (false, true):
       return true
     case (false, false):
-      for (l, r) in zip(lhs.prerelease, rhs.prerelease) where l != r {
-        return l < r
+      for (left, right) in zip(lhs.prerelease, rhs.prerelease) where left != right {
+        return left < right
       }
       return lhs.prerelease.count < rhs.prerelease.count
     }

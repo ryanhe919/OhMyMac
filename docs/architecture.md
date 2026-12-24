@@ -111,9 +111,18 @@ OhMyMac/
 ├── project.yml                     # XcodeGen 工程声明（生成 OhMyMac.xcodeproj）
 ├── README.md
 ├── docs/
-│   └── architecture.md             # 本架构文档
+│   ├── architecture.md             # 本架构文档
+│   ├── code-standards.md           # 企业级代码规范、注释、复杂度与五大类测试标准
+│   └── cicd-and-release.md         # 高并发 CI/CD、供应链安全审计与发布流水线
 ├── scripts/
-│   └── build-rust-core.sh          # 编译 Rust -> 生成 UniFFI Swift -> 打包 XCFramework
+│   ├── build-rust-core.sh          # 编译 Rust -> 生成 UniFFI Swift -> 打包 XCFramework
+│   ├── check-style.sh              # 企业级全量静态质量、格式化、Clippy 与 ShellCheck 门禁
+│   ├── check_code_quality.py       # 注释/行数/复杂度/架构边界/静态安全检查入口（配合 scripts/quality/）
+│   ├── format-all.sh               # Swift 与 Rust 一键格式化
+│   ├── install-hooks.sh            # 本地 Git pre-commit 质量门禁安装脚本
+│   ├── package-dmg.sh              # Release 构建、签名/公证与 DMG 打包
+│   ├── run_test_report.py          # 五大类测试全量执行与分类耗时报表生成
+│   └── verify-app-bundle.sh        # OhMyMac.app 产物结构、架构与本地化 E2E 冒烟校验
 │
 ├── rust/                           # Cargo Workspace
 │   ├── Cargo.toml

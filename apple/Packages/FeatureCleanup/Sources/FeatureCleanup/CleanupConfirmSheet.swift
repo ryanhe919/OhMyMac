@@ -1,7 +1,10 @@
+// 提供深度清理执行前的二次确认与执行结果展示弹窗。
+
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
+/// 展示待清理清单复核、不可逆风险确认以及执行完成后结果的弹窗视图。
 public struct CleanupConfirmSheet: View {
   @Bindable private var store: CleanupStore
   private let onClose: () -> Void
@@ -9,6 +12,7 @@ public struct CleanupConfirmSheet: View {
   @State private var confirmedIrreversible = false
   @State private var executionSummary: CleanupExecutionSummary?
 
+  /// 使用清理状态管理器与关闭回调初始化确认弹窗。
   public init(store: CleanupStore, onClose: @escaping () -> Void) {
     self.store = store
     self.onClose = onClose
@@ -161,6 +165,7 @@ public struct CleanupConfirmSheet: View {
     }
   }
 
+  /// 渲染清理执行完成后的总释放空间与逐项结果明细。
   private func resultContent(_ summary: CleanupExecutionSummary) -> some View {
     OhMyMacScrollView {
       VStack(alignment: .leading, spacing: 12) {
@@ -266,6 +271,7 @@ public struct CleanupConfirmSheet: View {
     .padding(.vertical, 14)
   }
 
+  /// 渲染确认清单中的单条紧凑预览行。
   private func compactItemRow(_ item: CleanupItem) -> some View {
     HStack(spacing: 8) {
       Image(systemName: item.category.systemImage)

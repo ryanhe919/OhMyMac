@@ -1,17 +1,20 @@
+// 提供独立于核心模块的界面层多语言文本查找能力。
+
 import Foundation
 import Synchronization
 
-/// Lightweight locale-aware lookup for `OhMyMacUI` so the UI package stays decoupled
-/// from `OhMyMacCore` while following `@Environment(\.locale)` seamlessly.
+/// 根据界面环境语言读取界面包内的本地化文案。
 public enum UILocalizer {
-  private static let missingSentinel = "\u{0000}__OHMYMAC_UI_MISSING__\u{0000}"
-  private static let bundleCache = Mutex<[String: Bundle]>([:])
+  private static let missingSentinel = "\u{0000}__OHMYMAC_UI_MISSING__\u{0000}"  // 缺失键值哨兵标记
+  private static let bundleCache = Mutex<[String: Bundle]>([:])  // 语言资源包缓存
 
+  /// 按指定区域设置查找对应键名的本地化文案。
   static func tr(_ key: String, locale: Locale) -> String {
     let code = resolveCode(for: locale)
     return lookup(key, code: code)
   }
 
+  /// 按指定区域设置查找本地化模板并格式化动态参数。
   static func tr(_ key: String, locale: Locale, _ first: CVarArg, _ rest: CVarArg...) -> String {
     let code = resolveCode(for: locale)
     let format = lookup(key, code: code)
@@ -20,6 +23,7 @@ public enum UILocalizer {
     return String(format: format, locale: Locale(identifier: code), arguments: args)
   }
 
+  /// 读取指定语言编码对应的完整本地化键值词典。
   public static func stringsTable(forLanguageCode code: String) -> [String: String]? {
     guard
       let lprojPath = Bundle.module.path(forResource: code, ofType: "lproj"),
@@ -32,6 +36,7 @@ public enum UILocalizer {
     return dict
   }
 
+  /// 将环境区域设置映射为支持的语言目录编码。
   private static func resolveCode(for locale: Locale) -> String {
     let id = locale.identifier.lowercased()
     if id.hasPrefix("zh") {
@@ -46,6 +51,7 @@ public enum UILocalizer {
     return "en"
   }
 
+  /// 在目标语言与回退语言中按优先级查找文案。
   private static func lookup(_ key: String, code: String) -> String {
     if let value = resolve(key, inCode: code) {
       return value
@@ -57,12 +63,14 @@ public enum UILocalizer {
     return key
   }
 
+  /// 从指定语言目录包解析单个键名对应的文案。
   private static func resolve(_ key: String, inCode code: String) -> String? {
     guard let bundle = bundle(forCode: code) else { return nil }
     let value = bundle.localizedString(forKey: key, value: missingSentinel, table: nil)
     return value == missingSentinel ? nil : value
   }
 
+  /// 获取并缓存指定语言编码对应的资源包实例。
   private static func bundle(forCode code: String) -> Bundle? {
     if let cached = bundleCache.withLock({ $0[code] }) {
       return cached

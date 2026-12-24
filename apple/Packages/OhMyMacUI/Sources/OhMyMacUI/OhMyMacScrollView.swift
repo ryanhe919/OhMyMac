@@ -1,12 +1,14 @@
+// 提供不占用布局宽度的悬浮式自定义纵向滚动容器。
+
 import SwiftUI
 
-/// Scroll metrics tracked via macOS 15+ `onScrollGeometryChange`.
+/// 记录滚动容器当前的纵向偏移、内容高度与可视视口高度。
 private struct OverlayScrollMetrics: Equatable, Sendable {
   let offsetY: CGFloat
   let contentHeight: CGFloat
   let viewportHeight: CGFloat
 
-  static let zero = OverlayScrollMetrics(offsetY: 0, contentHeight: 0, viewportHeight: 0)
+  static let zero = Self(offsetY: 0, contentHeight: 0, viewportHeight: 0)  // 初始零值滚动指标
 
   var isScrollable: Bool {
     contentHeight > viewportHeight + 1.0 && viewportHeight > 0
@@ -21,9 +23,7 @@ private struct OverlayScrollMetrics: Equatable, Sendable {
   }
 }
 
-/// Vertical scroll container that NEVER reserves legacy scrollbar gutter width (0.0pt page squeeze),
-/// hides the scrollbar at rest, reveals a sleek translucent floating thumb while scrolling,
-/// fades out smoothly once scrolling finishes, and supports hover expansion & thumb dragging.
+/// 隐藏系统滚动条槽位并以悬浮滑块支持滚动指示与拖拽定位的纵向滚动容器。
 public struct OhMyMacScrollView<Content: View>: View {
   private let trailingInset: CGFloat
   private let verticalTrackInset: CGFloat
@@ -40,6 +40,7 @@ public struct OhMyMacScrollView<Content: View>: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  /// 初始化自定义悬浮滚动条容器及其边距与预览显示配置。
   public init(
     trailingInset: CGFloat = 3,
     verticalTrackInset: CGFloat = 6,
@@ -56,8 +57,6 @@ public struct OhMyMacScrollView<Content: View>: View {
     ScrollView(.vertical) {
       content
     }
-    // Always disable native macOS scrollbar gutter so external mice or "Always show scroll bars"
-    // NEVER reserve ~15pt layout width or cause horizontal card squeeze/jitter.
     .scrollIndicators(.never, axes: .vertical)
     .scrollPosition($scrollPosition)
     .ohMyMacSoftScrollEdge()
@@ -114,7 +113,6 @@ public struct OhMyMacScrollView<Content: View>: View {
         let thumbWidth: CGFloat = (isHoveringTrack || isDraggingThumb) ? 7.5 : 5.5
 
         ZStack(alignment: .topTrailing) {
-          // Subtle hover track pill only when pointer actively interacts with scrollbar.
           if isHoveringTrack || isDraggingThumb {
             Capsule()
               .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06))
@@ -186,6 +184,7 @@ public struct OhMyMacScrollView<Content: View>: View {
     }
   }
 
+  /// 滚动触发时临时显示滑块并重新安排自动隐藏。
   private func revealTemporarily() {
     hideTask?.cancel()
     if !isIndicatorVisible {
@@ -196,6 +195,7 @@ public struct OhMyMacScrollView<Content: View>: View {
     scheduleAutoHide()
   }
 
+  /// 延迟隐藏不再交互的悬浮滚动条滑块。
   private func scheduleAutoHide() {
     hideTask?.cancel()
     hideTask = Task {

@@ -1,12 +1,12 @@
-import AppKit
+// 完全磁盘访问权限悬浮引导的步骤模型、共享状态与高亮蒙层视图。
+
 import Observation
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
-/// Progressive single-step states for the Codex-style live floating permission coach.
+/// 完全磁盘访问权限悬浮向导的渐进式步骤定义。
 public enum FDACoachStep: Int, CaseIterable, Identifiable, Sendable {
-  /// Required on macOS 27.3+ where `Privacy_AllFiles` opens top-level Privacy & Security.
   case openFullDiskAccessPane = 0
   case addApp = 1
   case enableToggle = 2
@@ -25,6 +25,7 @@ public enum FDACoachStep: Int, CaseIterable, Identifiable, Sendable {
     }
   }
 
+  /// 返回当前系统权限入口模式对应的引导步骤序列。
   public static func guideSteps(requiresManualDrillDown: Bool) -> [FDACoachStep] {
     if requiresManualDrillDown {
       return [.openFullDiskAccessPane, .addApp, .enableToggle, .relaunch]
@@ -33,7 +34,7 @@ public enum FDACoachStep: Int, CaseIterable, Identifiable, Sendable {
   }
 }
 
-/// Shared observable state synchronizing the floating Coach Panel and the click-through Spotlight Overlay.
+/// 同步悬浮引导面板与高亮蒙层的可观察会话状态。
 @MainActor
 @Observable
 public final class FDACoachSession {
@@ -46,6 +47,7 @@ public final class FDACoachSession {
   public var isCheckingStatus = false
   public var hasDraggedApp = false
 
+  /// 初始化权限引导会话状态。
   public init(
     fdaStatus: FullDiskAccessStatus = MacOSHostServices.fullDiskAccessStatus(),
     requiresManualDrillDown: Bool = MacOSHostServices.requiresManualFullDiskAccessDrillDown,
@@ -72,11 +74,13 @@ public final class FDACoachSession {
     FDACoachStep.guideSteps(requiresManualDrillDown: requiresManualDrillDown)
   }
 
+  /// 返回指定步骤在当前引导序列中的展示序号。
   public func stepNumber(for step: FDACoachStep) -> Int {
     guard let idx = guideSteps.firstIndex(of: step) else { return guideSteps.count }
     return idx + 1
   }
 
+  /// 将当前引导进度推进至下一个步骤。
   public func advanceStep() {
     guard let idx = guideSteps.firstIndex(of: currentStep), idx + 1 < guideSteps.count else {
       return
@@ -84,6 +88,7 @@ public final class FDACoachSession {
     currentStep = guideSteps[idx + 1]
   }
 
+  /// 将当前引导进度回退至上一个步骤。
   public func previousStep() {
     if currentStep == .granted {
       currentStep = guideSteps.first ?? .addApp
@@ -96,14 +101,13 @@ public final class FDACoachSession {
   }
 }
 
-// MARK: - Panel A: Click-Through Spotlight Highlight Drawn Over macOS System Settings
-
-/// Only the outline floats over System Settings. All instructions stay in the companion panel.
+/// 覆盖在系统设置窗口之上的点击穿透式高亮框视图。
 public struct SystemSettingsSpotlightOverlayView: View {
   @Bindable var session: FDACoachSession
   let glowPadding: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  /// 初始化系统设置窗口高亮蒙层视图。
   public init(session: FDACoachSession, glowPadding: CGFloat = 16) {
     self.session = session
     self.glowPadding = glowPadding
@@ -148,6 +152,7 @@ public struct SystemSettingsSpotlightOverlayView: View {
     .accessibilityHidden(true)
   }
 
+  /// 绘制指定区域的高亮边框轮廓。
   private func outline(_ rect: CGRect, tint: Color = OhMyMacTheme.accentBlue, dashed: Bool = false)
     -> some View
   {
@@ -156,480 +161,5 @@ public struct SystemSettingsSpotlightOverlayView: View {
       .shadow(color: tint.opacity(0.15), radius: 4)
       .frame(width: rect.width, height: rect.height)
       .position(x: rect.midX, y: rect.midY)
-  }
-}
-
-// MARK: - Floating permission guide
-
-public struct FullDiskAccessCoachCardView: View {
-  @Bindable var session: FDACoachSession
-  let onOpenSettings: () -> Void
-  let onCheckNow: () -> Void
-  let onRelaunch: () -> Void
-  let onClose: () -> Void
-
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-  public init(
-    session: FDACoachSession,
-    onOpenSettings: @escaping () -> Void = { MacOSHostServices.openFullDiskAccessSettings() },
-    onCheckNow: @escaping () -> Void = {},
-    onRelaunch: @escaping () -> Void = { MacOSHostServices.relaunchCurrentApp() },
-    onClose: @escaping () -> Void = {}
-  ) {
-    self.session = session
-    self.onOpenSettings = onOpenSettings
-    self.onCheckNow = onCheckNow
-    self.onRelaunch = onRelaunch
-    self.onClose = onClose
-  }
-
-  public var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      header
-      if session.currentStep == .granted {
-        MacArtwork.crystal.view(72).frame(maxWidth: .infinity).padding(.vertical, 26)
-      } else {
-        progress.padding(.vertical, 8)
-      }
-
-      VStack(alignment: .leading, spacing: 6) {
-        Text(title).font(.system(size: 19, weight: .semibold))
-          .accessibilityAddTraits(.isHeader)
-        Text(instruction)
-          .foregroundStyle(OhMyMacTheme.detail)
-          .lineSpacing(3)
-          .fixedSize(horizontal: false, vertical: true)
-        stepContent.padding(.top, 9)
-      }
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: session.currentStep)
-      Spacer(minLength: 10)
-
-      MacControlGroup {
-        HStack {
-          if session.currentStep != session.guideSteps.first && session.currentStep != .granted {
-            Button(L10n.tr("fda.coach.previous")) { session.previousStep() }.buttonStyle(
-              MacButtonStyle())
-          }
-          Spacer()
-          if session.currentStep == .granted {
-            Button(L10n.tr("common.done"), action: onClose).buttonStyle(MacButtonStyle(.primary))
-          } else if session.currentStep == .relaunch {
-            Button(L10n.tr("fda.coach.relaunchApp"), action: onRelaunch)
-              .buttonStyle(MacButtonStyle(.primary))
-              .disabled(session.fdaStatus.appBundleURL.pathExtension != "app")
-          } else {
-            Button(L10n.tr("fda.coach.next")) { session.advanceStep() }.buttonStyle(
-              MacButtonStyle(.primary))
-          }
-        }
-      }
-      .padding(.bottom, 14)
-
-      if session.currentStep != .granted {
-        MacRule()
-        HStack(spacing: 8) {
-          Text(
-            session.isSystemSettingsVisible
-              ? L10n.tr("fda.coach.waiting") : L10n.tr("fda.coach.settingsClosed")
-          )
-          .font(.system(size: 12))
-          .foregroundStyle(OhMyMacTheme.detail)
-          Spacer()
-          MacControlGroup {
-            HStack(spacing: 6) {
-              Button(L10n.tr("fda.coach.reopenSettings"), action: onOpenSettings)
-              Button(
-                session.isCheckingStatus
-                  ? L10n.tr("fda.guide.checking") : L10n.tr("fda.guide.recheck"),
-                action: onCheckNow
-              )
-              .disabled(session.isCheckingStatus)
-            }
-            .buttonStyle(MacButtonStyle(.link))
-          }
-        }
-        .padding(.top, 9)
-      }
-    }
-    .padding(.top, 14).padding(.horizontal, 16).padding(.bottom, 12)
-    .frame(width: 356, height: 392)
-    .font(.system(size: 13))
-    .foregroundStyle(OhMyMacTheme.ink)
-    .macGlassPanel(cornerRadius: 26)
-  }
-
-  private var header: some View {
-    HStack(spacing: 9) {
-      MacArtwork.mark.view(26)
-      Text(L10n.tr("fda.coach.title")).fontWeight(.semibold)
-      if session.currentStep != .granted {
-        Text("\(session.stepNumber(for: session.currentStep)) / \(session.guideSteps.count)")
-          .font(.system(size: 12).monospacedDigit()).foregroundStyle(OhMyMacTheme.detail)
-      }
-      Spacer()
-      MacControlGroup(spacing: 6) {
-        HStack(spacing: 8) {
-          MacIconButton(
-            session.showSpotlightOverlay
-              ? L10n.tr("fda.coach.hideHighlight") : L10n.tr("fda.coach.showHighlight"),
-            symbol: session.showSpotlightOverlay ? "viewfinder.circle.fill" : "viewfinder.circle",
-            style: .accessory
-          ) { session.showSpotlightOverlay.toggle() }
-          MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close, action: onClose)
-            .keyboardShortcut(.cancelAction)
-        }
-      }
-    }
-  }
-
-  private var progress: some View {
-    HStack(spacing: 4) {
-      ForEach(session.guideSteps) { step in
-        Button {
-          session.currentStep = step
-        } label: {
-          Capsule()
-            .fill(
-              step.rawValue <= session.currentStep.rawValue
-                ? OhMyMacTheme.primaryButton : OhMyMacTheme.edge
-            )
-            .frame(height: 4)
-            .frame(height: 24)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(step.shortLabel)
-        .accessibilityLabel(
-          L10n.tr("fda.coach.stepAccessibility", session.stepNumber(for: step), step.shortLabel)
-        )
-        .accessibilityAddTraits(step == session.currentStep ? .isSelected : [])
-      }
-    }
-  }
-
-  private var title: String {
-    switch session.currentStep {
-    case .openFullDiskAccessPane: L10n.tr("fda.coach.title.openPane")
-    case .addApp: L10n.tr("fda.coach.title.addApp")
-    case .enableToggle: L10n.tr("fda.coach.title.enable")
-    case .relaunch: L10n.tr("fda.coach.title.relaunch")
-    case .granted: L10n.tr("fda.coach.title.granted")
-    }
-  }
-
-  private var instruction: String {
-    switch session.currentStep {
-    case .openFullDiskAccessPane: L10n.tr("fda.coach.desc.openPane")
-    case .addApp: L10n.tr("fda.coach.desc.addApp")
-    case .enableToggle: L10n.tr("fda.coach.desc.enable")
-    case .relaunch: L10n.tr("fda.coach.desc.relaunch")
-    case .granted: L10n.tr("fda.coach.desc.granted")
-    }
-  }
-
-  @ViewBuilder
-  private var stepContent: some View {
-    switch session.currentStep {
-    case .openFullDiskAccessPane:
-      exampleRow {
-        Image(systemName: "checkmark.shield").foregroundStyle(OhMyMacTheme.accentBlue)
-        Text("Full Disk Access")
-        Spacer()
-        Image(systemName: "chevron.right")
-      }
-    case .addApp:
-      exampleRow {
-        MacArtwork.mark.view(34)
-        Text("\(session.fdaStatus.appDisplayName).app").lineLimit(1)
-        Spacer()
-        Image(systemName: session.hasDraggedApp ? "arrow.up.doc" : "circle.grid.2x2.fill")
-          .foregroundStyle(OhMyMacTheme.detail)
-      }
-      .contentShape(Rectangle())
-      .onDrag {
-        session.hasDraggedApp = true
-        return NSItemProvider(object: session.fdaStatus.appBundleURL as NSURL)
-      }
-      .help(L10n.tr("fda.coach.dragHelp", session.fdaStatus.appPath))
-      AccessPathActions(status: session.fdaStatus)
-    case .enableToggle:
-      exampleRow {
-        MacArtwork.mark.view(32)
-        Text("OhMyMac")
-        Spacer()
-        AccessSwitchIllustration()
-      }
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(L10n.tr("fda.switchLabel"))
-    case .relaunch:
-      exampleRow {
-        Image(systemName: "arrow.clockwise")
-        Text(L10n.tr("fda.coach.relaunchRow"))
-      }
-    case .granted:
-      EmptyView()
-    }
-  }
-
-  private func exampleRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    return HStack(spacing: 10) { content() }
-      .padding(.horizontal, 13)
-      .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-      .background {
-        if reduceTransparency {
-          shape.fill(OhMyMacTheme.paper)
-        } else {
-          shape.fill(.thinMaterial)
-        }
-      }
-      .overlay(shape.strokeBorder(OhMyMacTheme.edge, lineWidth: 0.8))
-  }
-}
-
-// MARK: - Live Two-Panel Floating Coach Coordinator
-
-/// Coordinates launching macOS System Settings together with:
-/// 1. A click-through floating Spotlight Overlay tracking System Settings' live window bounds.
-/// 2. A floating non-activating Liquid Glass Coach Card docked cleanly beside System Settings.
-@MainActor
-public final class FullDiskAccessCoachController {
-  public static let shared = FullDiskAccessCoachController()
-
-  private let coachSize = CGSize(width: 356, height: 392)
-  private let spotlightGlowPadding: CGFloat = 16
-
-  private var session: FDACoachSession?
-  private var coachPanel: NSPanel?
-  private var spotlightPanel: NSPanel?
-  private var trackingTask: Task<Void, Never>?
-  private var onStatusChanged: ((FullDiskAccessStatus) -> Void)?
-  private var canRelaunch: () -> Bool = { true }
-  private var userDraggedCoachPanel = false
-  private var lastAppliedCoachOrigin: CGPoint?
-
-  private init() {}
-
-  public var isRunning: Bool {
-    coachPanel != nil
-  }
-
-  public func start(
-    canRelaunch: @escaping () -> Bool = { true },
-    onStatusChanged: ((FullDiskAccessStatus) -> Void)? = nil
-  ) {
-    self.canRelaunch = canRelaunch
-    self.onStatusChanged = onStatusChanged
-
-    // Always jump System Settings directly to Privacy & Security -> Full Disk Access.
-    MacOSHostServices.openFullDiskAccessSettings()
-
-    if let existingPanel = coachPanel, let existingSession = session {
-      refreshStatus(for: existingSession)
-      existingPanel.orderFrontRegardless()
-      return
-    }
-
-    let initialStatus = MacOSHostServices.fullDiskAccessStatus()
-    let newSession = FDACoachSession(
-      fdaStatus: initialStatus,
-      showSpotlightOverlay: true,
-      isSystemSettingsVisible: true
-    )
-    self.session = newSession
-    self.userDraggedCoachPanel = false
-    self.lastAppliedCoachOrigin = nil
-
-    setupPanels(for: newSession)
-    startTrackingLoop()
-  }
-
-  public func stop() {
-    trackingTask?.cancel()
-    trackingTask = nil
-
-    spotlightPanel?.orderOut(nil)
-    spotlightPanel?.close()
-    spotlightPanel = nil
-
-    coachPanel?.orderOut(nil)
-    coachPanel?.close()
-    coachPanel = nil
-
-    session = nil
-    onStatusChanged = nil
-  }
-
-  private func setupPanels(for session: FDACoachSession) {
-    // 1. Click-through Spotlight Overlay Panel (never steals clicks or focus)
-    let spotlight = NSPanel(
-      contentRect: CGRect(x: 100, y: 100, width: 700, height: 500),
-      styleMask: [.borderless, .nonactivatingPanel],
-      backing: .buffered,
-      defer: false
-    )
-    spotlight.isReleasedWhenClosed = false
-    spotlight.level = .floating
-    spotlight.backgroundColor = .clear
-    spotlight.isOpaque = false
-    spotlight.hasShadow = false
-    spotlight.ignoresMouseEvents = true
-    spotlight.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-
-    let spotlightHost = NSHostingView(
-      rootView: SystemSettingsSpotlightOverlayView(
-        session: session,
-        glowPadding: spotlightGlowPadding
-      )
-    )
-    spotlightHost.sizingOptions = []
-    spotlight.contentView = spotlightHost
-    self.spotlightPanel = spotlight
-
-    // 2. Interactive Floating Liquid Glass Coach Card Panel (stays above System Settings!)
-    let initialScreen = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-    let fallbackRect = CGRect(
-      x: initialScreen.maxX - coachSize.width - 28,
-      y: initialScreen.maxY - coachSize.height - 48,
-      width: coachSize.width,
-      height: coachSize.height
-    )
-
-    let coach = NSPanel(
-      contentRect: fallbackRect,
-      styleMask: [.borderless, .nonactivatingPanel],
-      backing: .buffered,
-      defer: false
-    )
-    coach.isReleasedWhenClosed = false
-    coach.level = .floating
-    coach.backgroundColor = .clear
-    coach.isOpaque = false
-    coach.hasShadow = true
-    coach.isMovableByWindowBackground = true
-    coach.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-
-    let coachView = FullDiskAccessCoachCardView(
-      session: session,
-      onOpenSettings: {
-        MacOSHostServices.openFullDiskAccessSettings()
-      },
-      onCheckNow: { [weak self] in
-        guard let self, let current = self.session else { return }
-        current.isCheckingStatus = true
-        self.refreshStatus(for: current)
-        Task { @MainActor in
-          try? await Task.sleep(for: .milliseconds(250))
-          current.isCheckingStatus = false
-        }
-      },
-      onRelaunch: { [weak self] in
-        guard self?.canRelaunch() ?? true else { return }
-        MacOSHostServices.relaunchCurrentApp()
-      },
-      onClose: { [weak self] in
-        self?.stop()
-      }
-    )
-    .frame(width: coachSize.width)
-
-    let coachHost = NSHostingView(rootView: coachView)
-    coachHost.sizingOptions = [.intrinsicContentSize]
-    coach.contentView = coachHost
-    coach.orderFrontRegardless()
-    self.coachPanel = coach
-  }
-
-  private func startTrackingLoop() {
-    trackingTask?.cancel()
-    trackingTask = Task { @MainActor [weak self] in
-      var tickCount = 0
-      while !Task.isCancelled {
-        guard let self, let session = self.session else { break }
-
-        self.syncWindowPositions(session: session)
-
-        // Poll real TCC status every ~1 second (every 5th 200ms tick).
-        if tickCount % 5 == 0 {
-          self.refreshStatus(for: session)
-        }
-        tickCount += 1
-
-        try? await Task.sleep(for: .milliseconds(200))
-      }
-    }
-  }
-
-  private func syncWindowPositions(session: FDACoachSession) {
-    guard let coachPanel, let spotlightPanel else { return }
-
-    // Detect if the user manually dragged the coach panel away from our last docked origin.
-    if let lastOrigin = lastAppliedCoachOrigin {
-      let currentOrigin = coachPanel.frame.origin
-      if hypot(currentOrigin.x - lastOrigin.x, currentOrigin.y - lastOrigin.y) > 8 {
-        userDraggedCoachPanel = true
-      }
-    }
-
-    guard let settingsInfo = MacOSHostServices.systemSettingsWindowInfo() else {
-      session.isSystemSettingsVisible = false
-      spotlightPanel.orderOut(nil)
-      return
-    }
-
-    session.isSystemSettingsVisible = true
-
-    // Update click-through Spotlight Overlay directly over System Settings when frontmost & enabled.
-    if session.showSpotlightOverlay && settingsInfo.isFrontmost {
-      let overlayFrame = settingsInfo.frame.insetBy(
-        dx: -spotlightGlowPadding,
-        dy: -spotlightGlowPadding
-      )
-      if spotlightPanel.frame != overlayFrame {
-        spotlightPanel.setFrame(overlayFrame, display: true)
-      }
-      if !spotlightPanel.isVisible {
-        spotlightPanel.orderFrontRegardless()
-      }
-    } else {
-      spotlightPanel.orderOut(nil)
-    }
-
-    // Dock Coach Card cleanly next to System Settings unless manually repositioned by user.
-    if !userDraggedCoachPanel {
-      let containingScreen =
-        NSScreen.screens.first(where: {
-          $0.frame.intersects(settingsInfo.frame)
-        }) ?? NSScreen.main
-      let visibleFrame =
-        containingScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-      let fittingHeight = max(coachPanel.contentView?.fittingSize.height ?? coachSize.height, 260)
-      let placement = MacOSHostServices.computeCoachDockPlacement(
-        targetFrame: settingsInfo.frame,
-        panelSize: CGSize(width: coachSize.width, height: fittingHeight),
-        visibleScreenFrame: visibleFrame
-      )
-      session.dockEdge = placement.edge
-      if coachPanel.frame != placement.frame {
-        coachPanel.setFrame(placement.frame, display: true)
-      }
-      lastAppliedCoachOrigin = coachPanel.frame.origin
-    }
-  }
-
-  private func refreshStatus(for session: FDACoachSession) {
-    let latest = MacOSHostServices.fullDiskAccessStatus()
-    let wasGranted = session.fdaStatus.isGranted
-    session.fdaStatus = latest
-    if latest.isGranted && session.currentStep != .granted {
-      session.currentStep = .granted
-    } else if !latest.isGranted && session.currentStep == .granted {
-      session.currentStep = session.guideSteps.first ?? .addApp
-    }
-    if latest.isGranted != wasGranted {
-      onStatusChanged?(latest)
-    }
   }
 }

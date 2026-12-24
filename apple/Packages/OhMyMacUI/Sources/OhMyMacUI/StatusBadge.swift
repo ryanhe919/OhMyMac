@@ -1,7 +1,8 @@
+// 提供场景指标卡、状态徽章、状态胶囊、空态卡片、搜索框与单行截断文本组件。
+
 import SwiftUI
 
-/// Compact Surge-style overview scene card ("场景卡") with fixed height so cards stay
-/// pixel-aligned across empty, populated, loading, and long-label states.
+/// 展示固定高度的概览场景指标卡片并支持点击筛选。
 public struct SceneMetricCard: View {
   public let title: String
   public let value: String
@@ -15,6 +16,7 @@ public struct SceneMetricCard: View {
   @State private var isHovered = false
   @Environment(\.locale) private var locale
 
+  /// 初始化场景指标卡片的标题、数值、副标题、视觉状态与点击动作。
   public init(
     title: String,
     value: String,
@@ -102,13 +104,14 @@ public struct SceneMetricCard: View {
   }
 }
 
-/// Compact pill badge with bounded width and automatic full-text hover tooltip.
+/// 展示限定最大宽度并带悬停完整提示的胶囊状态徽章。
 public struct StatusBadge: View {
   public let title: String
   public let systemImage: String?
   public let tint: Color
   public let maxWidth: CGFloat?
 
+  /// 初始化状态徽章的文案、可选图标、着色与最大宽度。
   public init(
     _ title: String,
     systemImage: String? = nil,
@@ -146,9 +149,9 @@ public struct StatusBadge: View {
   }
 }
 
-/// Fixed-height status capsule displayed inside the unified header bar.
-/// Cross-fades smoothly between idle, scanning, and error states without resizing the window or header.
+/// 在顶部标题栏展示空闲、忙碌进度与错误状态的固定高度胶囊。
 public struct FixedStatusPill: View {
+  /// 定义状态胶囊支持的空闲、忙碌与错误展示模式。
   public enum Mode: Equatable, Sendable {
     case idle(text: String, tint: Color)
     case busy(message: String, fraction: Double)
@@ -157,6 +160,7 @@ public struct FixedStatusPill: View {
 
   private let mode: Mode
 
+  /// 使用指定状态模式初始化标题栏状态胶囊。
   public init(mode: Mode) {
     self.mode = mode
   }
@@ -214,7 +218,7 @@ public struct FixedStatusPill: View {
   }
 }
 
-/// Reusable empty-state surface card matching Surge's unified aesthetic.
+/// 展示带图标、说明与可选主操作按钮的空状态卡片。
 public struct GlassEmptyStateCard: View {
   private let title: String
   private let subtitle: String
@@ -224,6 +228,7 @@ public struct GlassEmptyStateCard: View {
   private let actionIcon: String?
   private let action: (() -> Void)?
 
+  /// 初始化空状态卡片的标题、副标题、图标及可选引导操作。
   public init(
     title: String,
     subtitle: String,
@@ -279,12 +284,14 @@ public struct GlassEmptyStateCard: View {
   }
 }
 
+/// 支持快捷键聚焦与一键清空的毛玻璃胶囊搜索输入框。
 public struct GlassSearchField: View {
   @Binding private var text: String
   @FocusState private var focused: Bool
   @Environment(\.locale) private var locale
   private let prompt: String
 
+  /// 初始化搜索输入框的文本绑定与占位提示语。
   public init(text: Binding<String>, prompt: String) {
     self._text = text
     self.prompt = prompt
@@ -330,13 +337,14 @@ public struct GlassSearchField: View {
   }
 }
 
-/// Single-line truncated text that always reveals full text on hover.
+/// 单行截断显示并在鼠标悬停时展示完整内容的文本视图。
 public struct TruncatedTooltipText: View {
   private let text: String
   private let font: Font
   private let color: Color
   private let truncationMode: Text.TruncationMode
 
+  /// 初始化单行截断文本的内容、字体、颜色与截断方式。
   public init(
     _ text: String,
     font: Font = .body,
@@ -358,6 +366,3 @@ public struct TruncatedTooltipText: View {
       .help(text)
   }
 }
-
-/// Backward-compatible alias in case any caller references `MetricTile`.
-public typealias MetricTile = SceneMetricCard

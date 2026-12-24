@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
+# 构建 Release 版 OhMyMac.app、执行代码签名与公证并生成带校验和的 DMG 安装包
+
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENTITLEMENTS_PATH="$ROOT_DIR/apple/OhMyMacApp/Resources/OhMyMac.entitlements"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" # 仓库根目录路径
+ENTITLEMENTS_PATH="$ROOT_DIR/apple/OhMyMacApp/Resources/OhMyMac.entitlements" # 应用签名权限文件路径
 
+# 输出脚本使用帮助与环境变量说明
 usage() {
   cat <<'EOF'
 Usage: scripts/package-dmg.sh [options]
@@ -18,23 +21,19 @@ Options:
   --output-dir <dir>       Output directory for .dmg and .sha256 (default: dist)
   --skip-rust-build        Reuse existing release XCFramework without rebuilding Rust
   -h, --help               Show this help message
-
-Optional signing & notarization environment variables:
-  DEVELOPER_ID_APPLICATION   Codesign identity (e.g. "Developer ID Application: ...")
-  APPLE_ID                   Apple ID email for notarytool
-  APPLE_APP_SPECIFIC_PASSWORD App-specific password for notarytool
-  APPLE_TEAM_ID              Apple Developer Team ID for notarytool
 EOF
 }
 
+# 校验语义化版本号格式是否合法
 validate_semver() {
   local version="$1"
   if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-    echo "ERROR: Invalid semantic version '$version' (expected e.g. 0.2.0 or 0.2.0-beta.1)." >&2
+    echo "ERROR: Invalid semantic version '$version'." >&2
     exit 1
   fi
 }
 
+# 对构建完成的 OhMyMac.app 执行签名与完整性验证
 sign_app_bundle() {
   local app_path="$1"
   if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
@@ -44,22 +43,22 @@ sign_app_bundle() {
       --sign "$DEVELOPER_ID_APPLICATION" \
       "$app_path"
   else
-    echo "==> Signing OhMyMac.app with Ad-hoc signature (no DEVELOPER_ID_APPLICATION set)"
-    codesign --force --deep --sign - \
+    echo "==> Signing OhMyMac.app with Ad-hoc signature"
+    codesign --force --deep \
       --entitlements "$ENTITLEMENTS_PATH" \
+      --sign - \
       "$app_path"
   fi
-
   codesign --verify --deep --strict --verbose=2 "$app_path"
 }
 
+# 对 DMG 安装包执行可选的 Developer ID 签名与 Apple 公证装订
 notarize_and_staple_dmg() {
   local dmg_path="$1"
   if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
     echo "==> Signing DMG with Developer ID..."
     codesign --force --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$dmg_path"
   fi
-
   if [[ -n "${DEVELOPER_ID_APPLICATION:-}" \
     && -n "${APPLE_ID:-}" \
     && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" \
@@ -70,81 +69,28 @@ notarize_and_staple_dmg() {
       --password "$APPLE_APP_SPECIFIC_PASSWORD" \
       --team-id "$APPLE_TEAM_ID" \
       --wait
-    echo "==> Stapling notarization ticket to DMG..."
     xcrun stapler staple "$dmg_path"
   else
     echo "==> Skipping Apple Notarization (optional credentials not configured)."
   fi
 }
 
-main() {
-  local raw_version=""
-  local build_number=""
-  local output_dir="$ROOT_DIR/dist"
-  local skip_rust_build=0
-
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --version)
-        raw_version="${2:-}"
-        shift 2
-        ;;
-      --build-number)
-        build_number="${2:-}"
-        shift 2
-        ;;
-      --output-dir)
-        output_dir="${2:-}"
-        shift 2
-        ;;
-      --skip-rust-build)
-        skip_rust_build=1
-        shift
-        ;;
-      -h|--help)
-        usage
-        exit 0
-        ;;
-      *)
-        echo "ERROR: Unknown option '$1'" >&2
-        usage >&2
-        exit 1
-        ;;
-    esac
-  done
-
-  if [[ -z "$raw_version" ]]; then
-    raw_version="$(git -C "$ROOT_DIR" describe --tags --exact-match 2>/dev/null || echo "0.1.0")"
-  fi
-  local version="${raw_version#v}"
-  version="${version#V}"
-  validate_semver "$version"
-
-  if [[ -z "$build_number" ]]; then
-    build_number="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo "1")"
-  fi
-
-  echo "==> Packaging OhMyMac v${version} (Build ${build_number}, arm64)"
+# 生成 Xcode 工程并编译 Release 版本的 OhMyMac.app
+build_release_app() {
+  local version="$1"
+  local build_number="$2"
+  local derived_data_dir="$3"
+  local skip_rust_build="$4"
 
   if [[ "$skip_rust_build" -eq 0 ]]; then
-    echo "==> [1/6] Building Rust core in release mode (OHMYMAC_RELEASE_VERSION=${version})..."
+    echo "==> [1/6] Building Rust core in release mode..."
     OHMYMAC_RELEASE_VERSION="$version" "$ROOT_DIR/scripts/build-rust-core.sh" --release
   else
-    echo "==> [1/6] Reusing pre-built Rust XCFramework (--skip-rust-build)..."
+    echo "==> [1/6] Reusing pre-built Rust XCFramework..."
   fi
 
   echo "==> [2/6] Generating OhMyMac.xcodeproj via XcodeGen..."
-  (
-    cd "$ROOT_DIR"
-    xcodegen generate --spec project.yml
-  )
-
-  WORK_DIR="$(mktemp -d)"
-  trap '[[ -n "${WORK_DIR:-}" ]] && rm -rf "$WORK_DIR"' EXIT
-
-  local derived_data_dir="$WORK_DIR/DerivedData"
-  local dmg_stage_dir="$WORK_DIR/dmg-stage"
-  mkdir -p "$derived_data_dir" "$dmg_stage_dir" "$output_dir"
+  (cd "$ROOT_DIR" && xcodegen generate --spec project.yml)
 
   echo "==> [3/6] Building Release OhMyMac.app (arm64)..."
   xcodebuild \
@@ -158,27 +104,37 @@ main() {
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     build
+}
 
-  local app_path="$derived_data_dir/Build/Products/Release/OhMyMac.app"
+# 核验应用包 Info.plist 中的版本号与仓库元数据
+verify_app_bundle() {
+  local app_path="$1"
+  local expected_version="$2"
+
   if [[ ! -d "$app_path" ]]; then
     echo "ERROR: Expected built app bundle not found at $app_path" >&2
     exit 1
   fi
-
   local embedded_version
   embedded_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Contents/Info.plist")"
   local embedded_build
   embedded_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_path/Contents/Info.plist")"
   local embedded_repo
   embedded_repo="$(/usr/libexec/PlistBuddy -c 'Print :OhMyMacGitHubRepository' "$app_path/Contents/Info.plist")"
-  if [[ "$embedded_version" != "$version" ]]; then
-    echo "ERROR: Embedded CFBundleShortVersionString ($embedded_version) != expected ($version)" >&2
+  if [[ "$embedded_version" != "$expected_version" ]]; then
+    echo "ERROR: Embedded version ($embedded_version) != expected ($expected_version)" >&2
     exit 1
   fi
   echo "    Verified Info.plist: v${embedded_version} (build ${embedded_build}), repo=${embedded_repo}"
+}
 
-  echo "==> [4/6] Code-signing OhMyMac.app..."
-  sign_app_bundle "$app_path"
+# 打包压缩 DMG 镜像并生成对应的 SHA-256 摘要文件
+create_dmg_archive() {
+  local app_path="$1"
+  local dmg_stage_dir="$2"
+  local output_dir="$3"
+  local version="$4"
+  local build_number="$5"
 
   echo "==> [5/6] Creating compressed DMG installer..."
   cp -R "$app_path" "$dmg_stage_dir/OhMyMac.app"
@@ -199,18 +155,54 @@ main() {
   notarize_and_staple_dmg "$dmg_path"
 
   echo "==> [6/6] Computing SHA-256 checksum..."
-  (
-    cd "$output_dir"
-    shasum -a 256 "$dmg_name" > "${dmg_name}.sha256"
-  )
-
+  (cd "$output_dir" && shasum -a 256 "$dmg_name" > "${dmg_name}.sha256")
   local sha_value
   sha_value="$(awk '{print $1}' "${dmg_path}.sha256")"
-  echo ""
-  echo "DMG packaging complete!"
-  echo "  Version  : v${version} (build ${build_number})"
-  echo "  DMG      : ${dmg_path}"
-  echo "  Checksum : ${dmg_path}.sha256 (${sha_value})"
+  echo "DMG packaging complete: v${version} (build ${build_number}) -> ${dmg_path} (${sha_value})"
+}
+
+# 解析命令行参数并驱动完整的发布打包流程
+main() {
+  local raw_version=""
+  local build_number=""
+  local output_dir="$ROOT_DIR/dist"
+  local skip_rust_build=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --version) raw_version="${2:-}"; shift 2 ;;
+      --build-number) build_number="${2:-}"; shift 2 ;;
+      --output-dir) output_dir="${2:-}"; shift 2 ;;
+      --skip-rust-build) skip_rust_build=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "ERROR: Unknown option '$1'" >&2; usage >&2; exit 1 ;;
+    esac
+  done
+
+  if [[ -z "$raw_version" ]]; then
+    raw_version="$(git -C "$ROOT_DIR" describe --tags --exact-match 2>/dev/null || echo "0.1.0")"
+  fi
+  local version="${raw_version#v}"
+  version="${version#V}"
+  validate_semver "$version"
+
+  if [[ -z "$build_number" ]]; then
+    build_number="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo "1")"
+  fi
+
+  local work_dir
+  work_dir="$(mktemp -d)"
+  local derived_data_dir="$work_dir/DerivedData"
+  local dmg_stage_dir="$work_dir/dmg-stage"
+  mkdir -p "$derived_data_dir" "$dmg_stage_dir" "$output_dir"
+
+  build_release_app "$version" "$build_number" "$derived_data_dir" "$skip_rust_build"
+  local app_path="$derived_data_dir/Build/Products/Release/OhMyMac.app"
+  verify_app_bundle "$app_path" "$version"
+  echo "==> [4/6] Code-signing OhMyMac.app..."
+  sign_app_bundle "$app_path"
+  create_dmg_archive "$app_path" "$dmg_stage_dir" "$output_dir" "$version" "$build_number"
+  rm -rf "$work_dir"
 }
 
 main "$@"

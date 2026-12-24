@@ -1,8 +1,11 @@
+// 验证本地索引元数据在缺失字段补全与已有字段保护时的合并行为。
+
 import Foundation
 import Testing
 
 @testable import OhMyMacCore
 
+/// 覆盖应用元数据本地索引兜底补全逻辑的测试套件。
 @Suite("Local metadata fallback")
 struct IndexedApplicationTests {
   let attributes: [String: Any] = [
@@ -12,6 +15,7 @@ struct IndexedApplicationTests {
     "kMDItemPhysicalSize": NSNumber(value: 65_536),
   ]
 
+  /// 验证仅在字段缺失时从索引属性补全版本、标识、架构与磁盘体积。
   @Test("Only missing fields use the index, including physical size and universal binaries")
   func enrich() {
     let item = SoftwareItem(
@@ -25,6 +29,7 @@ struct IndexedApplicationTests {
     #expect(item.fillingMissingFields(from: ["kMDItemPhysicalSize": -1]).diskBytes == nil)
   }
 
+  /// 验证已有引擎扫描结果、保护标记与零体积值不会被索引元数据覆盖。
   @Test("Do not overwrite engine results, protection or known zero sizes")
   func preserve() {
     let item = SoftwareItem(

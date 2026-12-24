@@ -1,3 +1,5 @@
+// 高危操作二次确认模型与弹窗视图，统一门控升级、治理与恢复动作。
+
 import AppKit
 import OhMyMacCore
 import OhMyMacUI
@@ -5,13 +7,15 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// Unified model for every high-risk operation requiring explicit secondary user confirmation.
+/// 待用户二次确认的高危操作请求模型。
 public struct PendingHighRiskAction: Identifiable, Sendable {
+  /// 高危操作对应的风险等级分类。
   public enum RiskLevel: Sendable {
     case elevated
     case destructive
   }
 
+  /// 受高危操作影响的单个目标摘要信息。
   public struct TargetSummary: Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
@@ -21,6 +25,7 @@ public struct PendingHighRiskAction: Identifiable, Sendable {
     public let requiresAdmin: Bool
     public let isRunning: Bool
 
+    /// 创建高危操作目标摘要实例。
     public init(
       id: String,
       name: String,
@@ -40,6 +45,7 @@ public struct PendingHighRiskAction: Identifiable, Sendable {
     }
   }
 
+  /// 高危确认通过后对应的具体业务执行类型。
   public enum Kind: Sendable {
     case upgradeItems([SoftwareItem])
     case adoptUpToDateCask(item: SoftwareItem, token: String)
@@ -69,6 +75,7 @@ public struct PendingHighRiskAction: Identifiable, Sendable {
   public let copyableCommand: String?
   public let kind: Kind
 
+  /// 创建待二次确认的高危操作请求实例。
   public init(
     title: String,
     subtitle: String,
@@ -90,7 +97,7 @@ public struct PendingHighRiskAction: Identifiable, Sendable {
   }
 }
 
-/// Native macOS 26 Liquid Glass secondary confirmation sheet gating all high-risk actions.
+/// 展示风险提示、影响范围与命令预览的高危操作二次确认弹窗视图。
 public struct HighRiskConfirmationSheet: View {
   let action: PendingHighRiskAction
   let isExecuting: Bool
@@ -99,6 +106,7 @@ public struct HighRiskConfirmationSheet: View {
 
   @State private var copiedCommand = false
 
+  /// 创建高危操作二次确认弹窗视图实例。
   public init(
     action: PendingHighRiskAction,
     isExecuting: Bool = false,
@@ -129,7 +137,6 @@ public struct HighRiskConfirmationSheet: View {
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      // Header
       HStack(spacing: 14) {
         ZStack {
           RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -152,7 +159,6 @@ public struct HighRiskConfirmationSheet: View {
       }
       .padding(.bottom, 14)
 
-      // Explicit Impact Warnings
       if !action.warnings.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
           ForEach(Array(action.warnings.enumerated()), id: \.offset) { _, warning in
@@ -183,7 +189,6 @@ public struct HighRiskConfirmationSheet: View {
         .padding(.bottom, 14)
       }
 
-      // Affected Targets List
       if !action.targets.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
           MacSectionTitle(L10n.tr("confirm.scopeTitle", action.targets.count))
@@ -200,7 +205,6 @@ public struct HighRiskConfirmationSheet: View {
         .padding(.bottom, action.copyableCommand != nil ? 12 : 0)
       }
 
-      // Previewable Shell Command Box
       if let cmd = action.copyableCommand, !cmd.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
           HStack {
@@ -240,7 +244,6 @@ public struct HighRiskConfirmationSheet: View {
       MacRule()
         .padding(.top, 14)
 
-      // Footer Buttons
       HStack(spacing: 10) {
         Text(L10n.tr("confirm.footerHint"))
           .font(.system(size: 11.5))
@@ -284,6 +287,7 @@ public struct HighRiskConfirmationSheet: View {
     }
   }
 
+  /// 渲染高危操作影响列表中的单个目标摘要行。
   private func targetRow(_ target: PendingHighRiskAction.TargetSummary) -> some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 6) {

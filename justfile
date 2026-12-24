@@ -3,13 +3,21 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Format Swift and Rust code per Google open-source style guides
+# Install local Git pre-commit enterprise quality gate hook
+install-hooks:
+    ./scripts/install-hooks.sh
+
+# Format Swift and Rust code per enterprise style guides
 format:
     ./scripts/format-all.sh
 
-# Run Google style, formatting, naming, clippy, and shellcheck checks
+# Run full enterprise static quality, comment, architecture, security, style & Clippy gate
 lint:
     ./scripts/check-style.sh
+
+# Fast static quality gate (naming, comments, line limits, nesting, architecture, security)
+lint-fast:
+    python3 scripts/check_code_quality.py
 
 # Build Rust FFI library, generate UniFFI Swift bindings, and create XCFramework (debug)
 build-core:
@@ -26,31 +34,57 @@ gen-xcode:
 # Full bootstrap: build Rust core + generate Xcode project
 bootstrap: build-core gen-xcode
 
-# Build macOS app via xcodebuild (unsigned local build)
+# Build macOS app via xcodebuild and run bundle E2E smoke verification
 build-app: bootstrap
-    xcodebuild -project OhMyMac.xcodeproj -scheme OhMyMac -configuration Debug -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO build
+    xcodebuild -project OhMyMac.xcodeproj -scheme OhMyMac -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+    ./scripts/verify-app-bundle.sh build/DerivedData/Build/Products/Debug/OhMyMac.app
 
 # Package a release .dmg + .sha256 installer locally (example: `just package-dmg 0.2.0`)
 package-dmg VERSION="0.1.0":
     ./scripts/package-dmg.sh --version "{{VERSION}}"
 
-# Run Rust workspace tests
+# Run all Rust workspace tests (unit + security + stress + CLI E2E)
 test-rust:
     cd rust && cargo test --workspace --all-targets
 
-# Run Swift package tests (UniFFI + Updater, requires core built first)
-test-swift: build-core
-    cd apple/Packages/OhMyMacCore && swift test
+# Run all Unit tests across Rust and Swift packages
+test-unit: build-core
+    cd rust && cargo test --workspace --lib && cargo test --workspace --test 'unit_*'
+    cd apple/Packages/OhMyMacUI && swift test
+    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+    cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests"
+    cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests"
 
-# Run visual scenario tests, refresh zero-jitter test, and export PNG snapshots to build/visual-tests/
+# Run all Security test suites across Rust and Swift
+test-security: build-core
+    cd rust && cargo test --workspace --test 'security_*'
+    cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests"
+
+# Run all Stress & Performance test suites across Rust and Swift
+test-stress: build-core
+    cd rust && cargo test --workspace --test 'stress_*'
+    cd apple/Packages/OhMyMacCore && swift test --filter "CoreStressTests"
+    cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreStressTests"
+    cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreStressTests"
+
+# Run all E2E test suites (CLI black-box + UniFFI workflow + App bundle smoke)
+test-e2e: build-app
+    cd rust && cargo test --workspace --test 'e2e_*'
+    cd apple/Packages/OhMyMacCore && swift test --filter "CoreE2ETests"
+
+# Run visual stability and strict pixel/fingerprint regression tests
 visual-test: build-core
     cd apple/Packages/OhMyMacShell && swift test
 
-# Run all checks and tests (Style/Naming + Rust + Swift + Visual)
+# Run full enterprise test matrix and write timed Markdown/JSON report to build/test-report.md
+test-report:
+    python3 scripts/run_test_report.py
+
+# Run all checks and all 5 test categories
 check: lint test
 
-# Run all tests (Rust + Swift + Visual)
-test: test-rust test-swift visual-test
+# Run all tests (Unit + Security + Stress + E2E + Visual)
+test: test-rust test-unit test-security test-stress visual-test
 
 # Run the shared-core omm CLI (example: `just cli scan --limit 10`)
 cli *ARGS:
@@ -59,4 +93,4 @@ cli *ARGS:
 # Clean generated artifacts
 clean:
     cd rust && cargo clean
-    rm -rf OhMyMac.xcodeproj apple/Packages/OhMyMacCore/Generated apple/Packages/OhMyMacCore/Frameworks dist
+    rm -rf OhMyMac.xcodeproj apple/Packages/OhMyMacCore/Generated apple/Packages/OhMyMacCore/Frameworks dist build

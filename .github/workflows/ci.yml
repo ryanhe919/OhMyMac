@@ -9,39 +9,123 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  style-and-naming:
-    name: Google Style & Naming
+  # ============================================================================
+  # Stage 1: Instant Parallel Fan-Out (Linux 20-concurrency + macOS parallel)
+  # ============================================================================
+
+  static-quality-gate:
+    name: Static Quality, Comments, Architecture & Security
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run enterprise code quality, architecture & security gates
+        run: python3 scripts/check_code_quality.py
+
+      - name: Run ShellCheck on all scripts
+        run: shellcheck scripts/*.sh
+
+  rust-supply-chain-audit:
+    name: Rust Format, License & CVE Supply-Chain Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (rustfmt)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check Rust formatting
+        working-directory: rust
+        run: cargo fmt --all -- --check
+
+      - name: Run cargo-deny (advisories, licenses, bans, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: rust/Cargo.toml
+          arguments: ""
+          command-arguments: --config rust/deny.toml
+
+  swift-format-and-lint:
+    name: Swift Strict Style & Format Check
     runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust toolchain (rustfmt + clippy)
+      - name: Run swift-format strict lint and formatting check
+        run: |
+          swift_files=()
+          while IFS= read -r f; do swift_files+=("$f"); done < <(
+            find apple -type f -name '*.swift' \
+              -not -path '*/.build/*' \
+              -not -path '*/.swiftpm/*' \
+              -not -path '*/Generated/*' \
+              -not -path '*/Frameworks/*' | sort
+          )
+          swift format lint --strict --configuration .swift-format "${swift_files[@]}"
+          tmp_file="$(mktemp)"
+          for f in "${swift_files[@]}"; do
+            swift format format --configuration .swift-format "$f" > "$tmp_file"
+            if ! cmp -s "$f" "$tmp_file"; then
+              echo "Formatting mismatch: $f" >&2
+              diff -u "$f" "$tmp_file" | head -n 40 >&2 || true
+              rm -f "$tmp_file"
+              exit 1
+            fi
+          done
+          rm -f "$tmp_file"
+
+  rust-clippy-and-unit:
+    name: Rust Strict Clippy & Unit Tests
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (clippy)
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          key: rust-clippy-unit
 
-      - name: Ensure shellcheck is available
+      - name: Run strict Clippy across workspace
+        working-directory: rust
         run: |
-          if ! command -v shellcheck >/dev/null 2>&1; then
-            brew install shellcheck
-          fi
+          cargo clippy --workspace --all-targets -- \
+            -D warnings \
+            -D non_snake_case \
+            -D non_camel_case_types \
+            -D non_upper_case_globals \
+            -D clippy::too_many_arguments \
+            -D clippy::too_many_lines \
+            -D clippy::unwrap_used \
+            -D clippy::expect_used
 
-      - name: Run Google style, formatting, and naming checks
-        run: ./scripts/check-style.sh
+      - name: Run Rust lib and unit_* tests
+        working-directory: rust
+        run: |
+          cargo test --workspace --lib
+          cargo test --workspace --test 'unit_*'
 
-  rust-tests:
-    name: Rust Workspace Tests & CLI Smoke
+  rust-security-tests:
+    name: Rust Security Tests
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -54,27 +138,55 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          key: rust-security
 
-      - name: Run Rust workspace tests
+      - name: Run Rust security_* test suites
         working-directory: rust
-        run: cargo test --workspace --all-targets
+        run: cargo test --workspace --test 'security_*'
 
-      - name: Run omm CLI smoke checks
+  rust-stress-and-cli-e2e:
+    name: Rust Stress & CLI E2E Tests
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: rust-stress-e2e
+
+      - name: Run Rust stress_* and e2e_* test suites
         working-directory: rust
         run: |
-          cargo run --quiet --bin omm -- ping --json
-          cargo run --quiet --bin omm -- check-safety /Applications/Example.app --json
-          set +e
-          cargo run --quiet --bin omm -- check-safety /System/Applications/Safari.app --json
-          status=$?
-          set -e
-          if [[ "$status" -ne 2 ]]; then
-            echo "Expected exit code 2 for protected path, got $status" >&2
-            exit 1
-          fi
+          cargo test --workspace --test 'stress_*'
+          cargo test --workspace --test 'e2e_*'
 
-  swift-tests-and-build:
-    name: Swift Tests, Visual Verification & App Build
+  swift-ui-unit-tests:
+    name: Swift Unit Tests (OhMyMacUI)
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: apple/Packages/OhMyMacUI/.build
+          key: ${{ runner.os }}-spm-ui-${{ hashFiles('apple/Packages/OhMyMacUI/**') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-ui-
+
+      - name: Run OhMyMacUI unit tests with coverage
+        working-directory: apple/Packages/OhMyMacUI
+        run: swift test --enable-code-coverage
+
+  build-rust-ffi:
+    name: Build Rust UniFFI XCFramework
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -89,37 +201,132 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
+          key: rust-ffi-arm64
 
       - name: Build Rust FFI core & UniFFI XCFramework
         run: ./scripts/build-rust-core.sh
 
-      - name: Run OhMyMacCore Swift tests (UniFFI + Updater)
-        working-directory: apple/Packages/OhMyMacCore
-        run: swift test
+      - name: Upload UniFFI Swift bindings & XCFramework
+        uses: actions/upload-artifact@v4
+        with:
+          name: ohmymac-rust-ffi
+          path: |
+            apple/Packages/OhMyMacCore/Generated
+            apple/Packages/OhMyMacCore/Frameworks
+          retention-days: 1
 
-      - name: Run OhMyMacShell visual & stability tests
+  # ============================================================================
+  # Stage 2: Parallel Swift Test & App Build Fan-Out (reusing prebuilt FFI)
+  # ============================================================================
+
+  swift-core-unit-and-coverage:
+    name: Swift Unit Tests & Coverage (OhMyMacCore)
+    needs: [build-rust-ffi]
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prebuilt Rust FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ohmymac-rust-ffi
+          path: apple/Packages/OhMyMacCore
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: apple/Packages/OhMyMacCore/.build
+          key: ${{ runner.os }}-spm-core-${{ hashFiles('apple/Packages/OhMyMacCore/Package.swift', 'apple/Packages/OhMyMacCore/Sources/**') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-core-
+
+      - name: Run OhMyMacCore unit tests with code coverage
+        working-directory: apple/Packages/OhMyMacCore
+        run: |
+          swift test --enable-code-coverage \
+            --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+          COV_JSON="$(swift test --show-codecov-path)"
+          if [[ -f "$COV_JSON" ]]; then
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d["data"][0]["totals"]["lines"]; print(f"OhMyMacCore Line Coverage: {t[\"percent\"]:.2f}% ({t[\"covered\"]}/{t[\"count\"]})")' "$COV_JSON" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  swift-core-security-e2e-stress:
+    name: Swift Security, E2E & Stress Tests (OhMyMacCore)
+    needs: [build-rust-ffi]
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prebuilt Rust FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ohmymac-rust-ffi
+          path: apple/Packages/OhMyMacCore
+
+      - name: Run Security, E2E, and Stress suites
+        working-directory: apple/Packages/OhMyMacCore
+        run: |
+          swift test --filter "CoreSecurityTests"
+          swift test --filter "CoreE2ETests"
+          swift test --filter "CoreStressTests"
+
+  swift-feature-software-tests:
+    name: Swift Unit & Stress Tests (FeatureSoftware)
+    needs: [build-rust-ffi]
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prebuilt Rust FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ohmymac-rust-ffi
+          path: apple/Packages/OhMyMacCore
+
+      - name: Run FeatureSoftware unit & stress tests
+        working-directory: apple/Packages/FeatureSoftware
+        run: swift test --enable-code-coverage
+
+  swift-feature-cleanup-tests:
+    name: Swift Unit & Stress Tests (FeatureCleanup)
+    needs: [build-rust-ffi]
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prebuilt Rust FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ohmymac-rust-ffi
+          path: apple/Packages/OhMyMacCore
+
+      - name: Run FeatureCleanup unit & stress tests
+        working-directory: apple/Packages/FeatureCleanup
+        run: swift test --enable-code-coverage
+
+  swift-visual-regression:
+    name: Swift Visual Stability & Pixel Regression Tests
+    needs: [build-rust-ffi]
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prebuilt Rust FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ohmymac-rust-ffi
+          path: apple/Packages/OhMyMacCore
+
+      - name: Run visual stability & strict pixel regression tests
         working-directory: apple/Packages/OhMyMacShell
         run: swift test
 
-      - name: Generate Xcode project and build OhMyMac.app
-        run: |
-          xcodegen generate --spec project.yml
-          xcodebuild \
-            -project OhMyMac.xcodeproj \
-            -scheme OhMyMac \
-            -configuration Debug \
-            -destination 'platform=macOS,arch=arm64' \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            build
-
-      - name: Upload visual test snapshots
+      - name: Upload visual snapshots & regression JSON report
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -128,3 +335,83 @@ jobs:
           path: build/visual-tests
           if-no-files-found: ignore
           retention-days: 7
+
+  app-build-and-e2e-smoke:
+    name: macOS App Build & Bundle E2E Smoke
+    needs: [build-rust-ffi]
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prebuilt Rust FFI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ohmymac-rust-ffi
+          path: apple/Packages/OhMyMacCore
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project, build OhMyMac.app & run bundle smoke verification
+        run: |
+          xcodegen generate --spec project.yml
+          xcodebuild \
+            -project OhMyMac.xcodeproj \
+            -scheme OhMyMac \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+          ./scripts/verify-app-bundle.sh build/DerivedData/Build/Products/Debug/OhMyMac.app
+
+  # ============================================================================
+  # Stage 3: Consolidated Pipeline Gate Summary
+  # ============================================================================
+
+  ci-gate-summary:
+    name: Enterprise CI Gate Summary
+    needs:
+      - static-quality-gate
+      - rust-supply-chain-audit
+      - swift-format-and-lint
+      - rust-clippy-and-unit
+      - rust-security-tests
+      - rust-stress-and-cli-e2e
+      - swift-ui-unit-tests
+      - build-rust-ffi
+      - swift-core-unit-and-coverage
+      - swift-core-security-e2e-stress
+      - swift-feature-software-tests
+      - swift-feature-cleanup-tests
+      - swift-visual-regression
+      - app-build-and-e2e-smoke
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarize parallel pipeline results
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          lines = ["## OhMyMac Enterprise Parallel CI Summary", "", "| Job | Result |", "| :--- | :--- |"]
+          failed = []
+          for job, info in needs.items():
+            res = info.get("result", "unknown")
+            icon = "PASS" if res == "success" else f"FAIL ({res})"
+            lines.append(f"| `{job}` | {icon} |")
+            if res != "success":
+              failed.append(job)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+          if failed:
+            print("Failed jobs:", ", ".join(failed), file=sys.stderr)
+            sys.exit(1)
+          PY

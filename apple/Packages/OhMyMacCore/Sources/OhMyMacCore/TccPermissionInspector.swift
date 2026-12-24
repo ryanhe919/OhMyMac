@@ -1,10 +1,10 @@
+// 以只读方式查询应用程序在 macOS TCC 隐私数据库中的授权记录
 import Foundation
 import SQLite3
 
-/// Strict read-only inspector for macOS TCC (`Transparency, Consent, and Control`) privacy grants.
-/// Opens user and system `TCC.db` databases strictly in `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI`
-/// immutable mode so OhMyMac never writes to or takes write locks against `tccd`.
+/// 只读式 macOS 隐私权限授权检查器
 public enum TccPermissionInspector {
+  /// 单个隐私权限服务的展示与系统设置定位元数据
   private struct ServiceDescriptor {
     let tccKey: String
     let tccutilName: String?
@@ -13,7 +13,7 @@ public enum TccPermissionInspector {
     let paneAnchor: String
   }
 
-  private static let descriptors: [String: ServiceDescriptor] = {
+  private static let descriptors: [String: ServiceDescriptor] = {  // 已知隐私服务键与展示信息映射
     let list: [ServiceDescriptor] = [
       .init(
         tccKey: "kTCCServiceSystemPolicyAllFiles", tccutilName: "SystemPolicyAllFiles",
@@ -90,7 +90,7 @@ public enum TccPermissionInspector {
     return Dictionary(uniqueKeysWithValues: list.map { ($0.tccKey, $0) })
   }()
 
-  /// Inspects both user and system TCC databases off the main thread for `bundleID`.
+  /// 异步检查指定应用在用户级与系统级隐私数据库中的授权状态
   public static func inspect(
     bundleID: String,
     userDBPath: String? = nil,
@@ -111,9 +111,8 @@ public enum TccPermissionInspector {
 
       var merged: [String: TccPermissionRecord] = [:]
       for rec in userQuery.records + sysQuery.records {
-        let existing = merged[rec.service]
-        // Prefer allowed=true if both user and system DB contain entries for the same service.
-        if existing == nil || (!existing!.allowed && rec.allowed) {
+        let shouldReplace = merged[rec.service].map { !$0.allowed && rec.allowed } ?? true
+        if shouldReplace {
           merged[rec.service] = rec
         }
       }
@@ -130,6 +129,7 @@ public enum TccPermissionInspector {
     }.value
   }
 
+  /// 从单个隐私数据库文件只读查询目标应用的授权记录
   private static func queryDatabase(
     path: String,
     bundleID: String,
@@ -139,7 +139,6 @@ public enum TccPermissionInspector {
       return ([], false)
     }
 
-    // Open strictly read-only in immutable mode via SQLite URI (zero locks against tccd).
     let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
     let uri = "file://\(encoded)?mode=ro&immutable=1"
     var db: OpaquePointer?
@@ -153,7 +152,6 @@ public enum TccPermissionInspector {
     let sql = "SELECT service, auth_value FROM access WHERE lower(client) = lower(?1);"
     var stmt: OpaquePointer?
     guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-      // Permission denied / locked / unexpected schema
       return ([], true)
     }
     defer { sqlite3_finalize(stmt) }
@@ -167,7 +165,6 @@ public enum TccPermissionInspector {
       guard let serviceCStr = sqlite3_column_text(stmt, 0) else { continue }
       let service = String(cString: serviceCStr)
       let authValue = sqlite3_column_int(stmt, 1)
-      // macOS TCC auth_value: 0 = denied, 2 = allowed, 3 = limited
       let allowed = authValue == 2 || authValue == 3
       guard seen.insert("\(scope.rawValue):\(service)").inserted else { continue }
 

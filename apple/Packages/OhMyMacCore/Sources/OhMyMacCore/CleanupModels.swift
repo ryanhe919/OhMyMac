@@ -1,6 +1,7 @@
+// 定义深度清理模块的分类、风险级别、配置项、扫描报告与执行结果模型
 import Foundation
 
-/// Deep Cleanup strategy category exposed to SwiftUI feature modules.
+/// 深度清理策略分类枚举
 public enum CleanupCategory: String, Sendable, CaseIterable, Identifiable, Hashable {
   case staleProjectArtifacts = "stale_project_artifacts"
   case duplicateFiles = "duplicate_files"
@@ -61,7 +62,7 @@ public enum CleanupCategory: String, Sendable, CaseIterable, Identifiable, Hasha
   }
 }
 
-/// Execution mechanism for an approved cleanup candidate.
+/// 清理候选项对应的执行方式分类
 public enum CleanupActionKind: String, Sendable, Hashable {
   case moveToTrash = "move_to_trash"
   case dockerImageRemove = "docker_image_remove"
@@ -97,7 +98,7 @@ public enum CleanupActionKind: String, Sendable, Hashable {
   }
 }
 
-/// Risk / confidence classification for a discovered cleanup item.
+/// 清理候选项的安全风险等级
 public enum CleanupRiskLevel: String, Sendable, Hashable {
   case safe
   case reviewRequired = "review_required"
@@ -112,7 +113,7 @@ public enum CleanupRiskLevel: String, Sendable, Hashable {
   }
 }
 
-/// One discovered deep cleanup candidate or protected/advisory entry.
+/// 单个深度清理候选项或受保护提示条目模型
 public struct CleanupItem: Identifiable, Hashable, Sendable {
   public let id: String
   public let category: CleanupCategory
@@ -135,6 +136,7 @@ public struct CleanupItem: Identifiable, Hashable, Sendable {
   public let protectionReason: String?
   public let metadataNotes: [String]
 
+  /// 创建深度清理候选项实例
   public init(
     id: String,
     category: CleanupCategory,
@@ -188,7 +190,7 @@ public struct CleanupItem: Identifiable, Hashable, Sendable {
   }
 }
 
-/// Customizable and persisted Deep Cleanup configuration.
+/// 可自定义与持久化的深度清理扫描配置模型
 public struct CleanupConfig: Equatable, Hashable, Sendable {
   public var staleProjectDays: UInt32
   public var projectRoots: [String]
@@ -202,6 +204,7 @@ public struct CleanupConfig: Equatable, Hashable, Sendable {
   public var enabledCategories: [CleanupCategory]
   public var ignoredPaths: [String]
 
+  /// 创建深度清理扫描配置实例
   public init(
     staleProjectDays: UInt32 = 30,
     projectRoots: [String] = [],
@@ -237,7 +240,7 @@ public struct CleanupConfig: Equatable, Hashable, Sendable {
   }
 }
 
-/// Per-category rollup inside `CleanupScanReport`.
+/// 深度清理报告中按分类汇总的统计信息
 public struct CategorySummary: Identifiable, Hashable, Sendable {
   public var id: CleanupCategory { category }
   public let category: CleanupCategory
@@ -246,6 +249,7 @@ public struct CategorySummary: Identifiable, Hashable, Sendable {
   public let protectedCount: UInt32
   public let statusNote: String?
 
+  /// 创建单个清理分类的汇总统计实例
   public init(
     category: CleanupCategory,
     itemCount: UInt32,
@@ -261,7 +265,7 @@ public struct CategorySummary: Identifiable, Hashable, Sendable {
   }
 }
 
-/// Complete Deep Cleanup scan report returned by the Rust core.
+/// 完整的深度清理扫描结果报告模型
 public struct CleanupScanReport: Equatable, Sendable {
   public let items: [CleanupItem]
   public let categorySummaries: [CategorySummary]
@@ -274,6 +278,7 @@ public struct CleanupScanReport: Equatable, Sendable {
   public let warnings: [String]
   public let durationMs: UInt64
 
+  /// 创建完整的深度清理扫描报告实例
   public init(
     items: [CleanupItem],
     categorySummaries: [CategorySummary],
@@ -299,13 +304,14 @@ public struct CleanupScanReport: Equatable, Sendable {
   }
 }
 
-/// CLI cleanup execution request (Docker / Ollama).
+/// 命令行清理动作的执行请求模型
 public struct CleanupActionRequest: Equatable, Sendable {
   public let itemID: String
   public let action: CleanupActionKind
   public let resourceID: String
   public let targetPath: String
 
+  /// 创建单项清理执行请求实例
   public init(
     itemID: String,
     action: CleanupActionKind,
@@ -319,7 +325,7 @@ public struct CleanupActionRequest: Equatable, Sendable {
   }
 }
 
-/// Execution outcome for one cleanup item.
+/// 单项清理动作的执行结果模型
 public struct CleanupActionOutcome: Identifiable, Equatable, Sendable {
   public var id: String { itemID }
   public let itemID: String
@@ -327,6 +333,7 @@ public struct CleanupActionOutcome: Identifiable, Equatable, Sendable {
   public let reclaimedBytes: UInt64
   public let message: String
 
+  /// 创建单项清理执行结果实例
   public init(
     itemID: String,
     succeeded: Bool,

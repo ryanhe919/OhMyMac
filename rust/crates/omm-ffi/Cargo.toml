@@ -6,7 +6,7 @@ license.workspace = true
 
 [lib]
 name = "omm_ffi"
-crate-type = ["staticlib", "cdylib"]
+crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
 omm-domain.workspace = true

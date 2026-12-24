@@ -240,7 +240,6 @@
 "software.mode.spaceCleanup" = "缓存与残余";
 
 "software.filter.all" = "全部";
-"software.filter.apps" = "应用程序";
 "software.filter.appStore" = "App Store";
 "software.filter.independent" = "独立安装";
 "software.filter.brewCask" = "Brew Cask";

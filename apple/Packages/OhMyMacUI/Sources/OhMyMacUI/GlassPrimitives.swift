@@ -1,7 +1,8 @@
+// 提供毛玻璃气泡表面、卡片、按钮、菜单与分段切换条等基础视觉组件。
+
 import SwiftUI
 
-/// Applies native macOS 26+ Liquid Glass bubble styling on the background layer
-/// while keeping foreground text & icons crisp and readable in both Dark and Light mode.
+/// 为目标视图添加浅深色自适应的毛玻璃气泡背景与高光边框。
 public struct GlassBubbleSurface<S: InsettableShape>: ViewModifier {
   @Environment(\.colorScheme) private var colorScheme
   private let tint: Color?
@@ -9,6 +10,7 @@ public struct GlassBubbleSurface<S: InsettableShape>: ViewModifier {
   private let isInteractive: Bool
   private let shape: S
 
+  /// 初始化毛玻璃气泡表面样式配置。
   public init(
     tint: Color? = nil,
     isSelected: Bool = false,
@@ -21,6 +23,7 @@ public struct GlassBubbleSurface<S: InsettableShape>: ViewModifier {
     self.shape = shape
   }
 
+  /// 为内容视图应用毛玻璃气泡背景、边框与投影效果。
   public func body(content: Content) -> some View {
     let activeTint = tint ?? OhMyMacTheme.accentBlue
 
@@ -85,6 +88,7 @@ public struct GlassBubbleSurface<S: InsettableShape>: ViewModifier {
 }
 
 extension View {
+  /// 为视图附加统一毛玻璃气泡外观修饰器。
   public func ohMyMacGlassBubble<S: InsettableShape>(
     tint: Color? = nil,
     isSelected: Bool = false,
@@ -101,7 +105,7 @@ extension View {
     )
   }
 
-  /// Soft edge scroll fade on macOS 26+ so scrolled cards dissolve smoothly under the unified header.
+  /// 为滚动区域启用柔和边缘过渡效果。
   @ViewBuilder
   public func ohMyMacSoftScrollEdge() -> some View {
     if #available(macOS 26.0, *) {
@@ -112,7 +116,7 @@ extension View {
   }
 }
 
-/// Seamless translucent card inspired by Surge for Mac — no harsh dividers or boxed borders.
+/// 呈现半透明玻璃质感的内容承载卡片容器。
 public struct GlassSurfaceCard<Content: View>: View {
   @Environment(\.colorScheme) private var colorScheme
   private let padding: CGFloat
@@ -122,6 +126,7 @@ public struct GlassSurfaceCard<Content: View>: View {
   private let elevatedBackdrop: Bool
   private let content: Content
 
+  /// 初始化玻璃表面卡片的边距、圆角、着色与内容。
   public init(
     padding: CGFloat = 14,
     cornerRadius: CGFloat = OhMyMacTheme.cardCornerRadius,
@@ -178,8 +183,7 @@ public struct GlassSurfaceCard<Content: View>: View {
   }
 }
 
-/// Fixed-geometry frosted glass bubble button.
-/// When `isSpinning` toggles, the button keeps the exact same width and height to prevent window/header jitter.
+/// 具备固定尺寸与旋转忙态支持的毛玻璃气泡操作按钮。
 public struct GlassBubbleButton: View {
   private let title: String?
   private let systemImage: String
@@ -194,6 +198,7 @@ public struct GlassBubbleButton: View {
   @State private var isHovered = false
   @State private var spinAngle: Double = 0
 
+  /// 初始化毛玻璃气泡按钮的文案、图标、状态与点击回调。
   public init(
     _ title: String? = nil,
     systemImage: String,
@@ -267,8 +272,7 @@ public struct GlassBubbleButton: View {
   }
 }
 
-/// Frosted glass bubble menu button matching the exact 32pt height of GlassSearchField & GlassBubbleButton.
-/// Uses `.menuStyle(.button)` + `.buttonStyle(.plain)` so macOS does not collapse it into a short NSPopUpButton cell.
+/// 呈现与气泡按钮等高对齐的毛玻璃下拉菜单触发控件。
 public struct GlassBubbleMenu<MenuContent: View>: View {
   private let title: String
   private let systemImage: String
@@ -276,6 +280,7 @@ public struct GlassBubbleMenu<MenuContent: View>: View {
   private let menuContent: MenuContent
   @State private var isHovered = false
 
+  /// 初始化毛玻璃下拉菜单的标题、图标、提示与菜单项内容。
   public init(
     _ title: String,
     systemImage: String,
@@ -326,7 +331,7 @@ public struct GlassBubbleMenu<MenuContent: View>: View {
   }
 }
 
-/// Floating glass bubble pill bar for switching filters or views without ever squishing labels.
+/// 用于筛选与视图切换的胶囊式毛玻璃分段选择栏。
 public struct GlassSegmentedBar<Option: Identifiable & Hashable>: View {
   @Binding private var selection: Option
   private let options: [Option]
@@ -336,6 +341,7 @@ public struct GlassSegmentedBar<Option: Identifiable & Hashable>: View {
   @Namespace private var pillNamespace
   @Environment(\.colorScheme) private var colorScheme
 
+  /// 初始化分段选择栏的选中绑定、选项列表与标题图标提供器。
   public init(
     selection: Binding<Option>,
     options: [Option],
@@ -397,63 +403,5 @@ public struct GlassSegmentedBar<Option: Identifiable & Hashable>: View {
     }
     .padding(3)
     .ohMyMacGlassBubble(isSelected: false, isInteractive: false, in: Capsule())
-  }
-}
-
-/// Pure SwiftUI wrapping flow layout so provider/capability pills never clip horizontally.
-public struct GlassFlowLayout: Layout {
-  public var horizontalSpacing: CGFloat
-  public var verticalSpacing: CGFloat
-
-  public init(horizontalSpacing: CGFloat = 6, verticalSpacing: CGFloat = 6) {
-    self.horizontalSpacing = horizontalSpacing
-    self.verticalSpacing = verticalSpacing
-  }
-
-  public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ())
-    -> CGSize
-  {
-    let maxWidth = proposal.width ?? .infinity
-    var currentX: CGFloat = 0
-    var currentY: CGFloat = 0
-    var rowHeight: CGFloat = 0
-    var maxRowWidth: CGFloat = 0
-
-    for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if currentX > 0 && currentX + size.width > maxWidth {
-        maxRowWidth = max(maxRowWidth, currentX - horizontalSpacing)
-        currentX = 0
-        currentY += rowHeight + verticalSpacing
-        rowHeight = 0
-      }
-      currentX += size.width + horizontalSpacing
-      rowHeight = max(rowHeight, size.height)
-    }
-    maxRowWidth = max(maxRowWidth, max(0, currentX - horizontalSpacing))
-    return CGSize(width: maxRowWidth, height: currentY + rowHeight)
-  }
-
-  public func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    var currentX = bounds.minX
-    var currentY = bounds.minY
-    var rowHeight: CGFloat = 0
-
-    for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if currentX > bounds.minX && currentX + size.width > bounds.maxX {
-        currentX = bounds.minX
-        currentY += rowHeight + verticalSpacing
-        rowHeight = 0
-      }
-      subview.place(
-        at: CGPoint(x: currentX, y: currentY),
-        proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
-      )
-      currentX += size.width + horizontalSpacing
-      rowHeight = max(rowHeight, size.height)
-    }
   }
 }

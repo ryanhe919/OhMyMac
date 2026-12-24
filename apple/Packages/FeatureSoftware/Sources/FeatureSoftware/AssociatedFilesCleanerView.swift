@@ -1,11 +1,14 @@
+// 单应用深层关联文件与缓存清理主视图，支持应用切换与清理预设选择。
+
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// Stitch Screen 13: CleanMyMac-inspired 2-pane deep associated directory & cache cleaner.
+/// 双栏布局的应用关联文件、缓存清理、重置与卸载视图。
 struct AssociatedFilesCleanerView: View {
+  /// 关联文件清理界面的快捷勾选预设模式。
   enum CleanPreset: String, CaseIterable, Identifiable {
     case cachesOnly
     case resetApp
@@ -17,37 +20,37 @@ struct AssociatedFilesCleanerView: View {
   @Bindable var store: SoftwareStore
   let target: SoftwareItem
 
-  @State private var selectedArtifactIDs: Set<String> = []
-  @State private var activePreset: CleanPreset? = .cachesOnly
+  @State var selectedArtifactIDs: Set<String> = []
+  @State var activePreset: CleanPreset? = .cachesOnly
   @State private var compactSourceFilter: SoftwareFilter = .all
-  @Environment(\.colorScheme) private var scheme
-  @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.colorScheme) var scheme
+  @Environment(\.fullDiskAccessActions) var fdaActions
 
-  private var breakdown: AppStorageBreakdown? {
+  var breakdown: AppStorageBreakdown? {
     store.breakdowns[target.id]
   }
 
-  private var isLoading: Bool {
+  var isLoading: Bool {
     store.loadingBreakdownIDs.contains(target.id)
   }
 
-  private var artifacts: [AssociatedArtifact] {
+  var artifacts: [AssociatedArtifact] {
     breakdown?.artifacts ?? []
   }
 
-  private var selectedArtifacts: [AssociatedArtifact] {
+  var selectedArtifacts: [AssociatedArtifact] {
     artifacts.filter { selectedArtifactIDs.contains($0.id) && $0.isSelectableForRemoval }
   }
 
-  private var selectedBytes: UInt64 {
+  var selectedBytes: UInt64 {
     selectedArtifacts.reduce(0) { $0 &+ ($1.sizeBytes ?? 0) }
   }
 
-  private var includesBinary: Bool {
+  var includesBinary: Bool {
     selectedArtifacts.contains { $0.category == .appBinary }
   }
 
-  private var isDestructiveResetSelection: Bool {
+  var isDestructiveResetSelection: Bool {
     !includesBinary
       && (activePreset == .resetApp
         || selectedArtifacts.contains {
@@ -94,8 +97,6 @@ struct AssociatedFilesCleanerView: View {
       applyPreset(initial)
     }
   }
-
-  // MARK: - Left Compact App Switcher
 
   private var leftCompactSwitcher: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -164,6 +165,7 @@ struct AssociatedFilesCleanerView: View {
     }
   }
 
+  /// 返回紧凑筛选栏显示的来源简称文案。
   private func compactLabel(for filter: SoftwareFilter) -> String {
     switch filter {
     case .all: L10n.tr("software.filter.all")
@@ -174,8 +176,6 @@ struct AssociatedFilesCleanerView: View {
     default: filter.displayName
     }
   }
-
-  // MARK: - Right Spacious Categorized File & Cache Cleaner
 
   private var rightFileCleanerPanel: some View {
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -221,101 +221,8 @@ struct AssociatedFilesCleanerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         OhMyMacScrollView(trailingInset: 2) {
-          VStack(alignment: .leading, spacing: 12) {
-            if let restricted = breakdown?.restrictedDirCount, restricted > 0 {
-              HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.shield")
-                  .foregroundStyle(Theme.brewAmber)
-                Text(L10n.tr("cleaner.restrictedNotice", Int(restricted)))
-                  .font(.system(size: 11.5))
-                  .foregroundStyle(Theme.detail)
-                  .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if let fdaActions {
-                  HStack(spacing: 6) {
-                    Button(L10n.tr("fda.illustratedGuide")) { fdaActions.openGuide() }
-                      .buttonStyle(.plain)
-                      .font(.system(size: 11.5, weight: .medium))
-                      .foregroundStyle(Theme.accentBlue)
-                      .padding(.horizontal, 8)
-                      .padding(.vertical, 4)
-                      .contentShape(Capsule())
-                      .help(L10n.tr("fda.illustratedGuideTooltip"))
-                    Button(L10n.tr("fda.coachButton")) { fdaActions.startCoach() }
-                      .buttonStyle(.plain)
-                      .font(.system(size: 11.5, weight: .semibold))
-                      .foregroundStyle(Color.white)
-                      .padding(.horizontal, 10)
-                      .padding(.vertical, 4)
-                      .background(Theme.primaryButton, in: Capsule())
-                      .help(L10n.tr("fda.coachTooltip"))
-                  }
-                  .fixedSize()
-                } else {
-                  Button(L10n.tr("fda.openSettings")) {
-                    MacOSHostServices.openFullDiskAccessSettings()
-                  }
-                  .buttonStyle(.plain)
-                  .font(.system(size: 11.5, weight: .semibold))
-                  .foregroundStyle(Theme.accentBlue)
-                  .fixedSize()
-                }
-              }
-              .padding(.horizontal, 12)
-              .padding(.vertical, 8)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .background(
-                Theme.brewAmber.opacity(0.09),
-                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            }
-
-            artifactGroupSection(
-              title: L10n.tr("artifact.group.cache"),
-              badge: L10n.tr("cleaner.group.cachesBadge"),
-              badgeTint: Theme.safeEmerald,
-              subtitle: nil,
-              items: artifacts.filter { $0.category.isSafeCache && $0.confidence == .exact }
-            )
-
-            artifactGroupSection(
-              title: L10n.tr("artifact.group.userData"),
-              badge: nil,
-              badgeTint: Theme.detail,
-              subtitle: L10n.tr("cleaner.group.userDataSubtitle"),
-              items: artifacts.filter {
-                [.userData, .preferences, .container, .groupContainer].contains($0.category)
-                  && $0.confidence == .exact
-              }
-            )
-
-            artifactGroupSection(
-              title: L10n.tr("artifact.group.background"),
-              badge: nil,
-              badgeTint: Theme.detail,
-              subtitle: nil,
-              items: artifacts.filter {
-                [.launchAgent, .privilegedHelper].contains($0.category)
-                  && $0.confidence == .exact
-              }
-            )
-
-            artifactGroupSection(
-              title: L10n.tr("cleaner.group.heuristicTitle"),
-              badge: L10n.tr("cleaner.group.heuristicBadge"),
-              badgeTint: Theme.brewAmber,
-              subtitle: L10n.tr("cleaner.group.heuristicSubtitle"),
-              items: artifacts.filter { $0.confidence == .heuristic }
-            )
-
-            artifactGroupSection(
-              title: L10n.tr("artifact.group.binary"),
-              badge: target.isProtected ? L10n.tr("cleaner.group.protectedBadge") : nil,
-              badgeTint: Theme.detail,
-              subtitle: nil,
-              items: artifacts.filter { $0.category == .appBinary }
-            )
-          }
-          .padding(18)
+          artifactGroupsContent
+            .padding(18)
         }
       }
 
@@ -423,6 +330,7 @@ struct AssociatedFilesCleanerView: View {
     }
   }
 
+  /// 渲染清理预设快速切换胶囊按钮。
   private func presetButton(_ preset: CleanPreset, title: String, tint: Color, enabled: Bool)
     -> some View
   {
@@ -456,226 +364,5 @@ struct AssociatedFilesCleanerView: View {
     .buttonStyle(.plain)
     .disabled(!enabled)
     .opacity(enabled ? 1 : 0.45)
-  }
-
-  @ViewBuilder
-  private func artifactGroupSection(
-    title: String,
-    badge: String?,
-    badgeTint: Color,
-    subtitle: String?,
-    items: [AssociatedArtifact]
-  ) -> some View {
-    if !items.isEmpty {
-      let checkedCount = items.filter { selectedArtifactIDs.contains($0.id) }.count
-      let groupBytes = items.reduce(0 as UInt64) { $0 &+ ($1.sizeBytes ?? 0) }
-
-      MacGroup(cornerRadius: 15, horizontalPadding: 14) {
-        HStack(spacing: 8) {
-          Text(title)
-            .font(.system(size: 13, weight: .semibold))
-          if let badge {
-            Text(badge)
-              .font(.system(size: 10.5, weight: .semibold))
-              .foregroundStyle(badgeTint)
-              .padding(.horizontal, 7)
-              .padding(.vertical, 2)
-              .background(badgeTint.opacity(0.12), in: Capsule())
-          }
-          if let subtitle {
-            Text(subtitle)
-              .font(.system(size: 11))
-              .foregroundStyle(Theme.detail)
-              .lineLimit(1)
-          }
-          Spacer()
-          Text(
-            L10n.tr(
-              "cleaner.group.selectedSummary", checkedCount, items.count, formatBytes(groupBytes))
-          )
-          .font(.system(size: 11.5).monospacedDigit())
-          .foregroundStyle(Theme.detail)
-        }
-        .padding(.vertical, 10)
-
-        ForEach(items) { artifact in
-          MacRule()
-          artifactRow(artifact)
-        }
-      }
-    }
-  }
-
-  private func artifactRow(_ artifact: AssociatedArtifact) -> some View {
-    let checked = selectedArtifactIDs.contains(artifact.id)
-    return HStack(spacing: 10) {
-      Button {
-        guard artifact.isSelectableForRemoval else { return }
-        activePreset = nil
-        if checked {
-          selectedArtifactIDs.remove(artifact.id)
-        } else {
-          selectedArtifactIDs.insert(artifact.id)
-        }
-      } label: {
-        Image(
-          systemName: artifact.isSelectableForRemoval
-            ? (checked ? "checkmark.square.fill" : "square")
-            : "lock.fill"
-        )
-        .font(.system(size: artifact.isSelectableForRemoval ? 15 : 12))
-        .foregroundStyle(
-          !artifact.isSelectableForRemoval
-            ? Theme.detail.opacity(0.55)
-            : (checked ? Theme.primaryButton : Theme.detail)
-        )
-        .frame(width: 20)
-      }
-      .buttonStyle(.plain)
-      .disabled(!artifact.isSelectableForRemoval)
-      .accessibilityLabel(L10n.tr("cleaner.row.selectLabel", artifact.displayName))
-      .accessibilityValue(checked ? L10n.tr("common.selected") : L10n.tr("common.unselected"))
-
-      Image(systemName: artifact.category.systemImage)
-        .font(.system(size: 13))
-        .foregroundStyle(Theme.detail)
-        .frame(width: 18)
-
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text(artifact.displayName)
-            .font(.system(size: 12.5, weight: .medium))
-            .lineLimit(1)
-          Text(artifact.confidence.displayName)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(artifact.confidence == .exact ? Theme.detail : Theme.brewAmber)
-            .padding(.horizontal, 5.5)
-            .padding(.vertical, 1.5)
-            .background(
-              (artifact.confidence == .exact ? Theme.field : Theme.brewAmber.opacity(0.14)),
-              in: Capsule()
-            )
-          if artifact.requiresAdmin {
-            Label(L10n.tr("cleaner.requiresAdmin"), systemImage: "lock")
-              .font(.system(size: 10, weight: .medium))
-              .foregroundStyle(Theme.brewAmber)
-          }
-        }
-        Text(artifact.shortDisplayPath)
-          .font(.system(size: 11, design: .monospaced))
-          .foregroundStyle(Theme.detail)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(artifact.path)
-      }
-      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-      Text(artifact.sizeBytes.map(formatBytes) ?? L10n.tr("cleaner.restrictedSize"))
-        .font(.system(size: 12, weight: .medium).monospacedDigit())
-        .foregroundStyle(artifact.sizeBytes == nil ? Theme.brewAmber : Theme.ink)
-        .fixedSize()
-
-      MacIconButton(L10n.tr("common.showInFinder"), symbol: "folder", style: .quiet) {
-        MacOSHostServices.revealInFinder(path: artifact.path)
-      }
-    }
-    .padding(.vertical, 8)
-  }
-
-  private var stickyFooter: some View {
-    HStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(
-          L10n.tr("cleaner.footer.selected", selectedArtifacts.count, formatBytes(selectedBytes))
-        )
-        .font(.system(size: 13, weight: .semibold).monospacedDigit())
-        Text(
-          includesBinary
-            ? L10n.tr("cleaner.footer.uninstallHint")
-            : L10n.tr("cleaner.footer.keepAppHint")
-        )
-        .font(.system(size: 11.5))
-        .foregroundStyle(Theme.detail)
-        .lineLimit(1)
-      }
-
-      Spacer(minLength: 8)
-
-      Button(L10n.tr("cleaner.footer.resetSelection")) {
-        selectedArtifactIDs.removeAll()
-        activePreset = nil
-      }
-      .buttonStyle(MacButtonStyle(.secondary))
-      .disabled(selectedArtifactIDs.isEmpty)
-
-      Button {
-        let isReset = isDestructiveResetSelection
-        let title =
-          includesBinary
-          ? L10n.tr("cleaner.confirm.uninstallTitle", target.name)
-          : (isReset
-            ? L10n.tr("cleaner.confirm.resetTitle", target.name)
-            : L10n.tr("cleaner.confirm.cacheTitle", target.name))
-        let subtitle =
-          includesBinary
-          ? L10n.tr("cleaner.confirm.uninstallSubtitle")
-          : (isReset
-            ? L10n.tr("cleaner.confirm.resetSubtitle")
-            : L10n.tr("cleaner.confirm.cacheSubtitle"))
-        store.requestTrash(
-          artifacts: selectedArtifacts,
-          title: title,
-          subtitle: subtitle,
-          isDestructiveUninstall: includesBinary,
-          isDestructiveReset: isReset,
-          relatedApps: [target]
-        )
-      } label: {
-        HStack(spacing: 6) {
-          Image(
-            systemName: includesBinary
-              ? "trash" : (isDestructiveResetSelection ? "arrow.counterclockwise" : "sparkles"))
-          Text(
-            includesBinary
-              ? L10n.tr("cleaner.footer.btnUninstall", formatBytes(selectedBytes))
-              : (isDestructiveResetSelection
-                ? L10n.tr("cleaner.footer.btnReset", formatBytes(selectedBytes))
-                : L10n.tr("cleaner.footer.btnClean", formatBytes(selectedBytes))))
-        }
-      }
-      .buttonStyle(
-        MacButtonStyle((includesBinary || isDestructiveResetSelection) ? .destructive : .primary)
-      )
-      .disabled(selectedArtifacts.isEmpty)
-    }
-  }
-
-  private func applyPreset(_ preset: CleanPreset) {
-    activePreset = preset
-    let selectable = artifacts.filter(\.isSelectableForRemoval)
-    switch preset {
-    case .cachesOnly:
-      selectedArtifactIDs = Set(
-        selectable
-          .filter { $0.safeToClean && $0.confidence == .exact }
-          .map(\.id)
-      )
-    case .resetApp:
-      selectedArtifactIDs = Set(
-        selectable
-          .filter { $0.category != .appBinary && $0.confidence == .exact }
-          .map(\.id)
-      )
-    case .fullUninstall:
-      selectedArtifactIDs = Set(
-        selectable
-          .filter { $0.confidence == .exact }
-          .map(\.id)
-      )
-    }
-  }
-
-  private func formatBytes(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 }

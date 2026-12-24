@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -44,24 +44,26 @@ jobs:
       - name: Run Google style & naming checks
         run: ./scripts/check-style.sh
 
-      - name: Run Rust workspace tests
+      - name: Run Rust workspace tests (unit, security, stress, CLI E2E)
         working-directory: rust
         run: cargo test --workspace --all-targets
 
       - name: Build Rust core (debug) for Swift tests
         run: ./scripts/build-rust-core.sh
 
-      - name: Run OhMyMacCore tests
-        working-directory: apple/Packages/OhMyMacCore
-        run: swift test
-
-      - name: Run OhMyMacShell visual tests
-        working-directory: apple/Packages/OhMyMacShell
-        run: swift test
+      - name: Run all Swift package tests (UI, Core, FeatureSoftware, FeatureCleanup, Visual)
+        run: |
+          (cd apple/Packages/OhMyMacUI && swift test)
+          (cd apple/Packages/OhMyMacCore && swift test)
+          (cd apple/Packages/FeatureSoftware && swift test)
+          (cd apple/Packages/FeatureCleanup && swift test)
+          (cd apple/Packages/OhMyMacShell && swift test)
 
   package-and-release:
     name: Build DMG & Publish GitHub Release
     needs: verify
+    permissions:
+      contents: write
     runs-on: macos-26
     steps:
       - name: Checkout repository

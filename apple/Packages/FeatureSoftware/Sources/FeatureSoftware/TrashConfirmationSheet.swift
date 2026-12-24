@@ -1,10 +1,12 @@
+// 移入废纸篓确认弹窗视图，提供按风险分类核对与运行中应用提示。
+
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// Safe Trash Confirmation Sheet with Running-App Guard, Risk-Grouped Categories, and Destructive Reset Warnings.
+/// 文件移入废纸篓前的分类核对与安全确认弹窗视图。
 public struct TrashConfirmationSheet: View {
   let request: TrashConfirmationRequest
   let isExecuting: Bool
@@ -14,6 +16,7 @@ public struct TrashConfirmationSheet: View {
   @State private var selectedIDs: Set<String>
   @State private var quitRunningBeforeClean: Bool
 
+  /// 创建移入废纸篓确认弹窗视图实例。
   public init(
     request: TrashConfirmationRequest,
     isExecuting: Bool,
@@ -26,7 +29,6 @@ public struct TrashConfirmationSheet: View {
     self.onCancel = onCancel
     _selectedIDs = State(
       initialValue: Set(request.artifacts.filter(\.isSelectableForRemoval).map(\.id)))
-    // Audit fix: default true for destructive uninstall/reset, false for safe cache cleanups
     _quitRunningBeforeClean = State(initialValue: request.isDestructiveAction)
   }
 
@@ -68,7 +70,6 @@ public struct TrashConfirmationSheet: View {
     chosenArtifacts.reduce(0) { $0 &+ ($1.sizeBytes ?? 0) }
   }
 
-  /// Audit fix: dynamically narrow running apps to those actually referenced by currently selected artifacts.
   private var activeRunningAppsForSelection: [SoftwareItem] {
     guard !request.runningApps.isEmpty, !chosenArtifacts.isEmpty else { return [] }
     if request.runningApps.count == 1 {
@@ -147,7 +148,6 @@ public struct TrashConfirmationSheet: View {
         .padding(.bottom, 12)
       }
 
-      // Running-App Guard Banner
       let runningNow = activeRunningAppsForSelection
       if !runningNow.isEmpty {
         VStack(alignment: .leading, spacing: 8) {
@@ -260,6 +260,7 @@ public struct TrashConfirmationSheet: View {
     }
   }
 
+  /// 渲染指定类别的待移除文件分组列表。
   @ViewBuilder
   private func artifactSection(
     _ title: String, badge: String?, tint: Color, items: [AssociatedArtifact]
@@ -287,6 +288,7 @@ public struct TrashConfirmationSheet: View {
     }
   }
 
+  /// 渲染单个待移入废纸篓文件项的勾选与定位行。
   private func row(_ item: AssociatedArtifact) -> some View {
     let checked = selectedIDs.contains(item.id)
     return HStack(spacing: 10) {

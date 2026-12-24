@@ -240,7 +240,6 @@
 "software.mode.spaceCleanup" = "Space";
 
 "software.filter.all" = "All";
-"software.filter.apps" = "Apps";
 "software.filter.appStore" = "App Store";
 "software.filter.independent" = "Independent";
 "software.filter.brewCask" = "Brew Cask";

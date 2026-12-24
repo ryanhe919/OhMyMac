@@ -1,9 +1,9 @@
+// 使用本机 Spotlight 索引补全软件条目的应用元数据与最近使用时间
 import CoreServices
 import Foundation
 
-/// Fill missing presentation fields (and `kMDItemLastUsedDate`) from the local Spotlight index.
-/// Never walk user directories or treat a Homebrew directory's entry count as its disk usage.
 extension SoftwareItem {
+  /// 读取本地 Spotlight 索引并补全当前应用条目的缺失展示字段
   func withIndexedApplicationInfo() -> SoftwareItem {
     guard
       source == .appBundle || source == .appStore || source == .system || source == .homebrewCask,
@@ -20,6 +20,7 @@ extension SoftwareItem {
     return fillingMissingFields(from: attributes)
   }
 
+  /// 将 Spotlight 属性字典中的版本、架构、体积与最近使用时间合并到当前条目
   func fillingMissingFields(from attributes: [String: Any]) -> SoftwareItem {
     let slices = attributes["kMDItemExecutableArchitectures"] as? [String] ?? []
     let arm = slices.contains { $0.hasPrefix("arm64") }

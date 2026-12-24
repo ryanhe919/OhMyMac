@@ -1,0 +1,213 @@
+// 软件扫描刷新、更新检测、版本固定忽略规则与环境快照加载逻辑。
+
+import Foundation
+import OhMyMacCore
+
+extension SoftwareStore {
+  /// 执行完整软件清单扫描并按需触发空间与更新后台刷新。
+  public func refresh(triggerBackgroundEnrichment: Bool = true) async {
+    guard !isScanning else { return }
+    isScanning = true
+    lastError = nil
+    refreshRunningApplications()
+    progress = ScanProgressEvent(
+      stage: "starting",
+      message: L10n.tr("software.progress.scanning"),
+      completedSteps: 0,
+      totalSteps: 2,
+      discoveredCount: UInt32(items.count)
+    )
+
+    do {
+      let scanned = try await engine.scanSoftware { [weak self] event in
+        Task { @MainActor in
+          self?.progress = event
+        }
+      }
+      self.items = scanned
+      self.refreshCount += 1
+      reconcileSelection()
+
+      if let selected = selectedItem {
+        Task { await loadBreakdown(for: selected, force: true) }
+        Task { await loadGovernance(for: selected, force: true) }
+      }
+
+      if triggerBackgroundEnrichment {
+        Task { await loadGlobalSpace(force: true) }
+        Task { await checkUpdates() }
+      }
+    } catch {
+      self.lastError = error.localizedDescription
+    }
+    isScanning = false
+  }
+
+  /// 加载指定软件的存储占用与关联文件明细。
+  public func loadBreakdown(for item: SoftwareItem, force: Bool = false) async {
+    if !force, breakdowns[item.id] != nil { return }
+    guard !loadingBreakdownIDs.contains(item.id) else { return }
+    loadingBreakdownIDs.insert(item.id)
+    defer { loadingBreakdownIDs.remove(item.id) }
+
+    if let breakdown = try? await engine.inspectAppStorage(appID: item.id) {
+      breakdowns[item.id] = breakdown
+    }
+  }
+
+  /// 加载指定应用的后台启动项与系统隐私授权信息。
+  public func loadGovernance(for item: SoftwareItem, force: Bool = false) async {
+    if force || launchItemsByAppID[item.id] == nil {
+      if !loadingLaunchItemsIDs.contains(item.id) {
+        loadingLaunchItemsIDs.insert(item.id)
+        defer { loadingLaunchItemsIDs.remove(item.id) }
+        if let records = try? await engine.inspectAppLaunchItems(appID: item.id) {
+          launchItemsByAppID[item.id] = records
+        }
+      }
+    }
+
+    if let bid = item.bundleID, !bid.isEmpty, force || tccResultsByAppID[item.id] == nil {
+      if !loadingTccIDs.contains(item.id) {
+        loadingTccIDs.insert(item.id)
+        defer { loadingTccIDs.remove(item.id) }
+        let tcc = await TccPermissionInspector.inspect(bundleID: bid)
+        tccResultsByAppID[item.id] = tcc
+      }
+    }
+  }
+
+  /// 扫描全局应用缓存、快捷清理项与孤立残留报告。
+  public func loadGlobalSpace(force: Bool = false) async {
+    if !force, spaceReport != nil { return }
+    if isScanningSpace {
+      if force { needsFollowUpSpaceScan = true }
+      return
+    }
+    isScanningSpace = true
+    defer { isScanningSpace = false }
+
+    repeat {
+      needsFollowUpSpaceScan = false
+      if let report = try? await engine.scanGlobalSpace() {
+        self.spaceReport = report
+        self.selectedSpaceArtifactIDs = Self.defaultSafeSpaceSelection(
+          from: report,
+          includeSystem: includeSystemAppCaches
+        )
+      }
+    } while needsFollowUpSpaceScan
+  }
+
+  /// 检查全部已安装软件的可用更新并刷新默认批量勾选集合。
+  public func checkUpdates() async {
+    guard !items.isEmpty else { return }
+    if isCheckingUpdates {
+      needsFollowUpUpdateCheck = true
+      return
+    }
+    isCheckingUpdates = true
+    defer { isCheckingUpdates = false }
+
+    repeat {
+      needsFollowUpUpdateCheck = false
+      let statuses = await updateChecker.checkUpdates(
+        for: items,
+        engine: engine,
+        greedyBrew: greedyBrewCheck,
+        rulesStore: updateRulesStore
+      )
+      self.updateStatuses = statuses
+      self.lastUpdateCheckDate = Date()
+
+      for (id, state) in upgradeItemStates {
+        if case .failed = state, let st = statuses[id], !st.isUpdateAvailable {
+          upgradeItemStates.removeValue(forKey: id)
+        }
+      }
+
+      let defaultSafeUpgradable = outdatedItems.filter { item in
+        switch updateStatus(for: item).executionPlan {
+        case .brewUpgrade, .masUpgrade: return true
+        case .brewCaskAdopt, .sparkleDirect, .openExternal: return false
+        }
+      }
+      self.selectedUpdateAppIDs = Set(defaultSafeUpgradable.map(\.id))
+      if focusedUpdateAppID == nil {
+        self.focusedUpdateAppID = outdatedItems.first?.id
+      }
+    } while needsFollowUpUpdateCheck
+  }
+
+  /// 切换指定 Homebrew 软件的版本固定状态并重新检测更新。
+  public func toggleBrewPin(for item: SoftwareItem) async {
+    guard let token = item.brewToken, !token.isEmpty else { return }
+    let isCask = item.source == .homebrewCask
+    let targetPin = !item.isPinned
+    do {
+      let ok = try await engine.runBrewPin(token: token, isCask: isCask, pin: targetPin)
+      if ok {
+        await refresh(triggerBackgroundEnrichment: false)
+        await checkUpdates()
+      } else {
+        let actionWord =
+          targetPin ? L10n.tr("updates.menu.pin") : L10n.tr("updates.action.unpin")
+        lastError = L10n.tr("store.error.pinFailed", actionWord, item.name, token)
+      }
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  /// 忽略指定软件当前检测到的最新版本号更新提醒。
+  public func ignoreCurrentUpdateVersion(for item: SoftwareItem) async {
+    guard let latest = updateStatus(for: item).latestVersion, !latest.isEmpty else { return }
+    updateRulesStore.setRule(
+      UserUpdateRule(
+        targetKey: item.stableRuleKey, appName: item.name, kind: .ignoreVersion(latest))
+    )
+    selectedUpdateAppIDs.remove(item.id)
+    await checkUpdates()
+  }
+
+  /// 忽略指定软件的所有后续更新提醒。
+  public func ignoreAllUpdates(for item: SoftwareItem) async {
+    updateRulesStore.setRule(
+      UserUpdateRule(targetKey: item.stableRuleKey, appName: item.name, kind: .ignoreAll)
+    )
+    selectedUpdateAppIDs.remove(item.id)
+    await checkUpdates()
+  }
+
+  /// 移除指定软件的更新忽略规则并恢复检测。
+  public func restoreIgnoredRule(for item: SoftwareItem) async {
+    updateRulesStore.removeRule(for: item.stableRuleKey)
+    await checkUpdates()
+  }
+
+  /// 打开软件环境快照清单弹窗并定位到指定标签页。
+  public func openManifestSheet(tab: ManifestSheet.Tab = .export) {
+    manifestInitialTab = tab
+    isManifestSheetPresented = true
+  }
+
+  /// 根据当前软件清单、更新状态与规则生成环境快照对象。
+  public func buildCurrentManifest() -> OhMyMacManifest {
+    ManifestService.exportManifest(
+      from: items,
+      updateStatuses: updateStatuses,
+      updateRules: Array(updateRulesStore.allRules().values)
+    )
+  }
+
+  /// 解析导入的环境快照数据并生成差异恢复计划。
+  public func loadManifestForRestore(from data: Data) throws {
+    let manifest = try ManifestService.decodeJSON(data)
+    self.importedManifestPlan = ManifestService.planRestore(
+      manifest: manifest,
+      installedItems: items,
+      hasHomebrew: isHomebrewInstalled,
+      hasMas: isMasInstalled
+    )
+  }
+}

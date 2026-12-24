@@ -9,10 +9,11 @@ libc.workspace = true
 omm-cleanup.workspace = true
 omm-domain.workspace = true
 omm-providers.workspace = true
-omm-scanner.workspace = true
 omm-storage.workspace = true
 omm-uninstaller.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true
