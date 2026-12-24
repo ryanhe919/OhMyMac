@@ -50,8 +50,13 @@ struct AssociatedFilesCleanerView: View {
     selectedArtifacts.contains { $0.category == .appBinary }
   }
 
+  var canResetTarget: Bool {
+    !target.isProtected && target.source != .system && target.source != .homebrewFormula
+  }
+
   var isDestructiveResetSelection: Bool {
-    !includesBinary
+    canResetTarget
+      && !includesBinary
       && (activePreset == .resetApp
         || selectedArtifacts.contains {
           [.userData, .preferences, .container, .groupContainer].contains($0.category)
@@ -91,8 +96,8 @@ struct AssociatedFilesCleanerView: View {
       let initial: CleanPreset =
         switch store.pendingInitialCleanerPreset {
         case .cachesOnly: .cachesOnly
-        case .resetApp: .resetApp
-        case .fullUninstall: target.isProtected ? .resetApp : .fullUninstall
+        case .resetApp: canResetTarget ? .resetApp : .cachesOnly
+        case .fullUninstall: target.isProtected ? .cachesOnly : .fullUninstall
         }
       applyPreset(initial)
     }
@@ -291,10 +296,8 @@ struct AssociatedFilesCleanerView: View {
   private var presetToolbar: some View {
     let cacheSum = artifacts.filter { $0.safeToClean && $0.confidence == .exact }
       .reduce(0 as UInt64) { $0 &+ ($1.sizeBytes ?? 0) }
-    let resetSum = artifacts.filter {
-      $0.category != .appBinary && $0.confidence == .exact && $0.isSelectableForRemoval
-    }
-    .reduce(0 as UInt64) { $0 &+ ($1.sizeBytes ?? 0) }
+    let resetSum = SoftwareStore.filterResettableArtifacts(for: target, from: artifacts)
+      .reduce(0 as UInt64) { $0 &+ ($1.sizeBytes ?? 0) }
     let fullSum = artifacts.filter { $0.confidence == .exact && $0.isSelectableForRemoval }
       .reduce(0 as UInt64) { $0 &+ ($1.sizeBytes ?? 0) }
 
@@ -303,10 +306,12 @@ struct AssociatedFilesCleanerView: View {
         .cachesOnly, title: L10n.tr("cleaner.preset.cachesWithSize", formatBytes(cacheSum)),
         tint: Theme.primaryButton,
         enabled: cacheSum > 0)
-      presetButton(
-        .resetApp, title: L10n.tr("cleaner.preset.resetWithSize", formatBytes(resetSum)),
-        tint: Theme.accentBlue,
-        enabled: resetSum > 0)
+      if canResetTarget {
+        presetButton(
+          .resetApp, title: L10n.tr("cleaner.preset.resetWithSize", formatBytes(resetSum)),
+          tint: Theme.accentBlue,
+          enabled: resetSum > 0)
+      }
       if !target.isProtected {
         presetButton(
           .fullUninstall, title: L10n.tr("cleaner.preset.uninstallWithSize", formatBytes(fullSum)),
@@ -319,7 +324,7 @@ struct AssociatedFilesCleanerView: View {
           ? L10n.tr("cleaner.selectAllExact") : L10n.tr("common.deselectAll")
       ) {
         if selectedArtifactIDs.isEmpty {
-          applyPreset(target.isProtected ? .resetApp : .fullUninstall)
+          applyPreset(target.isProtected ? .cachesOnly : .fullUninstall)
         } else {
           selectedArtifactIDs.removeAll()
           activePreset = nil

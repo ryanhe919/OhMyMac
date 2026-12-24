@@ -627,6 +627,7 @@ dependencies = [
  "omm-scanner",
  "omm-storage",
  "omm-uninstaller",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

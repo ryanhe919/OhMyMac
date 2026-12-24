@@ -177,11 +177,19 @@ public struct PendingSudoPrompt: Identifiable, Sendable {
   }
 }
 
+/// 标识废纸篓移入确认弹窗对应的业务动作语义。
+public enum TrashActionKind: String, Sendable {
+  case spaceCleanup
+  case appReset
+  case appUninstall
+}
+
 /// 移入废纸篓前用于安全确认的文件清单与风险上下文。
 public struct TrashConfirmationRequest: Identifiable, Sendable {
   public let id = UUID()
   public let title: String
   public let subtitle: String
+  public let actionKind: TrashActionKind
   public let isDestructiveUninstall: Bool
   public let isDestructiveReset: Bool
   public let artifacts: [AssociatedArtifact]
@@ -194,17 +202,27 @@ public struct TrashConfirmationRequest: Identifiable, Sendable {
     subtitle: String,
     isDestructiveUninstall: Bool,
     isDestructiveReset: Bool = false,
+    actionKind: TrashActionKind? = nil,
     artifacts: [AssociatedArtifact],
     relatedApps: [SoftwareItem],
     runningApps: [SoftwareItem]
   ) {
     self.title = title
     self.subtitle = subtitle
+    self.actionKind =
+      actionKind
+      ?? (isDestructiveUninstall
+        ? .appUninstall
+        : (isDestructiveReset ? .appReset : .spaceCleanup))
     self.isDestructiveUninstall = isDestructiveUninstall
     self.isDestructiveReset = isDestructiveReset
     self.artifacts = artifacts
     self.relatedApps = relatedApps
     self.runningApps = runningApps
+  }
+
+  public var isAppReset: Bool {
+    actionKind == .appReset
   }
 
   public var isDestructiveAction: Bool {

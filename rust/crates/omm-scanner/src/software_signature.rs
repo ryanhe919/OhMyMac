@@ -20,13 +20,25 @@ const SPCTL_BIN: &str = "/usr/sbin/spctl"; // macOS Gatekeeper 与公证评估�
 const SIGNATURE_PROBE_TIMEOUT: Duration = Duration::from_secs(8); // 单次签名与公证外部校验子进程超时上限
 const SYSTEM_APP_PREFIX: &str = "/System/"; // macOS 系统内置应用路径前缀
 
+const NON_SIGNATURE_ERROR_MARKERS: &[&str] = &[
+    // 指示校验命令因权限受限、文件缺失或系统子系统异常失败而非签名损坏的特征
+    "permission denied",
+    "operation not permitted",
+    "no such file or directory",
+    "not a directory",
+    "internal error in code signing subsystem",
+    "cannot allocate memory",
+    "resource temporarily unavailable",
+];
+
 const BROKEN_SIGNATURE_MARKERS: &[&str] = &[
-    // 指示已签名对象密封损坏、资源缺失或被篡改的诊断特征
+    // 指示已签名对象密封损坏、资源被篡改、证书吊销或严格验签失败的诊断特征
     "sealed resource is missing or invalid",
     "a sealed resource",
     "code or signature modified",
     "code signature invalid",
     "invalid signature",
+    "invalid or unsupported format for signature",
     "resource envelope is obsolete",
     "signature was modified",
     "file modified",
@@ -35,24 +47,36 @@ const BROKEN_SIGNATURE_MARKERS: &[&str] = &[
     "truncated",
     "corrupt",
     "failed to satisfy its designated requirement",
+    "code failed to satisfy",
+    "main executable failed strict validation",
+    "unsealed contents present",
+    "in subcomponent:",
+    "certificate has expired",
+    "certificate was revoked",
+    "cssmerr_tp_cert",
 ];
 
 const NOTARIZED_SPCTL_MARKERS: &[&str] = &[
-    // 指示 Gatekeeper 评估确认已通过 Apple 公证或官方信任渠道的特征
+    // 指示 Gatekeeper 评估明确确认已通过 Apple 公证或官方信任渠道的特征
     "source=notarized developer id",
     "source=mac app store",
     "source=apple system",
 ];
 
 const UNNOTARIZED_SPCTL_MARKERS: &[&str] = &[
-    // 指示 Gatekeeper 评估确认未公证或已被拒绝的特征
+    // 指示 Gatekeeper 评估明确确认未公证、仅靠本地覆盖放行或被拒绝的特征
     "source=unnotarized developer id",
     "unnotarized developer id",
+    "source=override",
+    "accepted (override)",
     "rejected",
     "no usable signature",
     "code has no resources",
     "not signed at all",
 ];
+
+const GATEKEEPER_DISABLED_MARKER: &str = "assessments disabled"; // 本机 Gatekeeper 全局关闭时的 spctl 提示文本
+const LEGACY_DEVELOPER_ID_MARKER: &str = "source=developer id"; // 未附带公证的旧版 Developer ID 来源标记
 
 /// 描述应用包静态代码签名校验状态、开发者团队标识与公证状态的结构化元数据。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -104,7 +128,9 @@ pub fn classify_codesign_status(
     let parsed = match parse_codesign_dvv_output(dvv_output, dvv_success) {
         Ok(info) => info,
         Err(_) => {
-            if text_indicates_broken_signature(&lower_dvv) {
+            if !text_indicates_non_signature_error(&lower_dvv)
+                && text_indicates_broken_signature(&lower_dvv)
+            {
                 return (CodeSignStatus::BrokenSignature, None, None);
             }
             return (CodeSignStatus::Unknown, None, None);
@@ -116,16 +142,18 @@ pub fn classify_codesign_status(
     }
 
     let team_id = parsed.team_identifier.clone();
-    if let Some((verify_out, verify_ok)) = verify_result {
-        if !verify_ok {
-            let lower_verify = verify_out.to_ascii_lowercase();
-            if lower_verify.contains("code object is not signed at all") {
-                return (CodeSignStatus::Unsigned, None, Some(parsed));
-            }
-            return (CodeSignStatus::BrokenSignature, team_id, Some(parsed));
-        }
-    } else {
+    let Some((verify_out, verify_ok)) = verify_result else {
         return (CodeSignStatus::Unknown, team_id, Some(parsed));
+    };
+
+    if !verify_ok {
+        let status = classify_verify_failure(verify_out);
+        let effective_team = if status == CodeSignStatus::Unsigned {
+            None
+        } else {
+            team_id
+        };
+        return (status, effective_team, Some(parsed));
     }
 
     if parsed.is_adhoc && parsed.authorities.is_empty() {
@@ -152,32 +180,63 @@ pub fn classify_notarization_status(
         return NotarizationStatus::NotNotarized;
     }
 
-    if let Some((spctl_output, spctl_ok)) = spctl_result {
-        let lower = spctl_output.to_ascii_lowercase();
-        if UNNOTARIZED_SPCTL_MARKERS
-            .iter()
-            .any(|marker| lower.contains(marker))
-        {
-            return NotarizationStatus::NotNotarized;
-        }
-        if NOTARIZED_SPCTL_MARKERS
-            .iter()
-            .any(|marker| lower.contains(marker))
-        {
-            return NotarizationStatus::Notarized;
-        }
-        if spctl_ok && lower.contains("accepted") {
-            return NotarizationStatus::Notarized;
-        }
-        if !spctl_ok {
-            return NotarizationStatus::NotNotarized;
-        }
+    if let Some((spctl_output, spctl_ok)) = spctl_result
+        && let Some(resolved) = classify_spctl_output(spctl_output, spctl_ok)
+    {
+        return resolved;
     }
 
     if parsed_dvv.is_some_and(|info| info.is_notarized) {
         return NotarizationStatus::Notarized;
     }
     NotarizationStatus::Unknown
+}
+
+/// 区分 codesign --verify 失败是权限或环境错误还是真实的签名密封损坏。
+fn classify_verify_failure(verify_output: &str) -> CodeSignStatus {
+    let lower = verify_output.to_ascii_lowercase();
+    if lower.contains("code object is not signed at all") {
+        return CodeSignStatus::Unsigned;
+    }
+    if text_indicates_non_signature_error(&lower) {
+        return CodeSignStatus::Unknown;
+    }
+    if text_indicates_broken_signature(&lower) {
+        return CodeSignStatus::BrokenSignature;
+    }
+    CodeSignStatus::Unknown
+}
+
+/// 解析 spctl --assess 输出中的明确公证、未公证与本地覆盖放行标记。
+fn classify_spctl_output(spctl_output: &str, spctl_ok: bool) -> Option<NotarizationStatus> {
+    let lower = spctl_output.to_ascii_lowercase();
+    if lower.contains(GATEKEEPER_DISABLED_MARKER) || text_indicates_non_signature_error(&lower) {
+        return None;
+    }
+    if UNNOTARIZED_SPCTL_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return Some(NotarizationStatus::NotNotarized);
+    }
+    if spctl_ok
+        && NOTARIZED_SPCTL_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
+    {
+        return Some(NotarizationStatus::Notarized);
+    }
+    if spctl_ok && lower.contains(LEGACY_DEVELOPER_ID_MARKER) {
+        return Some(NotarizationStatus::NotNotarized);
+    }
+    None
+}
+
+/// 检查诊断输出文本是否属于权限不足、文件缺失或系统子系统故障而非签名损坏。
+fn text_indicates_non_signature_error(lower_text: &str) -> bool {
+    NON_SIGNATURE_ERROR_MARKERS
+        .iter()
+        .any(|marker| lower_text.contains(marker))
 }
 
 /// 检查诊断输出文本是否包含签名密封损坏或文件被篡改的特征。

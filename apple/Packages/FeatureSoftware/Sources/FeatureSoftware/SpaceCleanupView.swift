@@ -262,7 +262,7 @@ struct SpaceCleanupView: View {
       subtitle: includesUserData
         ? L10n.tr("space.confirm.subtitleWithData") : L10n.tr("space.confirm.subtitleCacheOnly"),
       isDestructiveUninstall: false,
-      isDestructiveReset: includesUserData,
+      isDestructiveReset: false,
       relatedApps: relatedApps
     )
   }

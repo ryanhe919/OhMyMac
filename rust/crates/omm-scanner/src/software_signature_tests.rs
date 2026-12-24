@@ -135,6 +135,111 @@ TeamIdentifier=DEVTEAM123
         ),
         NotarizationStatus::NotNotarized
     );
+    assert_eq!(
+        classify_notarization_status(
+            false,
+            status,
+            parsed.as_ref(),
+            Some((
+                "/Applications/AppleHelper.app: accepted\nsource=Apple System\n",
+                true
+            )),
+        ),
+        NotarizationStatus::Notarized
+    );
+}
+
+/// 验证 Gatekeeper 本地覆盖放行、旧版未公证 Developer ID 与关闭 Gatekeeper 时的回退逻辑。
+#[test]
+fn notarization_parser_handles_overrides_legacy_dev_id_and_disabled_gatekeeper() {
+    let stapled_dvv = "\
+Executable=/Applications/Example.app/Contents/MacOS/Example
+Identifier=com.example.app
+CodeDirectory v=20500 size=4096 flags=0x10000(runtime) hashes=120+7 location=embedded
+Authority=Developer ID Application: Example Corp (TEAM987654)
+TeamIdentifier=TEAM987654
+Notarization Ticket=stapled
+";
+    let unnotarized_dvv = "\
+Executable=/Applications/LocalDev.app/Contents/MacOS/LocalDev
+Identifier=com.example.localdev
+CodeDirectory v=20500 size=2048 flags=0x0(none) hashes=40+5 location=embedded
+Authority=Developer ID Application: Local Dev (DEVTEAM123)
+TeamIdentifier=DEVTEAM123
+";
+    let (status, _, parsed) = classify_codesign_status(stapled_dvv, true, Some(("", true)));
+    let (unnot_status, _, unnot_parsed) =
+        classify_codesign_status(unnotarized_dvv, true, Some(("", true)));
+
+    assert_eq!(
+        classify_notarization_status(
+            false,
+            unnot_status,
+            unnot_parsed.as_ref(),
+            Some((
+                "/Applications/Overridden.app: accepted (override)\nsource=override\n",
+                true
+            )),
+        ),
+        NotarizationStatus::NotNotarized
+    );
+    assert_eq!(
+        classify_notarization_status(
+            false,
+            unnot_status,
+            unnot_parsed.as_ref(),
+            Some((
+                "/Applications/LegacyDevID.app: accepted\nsource=Developer ID\n",
+                true
+            )),
+        ),
+        NotarizationStatus::NotNotarized
+    );
+    assert_eq!(
+        classify_notarization_status(
+            false,
+            status,
+            parsed.as_ref(),
+            Some(("/Applications/Example.app: assessments disabled\n", false)),
+        ),
+        NotarizationStatus::Notarized
+    );
+    assert_eq!(
+        classify_notarization_status(
+            false,
+            unnot_status,
+            unnot_parsed.as_ref(),
+            Some(("/Applications/LocalDev.app: assessments disabled\n", false)),
+        ),
+        NotarizationStatus::Unknown
+    );
+}
+
+/// 验证 codesign --verify 遭遇权限不足、文件不存在或子系统内部错误时返回 Unknown 而非签名损坏。
+#[test]
+fn codesign_verify_non_signature_errors_return_unknown() {
+    let valid_dvv = "\
+Executable=/Applications/Protected.app/Contents/MacOS/Protected
+Identifier=com.example.protected
+CodeDirectory v=20500 size=4096 flags=0x10000(runtime) hashes=120+7 location=embedded
+Authority=Developer ID Application: Example Corp (TEAM987654)
+TeamIdentifier=TEAM987654
+";
+    for err_output in [
+        "/Applications/Protected.app: Operation not permitted\n",
+        "/Applications/Protected.app: Permission denied\n",
+        "/Applications/Protected.app: No such file or directory\n",
+        "/Applications/Protected.app: internal error in Code Signing subsystem\n",
+    ] {
+        let (status, team_id, _) =
+            classify_codesign_status(valid_dvv, true, Some((err_output, false)));
+        assert_eq!(
+            status,
+            CodeSignStatus::Unknown,
+            "non-signature error must yield Unknown: {err_output}"
+        );
+        assert_eq!(team_id.as_deref(), Some("TEAM987654"));
+    }
 }
 
 /// 构造用于 macOS 真实代码签名测试的最小应用程序包结构。

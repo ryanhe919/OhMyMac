@@ -92,6 +92,11 @@ extension SoftwareStore {
 
   /// 执行底层安全元数据采集并将结果无闪烁合并进当前软件列表。
   private func runSecurityEnrichment(appIDs: [String]?, operationID: String) async {
+    guard !Task.isCancelled,
+      securityEnrichmentState.withLock({ $0.opID == operationID })
+    else {
+      return
+    }
     isEnrichingSecurityMetadata = true
     defer {
       let stillActive = securityEnrichmentState.withLock { state -> Bool in
@@ -119,7 +124,10 @@ extension SoftwareStore {
     }
     guard isCurrent else { return }
 
-    let metadataByID = Dictionary(uniqueKeysWithValues: enriched.map { ($0.id, $0) })
+    let metadataByID = Dictionary(
+      enriched.map { ($0.id, $0) },
+      uniquingKeysWith: { _, latest in latest }
+    )
     items = items.map { existing in
       guard let updated = metadataByID[existing.id] else { return existing }
       return existing.withSecurityMetadata(

@@ -13,6 +13,7 @@ omm-providers.workspace = true
 omm-scanner.workspace = true
 omm-storage.workspace = true
 omm-uninstaller.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -29,7 +29,9 @@ public struct TrashConfirmationSheet: View {
     self.onCancel = onCancel
     _selectedIDs = State(
       initialValue: Set(request.artifacts.filter(\.isSelectableForRemoval).map(\.id)))
-    _quitRunningBeforeClean = State(initialValue: request.isDestructiveAction)
+    _quitRunningBeforeClean = State(
+      initialValue: request.isDestructiveAction
+        || request.artifacts.contains { !$0.category.isSafeCache })
   }
 
   private var exactItems: [AssociatedArtifact] {
@@ -96,7 +98,7 @@ public struct TrashConfirmationSheet: View {
     {
       return L10n.tr("trash.confirm.uninstall")
     }
-    if request.isDestructiveReset {
+    if request.isAppReset {
       return L10n.tr("trash.confirm.reset")
     }
     return L10n.tr("trash.confirm.move")
@@ -125,7 +127,7 @@ public struct TrashConfirmationSheet: View {
       }
       .padding(.bottom, 14)
 
-      if request.isDestructiveReset {
+      if request.isAppReset {
         HStack(alignment: .top, spacing: 9) {
           Image(systemName: "arrow.counterclockwise.circle.fill")
             .font(.system(size: 15))
