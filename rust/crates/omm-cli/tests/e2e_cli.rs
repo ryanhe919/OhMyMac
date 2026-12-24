@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use omm_domain::{CleanupCategory, CleanupConfig, CleanupScanReport};
+use omm_domain::{ActivitySummary, CleanupCategory, CleanupConfig, CleanupScanReport, IgnoreRule};
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -227,6 +227,17 @@ fn e2e_invalid_subcommands_and_missing_args_exit_nonzero_without_panic() -> Test
         &["inspect"],
         &["cleanup", "ignore"],
         &["cleanup", "scan", "--category", "unknown_category_xyz"],
+        &["history", "--module", "unknown_module_xyz"],
+        &["ignore", "list", "--scope", "unknown_scope_xyz"],
+        &[
+            "ignore",
+            "add",
+            "/",
+            "--scope",
+            "global",
+            "--match-kind",
+            "path_prefix",
+        ],
     ];
 
     for args in invalid_invocations {
@@ -248,5 +259,74 @@ fn e2e_invalid_subcommands_and_missing_args_exit_nonzero_without_panic() -> Test
             "invocation {args:?} must not print backtrace: {stderr}"
         );
     }
+    Ok(())
+}
+
+/// 验证 ignore 与 history 命令行子命令完整持久化增删查及旧版清理忽略项同步契约。
+#[test]
+fn e2e_ignore_and_history_cli_persist_across_invocations() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
+
+    let add_out = run_omm(
+        &[
+            "ignore",
+            "add",
+            "/Users/demo/KeepRepo/",
+            "--scope",
+            "global",
+            "--note",
+            "core repo",
+            "--json",
+        ],
+        Some(isolated_home.path()),
+    )?;
+    assert_eq!(add_out.status.code(), Some(0));
+    let added: IgnoreRule = serde_json::from_slice(&add_out.stdout)?;
+    assert_eq!(added.target, "/Users/demo/KeepRepo");
+
+    let legacy_out = run_omm(
+        &["cleanup", "ignore", "docker:image:redis:7", "--json"],
+        Some(isolated_home.path()),
+    )?;
+    assert_eq!(legacy_out.status.code(), Some(0));
+
+    let list_out = run_omm(&["ignore", "list", "--json"], Some(isolated_home.path()))?;
+    assert_eq!(list_out.status.code(), Some(0));
+    let rules: Vec<IgnoreRule> = serde_json::from_slice(&list_out.stdout)?;
+    assert!(
+        rules
+            .iter()
+            .any(|rule| rule.target == "/Users/demo/KeepRepo")
+    );
+    assert!(
+        rules
+            .iter()
+            .any(|rule| rule.target == "docker:image:redis:7")
+    );
+
+    let remove_out = run_omm(
+        &["ignore", "remove", &added.id, "--json"],
+        Some(isolated_home.path()),
+    )?;
+    assert_eq!(remove_out.status.code(), Some(0));
+    let remove_json = parse_stdout_json(&remove_out)?;
+    assert_eq!(
+        remove_json.get("removed").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let history_out = run_omm(&["history", "--json"], Some(isolated_home.path()))?;
+    assert_eq!(history_out.status.code(), Some(0));
+    let events_json = parse_stdout_json(&history_out)?;
+    assert_eq!(events_json.as_array().map(Vec::len), Some(0));
+
+    let summary_out = run_omm(
+        &["history", "--summary", "--json"],
+        Some(isolated_home.path()),
+    )?;
+    assert_eq!(summary_out.status.code(), Some(0));
+    let summary: ActivitySummary = serde_json::from_slice(&summary_out.stdout)?;
+    assert_eq!(summary.total_events, 0);
+    assert_eq!(summary.total_reclaimed_bytes, 0);
     Ok(())
 }

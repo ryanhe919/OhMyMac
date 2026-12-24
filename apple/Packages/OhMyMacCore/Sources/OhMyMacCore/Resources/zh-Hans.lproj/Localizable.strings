@@ -1028,3 +1028,46 @@
 "host.terminal.title" = "=== OhMyMac · Homebrew 终端升级 ===";
 "host.terminal.success" = "操作完成！请返回 OhMyMac 点击「重新检查」。";
 "host.terminal.failedFormat" = "操作结束（退出码 %s），请查看上方日志。";
+
+/* MARK: - Persistence & Global Ignore List */
+"activity.module.smartCare" = "智能养护";
+"activity.module.cleanup" = "系统清理";
+"activity.module.protection" = "安全保护";
+"activity.module.performance" = "性能优化";
+"activity.module.applications" = "应用管理";
+"activity.module.clutter" = "杂乱文件";
+"activity.module.spaceLens" = "空间透镜";
+"activity.module.cloud" = "云端清理";
+"activity.module.email" = "邮箱清理";
+"activity.module.system" = "系统工具";
+
+"activity.status.succeeded" = "成功";
+"activity.status.partial" = "部分完成";
+"activity.status.failed" = "失败";
+"activity.status.cancelled" = "已取消";
+
+"ignore.scope.global" = "全局";
+"ignore.scope.cleanup" = "清理";
+"ignore.scope.applications" = "应用";
+"ignore.scope.clutter" = "杂乱文件";
+"ignore.scope.protection" = "安全保护";
+"ignore.scope.performance" = "性能优化";
+
+"ignore.matchKind.pathPrefix" = "路径前缀";
+"ignore.matchKind.exactId" = "精确标识";
+
+"settings.ignoreSection" = "忽略清单";
+"settings.ignoreCount" = "%lld 条规则";
+"settings.ignoreScopeAll" = "全部";
+"settings.ignoreSearchPrompt" = "搜索路径、标识或备注…";
+"settings.ignoreTargetPrompt" = "输入路径或资源标识…";
+"settings.ignoreNotePrompt" = "可选备注…";
+"settings.ignoreChoosePath" = "选择路径…";
+"settings.ignoreChoosePanelTitle" = "选择要忽略的文件或文件夹";
+"settings.ignoreAdd" = "添加";
+"settings.ignoreRemove" = "移除";
+"settings.ignoreEmpty" = "暂无忽略规则。添加后对应模块扫描将自动跳过。";
+"settings.ignoreNoMatch" = "未找到匹配的忽略规则。";
+"settings.ignoreLoadFailed" = "读取忽略清单失败：%@";
+"settings.ignoreAddFailed" = "添加忽略规则失败：%@";
+"settings.ignoreRemoveFailed" = "移除忽略规则失败：%@";

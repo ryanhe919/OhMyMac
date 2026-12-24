@@ -3,6 +3,7 @@
 mod args;
 mod commands_cleanup;
 mod commands_software;
+mod commands_storage;
 mod output;
 
 use std::process::ExitCode;
@@ -15,6 +16,7 @@ use crate::commands_cleanup::run_cleanup;
 use crate::commands_software::{
     run_adopt_cask, run_brew_outdated, run_check_safety, run_inspect, run_ping, run_scan, run_space,
 };
+use crate::commands_storage::{run_history, run_ignore};
 
 /// 初始化命令行工具的日志输出环境。
 fn init_tracing() {
@@ -35,6 +37,8 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::AdoptCask(args) => run_adopt_cask(engine, args).await,
         Command::CheckSafety { path } => run_check_safety(engine, &path, cli.json),
         Command::Cleanup { action } => run_cleanup(engine, action, cli.json).await,
+        Command::History(args) => run_history(engine, args, cli.json),
+        Command::Ignore { action } => run_ignore(engine, action, cli.json),
     }
 }
 

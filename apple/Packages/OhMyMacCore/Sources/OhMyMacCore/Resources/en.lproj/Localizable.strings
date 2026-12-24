@@ -1028,3 +1028,46 @@
 "host.terminal.title" = "=== OhMyMac · Homebrew Terminal Upgrade ===";
 "host.terminal.success" = "Done! Return to OhMyMac and click \"Check Again\".";
 "host.terminal.failedFormat" = "Finished (exit code %s). Check the log above.";
+
+/* MARK: - Persistence & Global Ignore List */
+"activity.module.smartCare" = "Smart Care";
+"activity.module.cleanup" = "Cleanup";
+"activity.module.protection" = "Protection";
+"activity.module.performance" = "Performance";
+"activity.module.applications" = "Applications";
+"activity.module.clutter" = "My Clutter";
+"activity.module.spaceLens" = "Space Lens";
+"activity.module.cloud" = "Cloud Cleanup";
+"activity.module.email" = "Email Cleanup";
+"activity.module.system" = "System";
+
+"activity.status.succeeded" = "Succeeded";
+"activity.status.partial" = "Partial";
+"activity.status.failed" = "Failed";
+"activity.status.cancelled" = "Cancelled";
+
+"ignore.scope.global" = "Global";
+"ignore.scope.cleanup" = "Cleanup";
+"ignore.scope.applications" = "Applications";
+"ignore.scope.clutter" = "My Clutter";
+"ignore.scope.protection" = "Protection";
+"ignore.scope.performance" = "Performance";
+
+"ignore.matchKind.pathPrefix" = "Path Prefix";
+"ignore.matchKind.exactId" = "Exact ID";
+
+"settings.ignoreSection" = "Ignore List";
+"settings.ignoreCount" = "%lld rules";
+"settings.ignoreScopeAll" = "All";
+"settings.ignoreSearchPrompt" = "Search path, ID, or note…";
+"settings.ignoreTargetPrompt" = "Enter path or resource ID…";
+"settings.ignoreNotePrompt" = "Optional note…";
+"settings.ignoreChoosePath" = "Choose Path…";
+"settings.ignoreChoosePanelTitle" = "Choose a file or folder to ignore";
+"settings.ignoreAdd" = "Add";
+"settings.ignoreRemove" = "Remove";
+"settings.ignoreEmpty" = "No ignore rules yet. Matching items are skipped in future scans.";
+"settings.ignoreNoMatch" = "No ignore rules match your filter.";
+"settings.ignoreLoadFailed" = "Failed to load ignore list: %@";
+"settings.ignoreAddFailed" = "Failed to add ignore rule: %@";
+"settings.ignoreRemoveFailed" = "Failed to remove ignore rule: %@";

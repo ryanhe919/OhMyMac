@@ -120,7 +120,48 @@ extension SoftwareStore {
     self.isBatchSelectionMode = false
 
     let removedBinaries = allowedArtifacts.contains { $0.category == .appBinary }
+    recordTrashActivity(
+      report: report,
+      removedBinaries: removedBinaries,
+      isDestructiveReset: isDestructiveReset
+    )
     await refreshAfterTrash(removedBinaries: removedBinaries)
+  }
+
+  /// 将本次软件卸载、重置或空间清理结果写入持久化活动历史。
+  private func recordTrashActivity(
+    report: TrashExecutionReport,
+    removedBinaries: Bool,
+    isDestructiveReset: Bool
+  ) {
+    let action =
+      removedBinaries
+      ? "app_uninstall"
+      : (isDestructiveReset ? "app_reset" : "space_cleanup")
+    let status: ActivityStatus
+    if report.failures.isEmpty {
+      status = .succeeded
+    } else if report.movedCount > 0 {
+      status = .partial
+    } else {
+      status = .failed
+    }
+    _ = try? engine.recordActivity(
+      NewActivityEvent(
+        module: .applications,
+        action: action,
+        title: L10n.tr("software.title"),
+        detail: L10n.tr(
+          "software.receipt.moved",
+          report.movedCount,
+          ByteCountFormatter.string(
+            fromByteCount: Int64(clamping: report.freedBytes), countStyle: .file)
+        ),
+        reclaimedBytes: report.freedBytes,
+        itemCount: UInt32(report.movedCount),
+        status: status
+      )
+    )
   }
 
   /// 清除当前展示的废纸篓执行回执横幅。

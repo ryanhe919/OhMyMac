@@ -2,9 +2,11 @@
 
 mod conversions_cleanup;
 mod conversions_software;
+mod conversions_storage;
 mod handle;
 mod models_cleanup;
 mod models_software;
+mod models_storage;
 
 uniffi::setup_scaffolding!();
 
@@ -21,4 +23,9 @@ pub use models_software::{
     FfiLaunchItemRecord, FfiLaunchItemScope, FfiLaunchItemToggleRequest, FfiMasOutdatedEntry,
     FfiOperationLogEvent, FfiOrphanLeftoverGroup, FfiScanProgressEvent, FfiSoftwareItem,
     FfiSudoPromptRequest, OperationLogListener, ScanProgressListener, SudoAskpassProvider,
+};
+pub use models_storage::{
+    FfiActivityEvent, FfiActivityModule, FfiActivityStatus, FfiActivitySummary, FfiIgnoreMatchKind,
+    FfiIgnoreRule, FfiIgnoreScope, FfiModuleActivityTotal, FfiNewActivityEvent, FfiNewIgnoreRule,
+    FfiSmartCarePreferences,
 };

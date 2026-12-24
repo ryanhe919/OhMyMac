@@ -1,10 +1,16 @@
 //! 验证内存软件仓库的初始空态、全量覆写、快照克隆隔离与多线程并发一致性。
 
+use std::error::Error;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use omm_domain::{BinaryArchitecture, InstallSource, SoftwareItem};
-use omm_storage::InMemorySoftwareStore;
+use omm_domain::{
+    ActivityModule, ActivityStatus, BinaryArchitecture, IgnoreMatchKind, IgnoreScope,
+    InstallSource, NewActivityEvent, NewIgnoreRule, SmartCarePreferences, SoftwareItem,
+};
+use omm_storage::{InMemorySoftwareStore, SqliteStorage};
+
+type TestResult = Result<(), Box<dyn Error>>;
 
 const WRITER_THREADS: usize = 4; // 并发压测写入线程数
 const READER_THREADS: usize = 6; // 并发压测读取线程数
@@ -170,4 +176,150 @@ fn concurrent_readers_and_writers_maintain_consistency_without_deadlock() {
             .iter()
             .all(|item| item.version.as_deref() == final_version)
     );
+}
+
+/// 验证操作历史记录支持写入、按模块过滤分页、汇总统计、清空及跨重开持久化。
+#[test]
+fn sqlite_activity_events_persist_filter_summarize_and_clear() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let db_path = tmp.path().join("ohmymac.db");
+
+    {
+        let store = SqliteStorage::open(&db_path)?;
+        let e1 = store.record_activity(NewActivityEvent {
+            module: ActivityModule::Cleanup,
+            action: "deep_cleanup".to_string(),
+            title: "深度清理".to_string(),
+            detail: Some("移入废纸篓 3 项".to_string()),
+            reclaimed_bytes: 2_000_000,
+            item_count: 3,
+            status: ActivityStatus::Succeeded,
+        })?;
+        let e2 = store.record_activity(NewActivityEvent {
+            module: ActivityModule::Applications,
+            action: "app_uninstall".to_string(),
+            title: "卸载旧应用".to_string(),
+            detail: None,
+            reclaimed_bytes: 500_000,
+            item_count: 1,
+            status: ActivityStatus::Partial,
+        })?;
+        assert_ne!(e1.id, e2.id);
+    }
+
+    let reopened = SqliteStorage::open(&db_path)?;
+    let all = reopened.list_activities(10, None)?;
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].module, ActivityModule::Applications);
+    assert_eq!(all[1].module, ActivityModule::Cleanup);
+
+    let cleanup_only = reopened.list_activities(10, Some(ActivityModule::Cleanup))?;
+    assert_eq!(cleanup_only.len(), 1);
+    assert_eq!(cleanup_only[0].reclaimed_bytes, 2_000_000);
+
+    let summary = reopened.activity_summary()?;
+    assert_eq!(summary.total_events, 2);
+    assert_eq!(summary.total_reclaimed_bytes, 2_500_000);
+    assert_eq!(summary.total_items_processed, 4);
+    assert_eq!(summary.module_totals.len(), 2);
+    assert_eq!(summary.module_totals[0].module, ActivityModule::Cleanup);
+
+    let cleared = reopened.clear_activities()?;
+    assert_eq!(cleared, 2);
+    assert!(reopened.list_activities(10, None)?.is_empty());
+    Ok(())
+}
+
+/// 验证跨模块忽略规则支持幂等去重、作用域匹配、备注更新、删除与旧清理配置迁移。
+#[test]
+fn sqlite_ignore_rules_deduplicate_match_and_migrate_legacy_paths() -> TestResult {
+    let store = SqliteStorage::open_in_memory()?;
+
+    let added = store.add_ignore_rule(NewIgnoreRule {
+        scope: IgnoreScope::Global,
+        match_kind: IgnoreMatchKind::PathPrefix,
+        target: "/Users/demo/Projects/core/".to_string(),
+        note: Some("初始备注".to_string()),
+    })?;
+    assert_eq!(added.target, "/Users/demo/Projects/core");
+
+    let dedup = store.add_ignore_rule(NewIgnoreRule {
+        scope: IgnoreScope::Global,
+        match_kind: IgnoreMatchKind::PathPrefix,
+        target: "/Users/demo/Projects/core".to_string(),
+        note: Some("更新后备注".to_string()),
+    })?;
+    assert_eq!(dedup.id, added.id);
+    assert_eq!(dedup.note.as_deref(), Some("更新后备注"));
+
+    assert!(store.is_ignored(IgnoreScope::Cleanup, "/Users/demo/Projects/core/.venv")?);
+    assert!(store.is_ignored(IgnoreScope::Applications, "/Users/demo/Projects/core")?);
+    assert!(!store.is_ignored(IgnoreScope::Cleanup, "/Users/demo/Projects/core-v2")?);
+
+    let legacy = vec![
+        "/Users/demo/LegacyKeep/".to_string(),
+        "docker:image:postgres:16".to_string(),
+        "/".to_string(),
+    ];
+    let first_migrated = store.migrate_legacy_cleanup_ignored_paths(&legacy)?;
+    let second_migrated = store.migrate_legacy_cleanup_ignored_paths(&legacy)?;
+    assert_eq!(first_migrated, 2);
+    assert_eq!(second_migrated, 0);
+    assert!(store.is_ignored(IgnoreScope::Cleanup, "/Users/demo/LegacyKeep/node_modules")?);
+    assert!(store.is_ignored(IgnoreScope::Cleanup, "docker:image:postgres:16")?);
+    assert!(!store.is_ignored(IgnoreScope::Applications, "docker:image:postgres:16")?);
+
+    assert!(store.remove_ignore_rule(&added.id)?);
+    assert!(!store.remove_ignore_rule(&added.id)?);
+    assert!(!store.is_ignored(IgnoreScope::Cleanup, "/Users/demo/Projects/core")?);
+    Ok(())
+}
+
+/// 验证扫描快照缓存与智能养护偏好设置支持类型化读写与数据库重开持久化。
+#[test]
+fn sqlite_snapshots_and_smart_care_preferences_round_trip() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let db_path = tmp.path().join("snapshots.db");
+    let sample_items = vec![sample_software_item(
+        "app:gamma",
+        "Gamma",
+        InstallSource::AppBundle,
+        "3.0.0",
+    )];
+
+    {
+        let store = SqliteStorage::open(&db_path)?;
+        assert_eq!(
+            store.load_smart_care_preferences()?,
+            SmartCarePreferences::default()
+        );
+        store.save_snapshot_value("software_inventory", &sample_items)?;
+        let custom = SmartCarePreferences {
+            include_cleanup: true,
+            include_protection: false,
+            include_performance: true,
+            include_updates: true,
+            include_clutter: false,
+            deep_scan_enabled: true,
+        };
+        store.save_smart_care_preferences(custom)?;
+    }
+
+    let reopened = SqliteStorage::open(&db_path)?;
+    let loaded_items: Option<Vec<SoftwareItem>> =
+        reopened.load_snapshot_value("software_inventory")?;
+    assert_eq!(loaded_items, Some(sample_items));
+
+    let prefs = reopened.load_smart_care_preferences()?;
+    assert!(!prefs.include_protection);
+    assert!(!prefs.include_clutter);
+    assert!(prefs.deep_scan_enabled);
+
+    assert!(reopened.delete_scan_snapshot("software_inventory")?);
+    assert!(
+        reopened
+            .load_snapshot_value::<Vec<SoftwareItem>>("software_inventory")?
+            .is_none()
+    );
+    Ok(())
 }

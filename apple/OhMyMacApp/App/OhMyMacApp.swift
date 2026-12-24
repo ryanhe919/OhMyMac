@@ -40,6 +40,7 @@ struct OhMyMacApp: App {
 
     Settings {
       MacSettingsView(
+        engine: engine,
         updateManager: updateManager,
         health: engine.health(),
         hasActiveOperations: { hasActiveOperations },
