@@ -660,10 +660,12 @@ dependencies = [
 name = "omm-scanner"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "omm-domain",
  "plist",
  "rayon",
  "tempfile",
+ "tokio",
  "tracing",
 ]
 

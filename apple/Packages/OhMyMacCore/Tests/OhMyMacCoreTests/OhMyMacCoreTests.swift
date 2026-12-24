@@ -310,4 +310,28 @@ struct OhMyMacCoreTests {
     #expect(outcome.reclaimedBytes == 0)
     #expect(!outcome.message.isEmpty)
   }
+
+  /// 验证应用语言包与通用二进制瘦身配置字段通过真实 FFI 双向转换完整往返且默认关闭。
+  @Test("Binary slimming config fields default OFF and round-trip across UniFFI conversions")
+  func binarySlimmingConfigRoundTripAcrossFFI() {
+    let defaultCfg = CleanupConfig()
+    let roundTrippedDefault = RustOhMyMacEngine.mapCleanupConfig(
+      RustOhMyMacEngine.toFfiCleanupConfig(defaultCfg)
+    )
+    #expect(!roundTrippedDefault.enableBinarySlimming)
+    #expect(roundTrippedDefault.preservedLanguages.isEmpty)
+
+    let custom = CleanupConfig(
+      enabledCategories: [.systemAndAppCaches],
+      enableBinarySlimming: true,
+      preservedLanguages: ["ja", "zh-Hant"]
+    )
+    let roundTrippedCustom = RustOhMyMacEngine.mapCleanupConfig(
+      RustOhMyMacEngine.toFfiCleanupConfig(custom)
+    )
+    #expect(roundTrippedCustom.enableBinarySlimming)
+    #expect(roundTrippedCustom.preservedLanguages == ["ja", "zh-Hant"])
+    #expect(CleanupActionKind.removeAppLanguages.isExecutable)
+    #expect(CleanupActionKind.thinUniversalBinary.isExecutable)
+  }
 }

@@ -44,7 +44,9 @@ extension RustOhMyMacEngine {
       dockerUnusedDays: raw.dockerUnusedDays,
       xcodeDerivedDataDays: raw.xcodeDerivedDataDays,
       enabledCategories: raw.enabledCategories.map(mapCleanupCategory),
-      ignoredPaths: raw.ignoredPaths
+      ignoredPaths: raw.ignoredPaths,
+      enableBinarySlimming: raw.enableBinarySlimming,
+      preservedLanguages: raw.preservedLanguages
     )
   }
 
@@ -61,7 +63,9 @@ extension RustOhMyMacEngine {
       dockerUnusedDays: value.dockerUnusedDays,
       xcodeDerivedDataDays: value.xcodeDerivedDataDays,
       enabledCategories: value.enabledCategories.map(toFfiCleanupCategory),
-      ignoredPaths: value.ignoredPaths
+      ignoredPaths: value.ignoredPaths,
+      enableBinarySlimming: value.enableBinarySlimming,
+      preservedLanguages: value.preservedLanguages
     )
   }
 
@@ -263,6 +267,8 @@ extension RustOhMyMacEngine {
     case .xcodeUnavailableSimulatorsPrune: .xcodeUnavailableSimulatorsPrune
     case .emptyTrashVolume: .emptyTrashVolume
     case .timeMachineThinSnapshots: .timeMachineThinSnapshots
+    case .removeAppLanguages: .removeAppLanguages
+    case .thinUniversalBinary: .thinUniversalBinary
     case .advisoryOnly: .advisoryOnly
     }
   }
@@ -279,6 +285,8 @@ extension RustOhMyMacEngine {
     case .xcodeUnavailableSimulatorsPrune: .xcodeUnavailableSimulatorsPrune
     case .emptyTrashVolume: .emptyTrashVolume
     case .timeMachineThinSnapshots: .timeMachineThinSnapshots
+    case .removeAppLanguages: .removeAppLanguages
+    case .thinUniversalBinary: .thinUniversalBinary
     case .advisoryOnly: .advisoryOnly
     }
   }

@@ -7,7 +7,8 @@ import SwiftUI
 
 /// 允许用户编辑并保存深度清理规则、扫描目录与忽略路径的设置弹窗。
 public struct CleanupSettingsSheet: View {
-  @State private var draft: CleanupConfig
+  @State var draft: CleanupConfig
+  @State var preservedLanguagesInput: String
   private let onSave: (CleanupConfig) -> Void
   private let onReset: () -> Void
   private let onCancel: () -> Void
@@ -20,6 +21,9 @@ public struct CleanupSettingsSheet: View {
     onCancel: @escaping () -> Void
   ) {
     _draft = State(initialValue: initialConfig)
+    _preservedLanguagesInput = State(
+      initialValue: initialConfig.preservedLanguages.joined(separator: ", ")
+    )
     self.onSave = onSave
     self.onReset = onReset
     self.onCancel = onCancel
@@ -54,6 +58,7 @@ public struct CleanupSettingsSheet: View {
             scanDirectoriesCard
             categoriesCard
             ignoredPathsCard
+            advancedSlimmingCard
           }
           .padding(.horizontal, 20)
           .padding(.bottom, 16)
@@ -64,6 +69,7 @@ public struct CleanupSettingsSheet: View {
             L10n.tr("cleanup.settings.restoreDefault"), systemImage: "arrow.counterclockwise"
           ) {
             draft = CleanupConfig()
+            preservedLanguagesInput = ""
             onReset()
           }
           Spacer()
@@ -74,6 +80,7 @@ public struct CleanupSettingsSheet: View {
             tint: OhMyMacTheme.accentBlue,
             isProminent: true
           ) {
+            draft.preservedLanguages = Self.parsePreservedLanguages(preservedLanguagesInput)
             onSave(draft)
           }
         }

@@ -2,6 +2,13 @@
 
 pub mod active_guard;
 pub mod ai_caches;
+pub mod binary_slimming;
+mod binary_slimming_backup;
+pub mod binary_slimming_exec;
+mod binary_slimming_guard;
+mod binary_slimming_lang;
+#[cfg(test)]
+mod binary_slimming_tests;
 pub mod broken_launch_items;
 pub mod broken_prefs;
 pub mod config;
@@ -269,6 +276,13 @@ impl DeepCleanupService {
             CleanupActionKind::TimeMachineThinSnapshots => {
                 timemachine::execute_timemachine_action(request).await
             }
+            CleanupActionKind::RemoveAppLanguages => {
+                let preserved = self.config().preserved_languages;
+                binary_slimming_exec::execute_remove_app_languages(request, &preserved).await
+            }
+            CleanupActionKind::ThinUniversalBinary => {
+                binary_slimming_exec::execute_thin_universal_binary(request).await
+            }
             CleanupActionKind::MoveToTrash => CleanupActionOutcome {
                 item_id: request.item_id.clone(),
                 succeeded: false,
@@ -285,10 +299,15 @@ impl DeepCleanupService {
         }
     }
 
-    /// 使用安全守卫过滤所有废纸篓移除类条目，阻止不安全路径暴露给上层界面。
+    /// 使用安全守卫过滤所有本地文件与瘦身移除类条目，阻止不安全路径暴露给上层界面。
     fn filter_removable_items(&self, items: &mut Vec<CleanupItem>) {
         items.retain(|item| {
-            if item.action == CleanupActionKind::MoveToTrash {
+            if matches!(
+                item.action,
+                CleanupActionKind::MoveToTrash
+                    | CleanupActionKind::RemoveAppLanguages
+                    | CleanupActionKind::ThinUniversalBinary
+            ) {
                 self.guard
                     .validate_removable(Path::new(&item.target_path))
                     .is_ok()
@@ -462,6 +481,12 @@ fn scan_all_system_junk(
     let media_out = media_versions::scan_media_and_versions(cfg);
     items.extend(media_out.items);
     warnings.extend(media_out.warnings);
+
+    if cfg.enable_binary_slimming {
+        let slim_out = binary_slimming::scan_binary_slimming(cfg, active_guard);
+        items.extend(slim_out.items);
+        warnings.extend(slim_out.warnings);
+    }
 
     items.sort_by(|a, b| {
         b.size_bytes

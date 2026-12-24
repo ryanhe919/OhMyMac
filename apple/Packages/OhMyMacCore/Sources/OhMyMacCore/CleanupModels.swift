@@ -73,7 +73,13 @@ public enum CleanupActionKind: String, Sendable, Hashable {
   case xcodeUnavailableSimulatorsPrune = "xcode_unavailable_simulators_prune"
   case emptyTrashVolume = "empty_trash_volume"
   case timeMachineThinSnapshots = "time_machine_thin_snapshots"
+  case removeAppLanguages = "remove_app_languages"
+  case thinUniversalBinary = "thin_universal_binary"
   case advisoryOnly = "advisory_only"
+
+  public var isExecutable: Bool {
+    self != .advisoryOnly
+  }
 
   public var isIrreversibleCLI: Bool {
     switch self {
@@ -84,7 +90,9 @@ public enum CleanupActionKind: String, Sendable, Hashable {
       .ollamaModelRemove,
       .xcodeUnavailableSimulatorsPrune,
       .emptyTrashVolume,
-      .timeMachineThinSnapshots:
+      .timeMachineThinSnapshots,
+      .removeAppLanguages,
+      .thinUniversalBinary:
       return true
     case .moveToTrash, .advisoryOnly:
       return false
@@ -96,7 +104,26 @@ public enum CleanupActionKind: String, Sendable, Hashable {
   }
 
   public var isDestructiveSystemAction: Bool {
-    self == .emptyTrashVolume || self == .timeMachineThinSnapshots
+    switch self {
+    case .emptyTrashVolume,
+      .timeMachineThinSnapshots,
+      .removeAppLanguages,
+      .thinUniversalBinary:
+      return true
+    case .moveToTrash,
+      .dockerImageRemove,
+      .dockerVolumeRemove,
+      .dockerContainerRemove,
+      .dockerBuildCachePrune,
+      .ollamaModelRemove,
+      .xcodeUnavailableSimulatorsPrune,
+      .advisoryOnly:
+      return false
+    }
+  }
+
+  public var isBinarySlimmingAction: Bool {
+    self == .removeAppLanguages || self == .thinUniversalBinary
   }
 
   public var displayName: String {
@@ -110,6 +137,8 @@ public enum CleanupActionKind: String, Sendable, Hashable {
     case .xcodeUnavailableSimulatorsPrune: L10n.tr("cleanup.action.xcodeUnavailableSimulators")
     case .emptyTrashVolume: L10n.tr("cleanup.action.emptyTrash")
     case .timeMachineThinSnapshots: L10n.tr("cleanup.action.timemachineThin")
+    case .removeAppLanguages: L10n.tr("cleanup.action.removeAppLanguages")
+    case .thinUniversalBinary: L10n.tr("cleanup.action.thinUniversalBinary")
     case .advisoryOnly: L10n.tr("cleanup.action.advisory")
     }
   }
@@ -220,6 +249,8 @@ public struct CleanupConfig: Equatable, Hashable, Sendable {
   public var xcodeDerivedDataDays: UInt32
   public var enabledCategories: [CleanupCategory]
   public var ignoredPaths: [String]
+  public var enableBinarySlimming: Bool
+  public var preservedLanguages: [String]
 
   /// 创建深度清理扫描配置实例
   public init(
@@ -233,7 +264,9 @@ public struct CleanupConfig: Equatable, Hashable, Sendable {
     dockerUnusedDays: UInt32 = 30,
     xcodeDerivedDataDays: UInt32 = 14,
     enabledCategories: [CleanupCategory] = CleanupCategory.allCases,
-    ignoredPaths: [String] = []
+    ignoredPaths: [String] = [],
+    enableBinarySlimming: Bool = false,
+    preservedLanguages: [String] = []
   ) {
     self.staleProjectDays = staleProjectDays
     self.projectRoots = projectRoots
@@ -246,6 +279,8 @@ public struct CleanupConfig: Equatable, Hashable, Sendable {
     self.xcodeDerivedDataDays = xcodeDerivedDataDays
     self.enabledCategories = enabledCategories
     self.ignoredPaths = ignoredPaths
+    self.enableBinarySlimming = enableBinarySlimming
+    self.preservedLanguages = preservedLanguages
   }
 
   public static var defaultScanDirectories: [String] {

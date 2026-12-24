@@ -62,6 +62,8 @@ impl From<CleanupActionKind> for FfiCleanupActionKind {
             }
             CleanupActionKind::EmptyTrashVolume => Self::EmptyTrashVolume,
             CleanupActionKind::TimeMachineThinSnapshots => Self::TimeMachineThinSnapshots,
+            CleanupActionKind::RemoveAppLanguages => Self::RemoveAppLanguages,
+            CleanupActionKind::ThinUniversalBinary => Self::ThinUniversalBinary,
             CleanupActionKind::AdvisoryOnly => Self::AdvisoryOnly,
         }
     }
@@ -82,6 +84,8 @@ impl From<FfiCleanupActionKind> for CleanupActionKind {
             }
             FfiCleanupActionKind::EmptyTrashVolume => Self::EmptyTrashVolume,
             FfiCleanupActionKind::TimeMachineThinSnapshots => Self::TimeMachineThinSnapshots,
+            FfiCleanupActionKind::RemoveAppLanguages => Self::RemoveAppLanguages,
+            FfiCleanupActionKind::ThinUniversalBinary => Self::ThinUniversalBinary,
             FfiCleanupActionKind::AdvisoryOnly => Self::AdvisoryOnly,
         }
     }
@@ -145,6 +149,8 @@ impl From<CleanupConfig> for FfiCleanupConfig {
                 .map(Into::into)
                 .collect(),
             ignored_paths: value.ignored_paths,
+            enable_binary_slimming: value.enable_binary_slimming,
+            preserved_languages: value.preserved_languages,
         }
     }
 }
@@ -168,6 +174,8 @@ impl From<FfiCleanupConfig> for CleanupConfig {
                 .map(Into::into)
                 .collect(),
             ignored_paths: value.ignored_paths,
+            enable_binary_slimming: value.enable_binary_slimming,
+            preserved_languages: value.preserved_languages,
         }
     }
 }

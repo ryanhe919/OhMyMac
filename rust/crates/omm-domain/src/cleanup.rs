@@ -109,6 +109,10 @@ pub enum CleanupActionKind {
     EmptyTrashVolume,
     /// 执行 Time Machine 本地 APFS 快照瘦身或删除指定快照（不可撤销）。
     TimeMachineThinSnapshots,
+    /// 清理可重签第三方应用包内的冗余本地化语言包并安全重签校验（不可撤销）。
+    RemoveAppLanguages,
+    /// 裁剪可重签第三方通用二进制应用的非宿主机架构切片并安全重签校验（不可撤销）。
+    ThinUniversalBinary,
     /// 仅作信息提示或受保护条目，不执行自动删除。
     AdvisoryOnly,
 }
@@ -195,6 +199,12 @@ pub struct CleanupConfig {
     pub enabled_categories: Vec<CleanupCategory>,
     /// 扫描时排除忽略的路径或标识列表。
     pub ignored_paths: Vec<String>,
+    /// 是否启用应用冗余语言包与通用二进制架构瘦身扫描（默认关闭）。
+    #[serde(default)]
+    pub enable_binary_slimming: bool,
+    /// 应用语言包瘦身时额外保留的语言代码列表。
+    #[serde(default)]
+    pub preserved_languages: Vec<String>,
 }
 
 impl CleanupConfig {
@@ -219,6 +229,8 @@ impl CleanupConfig {
             xcode_derived_data_days: DEFAULT_XCODE_DERIVED_DATA_DAYS,
             enabled_categories: CleanupCategory::all(),
             ignored_paths: Vec::new(),
+            enable_binary_slimming: false,
+            preserved_languages: Vec::new(),
         }
     }
 
@@ -325,5 +337,13 @@ mod tests {
         assert!(cfg.is_ignored("/Users/demo/Projects/keep-me"));
         assert!(cfg.is_ignored("/Users/demo/Projects/keep-me/.venv"));
         assert!(!cfg.is_ignored("/Users/demo/Projects/keep-me-not/.venv"));
+    }
+
+    /// 验证默认清理配置关闭应用语言包与二进制瘦身并初始化空保留语言列表。
+    #[test]
+    fn cleanup_config_defaults_binary_slimming_off() {
+        let cfg = CleanupConfig::default_macos();
+        assert!(!cfg.enable_binary_slimming);
+        assert!(cfg.preserved_languages.is_empty());
     }
 }

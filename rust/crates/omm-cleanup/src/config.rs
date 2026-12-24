@@ -185,4 +185,30 @@ mod tests {
         assert_eq!(loaded.stale_project_days, 45);
         assert_eq!(loaded.ignored_paths, vec!["/Users/demo/keep".to_string()]);
     }
+
+    /// 验证旧版清理配置 JSON 缺失瘦身字段时默认关闭瘦身且保留语言列表为空。
+    #[test]
+    fn config_legacy_json_defaults_binary_slimming_off() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root = fs::canonicalize(tmp.path())?;
+        let cfg_path = root.join("legacy_cleanup_config.json");
+        let legacy_json = r#"{
+            "stale_project_days": 30,
+            "project_roots": [],
+            "auto_detect_project_roots": true,
+            "scan_directories": [],
+            "duplicate_min_bytes": 1048576,
+            "large_file_min_bytes": 524288000,
+            "large_file_inactive_days": 90,
+            "docker_unused_days": 30,
+            "xcode_derived_data_days": 14,
+            "enabled_categories": ["system_and_app_caches"],
+            "ignored_paths": []
+        }"#;
+        fs::write(&cfg_path, legacy_json)?;
+        let loaded = load_config_from(&cfg_path);
+        assert!(!loaded.enable_binary_slimming);
+        assert!(loaded.preserved_languages.is_empty());
+        Ok(())
+    }
 }

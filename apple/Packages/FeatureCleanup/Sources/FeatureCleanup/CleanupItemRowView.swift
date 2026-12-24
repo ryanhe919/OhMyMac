@@ -210,8 +210,13 @@ struct CleanupItemRowView: View {
     case .safe: L10n.tr("cleanup.badge.safe")
     case .reviewRequired: L10n.tr("cleanup.badge.review")
     case .protected:
-      item.protectionReason != nil
-        ? L10n.tr("cleanup.badge.activeProtected") : L10n.tr("cleanup.badge.advisory")
+      if isCodeSignProtectionItem(item) {
+        L10n.tr("cleanup.badge.signatureProtected")
+      } else if item.protectionReason != nil {
+        L10n.tr("cleanup.badge.activeProtected")
+      } else {
+        L10n.tr("cleanup.badge.advisory")
+      }
     }
   }
 

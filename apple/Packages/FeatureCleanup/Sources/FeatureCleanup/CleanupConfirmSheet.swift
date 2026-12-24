@@ -135,8 +135,14 @@ public struct CleanupConfirmSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
 
-              if store.hasSelectedDestructiveSystemActions {
+              if store.hasSelectedTrashOrSnapshotActions {
                 Text(L10n.tr("cleanup.confirm.destructiveDetail"))
+                  .font(.system(size: 11.5, weight: .medium))
+                  .foregroundStyle(OhMyMacTheme.dangerCoral)
+              }
+
+              if store.hasSelectedBinarySlimmingActions {
+                Text(L10n.tr("cleanup.confirm.binarySlimmingDetail"))
                   .font(.system(size: 11.5, weight: .medium))
                   .foregroundStyle(OhMyMacTheme.dangerCoral)
               }
