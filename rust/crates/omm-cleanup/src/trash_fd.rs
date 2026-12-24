@@ -10,6 +10,7 @@ use crate::trash_bins::EmptyTrashResult;
 
 const APFS_BLOCK_BYTES: u64 = 512; // 磁盘块统计单位字节数
 const MAX_DELETE_DEPTH: usize = 128; // 清倒废纸篓目录树允许的最大嵌套深度
+#[cfg(target_os = "macos")]
 const MAX_GETPATH_BUF_LEN: usize = 4096; // 查询文件描述符规范路径的缓冲区字节长度
 
 /// 持有受托管的 Unix 文件描述符并在离开作用域时自动关闭。
@@ -99,7 +100,7 @@ fn process_pinned_entry(
         }
     };
 
-    let mode_kind = stat.st_mode & libc::S_IFMT;
+    let mode_kind: libc::mode_t = stat.st_mode & libc::S_IFMT;
     if mode_kind == libc::S_IFDIR {
         descend_into_pinned_subdir(stack, parent_fd, name, child_display, depth, report);
         return;
@@ -237,7 +238,8 @@ fn fstatat_nofollow(parent_fd: libc::c_int, name: &CStr) -> io::Result<libc::sta
     Ok(unsafe { stat_buf.assume_init() })
 }
 
-/// 核验已打开的目录文件描述符在内核中的真实规范路径仍与允许目标一致。
+/// 核验已打开的目录文件描述符在 macOS 内核中的真实规范路径仍与允许目标一致。
+#[cfg(target_os = "macos")]
 fn verify_fd_matches_canonical(fd: &OwnedFd, expected_canon: &Path) -> Result<(), String> {
     let mut buf = vec![0u8; MAX_GETPATH_BUF_LEN];
     let rc = unsafe { libc::fcntl(fd.raw(), libc::F_GETPATH, buf.as_mut_ptr()) };
@@ -251,6 +253,46 @@ fn verify_fd_matches_canonical(fd: &OwnedFd, expected_canon: &Path) -> Result<()
         return Err(format!(
             "安全护栏拦截：废纸篓目录在打开瞬间发生路径变更（{}）",
             actual.display()
+        ));
+    }
+    Ok(())
+}
+
+/// 核验已打开的目录文件描述符在 Linux 进程描述符表中的规范路径仍与允许目标一致。
+#[cfg(target_os = "linux")]
+fn verify_fd_matches_canonical(fd: &OwnedFd, expected_canon: &Path) -> Result<(), String> {
+    let proc_link = format!("/proc/self/fd/{}", fd.raw());
+    let actual = std::fs::read_link(proc_link)
+        .map_err(|err| format!("无法核验已打开废纸篓目录的内核路径：{err}"))?;
+    if actual != expected_canon {
+        return Err(format!(
+            "安全护栏拦截：废纸篓目录在打开瞬间发生路径变更（{}）",
+            actual.display()
+        ));
+    }
+    Ok(())
+}
+
+/// 在其他 Unix 平台上通过设备号与索引节点号核验已打开目录句柄与预期规范路径一致。
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn verify_fd_matches_canonical(fd: &OwnedFd, expected_canon: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut stat_buf = MaybeUninit::<libc::stat>::zeroed();
+    let rc = unsafe { libc::fstat(fd.raw(), stat_buf.as_mut_ptr()) };
+    if rc != 0 {
+        let err = io::Error::last_os_error();
+        return Err(format!("无法核验已打开废纸篓目录的节点信息：{err}"));
+    }
+    let fd_stat = unsafe { stat_buf.assume_init() };
+    let expected_meta = std::fs::symlink_metadata(expected_canon)
+        .map_err(|err| format!("无法读取目标废纸篓目录元数据：{err}"))?;
+    let fd_dev = u64::try_from(fd_stat.st_dev).unwrap_or(0);
+    let fd_ino = u64::try_from(fd_stat.st_ino).unwrap_or(0);
+    if fd_dev != expected_meta.dev() || fd_ino != expected_meta.ino() {
+        return Err(format!(
+            "安全护栏拦截：废纸篓目录在打开瞬间发生节点变更（{}）",
+            expected_canon.display()
         ));
     }
     Ok(())
@@ -278,12 +320,10 @@ fn read_dir_names(dir_fd: libc::c_int) -> io::Result<Vec<CString>> {
 fn collect_dir_stream_entries(stream: &DirStream) -> io::Result<Vec<CString>> {
     let mut names = Vec::new();
     loop {
-        unsafe {
-            *libc::__error() = 0;
-        }
+        clear_errno();
         let entry = unsafe { libc::readdir(stream.0) };
         if entry.is_null() {
-            let err_code = unsafe { *libc::__error() };
+            let err_code = read_errno();
             if err_code != 0 {
                 return Err(io::Error::from_raw_os_error(err_code));
             }
@@ -297,6 +337,44 @@ fn collect_dir_stream_entries(stream: &DirStream) -> io::Result<Vec<CString>> {
         names.push(c_name.to_owned());
     }
     Ok(names)
+}
+
+/// 在调用 readdir 前将当前线程的 macOS 错误码清零以区分正常结束与读取失败。
+#[cfg(target_os = "macos")]
+fn clear_errno() {
+    unsafe {
+        *libc::__error() = 0;
+    }
+}
+
+/// 在调用 readdir 前将当前线程的 Linux 错误码清零以区分正常结束与读取失败。
+#[cfg(target_os = "linux")]
+fn clear_errno() {
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+}
+
+/// 在其他 Unix 平台上提供空实现的线程错误码清零占位函数。
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn clear_errno() {}
+
+/// 读取当前线程的 macOS 错误码数值。
+#[cfg(target_os = "macos")]
+fn read_errno() -> i32 {
+    unsafe { *libc::__error() }
+}
+
+/// 读取当前线程的 Linux 错误码数值。
+#[cfg(target_os = "linux")]
+fn read_errno() -> i32 {
+    unsafe { *libc::__errno_location() }
+}
+
+/// 在其他 Unix 平台上返回目录流结束时的默认无错误码。
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn read_errno() -> i32 {
+    0
 }
 
 /// 根据 POSIX stat 结构计算单个常规文件占用的物理磁盘字节数。
