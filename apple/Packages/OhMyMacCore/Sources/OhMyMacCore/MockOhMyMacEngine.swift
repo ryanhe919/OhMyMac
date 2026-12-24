@@ -15,6 +15,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   public let spaceLensMock = MockSpaceLensState()
   public let clutterMock = MockClutterState()
   public let shredderMock = MockShredderState()
+  public let similarImagesMock = MockSimilarImagesState()
   private let mockItems: [SoftwareItem]
   private let mockHealth: CoreHealthInfo
   private var mockCleanupConfig: CleanupConfig

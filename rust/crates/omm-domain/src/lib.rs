@@ -8,6 +8,7 @@ mod maintenance;
 mod processes;
 mod safety;
 mod shredder;
+mod similar_images;
 mod smart_care;
 mod software;
 mod space_lens;
@@ -40,6 +41,10 @@ pub use safety::{MacOsSafetyGuard, SafetyGuard};
 pub use shredder::{
     ShredExecutionReport, ShredItemOutcome, ShredOverwriteMode, ShredPlanReport,
     ShredTargetInspection, ShredTargetKind, ShredTargetSafety,
+};
+pub use similar_images::{
+    DEFAULT_SIMILAR_MAX_HAMMING_DISTANCE, DEFAULT_SIMILAR_TIME_WINDOW_SECS, SimilarImageBucket,
+    SimilarImageCandidate, SimilarImagePreScanReport, SimilarImageScanRequest,
 };
 pub use smart_care::{
     HealthGrade, HealthScoreFactor, MacHealthScore, RecommendationPriority, SmartCareCard,

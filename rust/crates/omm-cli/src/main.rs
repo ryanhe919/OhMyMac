@@ -7,6 +7,7 @@ mod commands_extensions;
 mod commands_launch_items;
 mod commands_perf;
 mod commands_shredder;
+mod commands_similar_images;
 mod commands_smart_care;
 mod commands_software;
 mod commands_space_lens;
@@ -25,6 +26,7 @@ use crate::commands_extensions::run_extensions;
 use crate::commands_launch_items::{run_launch_items, run_processes};
 use crate::commands_perf::run_perf;
 use crate::commands_shredder::run_shred;
+use crate::commands_similar_images::run_similar_images;
 use crate::commands_smart_care::run_smart_care;
 use crate::commands_software::{
     run_adopt_cask, run_brew_outdated, run_check_safety, run_inspect, run_ping, run_scan, run_space,
@@ -61,6 +63,7 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::Processes { limit } => run_processes(engine, limit, cli.json).await,
         Command::SpaceLens(args) => run_space_lens(engine, args, cli.json).await,
         Command::Shred(args) => run_shred(engine, args, cli.json).await,
+        Command::SimilarImages(args) => run_similar_images(engine, args, cli.json).await,
     }
 }
 

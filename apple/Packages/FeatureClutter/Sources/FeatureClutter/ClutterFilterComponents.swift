@@ -170,9 +170,25 @@ struct ClutterRowTrailingControls: View {
 /// 呈现当前列表顶部的快捷批量勾选与清空当前标签页选择操作栏。
 struct ClutterSelectionBar: View {
   let countText: String
+  let selectTitle: String
   let isDisabled: Bool
   let onSelectSafe: () -> Void
   let onClearSelection: () -> Void
+
+  /// 初始化列表顶部选择操作栏并支持自定义批量勾选按钮标题。
+  init(
+    countText: String,
+    selectTitle: String = L10n.tr("clutter.action.selectSafe"),
+    isDisabled: Bool,
+    onSelectSafe: @escaping () -> Void,
+    onClearSelection: @escaping () -> Void
+  ) {
+    self.countText = countText
+    self.selectTitle = selectTitle
+    self.isDisabled = isDisabled
+    self.onSelectSafe = onSelectSafe
+    self.onClearSelection = onClearSelection
+  }
 
   var body: some View {
     HStack(spacing: 8) {
@@ -180,7 +196,7 @@ struct ClutterSelectionBar: View {
         .font(.system(size: 12, weight: .medium).monospacedDigit())
         .foregroundStyle(Theme.detail)
       Spacer(minLength: 8)
-      Button(L10n.tr("clutter.action.selectSafe"), action: onSelectSafe)
+      Button(selectTitle, action: onSelectSafe)
         .buttonStyle(MacButtonStyle(.link))
         .disabled(isDisabled)
       Button(L10n.tr("clutter.action.clearSelection"), action: onClearSelection)

@@ -71,6 +71,8 @@ extension ClutterStore {
           selectedIDs.insert(item.id)
         }
       }
+    case .similarImages:
+      selectAllRedundantSimilarPhotos()
     case .largeOld:
       for item in filteredLargeOldFiles where canSelectCleanupItem(item) {
         selectedIDs.insert(item.id)
@@ -84,12 +86,17 @@ extension ClutterStore {
 
   /// 仅清空当前激活子标签页对应的已勾选条目，不影响其余标签页勾选状态。
   public func clearSelectionInCurrentTab() {
+    if activeTab == .similarImages {
+      clearSimilarPhotoSelection()
+      return
+    }
     guard !isTrashing, let report else { return }
     guardNotice = nil
     let idsToRemove: [String] =
       switch activeTab {
       case .downloads: report.downloads.map(\.id)
       case .duplicates: report.duplicates.map(\.id)
+      case .similarImages: []
       case .largeOld: report.largeOldFiles.map(\.id)
       case .aiClutter: report.aiClutter.map(\.id)
       }
@@ -168,7 +175,7 @@ extension ClutterStore {
   }
 
   /// 按已移入废纸篓的规范路径全量剪枝四个子数组与选择集合，彻底消除跨标签幽灵行与单文件重复组。
-  private func pruneTrashedPaths(_ trashedPaths: Set<String>) {
+  func pruneTrashedPaths(_ trashedPaths: Set<String>) {
     guard let current = report else { return }
     let isTrashed: (String) -> Bool = { rawPath in
       let canon = Self.canonicalPath(rawPath)
