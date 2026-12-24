@@ -41,30 +41,25 @@ just test-report
 
 ---
 
-## 2. 高并发企业级 CI 流水线（充分利用 GitHub 开源并发）
+## 2. 高并发企业级 CI 流水线（精准匹配 GitHub 开源并发配额）
 
-每次向 `main` 推送或提交 Pull Request 时，`.github/workflows/ci.yml` 以最小权限（顶层 `permissions: contents: read`）驱动 **15 个细粒度并行 Job**，按三阶段 DAG 扇出执行：
+GitHub 开源免费额度总并发为 20，但标准 macOS Runner 并发上限为 **5**（Linux 为 20 且秒级启动）。`.github/workflows/ci.yml` 顶层声明最小权限 `permissions: contents: read`，采用 **10 个三阶段并行 Job**（3 个 Linux 零排队门禁 + 任一阶段 macOS 并发严控 ≤ 4，避免 macOS 排队拥塞与重复编译）：
 
-### Stage 1（T=0 立即并行启动，平台无关门禁下沉 `ubuntu-latest`）
-1. **`static-quality-gate`**（`ubuntu-latest`）：`scripts/check_code_quality.py` 全量门禁 + `shellcheck`。
+### Stage 1（T=0 立即并行启动：3 路 Linux + 2 路 macOS）
+1. **`static-quality-gate`**（`ubuntu-latest`）：`scripts/check_code_quality.py` 全量门禁 + `shellcheck`（约 5s）。
 2. **`rust-supply-chain-audit`**（`ubuntu-latest`）：`cargo fmt --check` + `cargo-deny`（CVE / 许可证 / 来源校验）。
-3. **`swift-format-and-lint`**（`macos-26`）：全仓 Swift 严格风格 Lint 与格式比对。
-4. **`rust-clippy-and-unit`**（`macos-26`）：全工作区严格 Clippy + Rust 全部 `lib` 与 `unit_*` 单元测试。
-5. **`rust-security-tests`**（`macos-26`）：Rust 安全对抗测试套件（路径穿越/符号链接逃逸/命令注入防护）。
-6. **`rust-stress-and-cli-e2e`**（`macos-26`）：Rust 高容量压力测试 + `omm` CLI 黑盒端到端测试。
-7. **`swift-ui-unit-tests`**（`macos-26`）：`OhMyMacUI` 独立单元测试与覆盖率（无 Rust 依赖，零等待并行启动）。
-8. **`build-rust-ffi`**（`macos-26`）：单次编译 Rust `omm-ffi` 并打包 `OhMyMacCoreFFI.xcframework` + UniFFI Swift 绑定，作为 Artifact 供 Stage 2 共享，避免下游重复编译 Rust。
+3. **`rust-clippy-linux`**（`ubuntu-latest`）：全工作区严格 Clippy 门禁（不占用 macOS 配额）。
+4. **`swift-style-and-ui`**（`macos-26`）：全仓 Swift 严格风格 Lint、多核并发格式比对 + `OhMyMacUI` 单元测试与覆盖率。
+5. **`rust-macos-tests-and-ffi`**（`macos-26`）：单台热缓存 macOS Runner 连续运行 Rust Unit / Security / Stress / `omm` CLI E2E，并**单次**编译 `OhMyMacCoreFFI.xcframework` + UniFFI Swift 绑定上传为 Artifact 供 Stage 2 共享。
 
-### Stage 2（下载预编译 FFI Artifact 后 6 路完全并行扇出）
-9. **`swift-core-unit-and-coverage`**（`macos-26`）：`OhMyMacCore` 单元测试并输出行覆盖率至 `$GITHUB_STEP_SUMMARY`。
-10. **`swift-core-security-e2e-stress`**（`macos-26`）：`OhMyMacCore` 安全性、UniFFI E2E 与并发吞吐压测套件。
-11. **`swift-feature-software-tests`**（`macos-26`）：`FeatureSoftware` 单元测试 + 高容量压测与覆盖率。
-12. **`swift-feature-cleanup-tests`**（`macos-26`）：`FeatureCleanup` 单元测试 + 高容量压测与覆盖率。
-13. **`swift-visual-regression`**（`macos-26`）：`OhMyMacShell` 视觉稳定性、0.0pt 防抖与严格像素/感知哈希回归测试，上传截图与 `visual-regression-report.json` 产物。
-14. **`app-build-and-e2e-smoke`**（`macos-26`）：XcodeGen 生成工程 + `xcodebuild` 构建 `OhMyMac.app` + `scripts/verify-app-bundle.sh` 产物结构/架构/本地化冒烟校验。
+### Stage 2（下载预编译 FFI Artifact 后 4 路 macOS 并行扇出，严守 ≤ 5 并发上限）
+6. **`swift-core-tests`**（`macos-26`）：`OhMyMacCore` 单元测试（输出行覆盖率）+ 安全对抗 + UniFFI E2E + 并发吞吐压测。
+7. **`swift-features-tests`**（`macos-26`）：`FeatureSoftware`（单元 + 2,500 条压测）与 `FeatureCleanup`（单元 + 1,500 条压测）。
+8. **`swift-visual-regression`**（`macos-26`）：`OhMyMacShell` 视觉稳定性、0.0pt 防抖与严格像素/感知哈希回归，上传截图与 `visual-regression-report.json`。
+9. **`app-build-and-e2e-smoke`**（`macos-26`）：XcodeGen 生成工程 + `xcodebuild` 构建 `OhMyMac.app` + `scripts/verify-app-bundle.sh` 产物冒烟校验。
 
 ### Stage 3（统一汇总门禁）
-15. **`ci-gate-summary`**（`ubuntu-latest`）：汇总全部 14 个并行 Job 结果并输出 Markdown 报表至 `$GITHUB_STEP_SUMMARY`，可作为分支保护的单一必选检查项。
+10. **`ci-gate-summary`**（`ubuntu-latest`）：汇总全部 9 个上游 Job 状态写入 `$GITHUB_STEP_SUMMARY`，作为分支保护单一必选门禁。
 
 ---
 

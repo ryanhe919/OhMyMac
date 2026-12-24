@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   # ============================================================================
-  # Stage 1: Instant Parallel Fan-Out (Linux 20-concurrency + macOS parallel)
+  # Stage 1: Linux 20-concurrency instant gates + 2 warm macOS runners (<=5 cap)
   # ============================================================================
 
   static-quality-gate:
@@ -50,15 +50,46 @@ jobs:
         working-directory: rust
         run: cargo fmt --all -- --check
 
-      - name: Run cargo-deny (advisories, licenses, bans, sources)
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          manifest-path: rust/Cargo.toml
-          arguments: ""
-          command-arguments: --config rust/deny.toml
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
 
-  swift-format-and-lint:
-    name: Swift Strict Style & Format Check
+      - name: Run cargo-deny (advisories, licenses, bans, sources)
+        working-directory: rust
+        run: cargo deny check
+
+  rust-clippy-linux:
+    name: Rust Strict Clippy (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: rust-clippy-linux
+
+      - name: Run strict Clippy across workspace
+        working-directory: rust
+        run: |
+          cargo clippy --workspace --all-targets -- \
+            -D warnings \
+            -D non_snake_case \
+            -D non_camel_case_types \
+            -D non_upper_case_globals \
+            -D clippy::too_many_arguments \
+            -D clippy::too_many_lines \
+            -D clippy::unwrap_used \
+            -D clippy::expect_used
+
+  swift-style-and-ui:
+    name: Swift Strict Style & OhMyMacUI Unit Tests
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -75,105 +106,20 @@ jobs:
               -not -path '*/Frameworks/*' | sort
           )
           swift format lint --strict --configuration .swift-format "${swift_files[@]}"
-          tmp_file="$(mktemp)"
-          for f in "${swift_files[@]}"; do
-            swift format format --configuration .swift-format "$f" > "$tmp_file"
-            if ! cmp -s "$f" "$tmp_file"; then
-              echo "Formatting mismatch: $f" >&2
-              diff -u "$f" "$tmp_file" | head -n 40 >&2 || true
-              rm -f "$tmp_file"
+          printf '%s\0' "${swift_files[@]}" | xargs -0 -n 1 -P 4 bash -euo pipefail -c '
+            file="$1"
+            tmp="$(mktemp)"
+            swift format format --configuration .swift-format "$file" > "$tmp"
+            if ! cmp -s "$file" "$tmp"; then
+              echo "Formatting mismatch: $file" >&2
+              diff -u "$file" "$tmp" | head -n 40 >&2 || true
+              rm -f "$tmp"
               exit 1
             fi
-          done
-          rm -f "$tmp_file"
+            rm -f "$tmp"
+          ' _
 
-  rust-clippy-and-unit:
-    name: Rust Strict Clippy & Unit Tests
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain (clippy)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-          key: rust-clippy-unit
-
-      - name: Run strict Clippy across workspace
-        working-directory: rust
-        run: |
-          cargo clippy --workspace --all-targets -- \
-            -D warnings \
-            -D non_snake_case \
-            -D non_camel_case_types \
-            -D non_upper_case_globals \
-            -D clippy::too_many_arguments \
-            -D clippy::too_many_lines \
-            -D clippy::unwrap_used \
-            -D clippy::expect_used
-
-      - name: Run Rust lib and unit_* tests
-        working-directory: rust
-        run: |
-          cargo test --workspace --lib
-          cargo test --workspace --test 'unit_*'
-
-  rust-security-tests:
-    name: Rust Security Tests
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-          key: rust-security
-
-      - name: Run Rust security_* test suites
-        working-directory: rust
-        run: cargo test --workspace --test 'security_*'
-
-  rust-stress-and-cli-e2e:
-    name: Rust Stress & CLI E2E Tests
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-          key: rust-stress-e2e
-
-      - name: Run Rust stress_* and e2e_* test suites
-        working-directory: rust
-        run: |
-          cargo test --workspace --test 'stress_*'
-          cargo test --workspace --test 'e2e_*'
-
-  swift-ui-unit-tests:
-    name: Swift Unit Tests (OhMyMacUI)
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Cache SwiftPM build artifacts
+      - name: Cache SwiftPM build artifacts (OhMyMacUI)
         uses: actions/cache@v4
         with:
           path: apple/Packages/OhMyMacUI/.build
@@ -185,8 +131,8 @@ jobs:
         working-directory: apple/Packages/OhMyMacUI
         run: swift test --enable-code-coverage
 
-  build-rust-ffi:
-    name: Build Rust UniFFI XCFramework
+  rust-macos-tests-and-ffi:
+    name: Rust macOS Tests (Unit/Sec/Stress/E2E) & FFI Build
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -201,7 +147,23 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-          key: rust-ffi-arm64
+          key: rust-macos-tests-ffi
+
+      - name: Run Rust Unit tests (lib + unit_*)
+        working-directory: rust
+        run: |
+          cargo test --workspace --lib
+          cargo test --workspace --test 'unit_*'
+
+      - name: Run Rust Security tests (security_*)
+        working-directory: rust
+        run: cargo test --workspace --test 'security_*'
+
+      - name: Run Rust Stress & CLI E2E tests (stress_* + e2e_*)
+        working-directory: rust
+        run: |
+          cargo test --workspace --test 'stress_*'
+          cargo test --workspace --test 'e2e_*'
 
       - name: Build Rust FFI core & UniFFI XCFramework
         run: ./scripts/build-rust-core.sh
@@ -216,12 +178,12 @@ jobs:
           retention-days: 1
 
   # ============================================================================
-  # Stage 2: Parallel Swift Test & App Build Fan-Out (reusing prebuilt FFI)
+  # Stage 2: 4-way macOS Parallel Fan-Out (strictly within GitHub's 5-macOS cap)
   # ============================================================================
 
-  swift-core-unit-and-coverage:
-    name: Swift Unit Tests & Coverage (OhMyMacCore)
-    needs: [build-rust-ffi]
+  swift-core-tests:
+    name: Swift Core Tests (Unit+Cov / Security / E2E / Stress)
+    needs: [rust-macos-tests-and-ffi]
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -233,7 +195,7 @@ jobs:
           name: ohmymac-rust-ffi
           path: apple/Packages/OhMyMacCore
 
-      - name: Cache SwiftPM build artifacts
+      - name: Cache SwiftPM build artifacts (OhMyMacCore)
         uses: actions/cache@v4
         with:
           path: apple/Packages/OhMyMacCore/.build
@@ -241,7 +203,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-spm-core-
 
-      - name: Run OhMyMacCore unit tests with code coverage
+      - name: Run OhMyMacCore Unit, Security, E2E & Stress tests with coverage
         working-directory: apple/Packages/OhMyMacCore
         run: |
           swift test --enable-code-coverage \
@@ -250,31 +212,13 @@ jobs:
           if [[ -f "$COV_JSON" ]]; then
             python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d["data"][0]["totals"]["lines"]; print(f"OhMyMacCore Line Coverage: {t[\"percent\"]:.2f}% ({t[\"covered\"]}/{t[\"count\"]})")' "$COV_JSON" >> "$GITHUB_STEP_SUMMARY"
           fi
-
-  swift-core-security-e2e-stress:
-    name: Swift Security, E2E & Stress Tests (OhMyMacCore)
-    needs: [build-rust-ffi]
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download prebuilt Rust FFI artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ohmymac-rust-ffi
-          path: apple/Packages/OhMyMacCore
-
-      - name: Run Security, E2E, and Stress suites
-        working-directory: apple/Packages/OhMyMacCore
-        run: |
           swift test --filter "CoreSecurityTests"
           swift test --filter "CoreE2ETests"
           swift test --filter "CoreStressTests"
 
-  swift-feature-software-tests:
-    name: Swift Unit & Stress Tests (FeatureSoftware)
-    needs: [build-rust-ffi]
+  swift-features-tests:
+    name: Swift Feature Tests (Software & Cleanup Unit/Stress)
+    needs: [rust-macos-tests-and-ffi]
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -290,27 +234,13 @@ jobs:
         working-directory: apple/Packages/FeatureSoftware
         run: swift test --enable-code-coverage
 
-  swift-feature-cleanup-tests:
-    name: Swift Unit & Stress Tests (FeatureCleanup)
-    needs: [build-rust-ffi]
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download prebuilt Rust FFI artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ohmymac-rust-ffi
-          path: apple/Packages/OhMyMacCore
-
       - name: Run FeatureCleanup unit & stress tests
         working-directory: apple/Packages/FeatureCleanup
         run: swift test --enable-code-coverage
 
   swift-visual-regression:
     name: Swift Visual Stability & Pixel Regression Tests
-    needs: [build-rust-ffi]
+    needs: [rust-macos-tests-and-ffi]
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -338,7 +268,7 @@ jobs:
 
   app-build-and-e2e-smoke:
     name: macOS App Build & Bundle E2E Smoke
-    needs: [build-rust-ffi]
+    needs: [rust-macos-tests-and-ffi]
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -379,16 +309,11 @@ jobs:
     needs:
       - static-quality-gate
       - rust-supply-chain-audit
-      - swift-format-and-lint
-      - rust-clippy-and-unit
-      - rust-security-tests
-      - rust-stress-and-cli-e2e
-      - swift-ui-unit-tests
-      - build-rust-ffi
-      - swift-core-unit-and-coverage
-      - swift-core-security-e2e-stress
-      - swift-feature-software-tests
-      - swift-feature-cleanup-tests
+      - rust-clippy-linux
+      - swift-style-and-ui
+      - rust-macos-tests-and-ffi
+      - swift-core-tests
+      - swift-features-tests
       - swift-visual-regression
       - app-build-and-e2e-smoke
     if: always()
