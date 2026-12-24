@@ -1287,6 +1287,7 @@
 "perf.status.idle" = "Ready · %lld safe recommended";
 "perf.status.running" = "Running maintenance…";
 "perf.status.completed" = "%lld done · %lld blocked";
+"perf.status.cancelledCount" = "%lld routines cancelled";
 "perf.section.tasks" = "8 System Maintenance Routines";
 "perf.task.adminBadge" = "Admin";
 "perf.task.targetVolume" = "Volume";
@@ -1295,7 +1296,8 @@
 "perf.receipt.after" = "After";
 "perf.receipt.reclaimed" = "Freed %@";
 "perf.receipt.adminHint" = "Requires admin in Terminal";
-"perf.banner.summary" = "Maintenance complete: %lld succeeded, %lld blocked/cancelled, %lld failed (freed %@)";
+"perf.banner.summary" = "Maintenance complete: %lld succeeded, %lld blocked, %lld failed (freed %@)";
+"perf.banner.cancelledSuffix" = ", %lld cancelled";
 "perf.logs.title" = "Live Execution Logs";
 "perf.logs.count" = "%lld lines";
 "perf.logs.copy" = "Copy";

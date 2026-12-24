@@ -391,7 +391,7 @@ struct CoreE2ETests {
     #expect(!progressEvents.withLock { $0 }.isEmpty)
     #expect(try engine.lastSmartCareReport() == report)
 
-    let maintOverview = engine.maintenanceOverview()
+    let maintOverview = await engine.maintenanceOverview()
     #expect(maintOverview.tasks.count == 8)
     #expect(maintOverview.recommendedTaskCount == 4)
     #expect(!maintOverview.volumes.isEmpty)

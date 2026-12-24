@@ -5,13 +5,16 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use omm_domain::{MaintenanceRunRequest, MaintenanceTaskId, MaintenanceTaskStatus};
 use omm_maintenance::{
     CommandSpec, MailBackupSession, MaintenanceCancelToken, MaintenanceService,
-    audit_and_repair_home_permissions, execute_speed_up_mail_in, is_blocked_system_volume_path,
-    run_streaming_command, validate_spotlight_volume, validate_spotlight_volume_under,
+    audit_and_repair_home_permissions, execute_speed_up_mail_in, execute_speed_up_mail_with_probe,
+    is_blocked_system_volume_path, run_streaming_command, validate_spotlight_volume,
+    validate_spotlight_volume_under,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -34,6 +37,8 @@ fn security_spotlight_blocks_sip_system_volumes_traversal_and_symlink_escape() -
         "/Volumes/Preboot",
         "/Volumes/Recovery",
         "/Volumes/Update",
+        "/Volumes/.timemachine",
+        "/Volumes/.hidden",
         "relative/volume",
         "-E",
         "",
@@ -71,6 +76,21 @@ fn security_spotlight_blocks_sip_system_volumes_traversal_and_symlink_escape() -
         symlink(&outside, &escape_link)?;
         assert!(
             validate_spotlight_volume_under(&escape_link.to_string_lossy(), &fake_volumes).is_err()
+        );
+        let trailing_slash = format!("{}/", escape_link.display());
+        assert!(validate_spotlight_volume_under(&trailing_slash, &fake_volumes).is_err());
+
+        let hidden_vol = fake_volumes.join(".timemachine");
+        fs::create_dir_all(&hidden_vol)?;
+        assert!(
+            validate_spotlight_volume_under(&hidden_vol.to_string_lossy(), &fake_volumes).is_err()
+        );
+
+        let real_vol = fake_volumes.join("ExternalSSD");
+        let nested_sub = real_vol.join("Subdir");
+        fs::create_dir_all(&nested_sub)?;
+        assert!(
+            validate_spotlight_volume_under(&nested_sub.to_string_lossy(), &fake_volumes).is_err()
         );
 
         let system_link = fake_volumes.join("SysLink");
@@ -244,5 +264,86 @@ fn security_home_permission_audit_skips_symlinks_and_credentials() -> TestResult
 
     fs::set_permissions(&outside, fs::Permissions::from_mode(0o700))?;
     fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// 验证 Mail 在备份后与回滚前中途启动时绝不覆盖活跃文件并完整保留 0700 备份路径。
+#[test]
+fn security_mail_toctou_launch_aborts_vacuum_and_preserves_backup_before_restore() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let mail_data = home.join("Library/Mail/V10/MailData");
+    fs::create_dir_all(&mail_data)?;
+    let index_path = mail_data.join("Envelope Index");
+    let corrupt_bytes = b"corrupt-sqlite-payload-for-toctou".to_vec();
+    fs::write(&index_path, &corrupt_bytes)?;
+
+    let before_vacuum_calls = AtomicUsize::new(0);
+    let cancel = MaintenanceCancelToken::new();
+    let aborted = execute_speed_up_mail_with_probe(
+        &home,
+        &|| Ok(before_vacuum_calls.fetch_add(1, Ordering::SeqCst) >= 1),
+        &cancel,
+        Arc::new(Mutex::new(None)),
+        "sec-mail-toctou-pre-vacuum",
+        &|_| {},
+    );
+    assert_eq!(aborted.status, MaintenanceTaskStatus::Blocked);
+    assert_eq!(fs::read(&index_path)?, corrupt_bytes);
+
+    let before_restore_calls = AtomicUsize::new(0);
+    let preserved = execute_speed_up_mail_with_probe(
+        &home,
+        &|| Ok(before_restore_calls.fetch_add(1, Ordering::SeqCst) >= 2),
+        &cancel,
+        Arc::new(Mutex::new(None)),
+        "sec-mail-toctou-pre-restore",
+        &|_| {},
+    );
+    assert_eq!(preserved.status, MaintenanceTaskStatus::Failed);
+    assert!(preserved.detail.contains(".ohmymac-mail-backup"));
+
+    let retained_dirs: Vec<_> = fs::read_dir(&mail_data)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(".ohmymac-mail-backup"))
+        })
+        .collect();
+    assert_eq!(retained_dirs.len(), 1);
+    assert_eq!(
+        fs::read(retained_dirs[0].join("Envelope Index"))?,
+        corrupt_bytes
+    );
+    fs::remove_dir_all(&retained_dirs[0])?;
+    Ok(())
+}
+
+/// 验证回滚清理残余 -wal 符号链接时拒绝跟随并保留原始备份。
+#[cfg(unix)]
+#[test]
+fn security_mail_rollback_refuses_symlink_sidecar_cleanup() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let mail_data = root.join("Library/Mail/V10/MailData");
+    fs::create_dir_all(&mail_data)?;
+    let index_path = mail_data.join("Envelope Index");
+    fs::write(&index_path, b"base-index")?;
+
+    let session = MailBackupSession::create(&index_path)?;
+    let outside = root.join("precious-outside.txt");
+    fs::write(&outside, b"keep-intact")?;
+    symlink(&outside, mail_data.join("Envelope Index-wal"))?;
+
+    let restore_err = match session.restore(&index_path) {
+        Err(msg) => msg,
+        Ok(()) => return Err("expected symlink sidecar rollback refusal".into()),
+    };
+    assert!(restore_err.contains(&session.backup_dir.display().to_string()));
+    assert!(session.backup_dir.is_dir());
+    assert_eq!(fs::read(&outside)?, b"keep-intact");
+    session.cleanup()?;
     Ok(())
 }

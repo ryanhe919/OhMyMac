@@ -1,7 +1,9 @@
-//! 提供跨平台内存与卷磁盘空间采集、vm_stat 与 diskutil 输出解析及容量格式化能力。
+//! 提供跨平台内存与卷磁盘空间采集、macOS APFS 可清除空间及快照统计与容量格式化能力。
 
 #[cfg(unix)]
 use std::ffi::CString;
+#[cfg(target_os = "macos")]
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
@@ -18,7 +20,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3); // 采集系统内存与
 #[cfg(target_os = "macos")]
 const VM_STAT_BIN: &str = "/usr/bin/vm_stat"; // macOS 虚拟内存统计工具绝对路径
 #[cfg(target_os = "macos")]
-const DISKUTIL_BIN: &str = "/usr/sbin/diskutil"; // macOS 磁盘工具绝对路径
+const TMUTIL_BIN: &str = "/usr/bin/tmutil"; // macOS Time Machine 本地快照查询工具绝对路径
+#[cfg(target_os = "macos")]
+const CF_NUMBER_SINT64_TYPE: isize = 4; // CoreFoundation 64 位有符号整数类型常量
+const SNAPSHOT_PREFIX: &str = "com.apple.TimeMachine."; // 本地 APFS 时间机器快照前缀
+const SNAPSHOT_SUFFIX: &str = ".local"; // 本地 APFS 时间机器快照后缀
 
 /// 封装宿主机物理内存总量、可用估算及各类可回收页字节数快照。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,15 +45,28 @@ pub struct MemorySnapshot {
     pub page_size: u64,
 }
 
-/// 封装目标卷的磁盘总容量、当前可用容量与可选 APFS 可清除空间字节数。
+/// 封装从 diskutil apfs list 中提取的 APFS 容器容量三元组。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApfsContainerCapacity {
+    /// APFS 容器总容量上限字节数。
+    pub ceiling_bytes: u64,
+    /// APFS 容器内全部卷已用字节数。
+    pub in_use_bytes: u64,
+    /// APFS 容器未分配空闲字节数。
+    pub not_allocated_bytes: u64,
+}
+
+/// 封装目标卷的磁盘总容量、当前可用容量、APFS 可清除空间及本地快照数量。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiskSpaceSnapshot {
     /// 卷总容量字节数。
     pub total_bytes: u64,
-    /// 当前普通用户可用容量字节数。
+    /// 当前普通用户严格可用字节数。
     pub available_bytes: u64,
-    /// APFS 报告的可清除容量字节数（若可用）。
+    /// macOS APFS 重要用途可用容量与严格可用容量之差估算出的可清除字节数。
     pub purgeable_bytes: Option<u64>,
+    /// 根卷当前存在的本地 Time Machine APFS 快照数量。
+    pub local_snapshot_count: Option<u32>,
 }
 
 /// 读取当前宿主机的实时物理内存统计快照并在各操作系统下安全降级。
@@ -66,16 +85,18 @@ pub fn read_host_memory_snapshot() -> MemorySnapshot {
     }
 }
 
-/// 读取指定挂载卷的容量与 APFS 可清除空间快照。
+/// 读取指定挂载卷的容量、真实 APFS 可清除空间估算与本地快照数量。
 pub fn read_volume_space_snapshot(path: &Path) -> Option<DiskSpaceSnapshot> {
     #[cfg(unix)]
     {
         let (available_bytes, total_bytes) = read_unix_statvfs(path)?;
-        let purgeable_bytes = probe_apfs_purgeable_bytes(path);
+        let purgeable_bytes = probe_apfs_purgeable_bytes(path, available_bytes);
+        let local_snapshot_count = probe_local_snapshot_count(path);
         Some(DiskSpaceSnapshot {
             total_bytes,
             available_bytes,
             purgeable_bytes,
+            local_snapshot_count,
         })
     }
     #[cfg(not(unix))]
@@ -200,19 +221,46 @@ pub fn parse_proc_meminfo_output(output: &str) -> Option<MemorySnapshot> {
     })
 }
 
-/// 从 diskutil info 输出文本中提取 APFS 报告的可清除空间字节数。
-pub fn parse_diskutil_info_purgeable(output: &str) -> Option<u64> {
+/// 解析 macOS diskutil apfs list 输出文本中首个 APFS 容器的容量上限、已用与未分配字节数。
+pub fn parse_diskutil_apfs_list(output: &str) -> Option<ApfsContainerCapacity> {
+    let mut ceiling: Option<u64> = None;
+    let mut in_use: Option<u64> = None;
+    let mut not_allocated: Option<u64> = None;
+
     for raw_line in output.lines() {
-        let line = raw_line.trim();
-        let lower = line.to_ascii_lowercase();
-        if !lower.starts_with("purgeable space:") {
-            continue;
+        let trimmed = raw_line.trim_start_matches(['|', ' ', '+', '-', '<', '>']);
+        if ceiling.is_none()
+            && let Some(rest) = trimmed.strip_prefix("Size (Capacity Ceiling):")
+        {
+            ceiling = extract_leading_bytes(rest);
+        } else if in_use.is_none()
+            && let Some(rest) = trimmed.strip_prefix("Capacity In Use By Volumes:")
+        {
+            in_use = extract_leading_bytes(rest);
+        } else if not_allocated.is_none()
+            && let Some(rest) = trimmed.strip_prefix("Capacity Not Allocated:")
+        {
+            not_allocated = extract_leading_bytes(rest);
         }
-        if let Some(bytes) = extract_parenthesized_bytes(line) {
-            return Some(bytes);
+        if ceiling.is_some() && in_use.is_some() && not_allocated.is_some() {
+            break;
         }
     }
-    None
+
+    Some(ApfsContainerCapacity {
+        ceiling_bytes: ceiling?,
+        in_use_bytes: in_use?,
+        not_allocated_bytes: not_allocated?,
+    })
+}
+
+/// 解析 tmutil listlocalsnapshots 输出文本并统计有效本地 APFS 快照数量。
+pub fn parse_tmutil_local_snapshot_count(output: &str) -> u32 {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(SNAPSHOT_PREFIX) && line.ends_with(SNAPSHOT_SUFFIX))
+        .count() as u32
 }
 
 /// 将字节容量格式化为紧凑易读的十进制单位文本。
@@ -241,21 +289,27 @@ pub fn format_memory_metric(snapshot: &MemorySnapshot) -> String {
     )
 }
 
-/// 格式化磁盘空间快照为前后对比指标文案。
+/// 格式化磁盘空间快照（含 APFS 可清除空间与本地快照数）为前后对比指标文案。
 pub fn format_disk_metric(snapshot: Option<&DiskSpaceSnapshot>) -> String {
     let Some(snap) = snapshot else {
         return "磁盘容量指标暂不可用".to_string();
     };
+    let mut extras = Vec::new();
+    if let Some(purgeable) = snap.purgeable_bytes {
+        extras.push(format!("可清除约 {}", format_bytes_compact(purgeable)));
+    }
+    if let Some(count) = snap.local_snapshot_count {
+        extras.push(format!("本地快照 {count} 个"));
+    }
     let base = format!(
         "可用 {} / 总计 {}",
         format_bytes_compact(snap.available_bytes),
         format_bytes_compact(snap.total_bytes)
     );
-    match snap.purgeable_bytes {
-        Some(purgeable) if purgeable > 0 => {
-            format!("{base}（可清除约 {}）", format_bytes_compact(purgeable))
-        }
-        _ => base,
+    if extras.is_empty() {
+        base
+    } else {
+        format!("{base}（{}）", extras.join("，"))
     }
 }
 
@@ -348,22 +402,111 @@ fn stat_field_to_u64<T: Into<u64>>(value: T) -> u64 {
     value.into()
 }
 
-/// 在 macOS 上只读查询 diskutil info 提取 APFS 可清除空间字节数。
 #[cfg(target_os = "macos")]
-fn probe_apfs_purgeable_bytes(path: &Path) -> Option<u64> {
-    let path_str = path.to_str()?;
-    let output =
-        run_command_output_sync(Path::new(DISKUTIL_BIN), &["info", path_str], PROBE_TIMEOUT)
-            .ok()?;
-    if !output.status.success() {
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    #[link_name = "kCFURLVolumeAvailableCapacityForImportantUsageKey"]
+    static CF_URL_VOLUME_AVAIL_IMPORTANT_KEY: *const libc::c_void; // 重要用途含可清除容量属性键
+    /// 由 POSIX 文件系统路径字节构造 CoreFoundation URL 对象。
+    #[link_name = "CFURLCreateFromFileSystemRepresentation"]
+    fn cf_url_create_from_fs_representation(
+        allocator: *const libc::c_void,
+        buffer: *const u8,
+        buf_len: isize,
+        is_directory: u8,
+    ) -> *const libc::c_void;
+    /// 读取指定 CoreFoundation URL 的卷容量属性数值对象。
+    #[link_name = "CFURLCopyResourcePropertyForKey"]
+    fn cf_url_copy_resource_property_for_key(
+        url: *const libc::c_void,
+        key: *const libc::c_void,
+        property_value_type_ref_ptr: *mut *const libc::c_void,
+        error: *mut *const libc::c_void,
+    ) -> u8;
+    /// 从 CFNumber 对象中提取 64 位有符号整数值。
+    #[link_name = "CFNumberGetValue"]
+    fn cf_number_get_value(
+        number: *const libc::c_void,
+        the_type: isize,
+        value_ptr: *mut libc::c_void,
+    ) -> u8;
+    /// 释放已持有的 CoreFoundation 对象引用。
+    #[link_name = "CFRelease"]
+    fn cf_release(cf: *const libc::c_void);
+}
+
+/// 在 macOS 上通过 CoreFoundation 重要用途可用容量与严格可用容量之差计算真实 APFS 可清除空间。
+#[cfg(target_os = "macos")]
+fn probe_apfs_purgeable_bytes(path: &Path, strict_available_bytes: u64) -> Option<u64> {
+    let bytes = path.as_os_str().as_bytes();
+    let url = unsafe {
+        cf_url_create_from_fs_representation(
+            std::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len() as isize,
+            1,
+        )
+    };
+    if url.is_null() {
         return None;
     }
-    parse_diskutil_info_purgeable(&String::from_utf8_lossy(&output.stdout))
+    let mut prop_ref: *const libc::c_void = std::ptr::null();
+    let ok = unsafe {
+        cf_url_copy_resource_property_for_key(
+            url,
+            CF_URL_VOLUME_AVAIL_IMPORTANT_KEY,
+            &mut prop_ref,
+            std::ptr::null_mut(),
+        )
+    };
+    unsafe { cf_release(url) };
+    if ok == 0 || prop_ref.is_null() {
+        return None;
+    }
+    let mut important_bytes: i64 = 0;
+    let got = unsafe {
+        cf_number_get_value(
+            prop_ref,
+            CF_NUMBER_SINT64_TYPE,
+            (&mut important_bytes as *mut i64).cast::<libc::c_void>(),
+        )
+    };
+    unsafe { cf_release(prop_ref) };
+    if got == 0 || important_bytes < 0 {
+        return None;
+    }
+    Some((important_bytes as u64).saturating_sub(strict_available_bytes))
 }
 
 /// 在非 macOS 平台上返回空的 APFS 可清除空间估算。
 #[cfg(all(unix, not(target_os = "macos")))]
-fn probe_apfs_purgeable_bytes(_path: &Path) -> Option<u64> {
+fn probe_apfs_purgeable_bytes(_path: &Path, _strict_available_bytes: u64) -> Option<u64> {
+    None
+}
+
+/// 在 macOS 上探测根卷当前的本地 Time Machine APFS 快照数量。
+#[cfg(target_os = "macos")]
+fn probe_local_snapshot_count(path: &Path) -> Option<u32> {
+    if path != Path::new("/") {
+        return None;
+    }
+    let output = run_command_output_sync(
+        Path::new(TMUTIL_BIN),
+        &["listlocalsnapshots", "/"],
+        PROBE_TIMEOUT,
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_tmutil_local_snapshot_count(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+/// 在非 macOS 平台上返回空的本地快照数量。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn probe_local_snapshot_count(_path: &Path) -> Option<u32> {
     None
 }
 
@@ -375,10 +518,8 @@ fn extract_vm_stat_page_size(line: &str) -> Option<u64> {
     (parsed > 0).then_some(parsed)
 }
 
-/// 从形如 `(123456789 Bytes)` 的括注片段中提取精确字节数。
-fn extract_parenthesized_bytes(line: &str) -> Option<u64> {
-    let (_, after_open) = line.split_once('(')?;
-    let (inside, _) = after_open.split_once(')')?;
-    let digits = inside.split_whitespace().next()?;
+/// 从形如 `994662584320 B (994.7 GB)` 的字符串头部提取精确字节数。
+fn extract_leading_bytes(rest: &str) -> Option<u64> {
+    let digits = rest.split_whitespace().next()?;
     digits.parse::<u64>().ok()
 }

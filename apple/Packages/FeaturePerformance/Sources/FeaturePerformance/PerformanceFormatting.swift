@@ -20,14 +20,20 @@ public enum PerformanceFormatting {
     return "\(ms) ms"
   }
 
+  @MainActor
+  private static let timestampFormatter: DateFormatter = {  // 缓存维护时间格式化器
+    let formatter = DateFormatter()
+    formatter.dateFormat = "MM-dd HH:mm"
+    return formatter
+  }()
+
   /// 将 Unix 秒级时间戳格式化为紧凑的月日时分展示文本。
+  @MainActor
   public static func formatTimestamp(_ epochSecs: Int64?) -> String {
     guard let epochSecs, epochSecs > 0 else {
       return L10n.tr("perf.metric.neverRun")
     }
-    let formatter = DateFormatter()
-    formatter.dateFormat = "MM-dd HH:mm"
-    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSecs)))
+    return timestampFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSecs)))
   }
 
   /// 返回维护任务风险等级对应的语义强调色。

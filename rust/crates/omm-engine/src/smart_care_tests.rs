@@ -361,7 +361,7 @@ fn safe_one_click_filter_rejects_unsafe_paths_and_irreversible_items() {
 async fn smart_care_speed_up_slot_is_live_and_records_performance_activity()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::with_providers(vec![]);
-    let overview = engine.maintenance_overview();
+    let overview = engine.maintenance_overview().await;
     assert_eq!(overview.tasks.len(), 8);
     assert_eq!(overview.recommended_task_count, 4);
     assert!(!overview.volumes.is_empty());
@@ -428,5 +428,26 @@ async fn smart_care_speed_up_slot_is_live_and_records_performance_activity()
     let perf_events = engine.list_activities(10, Some(ActivityModule::Performance))?;
     assert_eq!(perf_events.len(), 1);
     assert_eq!(perf_events[0].module, ActivityModule::Performance);
+
+    let pre_cancel_id = "eng-early-cancel-op".to_string();
+    assert!(!engine.cancel_operation(&pre_cancel_id));
+    let cancelled_report = engine
+        .run_maintenance_tasks(
+            MaintenanceRunRequest {
+                task_ids: vec![MaintenanceTaskId::PeriodicMaintenance],
+                target_volume: None,
+                operation_id: Some(pre_cancel_id),
+            },
+            |_| {},
+        )
+        .await?;
+    assert_eq!(cancelled_report.blocked_count, 0);
+    assert_eq!(
+        cancelled_report.results[0].status,
+        MaintenanceTaskStatus::Cancelled
+    );
+    let updated_perf = engine.list_activities(10, Some(ActivityModule::Performance))?;
+    assert_eq!(updated_perf.len(), 2);
+    assert_eq!(updated_perf[0].status, ActivityStatus::Cancelled);
     Ok(())
 }

@@ -1287,6 +1287,7 @@
 "perf.status.idle" = "就绪 · %lld 项安全推荐";
 "perf.status.running" = "正在执行维护任务…";
 "perf.status.completed" = "完成 %lld 项 · 拦截 %lld 项";
+"perf.status.cancelledCount" = "已取消 %lld 项维护任务";
 "perf.section.tasks" = "8 大系统维护例程";
 "perf.task.adminBadge" = "管理员";
 "perf.task.targetVolume" = "目标卷";
@@ -1295,7 +1296,8 @@
 "perf.receipt.after" = "执行后";
 "perf.receipt.reclaimed" = "释放 %@";
 "perf.receipt.adminHint" = "需在终端提权执行";
-"perf.banner.summary" = "维护完成：成功 %lld 项，拦截/取消 %lld 项，失败 %lld 项（释放 %@）";
+"perf.banner.summary" = "维护完成：成功 %lld 项，拦截 %lld 项，失败 %lld 项（释放 %@）";
+"perf.banner.cancelledSuffix" = "，已取消 %lld 项";
 "perf.logs.title" = "实时执行日志";
 "perf.logs.count" = "%lld 行";
 "perf.logs.copy" = "复制日志";

@@ -565,7 +565,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
 
   /// 模拟取消正在执行的操作并记录取消编号供长耗时任务感知
   public func cancelOperation(operationID: String) -> Bool {
-    stateLock.withLock {
+    _ = stateLock.withLock {
       mockCancelledOperationIDs.insert(operationID)
     }
     return true

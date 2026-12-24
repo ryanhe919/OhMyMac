@@ -36,10 +36,10 @@ impl Drop for MaintenanceCancellationGuard<'_> {
 }
 
 impl OhMyMacEngine {
-    /// 采集系统性能维护任务目录、可选 Spotlight 卷、实时内存与上次维护时间概览。
-    pub fn maintenance_overview(&self) -> MaintenanceOverview {
+    /// 异步采集系统性能维护任务目录、可选 Spotlight 卷、实时内存与上次维护时间概览。
+    pub async fn maintenance_overview(&self) -> MaintenanceOverview {
         let last_run = self.last_performance_run_epoch_secs();
-        self.maintenance.overview(last_run)
+        self.maintenance.overview_async(last_run).await
     }
 
     /// 异步执行选定的系统维护任务集合，支持实时流式日志、取消控制与活动历史落盘。
@@ -114,13 +114,23 @@ impl OhMyMacEngine {
         if total == 0 {
             return;
         }
-        let cancelled_all = report
+        let cancelled_count = report
             .results
             .iter()
-            .all(|item| item.status == MaintenanceTaskStatus::Cancelled);
+            .filter(|item| item.status == MaintenanceTaskStatus::Cancelled)
+            .count() as u32;
+        let has_partial = report
+            .results
+            .iter()
+            .any(|item| item.status == MaintenanceTaskStatus::Partial);
+        let cancelled_all = cancelled_count == total;
         let status = if cancelled_all {
             ActivityStatus::Cancelled
-        } else if report.failed_count == 0 && report.blocked_count == 0 {
+        } else if report.failed_count == 0
+            && report.blocked_count == 0
+            && cancelled_count == 0
+            && !has_partial
+        {
             ActivityStatus::Succeeded
         } else if report.succeeded_count > 0 {
             ActivityStatus::Partial
@@ -129,8 +139,12 @@ impl OhMyMacEngine {
         };
 
         let detail = format!(
-            "完成 {} 项，阻断/取消 {} 项，失败 {} 项，耗时 {} ms",
-            report.succeeded_count, report.blocked_count, report.failed_count, report.duration_ms
+            "完成 {} 项，阻断 {} 项，取消 {} 项，失败 {} 项，耗时 {} ms",
+            report.succeeded_count,
+            report.blocked_count,
+            cancelled_count,
+            report.failed_count,
+            report.duration_ms
         );
         let event = NewActivityEvent {
             module: ActivityModule::Performance,

@@ -47,6 +47,8 @@ pub struct HomePermissionAuditSummary {
     pub checked_dirs: u32,
     /// 修复了缺失属主读写执行位的目录数量。
     pub repaired_dirs: u32,
+    /// 修复目录权限时遇到权限不足等错误未能成功的目录数量。
+    pub failed_repairs: u32,
     /// 因符号链接、越界、受保护凭据或属主不匹配而安全跳过的目录数量。
     pub skipped_dirs: u32,
 }
@@ -105,25 +107,32 @@ where
         audit.checked_dirs, audit.repaired_dirs
     ));
     let (status, summary) = match ls_ok {
-        LsRegisterState::Succeeded => (
+        LsRegisterState::Succeeded if audit.failed_repairs == 0 => (
             MaintenanceTaskStatus::Succeeded,
             format!(
                 "已重建用户域 Launch Services 并审计 {} 项主目录权限（修复 {} 项）",
                 audit.checked_dirs, audit.repaired_dirs
             ),
         ),
+        LsRegisterState::Succeeded => (
+            MaintenanceTaskStatus::Partial,
+            format!(
+                "已重建用户域 Launch Services，主目录权限审计修复 {} 项、失败 {} 项",
+                audit.repaired_dirs, audit.failed_repairs
+            ),
+        ),
         LsRegisterState::NotAvailable => (
             MaintenanceTaskStatus::Partial,
             format!(
-                "已完成 {} 项主目录权限安全审计（修复 {} 项），当前环境无 lsregister",
-                audit.checked_dirs, audit.repaired_dirs
+                "已完成 {} 项主目录权限安全审计（修复 {} 项，失败 {} 项），当前环境无 lsregister",
+                audit.checked_dirs, audit.repaired_dirs, audit.failed_repairs
             ),
         ),
         LsRegisterState::Failed => (
             MaintenanceTaskStatus::Partial,
             format!(
-                "已完成主目录权限审计（修复 {} 项），但 Launch Services 重建返回异常",
-                audit.repaired_dirs
+                "已完成主目录权限审计（修复 {} 项，失败 {} 项），但 Launch Services 重建返回异常",
+                audit.repaired_dirs, audit.failed_repairs
             ),
         ),
         LsRegisterState::Cancelled | LsRegisterState::TimedOut => (
@@ -137,8 +146,8 @@ where
         status,
         summary,
         detail: format!(
-            "Launch Services 严格限定 `-domain user`（绝不触碰系统域）；主目录权限审计检查 {} 项、修复 {} 项、安全跳过 {} 项。",
-            audit.checked_dirs, audit.repaired_dirs, audit.skipped_dirs
+            "Launch Services 严格限定 `-domain user`（绝不触碰系统域）；主目录权限审计检查 {} 项、修复 {} 项、失败 {} 项、安全跳过 {} 项。",
+            audit.checked_dirs, audit.repaired_dirs, audit.failed_repairs, audit.skipped_dirs
         ),
         before_metric,
         after_metric,
@@ -226,22 +235,35 @@ where
         ctx.summary.checked_dirs = ctx.summary.checked_dirs.saturating_add(1);
         let mode = meta.permissions().mode();
         if (mode & OWNER_RWX_BITS) != OWNER_RWX_BITS {
-            let fixed_mode = mode | OWNER_RWX_BITS;
-            if fs::set_permissions(&canon_dir, fs::Permissions::from_mode(fixed_mode)).is_ok() {
-                ctx.summary.repaired_dirs = ctx.summary.repaired_dirs.saturating_add(1);
-                emit_log(
-                    ctx.operation_id,
-                    MaintenanceTaskId::RepairHomePermissionsAndLaunchServices,
-                    "status",
-                    format!(
-                        "已修复目录属主权限：{} ({:o} -> {:o})",
-                        canon_dir.display(),
-                        mode & 0o777,
-                        fixed_mode & 0o777
-                    ),
-                    ctx.logs,
-                    ctx.on_log,
-                );
+            let fixed_mode = (mode & 0o7777) | OWNER_RWX_BITS;
+            match fs::set_permissions(&canon_dir, fs::Permissions::from_mode(fixed_mode)) {
+                Ok(()) => {
+                    ctx.summary.repaired_dirs = ctx.summary.repaired_dirs.saturating_add(1);
+                    emit_log(
+                        ctx.operation_id,
+                        MaintenanceTaskId::RepairHomePermissionsAndLaunchServices,
+                        "status",
+                        format!(
+                            "已修复目录属主权限：{} ({:o} -> {:o})",
+                            canon_dir.display(),
+                            mode & 0o7777,
+                            fixed_mode & 0o7777
+                        ),
+                        ctx.logs,
+                        ctx.on_log,
+                    );
+                }
+                Err(err) => {
+                    ctx.summary.failed_repairs = ctx.summary.failed_repairs.saturating_add(1);
+                    emit_log(
+                        ctx.operation_id,
+                        MaintenanceTaskId::RepairHomePermissionsAndLaunchServices,
+                        "stderr",
+                        format!("修复目录属主权限失败：{}（{err}）", canon_dir.display()),
+                        ctx.logs,
+                        ctx.on_log,
+                    );
+                }
             }
         }
     }
@@ -265,11 +287,14 @@ where
     let task_id = MaintenanceTaskId::PeriodicMaintenance;
     let before_metric = Some("现代 macOS 字体缓存与用户日志巡检".to_string());
 
-    let font_reset_note =
+    let (font_failed, font_reset_note) =
         match run_user_font_cache_reset(operation_id, cancel, &mut logs, on_log).await {
-            FontResetState::Succeeded => "已重置当前用户字体缓存（atsutil -removeUser）",
-            FontResetState::NotPresent => "当前环境未检测到 atsutil，已跳过字体缓存重置",
-            FontResetState::Failed => "重置用户字体缓存返回非零状态，继续完成只读日志巡检",
+            FontResetState::Succeeded => (false, "已重置当前用户字体缓存（atsutil -removeUser）"),
+            FontResetState::NotPresent => (false, "当前环境未检测到 atsutil，已跳过字体缓存重置"),
+            FontResetState::Failed => (
+                true,
+                "重置用户字体缓存返回非零状态，已继续完成只读诊断日志巡检",
+            ),
             FontResetState::Cancelled => {
                 return cancelled_result(task_id, before_metric, None, started, logs);
             }
@@ -309,14 +334,27 @@ where
         "{} 个日志（{} 旧日志）· {} 项缓存",
         log_summary.total_files, log_summary.stale_files, log_summary.cache_entries
     ));
+    let status = if font_failed {
+        MaintenanceTaskStatus::Partial
+    } else {
+        MaintenanceTaskStatus::Succeeded
+    };
+    let summary = if font_failed {
+        format!(
+            "现代定期维护部分完成：字体缓存重置失败，已巡检 {} 个日志与 {} 项缓存",
+            log_summary.total_files, log_summary.cache_entries
+        )
+    } else {
+        format!(
+            "已完成现代定期维护：巡检 {} 个诊断日志与 {} 项用户缓存",
+            log_summary.total_files, log_summary.cache_entries
+        )
+    };
 
     MaintenanceTaskResult {
         task_id,
-        status: MaintenanceTaskStatus::Succeeded,
-        summary: format!(
-            "已完成现代定期维护：巡检 {} 个诊断日志与 {} 项用户缓存",
-            log_summary.total_files, log_summary.cache_entries
-        ),
+        status,
+        summary,
         detail: format!(
             "{font_reset_note}；用户诊断日志共 {} 个（占用 {}，其中 {} 个超过 {} 天）；全程不依赖已废弃的旧版 periodic daily/weekly/monthly 脚本。",
             log_summary.total_files,

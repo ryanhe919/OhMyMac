@@ -544,9 +544,9 @@ impl OhMyMacCoreHandle {
         Ok(self.engine.compute_health_score()?.into())
     }
 
-    /// 采集系统性能维护任务目录、可选 Spotlight 卷与实时内存概览。
-    pub fn maintenance_overview(&self) -> FfiMaintenanceOverview {
-        self.engine.maintenance_overview().into()
+    /// 异步采集系统性能维护任务目录、可选 Spotlight 卷与实时内存概览。
+    pub async fn maintenance_overview(&self) -> FfiMaintenanceOverview {
+        self.engine.maintenance_overview().await.into()
     }
 
     /// 异步执行选定的系统性能维护任务集合并流式回传实时执行日志。

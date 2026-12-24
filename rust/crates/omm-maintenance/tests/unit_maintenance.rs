@@ -5,17 +5,18 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use omm_domain::{MaintenanceRiskLevel, MaintenanceTaskId, MaintenanceTaskStatus};
 use omm_maintenance::{
     CommandSpec, MailBackupSession, MaintenanceCancelToken, MaintenanceService,
     audit_and_repair_home_permissions, default_task_descriptors, execute_speed_up_mail_in,
-    inspect_user_diagnostic_logs, is_privilege_error, parse_diskutil_info_purgeable,
-    parse_diskutil_verify_verdict, parse_mdutil_status, parse_proc_meminfo_output,
-    parse_ps_for_apple_mail, parse_vm_stat_output, recommended_task_count, run_streaming_command,
-    validate_spotlight_volume_under,
+    execute_speed_up_mail_with_probe, inspect_user_diagnostic_logs, is_privilege_error,
+    parse_diskutil_apfs_list, parse_diskutil_verify_verdict, parse_mdutil_status,
+    parse_proc_meminfo_output, parse_ps_for_apple_mail, parse_tmutil_local_snapshot_count,
+    parse_vm_stat_output, read_volume_space_snapshot, recommended_task_count,
+    run_streaming_command, shell_single_quote, validate_spotlight_volume_under,
 };
 use rusqlite::Connection;
 
@@ -80,13 +81,40 @@ fn memory_and_disk_parsers_extract_exact_bytes() -> TestResult {
     assert_eq!(linux_snap.total_bytes, 16_777_216 * 1024);
     assert_eq!(linux_snap.available_bytes, 8_388_608 * 1024);
 
-    let diskutil_out =
-        "   Volume Name: Macintosh HD\n   Purgeable Space: 12.34 GB (12345678901 Bytes) (exact)\n";
+    let apfs_sample = "\
++-- Container disk3 36AB60B7-90DA-4BCB-AB21-92FD900F4C1A
+|   APFS Container Reference:     disk3
+|   Size (Capacity Ceiling):      994662584320 B (994.7 GB)
+|   Capacity In Use By Volumes:   960556576768 B (960.6 GB) (96.6% used)
+|   Capacity Not Allocated:       34106007552 B (34.1 GB) (3.4% free)
+";
+    let apfs_cap =
+        parse_diskutil_apfs_list(apfs_sample).ok_or("expected parsed apfs container capacity")?;
+    assert_eq!(apfs_cap.ceiling_bytes, 994_662_584_320);
+    assert_eq!(apfs_cap.in_use_bytes, 960_556_576_768);
+    assert_eq!(apfs_cap.not_allocated_bytes, 34_106_007_552);
+    assert!(parse_diskutil_apfs_list("no apfs container").is_none());
+
+    let tm_out = "Snapshots for disk /:\ncom.apple.TimeMachine.2026-12-24-010203.local\ncom.apple.TimeMachine.2026-12-24-020304.local\n";
+    assert_eq!(parse_tmutil_local_snapshot_count(tm_out), 2);
     assert_eq!(
-        parse_diskutil_info_purgeable(diskutil_out),
-        Some(12_345_678_901)
+        parse_tmutil_local_snapshot_count("Snapshots for disk /:\n"),
+        0
     );
-    assert_eq!(parse_diskutil_info_purgeable("Volume Name: Disk"), None);
+
+    #[cfg(target_os = "macos")]
+    {
+        let root_disk = read_volume_space_snapshot(Path::new("/"))
+            .ok_or("expected macOS root disk space snapshot")?;
+        assert!(root_disk.total_bytes > 0);
+        assert!(root_disk.available_bytes > 0);
+        assert!(root_disk.purgeable_bytes.is_some());
+        assert!(root_disk.local_snapshot_count.is_some());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = read_volume_space_snapshot(Path::new("/"));
+    }
     Ok(())
 }
 
@@ -123,10 +151,26 @@ fn status_and_verdict_parsers_handle_expected_outputs() {
     assert_eq!(status, MaintenanceTaskStatus::Succeeded);
     assert!(verdict.contains("正常"));
 
+    let (nonzero_status, _, _) = parse_diskutil_verify_verdict(&ok_lines, false);
+    assert_eq!(nonzero_status, MaintenanceTaskStatus::Failed);
+
+    let warn_lines = vec![
+        "warning: apfs snapshot mismatch".to_string(),
+        "File system check exit code is 0".to_string(),
+    ];
+    let (warn_status, warn_verdict, warn_detail) = parse_diskutil_verify_verdict(&warn_lines, true);
+    assert_eq!(warn_status, MaintenanceTaskStatus::Partial);
+    assert!(warn_verdict.contains("警告"));
+    assert!(warn_detail.contains("warning:"));
+
     let err_lines = vec!["Error: (-69845) File system verify or repair failed".to_string()];
     let (fail_status, _, _) = parse_diskutil_verify_verdict(&err_lines, false);
     assert_eq!(fail_status, MaintenanceTaskStatus::Failed);
 
+    assert_eq!(
+        shell_single_quote("/Volumes/Ryan's SSD"),
+        "'/Volumes/Ryan'\\''s SSD'"
+    );
     assert!(is_privilege_error(
         "Unable to purge disk buffers: Operation not permitted"
     ));
@@ -320,9 +364,23 @@ async fn streaming_runner_enforces_timeout_and_cancellation() -> TestResult {
     assert!(!cancel_outcome.succeeded);
 
     let service = MaintenanceService;
-    let overview = service.overview(Some(1_766_000_000));
+    let overview = service.overview_async(Some(1_766_000_000)).await;
     assert_eq!(overview.tasks.len(), 8);
     assert!(!overview.volumes.is_empty());
     assert_eq!(overview.last_run_epoch_secs, Some(1_766_000_000));
+
+    let pre_cancel = MaintenanceCancelToken::new();
+    pre_cancel.cancel();
+    let mail_tmp = tempfile::tempdir()?;
+    let mail_home = fs::canonicalize(mail_tmp.path())?;
+    let mail_cancelled = execute_speed_up_mail_with_probe(
+        &mail_home,
+        &|| Ok(false),
+        &pre_cancel,
+        Arc::new(Mutex::new(None)),
+        "op-mail-cancel",
+        &|_| {},
+    );
+    assert_eq!(mail_cancelled.status, MaintenanceTaskStatus::Cancelled);
     Ok(())
 }

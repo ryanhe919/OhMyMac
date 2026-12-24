@@ -116,7 +116,7 @@ extension MockOhMyMacEngine {
   }
 
   /// 返回内存模拟引擎当前的系统性能维护总览数据。
-  public func maintenanceOverview() -> MaintenanceOverview {
+  public func maintenanceOverview() async -> MaintenanceOverview {
     stateLock.withLock { mockMaintenanceOverview }
   }
 
@@ -151,7 +151,6 @@ extension MockOhMyMacEngine {
           detail: "已终止模拟子进程并中止后续例程。"
         )
         results.append(cancelled)
-        blocked += 1
         continue
       }
 
@@ -187,7 +186,8 @@ extension MockOhMyMacEngine {
       switch result.status {
       case .succeeded, .partial: succeeded += 1
       case .failed: failed += 1
-      case .blocked, .cancelled: blocked += 1
+      case .blocked: blocked += 1
+      case .cancelled: break
       }
     }
 

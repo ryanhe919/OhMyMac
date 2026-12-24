@@ -33,6 +33,16 @@ public enum SmartCareDimension: String, CaseIterable, Identifiable, Sendable, Ha
     case .declutter: return "doc.on.doc"
     }
   }
+
+  /// 返回智能养护维度查看详情时跳转的目标工作区路由标识。
+  public var targetSection: String {
+    switch self {
+    case .clean, .declutter: return "deep_cleanup"
+    case .speedUp: return "performance"
+    case .update: return "software"
+    case .protect: return "smart_care"
+    }
+  }
 }
 
 /// 标识智能养护单个维度的扫描结果状态。

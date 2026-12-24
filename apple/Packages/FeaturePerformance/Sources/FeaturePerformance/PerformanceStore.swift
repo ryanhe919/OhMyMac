@@ -12,10 +12,14 @@ public final class PerformanceStore {
 
   public let engine: any OhMyMacEngineProtocol
   private var cancelledOperationIDs: Set<String> = []
+  private var hasCustomizedSelection: Bool
+  private var runningTask: Task<Void, Never>?
 
   public var overview: MaintenanceOverview
   public var selectedTaskIDs: Set<MaintenanceTaskID>
   public var selectedVolumePath: String
+  public var isLoadingOverview = false
+  public private(set) var hasLoadedOverview: Bool
   public var isRunning = false
   public var activeOperationID: String?
   public var lastReport: MaintenanceRunReport?
@@ -25,19 +29,19 @@ public final class PerformanceStore {
   public var isLogDrawerExpanded: Bool
   public var lastError: String?
 
-  /// 初始化性能维护状态容器，默认仅安全预选低风险推荐例程。
+  /// 初始化性能维护状态容器；未注入初始概览时保持轻量零阻塞，待视图挂载后异步加载。
   public init(
     engine: any OhMyMacEngineProtocol,
     initialOverview: MaintenanceOverview? = nil,
     initialReport: MaintenanceRunReport? = nil,
     initialLogEvents: [MaintenanceLogEvent] = [],
-    initialLogDrawerExpanded: Bool = false,
-    autoLoadOnInit: Bool = true
+    initialLogDrawerExpanded: Bool = false
   ) {
     self.engine = engine
-    let resolvedOverview =
-      initialOverview ?? (autoLoadOnInit ? engine.maintenanceOverview() : MaintenanceOverview())
+    let resolvedOverview = initialOverview ?? MaintenanceOverview()
     self.overview = resolvedOverview
+    self.hasLoadedOverview = initialOverview != nil
+    self.hasCustomizedSelection = false
     self.selectedTaskIDs = Self.safeRecommendedSelection(from: resolvedOverview.tasks)
     self.selectedVolumePath =
       resolvedOverview.volumes.first(where: \.isStartupDisk)?.path
@@ -47,8 +51,7 @@ public final class PerformanceStore {
     self.taskResultsByID = Dictionary(
       uniqueKeysWithValues: (initialReport?.results ?? []).map { ($0.taskID, $0) }
     )
-    let boundedLogs = Self.trimLogsToLimit(initialLogEvents)
-    self.logEvents = boundedLogs
+    self.logEvents = Self.trimLogsToLimit(initialLogEvents)
     self.totalReceivedLogCount = initialLogEvents.count
     self.isLogDrawerExpanded = initialLogDrawerExpanded
   }
@@ -74,10 +77,30 @@ public final class PerformanceStore {
     Self.safeRecommendedSelection(from: overview.tasks).count
   }
 
-  /// 重新采集最新的维护任务目录、可选 Spotlight 卷列表与宿主机实时内存统计。
-  public func refreshOverview() {
-    let latest = engine.maintenanceOverview()
+  /// 返回最近一次批量维护报告中被用户主动取消的任务数量。
+  public var lastReportCancelledCount: Int {
+    lastReport?.results.filter { $0.status == .cancelled }.count ?? 0
+  }
+
+  /// 首次进入工作区时异步加载维护目录、可选卷与内存统计，避免初始化阶段同步阻塞主线程。
+  public func loadOverviewIfNeeded() async {
+    guard !hasLoadedOverview, !isLoadingOverview else { return }
+    await refreshOverview()
+  }
+
+  /// 异步重新采集最新的维护任务目录、可选 Spotlight 卷列表与宿主机实时内存统计。
+  public func refreshOverview() async {
+    guard !isLoadingOverview else { return }
+    isLoadingOverview = true
+    defer { isLoadingOverview = false }
+
+    let latest = await engine.maintenanceOverview()
+    let wasLoaded = hasLoadedOverview
     overview = latest
+    hasLoadedOverview = true
+    if !wasLoaded && !hasCustomizedSelection {
+      selectedTaskIDs = Self.safeRecommendedSelection(from: latest.tasks)
+    }
     if !latest.volumes.isEmpty
       && !latest.volumes.contains(where: { $0.path == selectedVolumePath })
     {
@@ -89,6 +112,7 @@ public final class PerformanceStore {
   /// 切换指定维护任务的勾选状态。
   public func toggleTaskSelection(_ id: MaintenanceTaskID) {
     guard !isRunning else { return }
+    hasCustomizedSelection = true
     if selectedTaskIDs.contains(id) {
       selectedTaskIDs.remove(id)
     } else {
@@ -100,6 +124,7 @@ public final class PerformanceStore {
   /// 将勾选重置为仅包含低风险、无需管理员权限的安全推荐维护任务。
   public func selectSafeRecommendedTasks() {
     guard !isRunning else { return }
+    hasCustomizedSelection = true
     selectedTaskIDs = Self.safeRecommendedSelection(from: overview.tasks)
     lastError = nil
   }
@@ -107,12 +132,26 @@ public final class PerformanceStore {
   /// 清空当前全部已勾选维护任务。
   public func clearSelection() {
     guard !isRunning else { return }
+    hasCustomizedSelection = true
     selectedTaskIDs.removeAll()
   }
 
-  /// 异步执行当前勾选的系统维护任务，实时汇聚流式日志并更新前后对比回执。
-  public func runSelectedTasks() async {
+  /// 启动并托管一次批量维护任务，确保取消按钮可同步中止外层任务与底层子进程。
+  public func startRunSelectedTasks() {
     guard !isRunning else { return }
+    runningTask?.cancel()
+    runningTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      await self.runSelectedTasks()
+      if !self.isRunning {
+        self.runningTask = nil
+      }
+    }
+  }
+
+  /// 异步执行当前勾选的系统维护任务，通过 FIFO 流式通道汇聚日志并更新前后对比回执。
+  public func runSelectedTasks() async {
+    guard !isRunning, !Task.isCancelled else { return }
     let taskIDs = orderedSelectedTaskIDs
     guard !taskIDs.isEmpty else {
       lastError = L10n.tr("perf.error.emptySelection")
@@ -130,6 +169,7 @@ public final class PerformanceStore {
       if activeOperationID == opID {
         isRunning = false
         activeOperationID = nil
+        runningTask = nil
       }
       cancelledOperationIDs.remove(opID)
     }
@@ -139,25 +179,29 @@ public final class PerformanceStore {
       targetVolume: taskIDs.contains(.reindexSpotlight) ? selectedVolumePath : nil,
       operationID: opID
     )
-
-    do {
-      let coreEngine = engine
-      let report = try await withTaskCancellationHandler {
-        try await coreEngine.runMaintenanceTasks(request) { [weak self] event in
-          Task { @MainActor [weak self] in
-            self?.ingestLogEvent(event, expectedOperationID: opID)
-          }
-        }
-      } onCancel: {
-        _ = coreEngine.cancelOperation(operationID: opID)
+    let (logStream, logContinuation) = AsyncStream.makeStream(of: MaintenanceLogEvent.self)
+    let logConsumer = Task { @MainActor [weak self] in
+      for await event in logStream {
+        self?.ingestLogEvent(event, expectedOperationID: opID)
       }
+    }
 
+    let outcome = await executeMaintenanceWithStream(
+      request: request,
+      operationID: opID,
+      logContinuation: logContinuation
+    )
+    logContinuation.finish()
+    await logConsumer.value
+
+    switch outcome {
+    case .success(let report):
       lastReport = report
       for item in report.results {
         taskResultsByID[item.taskID] = item
       }
-      refreshOverview()
-    } catch {
+      await refreshOverview()
+    case .failure(let error):
       if Task.isCancelled || cancelledOperationIDs.contains(opID) || error is CancellationError {
         return
       }
@@ -165,11 +209,13 @@ public final class PerformanceStore {
     }
   }
 
-  /// 主动取消当前正在执行中的维护任务批次并通知底层终止关联子进程。
+  /// 主动取消当前正在执行中的维护任务批次、托管任务句柄并通知底层终止关联子进程。
   public func cancelRunningTasks() {
-    guard let opID = activeOperationID else { return }
-    cancelledOperationIDs.insert(opID)
-    _ = engine.cancelOperation(operationID: opID)
+    if let opID = activeOperationID {
+      cancelledOperationIDs.insert(opID)
+      _ = engine.cancelOperation(operationID: opID)
+    }
+    runningTask?.cancel()
   }
 
   /// 清空流式日志抽屉中保留的日志条目并归零计数。
@@ -190,23 +236,35 @@ public final class PerformanceStore {
       .joined(separator: "\n")
   }
 
-  /// 批量注入流式日志事件并按有界上限裁切旧日志，避免高频流写入导致内存膨胀。
-  public func appendLogBatch(_ events: [MaintenanceLogEvent]) {
-    guard !events.isEmpty else { return }
-    totalReceivedLogCount += events.count
-    if events.count >= Self.maxRetainedLogLines {
-      logEvents = Array(events.suffix(Self.maxRetainedLogLines))
-      return
-    }
-    logEvents.append(contentsOf: events)
-    if logEvents.count > Self.maxRetainedLogLines {
-      logEvents.removeFirst(logEvents.count - Self.maxRetainedLogLines)
+  /// 等待当前托管的后台维护任务结束，供测试确定性等待启动与取消流程完成。
+  internal func awaitActiveTask() async {
+    await runningTask?.value
+  }
+
+  /// 调用底层引擎执行批量维护任务并将所有日志有序投递至 FIFO 异步流。
+  private func executeMaintenanceWithStream(
+    request: MaintenanceRunRequest,
+    operationID: String,
+    logContinuation: AsyncStream<MaintenanceLogEvent>.Continuation
+  ) async -> Result<MaintenanceRunReport, Error> {
+    let coreEngine = engine
+    do {
+      let report = try await withTaskCancellationHandler {
+        try await coreEngine.runMaintenanceTasks(request) { event in
+          logContinuation.yield(event)
+        }
+      } onCancel: {
+        _ = coreEngine.cancelOperation(operationID: operationID)
+      }
+      return .success(report)
+    } catch {
+      return .failure(error)
     }
   }
 
-  /// 接收单条实时流式日志并在操作编号匹配时按有界窗口追加。
+  /// 接收单条实时流式日志并在活跃操作编号与事件编号双重匹配时按有界窗口追加。
   private func ingestLogEvent(_ event: MaintenanceLogEvent, expectedOperationID: String) {
-    guard activeOperationID == expectedOperationID || event.operationID == expectedOperationID
+    guard activeOperationID == expectedOperationID && event.operationID == expectedOperationID
     else {
       return
     }

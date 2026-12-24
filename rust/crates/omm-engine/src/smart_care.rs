@@ -147,7 +147,7 @@ impl<'a> SmartCareOrchestrator<'a> {
             found_after_update,
         );
         let maintenance_overview = if prefs.include_performance {
-            Some(self.engine.maintenance_overview())
+            Some(self.engine.maintenance_overview().await)
         } else {
             None
         };

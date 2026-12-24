@@ -26,7 +26,7 @@ impl MaintenanceLogListener for CollectingMaintenanceListener {
 async fn handle_maintenance_overview_and_run_tasks_round_trip()
 -> Result<(), Box<dyn std::error::Error>> {
     let handle = OhMyMacCoreHandle::new_in_memory()?;
-    let overview = handle.maintenance_overview();
+    let overview = handle.maintenance_overview().await;
     assert_eq!(overview.tasks.len(), 8);
     assert_eq!(overview.recommended_task_count, 4);
     assert!(!overview.volumes.is_empty());

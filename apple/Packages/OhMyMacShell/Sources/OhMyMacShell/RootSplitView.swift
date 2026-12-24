@@ -159,8 +159,12 @@ public struct RootSplitView: View {
     .onChange(of: selectedSection) { _, nextSection in
       if nextSection == .deepCleanup {
         cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
-      } else if nextSection == .performance {
-        performanceStore.refreshOverview()
+      } else if nextSection == .performance && performanceStore.hasLoadedOverview
+        && !performanceStore.isRunning
+      {
+        Task {
+          await performanceStore.refreshOverview()
+        }
       }
     }
     .onChange(of: smartCareStore.report?.scannedAtEpochSecs) { _, _ in
@@ -337,8 +341,6 @@ public struct RootSplitView: View {
       smartCareStore.refreshActivities()
     } else if section == .deepCleanup {
       cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
-    } else if section == .performance {
-      performanceStore.refreshOverview()
     } else if section == .software && (normalized == "software" || normalized == "updates") {
       softwareStore.mode = .updates
     }

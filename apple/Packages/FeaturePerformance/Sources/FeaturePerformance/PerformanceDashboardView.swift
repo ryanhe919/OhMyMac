@@ -35,6 +35,9 @@ public struct PerformanceDashboardView: View {
         .padding(.bottom, 16)
       }
     }
+    .task {
+      await store.loadOverviewIfNeeded()
+    }
   }
 
   private var toolbar: some View {
@@ -59,9 +62,11 @@ public struct PerformanceDashboardView: View {
           nil,
           systemImage: "arrow.clockwise",
           tooltip: L10n.tr("perf.action.refresh"),
-          isDisabled: store.isRunning
+          isDisabled: store.isRunning || store.isLoadingOverview
         ) {
-          store.refreshOverview()
+          Task {
+            await store.refreshOverview()
+          }
         }
         .fixedSize()
 
@@ -82,9 +87,7 @@ public struct PerformanceDashboardView: View {
             isProminent: true,
             isDisabled: !store.hasSelectedTasks
           ) {
-            Task {
-              await store.runSelectedTasks()
-            }
+            store.startRunSelectedTasks()
           }
           .fixedSize()
         }
@@ -200,9 +203,7 @@ public struct PerformanceDashboardView: View {
         .buttonStyle(MacButtonStyle(.destructive))
       } else {
         Button {
-          Task {
-            await store.runSelectedTasks()
-          }
+          store.startRunSelectedTasks()
         } label: {
           HStack(spacing: 6) {
             Image(systemName: "gauge.with.dots.needle.67percent")
@@ -280,29 +281,27 @@ public struct PerformanceDashboardView: View {
 
   /// 渲染单次批量维护完成后的汇总提示横幅。
   private func completionBanner(_ report: MaintenanceRunReport) -> some View {
-    let tint: Color =
-      report.failedCount > 0
-      ? Theme.dangerCoral
-      : (report.blockedCount > 0 ? Theme.brewAmber : Theme.safeEmerald)
-    let symbol =
-      report.failedCount > 0
-      ? "xmark.octagon.fill"
-      : (report.blockedCount > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+    let cancelledCount = report.results.filter { $0.status == .cancelled }.count
+    let tint = bannerTint(report: report, cancelledCount: cancelledCount)
+    let symbol = bannerSymbol(report: report, cancelledCount: cancelledCount)
+    let baseSummary = L10n.tr(
+      "perf.banner.summary",
+      Int(report.succeededCount),
+      Int(report.blockedCount),
+      Int(report.failedCount),
+      PerformanceFormatting.formatBytes(report.totalReclaimedBytes)
+    )
+    let summaryText =
+      cancelledCount > 0
+      ? baseSummary + L10n.tr("perf.banner.cancelledSuffix", cancelledCount)
+      : baseSummary
     return GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: tint) {
       HStack(spacing: 10) {
         Image(systemName: symbol)
           .foregroundStyle(tint)
-        Text(
-          L10n.tr(
-            "perf.banner.summary",
-            Int(report.succeededCount),
-            Int(report.blockedCount),
-            Int(report.failedCount),
-            PerformanceFormatting.formatBytes(report.totalReclaimedBytes)
-          )
-        )
-        .font(.system(size: 12.5, weight: .medium))
-        .foregroundStyle(Theme.ink)
+        Text(summaryText)
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(Theme.ink)
         Spacer()
         Button(L10n.tr("common.close")) {
           store.dismissLastReportBanner()
@@ -310,6 +309,22 @@ public struct PerformanceDashboardView: View {
         .buttonStyle(MacButtonStyle(.link))
       }
     }
+  }
+
+  /// 根据维护结果计数返回顶部横幅对应的语义强调色。
+  private func bannerTint(report: MaintenanceRunReport, cancelledCount: Int) -> Color {
+    if report.failedCount > 0 { return Theme.dangerCoral }
+    if report.blockedCount > 0 { return Theme.brewAmber }
+    if cancelledCount > 0 { return Theme.detail }
+    return Theme.safeEmerald
+  }
+
+  /// 根据维护结果计数返回顶部横幅对应的系统图标符号名。
+  private func bannerSymbol(report: MaintenanceRunReport, cancelledCount: Int) -> String {
+    if report.failedCount > 0 { return "xmark.octagon.fill" }
+    if report.blockedCount > 0 { return "exclamationmark.triangle.fill" }
+    if cancelledCount > 0 { return "slash.circle.fill" }
+    return "checkmark.circle.fill"
   }
 
   /// 渲染操作异常或表单校验错误提示横幅。
@@ -335,6 +350,15 @@ public struct PerformanceDashboardView: View {
       return .error(message: error)
     }
     if let report = store.lastReport {
+      let cancelledCount = store.lastReportCancelledCount
+      if cancelledCount > 0 && report.succeededCount == 0 && report.failedCount == 0
+        && report.blockedCount == 0
+      {
+        return .idle(
+          text: L10n.tr("perf.status.cancelledCount", cancelledCount),
+          tint: Theme.detail
+        )
+      }
       return .idle(
         text: L10n.tr(
           "perf.status.completed",

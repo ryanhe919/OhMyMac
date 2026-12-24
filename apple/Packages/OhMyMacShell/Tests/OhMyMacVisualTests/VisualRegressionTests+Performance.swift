@@ -221,8 +221,7 @@ extension VisualRegressionTests {
       initialOverview: MockOhMyMacEngine.sampleMaintenanceOverview,
       initialReport: report,
       initialLogEvents: logs,
-      initialLogDrawerExpanded: true,
-      autoLoadOnInit: false
+      initialLogDrawerExpanded: true
     )
   }
 

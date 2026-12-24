@@ -1,6 +1,10 @@
-//! 提供 Spotlight 可选用户卷发现、SIP 与系统卷严格排斥过滤及 mdutil 状态解析能力。
+//! 提供 Spotlight 可选用户卷发现、真实挂载与 APFS/HFS 校验、SIP 排斥过滤及 mdutil 状态解析能力。
 
+#[cfg(target_os = "macos")]
+use std::ffi::{CStr, CString};
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::time::Duration;
@@ -91,16 +95,10 @@ pub fn is_blocked_system_volume_path(path: &Path) -> bool {
     {
         return true;
     }
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        let lower_name = name.to_ascii_lowercase();
-        if BLOCKED_VOLUME_NAMES.contains(&lower_name.as_str()) {
-            return true;
-        }
-    }
-    false
+    is_blocked_volume_name(path)
 }
 
-/// 严格校验面向 Spotlight 重建的目标卷路径，拒绝目录穿越、符号链接逃逸与 SIP 系统卷。
+/// 严格校验面向 Spotlight 重建的目标卷路径，拒绝目录穿越、尾部斜杠绕过、隐藏卷、符号链接逃逸与 SIP 系统卷。
 pub fn validate_spotlight_volume(raw_path: &str) -> Result<PathBuf, String> {
     validate_spotlight_volume_under(raw_path, Path::new(VOLUMES_ROOT))
 }
@@ -121,26 +119,41 @@ pub fn validate_spotlight_volume_under(
         return Err("安全护栏拦截：目标卷路径不得以连字符开头".to_string());
     }
 
-    let candidate = Path::new(trimmed);
+    let cleaned = if trimmed == "/" {
+        "/"
+    } else {
+        trimmed.trim_end_matches('/')
+    };
+    if cleaned.is_empty() {
+        return Err("目标卷路径格式无效".to_string());
+    }
+
+    let candidate = Path::new(cleaned);
     if !candidate.is_absolute() {
         return Err("安全护栏拦截：目标卷路径必须为绝对路径".to_string());
     }
-    if has_traversal_segments(trimmed, candidate) {
+    if has_traversal_segments(cleaned, candidate) {
         return Err("安全护栏拦截：目标卷路径禁止包含 . 或 .. 遍历片段".to_string());
     }
-    if trimmed == "/" {
+    if cleaned == "/" {
         return Ok(PathBuf::from("/"));
+    }
+
+    if let Some(name) = candidate.file_name().and_then(|n| n.to_str())
+        && name.starts_with('.')
+    {
+        return Err(format!("安全护栏拦截：禁止操作隐藏挂载卷（{cleaned}）"));
     }
 
     let is_default_root = volumes_root == Path::new(VOLUMES_ROOT);
     if is_default_root && is_blocked_system_volume_path(candidate) {
         return Err(format!(
-            "安全护栏拦截：禁止对 SIP 或系统保留卷执行 Spotlight 操作（{trimmed}）"
+            "安全护栏拦截：禁止对 SIP 或系统保留卷执行 Spotlight 操作（{cleaned}）"
         ));
     }
     if is_blocked_volume_name(candidate) || is_sip_system_path(candidate) {
         return Err(format!(
-            "安全护栏拦截：禁止对 SIP 或系统保留卷执行 Spotlight 操作（{trimmed}）"
+            "安全护栏拦截：禁止对 SIP 或系统保留卷执行 Spotlight 操作（{cleaned}）"
         ));
     }
 
@@ -177,9 +190,9 @@ fn validate_mounted_child_volume(
     let canon_target = fs::canonicalize(candidate)
         .map_err(|err| format!("无法规范化目标卷路径（{}）：{err}", candidate.display()))?;
 
-    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+    if canon_target.parent() != Some(canon_root.as_path()) {
         return Err(format!(
-            "安全护栏拦截：目标卷规范路径逃逸出受控挂载目录（{}）",
+            "安全护栏拦截：目标卷规范路径必须为挂载根目录的直接子项（{}）",
             canon_target.display()
         ));
     }
@@ -237,10 +250,11 @@ pub fn parse_mdutil_status(stdout: &str, stderr: &str) -> String {
         .to_string()
 }
 
-/// 发现当前系统可供用户选择重建 Spotlight 索引的启动卷与合法挂载卷列表。
+/// 发现当前系统可供用户选择重建 Spotlight 索引的启动卷与已挂载 APFS/HFS 用户卷列表。
 pub fn discover_selectable_volumes() -> Vec<MaintenanceVolumeOption> {
     let mut volumes = Vec::new();
-    let startup_name = resolve_startup_disk_name(Path::new(VOLUMES_ROOT));
+    let volumes_root = Path::new(VOLUMES_ROOT);
+    let startup_name = resolve_startup_disk_name(volumes_root);
     volumes.push(MaintenanceVolumeOption {
         path: "/".to_string(),
         name: startup_name,
@@ -248,9 +262,11 @@ pub fn discover_selectable_volumes() -> Vec<MaintenanceVolumeOption> {
         is_startup_disk: true,
     });
 
-    let Ok(entries) = fs::read_dir(VOLUMES_ROOT) else {
+    let Ok(entries) = fs::read_dir(volumes_root) else {
         return volumes;
     };
+    #[cfg(unix)]
+    let root_dev = fs::metadata(volumes_root).ok().map(|m| m.dev());
     let mut child_paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
     child_paths.sort();
 
@@ -261,11 +277,15 @@ pub fn discover_selectable_volumes() -> Vec<MaintenanceVolumeOption> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') {
-            continue;
-        }
         let raw_str = path.to_string_lossy();
         if validate_spotlight_volume(&raw_str).is_err() {
+            continue;
+        }
+        #[cfg(unix)]
+        if !is_distinct_mountpoint(&path, root_dev) {
+            continue;
+        }
+        if !is_supported_apfs_or_hfs_volume(&path) {
             continue;
         }
         volumes.push(MaintenanceVolumeOption {
@@ -277,6 +297,40 @@ pub fn discover_selectable_volumes() -> Vec<MaintenanceVolumeOption> {
     }
 
     volumes
+}
+
+/// 判断目录是否位于与 /Volumes 根目录不同的独立挂载点设备号上，排除残留普通子目录。
+#[cfg(unix)]
+fn is_distinct_mountpoint(path: &Path, volumes_root_dev: Option<u64>) -> bool {
+    let Some(parent_dev) = volumes_root_dev else {
+        return false;
+    };
+    fs::symlink_metadata(path)
+        .map(|meta| meta.dev() != parent_dev)
+        .unwrap_or(false)
+}
+
+/// 在 macOS 上通过 statfs 校验挂载卷的文件系统类型严格为 APFS 或 HFS。
+#[cfg(target_os = "macos")]
+fn is_supported_apfs_or_hfs_volume(path: &Path) -> bool {
+    let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+        return false;
+    };
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statfs(c_path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return false;
+    }
+    let fstype = unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) }
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    fstype == "apfs" || fstype == "hfs"
+}
+
+/// 在非 macOS 平台上放行已校验的挂载卷以保证跨平台编译兼容。
+#[cfg(not(target_os = "macos"))]
+fn is_supported_apfs_or_hfs_volume(_path: &Path) -> bool {
+    true
 }
 
 /// 探测指定挂载卷当前的 Spotlight 索引状态文本。

@@ -15,14 +15,14 @@ const PERF_TABLE_WIDTH: usize = 112; // 维护任务目录表格分隔线字符�
 /// 分发执行性能维护列表查询或任务运行子命令。
 pub async fn run_perf(engine: &OhMyMacEngine, action: PerfCommand, json: bool) -> ExitCode {
     match action {
-        PerfCommand::List => run_perf_list(engine, json),
+        PerfCommand::List => run_perf_list(engine, json).await,
         PerfCommand::Run(args) => run_perf_run(engine, args, json).await,
     }
 }
 
 /// 输出系统性能维护任务目录、可选 Spotlight 挂载卷与实时内存概览。
-fn run_perf_list(engine: &OhMyMacEngine, json: bool) -> ExitCode {
-    let overview = engine.maintenance_overview();
+async fn run_perf_list(engine: &OhMyMacEngine, json: bool) -> ExitCode {
+    let overview = engine.maintenance_overview().await;
     if json {
         return print_json_result(serde_json::to_string_pretty(&overview));
     }
@@ -61,9 +61,13 @@ async fn run_perf_run(engine: &OhMyMacEngine, args: PerfRunArgs, json: bool) -> 
     match result {
         Ok(report) => {
             if json {
-                return print_json_result(serde_json::to_string_pretty(&report));
+                let code = print_json_result(serde_json::to_string_pretty(&report));
+                if code != ExitCode::SUCCESS {
+                    return code;
+                }
+            } else {
+                print_run_report(&report);
             }
-            print_run_report(&report);
             if report.failed_count > 0 {
                 ExitCode::FAILURE
             } else {

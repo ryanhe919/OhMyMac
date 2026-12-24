@@ -4,9 +4,9 @@ import Foundation
 internal import OhMyMacCoreBindings
 
 extension RustOhMyMacEngine {
-  /// 采集系统性能维护任务目录、安全可选卷与实时内存统计总览。
-  public func maintenanceOverview() -> MaintenanceOverview {
-    Self.mapMaintenanceOverview(handle.maintenanceOverview())
+  /// 异步采集系统性能维护任务目录、安全可选卷与实时内存统计总览。
+  public func maintenanceOverview() async -> MaintenanceOverview {
+    Self.mapMaintenanceOverview(await handle.maintenanceOverview())
   }
 
   /// 异步执行选定的系统性能维护任务并实时回调流式日志事件。

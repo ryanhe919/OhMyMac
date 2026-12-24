@@ -173,7 +173,8 @@ fn interpret_spotlight_outcome(
             },
             detail: if needs_admin {
                 format!(
-                    "已校验目标卷 {vol_str} 合法性；执行索引重建需要管理员权限，请在终端运行 `sudo {MDUTIL_BIN} -E {vol_str}`。原始信息：{detail}"
+                    "已校验目标卷 {vol_str} 合法性；执行索引重建需要管理员权限，请在终端运行 `sudo {MDUTIL_BIN} -E {}`。原始信息：{detail}",
+                    shell_single_quote(vol_str)
                 )
             } else {
                 detail
@@ -433,38 +434,40 @@ where
     )
 }
 
-/// 解析 diskutil verifyVolume 输出行提取结构化校验结论与状态。
+/// 解析 diskutil verifyVolume 输出行提取结构化校验结论与状态（绝不将非零退出码误判为成功）。
 pub fn parse_diskutil_verify_verdict(
     lines: &[String],
     succeeded: bool,
 ) -> (MaintenanceTaskStatus, String, String) {
     let joined = lines.join("\n");
     let lower = joined.to_ascii_lowercase();
-    if succeeded
-        || lower.contains("appears to be ok")
-        || lower.contains("file system check exit code is 0")
-    {
+    if !succeeded {
         return (
-            MaintenanceTaskStatus::Succeeded,
-            "启动磁盘文件系统校验正常".to_string(),
-            "严格只读执行 diskutil verifyVolume / 未发现文件系统错误，未修改任何系统卷数据。"
-                .to_string(),
+            MaintenanceTaskStatus::Failed,
+            "启动磁盘校验报告异常，建议进入恢复模式使用磁盘工具修复".to_string(),
+            if joined.trim().is_empty() {
+                "diskutil verifyVolume / 返回非零退出码".to_string()
+            } else {
+                joined
+            },
         );
     }
     if lower.contains("warning:") && !lower.contains("error:") {
         return (
             MaintenanceTaskStatus::Partial,
-            "启动磁盘校验发现非致命警告".to_string(),
+            "启动磁盘只读校验通过但存在非致命警告".to_string(),
             joined,
         );
     }
     (
-        MaintenanceTaskStatus::Failed,
-        "启动磁盘校验报告异常，建议进入恢复模式使用磁盘工具修复".to_string(),
-        if joined.trim().is_empty() {
-            "diskutil verifyVolume / 返回非零退出码".to_string()
-        } else {
-            joined
-        },
+        MaintenanceTaskStatus::Succeeded,
+        "启动磁盘文件系统校验正常".to_string(),
+        "严格只读执行 diskutil verifyVolume / 未发现文件系统错误，未修改任何系统卷数据。"
+            .to_string(),
     )
+}
+
+/// 将卷路径以 POSIX 单引号安全转义用于终端提权命令指引展示。
+pub fn shell_single_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
 }

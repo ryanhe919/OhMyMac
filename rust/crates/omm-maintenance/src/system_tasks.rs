@@ -146,13 +146,13 @@ fn interpret_purge_outcome(
                     format_bytes_compact(reclaimed)
                 ),
                 detail: format!(
-                    "已执行 /usr/sbin/purge：{} -> {}",
+                    "已执行 /usr/sbin/purge：{} -> {}（内存为易失性指标，不计入累计磁盘释放字节）",
                     format_memory_metric(before),
                     format_memory_metric(after)
                 ),
                 before_metric,
                 after_metric,
-                reclaimed_bytes: reclaimed,
+                reclaimed_bytes: 0,
                 requires_admin_elevation: false,
             },
             started,
