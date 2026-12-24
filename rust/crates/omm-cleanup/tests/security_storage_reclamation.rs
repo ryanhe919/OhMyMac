@@ -118,7 +118,8 @@ async fn empty_trash_volume_rejects_arbitrary_paths_traversal_and_symlink_escape
 #[tokio::test]
 async fn timemachine_validator_and_executor_reject_command_injection() -> TestResult {
     let tmp = tempfile::tempdir()?;
-    let canary = tmp.path().join("tmutil_injection_canary");
+    let root = fs::canonicalize(tmp.path())?;
+    let canary = root.join("tmutil_injection_canary");
     let semicolon_canary = format!("2026-01-01-000000; touch {}", canary.display());
     let subshell_canary = format!("$(touch {})", canary.display());
 

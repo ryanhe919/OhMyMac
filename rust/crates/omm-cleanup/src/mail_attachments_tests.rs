@@ -17,7 +17,8 @@ const MAIL_DOWNLOADS_FIXTURE_REL: &str =
 #[test]
 fn scans_downloads_and_mailbox_attachments_without_touching_emlx_or_envelope_index() -> TestResult {
     let tmp = tempfile::tempdir()?;
-    let home = tmp.path();
+    let home_buf = fs::canonicalize(tmp.path())?;
+    let home = home_buf.as_path();
 
     let downloads = home.join(MAIL_DOWNLOADS_FIXTURE_REL).join("UUID-001");
     fs::create_dir_all(&downloads)?;
@@ -82,7 +83,8 @@ fn scans_downloads_and_mailbox_attachments_without_touching_emlx_or_envelope_ind
 #[test]
 fn handles_permission_denied_gracefully_with_fda_warning() -> TestResult {
     let tmp = tempfile::tempdir()?;
-    let home = tmp.path();
+    let home_buf = fs::canonicalize(tmp.path())?;
+    let home = home_buf.as_path();
     let locked_dir = home.join(MAIL_DOWNLOADS_FIXTURE_REL);
     fs::create_dir_all(&locked_dir)?;
     fs::write(locked_dir.join("hidden.pdf"), vec![1u8; 4096])?;
@@ -112,7 +114,8 @@ fn handles_permission_denied_gracefully_with_fda_warning() -> TestResult {
 #[test]
 fn ignoring_mail_fda_advisory_does_not_suppress_real_mailbox_attachments() -> TestResult {
     let tmp = tempfile::tempdir()?;
-    let home = tmp.path();
+    let home_buf = fs::canonicalize(tmp.path())?;
+    let home = home_buf.as_path();
     let locked_downloads = home.join(MAIL_DOWNLOADS_FIXTURE_REL);
     let attachments = home.join("Library/Mail/V10/Acc1/INBOX.mbox/Hash/Data/0/Attachments/1/2");
     fs::create_dir_all(&locked_downloads)?;
