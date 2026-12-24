@@ -276,9 +276,9 @@ public struct GlassEmptyStateCard: View {
     }
 }
 
-/// Frosted glass search pill integrated cleanly into the unified header.
 public struct GlassSearchField: View {
     @Binding private var text: String
+    @FocusState private var focused: Bool
     private let prompt: String
 
     public init(text: Binding<String>, prompt: String) {
@@ -288,29 +288,37 @@ public struct GlassSearchField: View {
 
     public var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            TextField(prompt, text: $text)
+            Button {
+                focused = true
+            } label: {
+                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium))
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .buttonStyle(.plain)
+            .accessibilityLabel("聚焦搜索")
+            TextField(prompt, text: $text, prompt: Text(prompt).foregroundColor(OhMyMacTheme.detail))
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                .font(.system(size: 13))
+                .foregroundStyle(OhMyMacTheme.ink)
+                .focused($focused)
+                .accessibilityLabel("搜索软件名称、版本、路径或 Bundle ID")
+                .onExitCommand {
+                    if text.isEmpty { focused = false } else { text = "" }
                 }
-                .buttonStyle(.plain)
-                .help("清空搜索")
+            if text.isEmpty {
+                Text("⌘F").font(.system(size: 12)).accessibilityHidden(true)
+            } else {
+                MacIconButton("清空搜索", symbol: "xmark.circle.fill", style: .quiet) {
+                    text = ""
+                    focused = true
+                }
             }
         }
-        .padding(.horizontal, 11)
+        .foregroundStyle(OhMyMacTheme.detail)
+        .padding(.horizontal, 13)
         .frame(height: 32)
-        .ohMyMacGlassBubble(isSelected: false, isInteractive: false, in: Capsule())
+        .macFieldSurface(focused: focused)
+        .help("搜索名称、版本、Bundle ID 或路径 (⌘F)")
     }
 }
 

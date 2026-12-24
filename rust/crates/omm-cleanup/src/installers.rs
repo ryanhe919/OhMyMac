@@ -378,13 +378,14 @@ fn discover_installed_app_versions() -> HashMap<String, InstalledAppVersion> {
     }
 
     let mut map = HashMap::new();
-    for bundle in discover_app_bundles(&roots) {
+    for discovered in discover_app_bundles(&roots) {
+        let bundle = &discovered.path;
         let stem = bundle
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
-        let info = read_app_bundle_plist_info(&bundle);
+        let info = read_app_bundle_plist_info(bundle);
         let display_name = info
             .as_ref()
             .and_then(|i| i.display_name.clone())

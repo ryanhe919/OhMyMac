@@ -38,6 +38,7 @@ public struct OhMyMacScrollView<Content: View>: View {
     @State private var hideTask: Task<Void, Never>?
     @State private var scrollPosition = ScrollPosition(idType: Never.self)
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         trailingInset: CGFloat = 3,
@@ -73,7 +74,7 @@ public struct OhMyMacScrollView<Content: View>: View {
             if !newValue.isScrollable {
                 hideTask?.cancel()
                 if isIndicatorVisible {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                         isIndicatorVisible = false
                     }
                 }
@@ -140,9 +141,9 @@ public struct OhMyMacScrollView<Content: View>: View {
                         .padding(.trailing, trailingInset + ((isHoveringTrack || isDraggingThumb) ? 0.75 : 1.5))
                         .offset(y: verticalTrackInset + thumbOffsetY)
                         .opacity(shouldShowThumb ? 1.0 : 0.0)
-                        .animation(.easeOut(duration: 0.16), value: isHoveringTrack)
-                        .animation(.easeOut(duration: 0.16), value: isDraggingThumb)
-                        .animation(.easeOut(duration: 0.24), value: shouldShowThumb)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHoveringTrack)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isDraggingThumb)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: shouldShowThumb)
                 }
                 .frame(width: 14, height: proxy.size.height, alignment: .topTrailing)
                 .contentShape(Rectangle())
@@ -188,7 +189,7 @@ public struct OhMyMacScrollView<Content: View>: View {
     private func revealTemporarily() {
         hideTask?.cancel()
         if !isIndicatorVisible {
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
                 isIndicatorVisible = true
             }
         }
@@ -200,7 +201,7 @@ public struct OhMyMacScrollView<Content: View>: View {
         hideTask = Task {
             try? await Task.sleep(for: .milliseconds(850))
             guard !Task.isCancelled, !isHoveringTrack, !isDraggingThumb else { return }
-            withAnimation(.easeOut(duration: 0.28)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
                 isIndicatorVisible = false
             }
         }

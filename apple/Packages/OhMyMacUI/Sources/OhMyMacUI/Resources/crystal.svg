@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="120" viewBox="0 0 112 120">
+<defs>
+<linearGradient id="blue" x2=".68" y2="1"><stop stop-color="#8feaff"/><stop offset=".45" stop-color="#1783fe"/><stop offset=".96" stop-color="#013aca"/></linearGradient>
+<linearGradient id="ice" x2=".72" y2=".87"><stop stop-color="white"/><stop offset=".55" stop-color="#ecffff"/><stop offset="1" stop-color="#83caff"/></linearGradient>
+<linearGradient id="facet" x1=".2" y1=".1" x2=".94" y2="1"><stop stop-color="#145af2"/><stop offset=".5" stop-color="#84d7ff"/><stop offset=".9" stop-color="#5a6bea"/></linearGradient>
+<linearGradient id="rim" x2=".18" y2="1"><stop stop-color="#ffffff"/><stop offset=".56" stop-color="#a2e7ff"/><stop offset=".65" stop-color="#045cde"/><stop offset="1" stop-color="#002d92"/></linearGradient>
+</defs>
+ <path d="M56 7C67 7 73 19 103 23V53C103 81 85 101 56 114C27 101 9 81 9 53V23C39 19 45 7 56 7Z" fill="url(#facet)" stroke="url(#rim)" stroke-width="3"/>
+ <path d="M56 13Q72 25 97 29V55Q97 87 56 108Z" fill="#0741be" opacity=".42"/>
+ <path d="M56 14Q73 25 96 29V54Q96 87 56 106Q16 87 16 54V29Q39 25 56 14Z" fill="url(#blue)" opacity=".88" stroke="white" stroke-width="1.4"/>
+ <path d="M56 14Q36 27 16 29V54Q16 66 22 76Q69 67 96 30Q68 23 56 14Z" fill="white" opacity=".2"/>
+ <path d="M56 14Q40 25 16 29v25q0 33 40 52Z" opacity=".2" fill="url(#ice)"/>
+ <path d="M40 57l11 11 23-25" stroke="#0241be" stroke-width="9" opacity=".4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+ <path d="M40 55l11 11 23-25" stroke="white" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

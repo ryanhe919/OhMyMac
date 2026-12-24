@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="112" viewBox="0 0 112 112">
+<defs>
+<linearGradient id="ice" x2=".72" y2=".87"><stop stop-color="white"/><stop offset=".55" stop-color="#ecffff"/><stop offset="1" stop-color="#83caff"/></linearGradient>
+<linearGradient id="metal" x2=".92" y2="1"><stop stop-color="#2a3349"/><stop offset=".22" stop-color="#cbd7e7"/><stop offset=".5" stop-color="#687686"/><stop offset=".77" stop-color="#e2ecff"/><stop offset="1" stop-color="#5c6478"/></linearGradient>
+<linearGradient id="graphite" x2=".65" y2="1"><stop stop-color="#59677b"/><stop offset=".54" stop-color="#212636"/><stop offset="1" stop-color="#070a12"/></linearGradient>
+</defs>
+ <g transform="rotate(0 56 56)">
+  <rect x="21" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="27" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="33" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="39" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="45" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="51" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="57" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="63" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="69" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="75" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="81" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="87" y="4" width="3" height="11" rx="1" fill="url(#metal)"/></g><g transform="rotate(90 56 56)">
+  <rect x="21" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="27" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="33" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="39" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="45" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="51" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="57" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="63" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="69" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="75" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="81" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="87" y="4" width="3" height="11" rx="1" fill="url(#metal)"/></g><g transform="rotate(180 56 56)">
+  <rect x="21" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="27" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="33" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="39" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="45" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="51" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="57" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="63" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="69" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="75" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="81" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="87" y="4" width="3" height="11" rx="1" fill="url(#metal)"/></g><g transform="rotate(270 56 56)">
+  <rect x="21" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="27" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="33" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="39" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="45" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="51" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="57" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="63" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="69" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="75" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="81" y="4" width="3" height="11" rx="1" fill="url(#metal)"/>
+  <rect x="87" y="4" width="3" height="11" rx="1" fill="url(#metal)"/></g>
+ <rect x="11" y="11" width="90" height="90" rx="14" fill="url(#metal)" stroke="#596478"/>
+ <rect x="15" y="15" width="82" height="82" rx="11" fill="url(#graphite)" stroke="#333641" stroke-width="2"/>
+ <rect x="18" y="18" width="76" height="76" rx="9" fill="none" stroke="#ffffff" opacity=".2"/>
+ <ellipse cx="56" cy="56" rx="15" ry="20" transform="rotate(32 56 56)" stroke="url(#ice)" stroke-width="7" fill="none"/>
+ <circle cx="26" cy="85" r="2" fill="#929ca6"/>
+</svg>

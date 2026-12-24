@@ -13,7 +13,8 @@ let package = Package(
     targets: [
         .target(
             name: "OhMyMacUI",
-            path: "Sources/OhMyMacUI"
+            path: "Sources/OhMyMacUI",
+            resources: [.process("Resources")]
         )
     ]
 )

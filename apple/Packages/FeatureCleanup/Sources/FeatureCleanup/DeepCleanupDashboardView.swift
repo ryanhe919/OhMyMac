@@ -6,6 +6,7 @@ import SwiftUI
 public struct DeepCleanupDashboardView: View {
     @Bindable private var store: CleanupStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.macLayout) private var layout
     @State private var isShowingSettings = false
     @State private var isShowingConfirmSheet = false
 
@@ -19,13 +20,14 @@ public struct DeepCleanupDashboardView: View {
 
             GeometryReader { proxy in
                 let availableWidth = proxy.size.width
-                let dockInspectorSideBySide = availableWidth >= 820
+                let inspectorWidth = layout.inspector
+                let dockInspectorSideBySide = !layout.floatingInspector && availableWidth >= 780
                 let mainColumnWidth = (dockInspectorSideBySide && store.selectedItem != nil)
-                    ? max(availableWidth - OhMyMacTheme.inspectorWidth - 50, 360)
-                    : max(availableWidth - 36, 360)
+                    ? max(availableWidth - inspectorWidth - 16, 360)
+                    : max(availableWidth, 360)
 
                 ZStack(alignment: .trailing) {
-                    HStack(alignment: .top, spacing: 6) {
+                    HStack(alignment: .top, spacing: 12) {
                         mainColumn(
                             columnWidth: mainColumnWidth,
                             hasDockedInspector: dockInspectorSideBySide && store.selectedItem != nil
@@ -57,10 +59,8 @@ public struct DeepCleanupDashboardView: View {
                                     }
                                 }
                             )
-                            .frame(width: OhMyMacTheme.inspectorWidth)
+                            .frame(width: inspectorWidth)
                             .padding(.top, 2)
-                            .padding(.trailing, 18)
-                            .padding(.bottom, 16)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
@@ -99,10 +99,8 @@ public struct DeepCleanupDashboardView: View {
                                 }
                             }
                         )
-                        .frame(width: OhMyMacTheme.inspectorWidth)
+                        .frame(width: inspectorWidth)
                         .padding(.top, 2)
-                        .padding(.trailing, 18)
-                        .padding(.bottom, 16)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
@@ -212,8 +210,7 @@ public struct DeepCleanupDashboardView: View {
                 }
             }
         }
-        .padding(.horizontal, 18)
-        .frame(height: OhMyMacTheme.headerHeight)
+        .frame(height: layout.header)
     }
 
     private var headerStatusMode: FixedStatusPill.Mode {
@@ -276,10 +273,8 @@ public struct DeepCleanupDashboardView: View {
 
                 cleanupListSection
             }
-            .padding(.leading, 18)
-            .padding(.trailing, hasDockedInspector ? 12 : 18)
             .padding(.top, 2)
-            .padding(.bottom, 18)
+            .padding(.bottom, 6)
         }
     }
 
@@ -779,7 +774,7 @@ private struct CleanupItemRowView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background {
-            let shape = RoundedRectangle(cornerRadius: OhMyMacTheme.rowCornerRadius, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
             if isFocused {
                 shape
                     .fill(OhMyMacTheme.accentBlue.opacity(colorScheme == .dark ? 0.22 : 0.13))
@@ -790,7 +785,7 @@ private struct CleanupItemRowView: View {
                 shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.065 : 0.045))
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: OhMyMacTheme.rowCornerRadius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .onTapGesture(perform: onFocus)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {

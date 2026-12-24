@@ -1,6 +1,5 @@
 import OhMyMacCore
 import OhMyMacShell
-import OhMyMacUI
 import SwiftUI
 
 @main
@@ -10,36 +9,54 @@ struct OhMyMacApp: App {
     var body: some Scene {
         WindowGroup("OhMyMac") {
             RootSplitView(engine: engine)
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowBackgroundDragBehavior(.enabled)
-        .defaultSize(width: 1140, height: 720)
-
-        Settings {
-            ZStack {
-                UnifiedAppBackdrop()
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("OhMyMac 设置")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                    GlassSurfaceCard(padding: 14, cornerRadius: 14) {
-                        VStack(spacing: 8) {
-                            HStack {
-                                Text("技术架构").foregroundStyle(.secondary)
-                                Spacer()
-                                Text("SwiftUI + Swift 6 + Rust (UniFFI)").fontWeight(.medium)
-                            }
-                            HStack {
-                                Text("分发模式").foregroundStyle(.secondary)
-                                Spacer()
-                                Text("非沙盒独立分发 (Apple Silicon)").fontWeight(.medium)
-                            }
-                        }
-                        .font(.system(size: 12.5))
+                .toolbar {
+                    if #available(macOS 26.0, *) {
+                        ToolbarSpacer(.fixed, placement: .navigation)
                     }
                 }
-                .padding(20)
-            }
-            .frame(width: 460, height: 190)
+                .toolbarVisibility(.visible, for: .windowToolbar)
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        }
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowBackgroundDragBehavior(.enabled)
+        .defaultSize(width: 1140, height: 720)
+        .commands { PreviewCommands() }
+
+        Settings {
+            MacSettingsView()
+                .background(SettingsWindowChrome())
         }
     }
+}
+
+private struct PreviewCommands: Commands {
+    @FocusedBinding(\.removalPreview) private var showingPreview
+
+    var body: some Commands {
+        CommandGroup(after: .help) {
+            Button("预览卸载确认界面…") { showingPreview = true }
+                .disabled(showingPreview == nil)
+        }
+    }
+}
+
+/// Settings uses a separate AppKit panel whose default opaque title bar would mask the custom heading.
+private struct SettingsWindowChrome: NSViewRepresentable {
+    final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            Task { @MainActor [weak window] in
+                guard let window else { return }
+                window.titleVisibility = .hidden
+                window.titlebarAppearsTransparent = true
+                window.styleMask.insert(.fullSizeContentView)
+                window.isMovableByWindowBackground = true
+                window.setContentSize(NSSize(width: 460, height: 352))
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ nsView: Anchor, context: Context) {}
 }

@@ -56,6 +56,32 @@ private final class GatedRefreshEngine: OhMyMacEngineProtocol, @unchecked Sendab
         true
     }
 
+    func inspectAppStorage(appID: String) async throws -> AppStorageBreakdown {
+        AppStorageBreakdown(appID: appID, binaryBytes: 0, cacheBytes: 0, userDataBytes: 0, otherBytes: 0, artifacts: [])
+    }
+
+    func scanGlobalSpace() async throws -> GlobalSpaceReport {
+        GlobalSpaceReport(totalCacheBytes: 0, totalOrphanBytes: 0, totalQuickCleanBytes: 0, appCacheSummaries: [], orphanGroups: [], quickCleanItems: [])
+    }
+
+    func checkBrewOutdated(greedy: Bool) async throws -> [BrewOutdatedEntry] {
+        []
+    }
+
+    func runBrewUpgrade(
+        operationID: String,
+        tokens: [String],
+        isCask: Bool,
+        onLog: (@Sendable (OperationLogEvent) -> Void)?,
+        onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+    ) async throws -> Bool {
+        true
+    }
+
+    func cancelOperation(operationID: String) -> Bool {
+        true
+    }
+
     func cleanupConfig() -> CleanupConfig {
         CleanupConfig()
     }
@@ -89,7 +115,7 @@ private final class GatedRefreshEngine: OhMyMacEngineProtocol, @unchecked Sendab
 @MainActor
 @Suite("OhMyMac Visual & Stability Verification", .serialized)
 struct OhMyMacVisualTests {
-    private static var outputDirectory: URL {
+    static var outputDirectory: URL {
         if let env = ProcessInfo.processInfo.environment["OHMYMAC_VISUAL_OUT"], !env.isEmpty {
             return URL(fileURLWithPath: env, isDirectory: true)
         }
@@ -296,7 +322,7 @@ struct OhMyMacVisualTests {
             in: outDir
         )
 
-        // 8. Software Dashboard — Error State Banner in Fixed Status Pill
+        // 8. Software Dashboard — Recoverable error with cached results
         try capture(
             RootSplitView(
                 engine: MockOhMyMacEngine(scenario: .error("扫描 /opt/homebrew 失败：权限不足")),
@@ -566,7 +592,7 @@ struct OhMyMacVisualTests {
             in: outDir
         )
 
-        // 21. Deep Cleanup — Pre-Scan Overview (Dark)
+        // 51. Deep Cleanup — Pre-Scan Overview (Dark)
         let preScanEngine = MockOhMyMacEngine(cleanupReport: nil)
         try capture(
             RootSplitView(
@@ -574,13 +600,13 @@ struct OhMyMacVisualTests {
                 initialSection: .deepCleanup,
                 cleanupStore: CleanupStore(engine: preScanEngine, initialReport: nil)
             ),
-            filename: "21_deep_cleanup_prescan_dark.png",
+            filename: "51_deep_cleanup_prescan_dark.png",
             size: CGSize(width: 1140, height: 720),
             dark: true,
             in: outDir
         )
 
-        // 22. Deep Cleanup — Populated All Categories + Protected Service Inspector (Dark)
+        // 52. Deep Cleanup — Populated All Categories + Protected Service Inspector (Dark)
         let cleanupEngine = MockOhMyMacEngine(scenario: .populated)
         try capture(
             RootSplitView(
@@ -592,13 +618,13 @@ struct OhMyMacVisualTests {
                     initialSelection: MockOhMyMacEngine.sampleCleanupItems[2].id
                 )
             ),
-            filename: "22_deep_cleanup_populated_protected_inspector_dark.png",
+            filename: "52_deep_cleanup_populated_protected_inspector_dark.png",
             size: CGSize(width: 1140, height: 720),
             dark: true,
             in: outDir
         )
 
-        // 23. Deep Cleanup — Duplicates Group Comparison Inspector (Light)
+        // 53. Deep Cleanup — Duplicates Group Comparison Inspector (Light)
         try capture(
             RootSplitView(
                 engine: cleanupEngine,
@@ -610,13 +636,13 @@ struct OhMyMacVisualTests {
                     initialSelection: MockOhMyMacEngine.sampleCleanupItems[4].id
                 )
             ),
-            filename: "23_deep_cleanup_duplicates_light.png",
+            filename: "53_deep_cleanup_duplicates_light.png",
             size: CGSize(width: 1140, height: 720),
             dark: false,
             in: outDir
         )
 
-        // 24. Deep Cleanup — Compact Window (920×600) Floating Inspector (Dark)
+        // 54. Deep Cleanup — Compact Window (920×600) Floating Inspector (Dark)
         try capture(
             RootSplitView(
                 engine: cleanupEngine,
@@ -628,13 +654,13 @@ struct OhMyMacVisualTests {
                     initialSelection: MockOhMyMacEngine.sampleCleanupItems[8].id
                 )
             ),
-            filename: "24_deep_cleanup_docker_compact_920x600.png",
+            filename: "54_deep_cleanup_docker_compact_920x600.png",
             size: CGSize(width: 920, height: 600),
             dark: true,
             in: outDir
         )
 
-        // 25. Deep Cleanup — Settings Sheet (Light)
+        // 55. Deep Cleanup — Settings Sheet (Light)
         try capture(
             CleanupSettingsSheet(
                 initialConfig: CleanupConfig(
@@ -645,13 +671,13 @@ struct OhMyMacVisualTests {
                 onReset: {},
                 onCancel: {}
             ),
-            filename: "25_deep_cleanup_settings_light.png",
+            filename: "55_deep_cleanup_settings_light.png",
             size: CGSize(width: 740, height: 620),
             dark: false,
             in: outDir
         )
 
-        // 26. Deep Cleanup — Confirmation Sheet (Trash + Irreversible Docker CLI Warning, Dark)
+        // 56. Deep Cleanup — Confirmation Sheet (Trash + Irreversible Docker CLI Warning, Dark)
         try capture(
             CleanupConfirmSheet(
                 store: CleanupStore(
@@ -660,7 +686,7 @@ struct OhMyMacVisualTests {
                 ),
                 onClose: {}
             ),
-            filename: "26_deep_cleanup_confirm_dark.png",
+            filename: "56_deep_cleanup_confirm_dark.png",
             size: CGSize(width: 620, height: 520),
             dark: true,
             in: outDir
@@ -762,7 +788,7 @@ struct OhMyMacVisualTests {
         #expect(screen.contains(leftPlacement.frame))
     }
 
-    private func coachCompositePreview(
+    func coachCompositePreview(
         status: FullDiskAccessStatus,
         step: FDACoachStep,
         dark: Bool
@@ -984,7 +1010,7 @@ struct OhMyMacVisualTests {
 
     // MARK: - Window-Backed Rendering Helper
 
-    private func makeWindow<V: View>(
+    func makeWindow<V: View>(
         rootView: V,
         size: CGSize,
         dark: Bool
@@ -996,6 +1022,8 @@ struct OhMyMacVisualTests {
                 .frame(width: size.width, height: size.height)
         )
         let hostingView = NSHostingView(rootView: styledRoot)
+        // The fixture already supplies full content coordinates, including the titlebar.
+        hostingView.safeAreaRegions = []
         hostingView.sizingOptions = []
         hostingView.frame = CGRect(origin: .zero, size: size)
         hostingView.appearance = appearance
@@ -1021,7 +1049,7 @@ struct OhMyMacVisualTests {
         return (window, hostingView)
     }
 
-    private func capture<V: View>(
+    func capture<V: View>(
         _ view: V,
         filename: String,
         size: CGSize,
@@ -1031,6 +1059,8 @@ struct OhMyMacVisualTests {
         let (window, hostingView) = makeWindow(rootView: view, size: size, dark: dark)
         defer { window.close() }
 
+        // This offscreen pass verifies content and layout. Liquid Glass is composited
+        // by WindowServer, so review its appearance separately in a key app window.
         // Force full SwiftUI layout + display pass at 2x Retina scale.
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         window.layoutIfNeeded()

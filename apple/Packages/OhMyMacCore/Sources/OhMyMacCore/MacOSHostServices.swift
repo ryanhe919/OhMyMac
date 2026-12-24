@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import UniformTypeIdentifiers
 
 /// Detailed Full Disk Access status & context used by the onboarding tutorial.
 public struct FullDiskAccessStatus: Equatable, Sendable {
@@ -69,6 +70,339 @@ public enum MacOSHostServices {
         var trashedURL: NSURL?
         try FileManager.default.trashItem(at: sourceURL, resultingItemURL: &trashedURL)
         return (trashedURL as URL?) ?? sourceURL
+    }
+
+    /// Moves a batch of associated artifacts safely into macOS Trash off the main actor,
+    /// returning exact freed bytes and per-item failures.
+    public static func moveArtifactsToTrash(
+        _ artifacts: [AssociatedArtifact],
+        validatedBy engine: any OhMyMacEngineProtocol
+    ) async -> TrashExecutionReport {
+        await Task.detached(priority: .userInitiated) {
+            var movedPaths: [String] = []
+            var freedBytes: UInt64 = 0
+            var failures: [TrashFailure] = []
+
+            for artifact in artifacts {
+                guard FileManager.default.fileExists(atPath: artifact.path) else {
+                    continue
+                }
+                do {
+                    _ = try moveToTrash(path: artifact.path, validatedBy: engine)
+                    movedPaths.append(artifact.path)
+                    freedBytes = freedBytes &+ (artifact.sizeBytes ?? 0)
+                } catch {
+                    failures.append(TrashFailure(path: artifact.path, reason: error.localizedDescription))
+                }
+            }
+            return TrashExecutionReport(
+                movedCount: movedPaths.count,
+                freedBytes: freedBytes,
+                movedPaths: movedPaths,
+                failures: failures
+            )
+        }.value
+    }
+
+    /// Opens the current user's macOS Trash in Finder so users can inspect or restore moved items.
+    @MainActor
+    public static func openTrashInFinder() {
+        let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+        NSWorkspace.shared.open(trashURL)
+    }
+
+    /// Opens an external URL strictly restricted to safe schemes (`https`, `macappstore`, `x-apple.systempreferences`).
+    /// Blocks `file://`, `smb://`, `javascript:`, and arbitrary custom schemes from untrusted feeds.
+    @MainActor
+    @discardableResult
+    public static func openExternalURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "macappstore" || scheme == "x-apple.systempreferences"
+        else {
+            return false
+        }
+        return NSWorkspace.shared.open(url)
+    }
+
+    /// Captures a fast snapshot of all currently running apps' bundle IDs and bundle paths.
+    @MainActor
+    public static func runningApplicationSnapshot() -> (bundleIDs: Set<String>, paths: Set<String>) {
+        var ids = Set<String>()
+        var paths = Set<String>()
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            if let bid = app.bundleIdentifier?.lowercased() {
+                ids.insert(bid)
+            }
+            if let url = app.bundleURL {
+                paths.insert(url.standardizedFileURL.path)
+            }
+        }
+        return (ids, paths)
+    }
+
+    /// Checks whether a specific application is currently running.
+    @MainActor
+    public static func isApplicationRunning(bundleID: String?, installPath: String) -> Bool {
+        let snapshot = runningApplicationSnapshot()
+        if let bid = bundleID?.lowercased(), snapshot.bundleIDs.contains(bid) {
+            return true
+        }
+        return snapshot.paths.contains(URL(fileURLWithPath: installPath).standardizedFileURL.path)
+    }
+
+    /// Requests graceful termination of a running application and waits up to ~8 seconds for exit.
+    @MainActor
+    public static func terminateApplication(bundleID: String?, installPath: String) async -> Bool {
+        let normalizedPath = URL(fileURLWithPath: installPath).standardizedFileURL.path
+        let matches = NSWorkspace.shared.runningApplications.filter { app in
+            if app.isTerminated { return false }
+            if let bid = bundleID, app.bundleIdentifier?.caseInsensitiveCompare(bid) == .orderedSame {
+                return true
+            }
+            return app.bundleURL?.standardizedFileURL.path == normalizedPath
+        }
+        guard !matches.isEmpty else { return true }
+
+        for app in matches {
+            app.terminate()
+        }
+
+        for _ in 0..<80 {
+            if matches.allSatisfy(\.isTerminated) {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return matches.allSatisfy(\.isTerminated)
+    }
+
+    /// Returns whether `mas` CLI is installed locally for App Store CLI upgrades.
+    public static func isMasCLIInstalled() -> Bool {
+        FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/mas")
+            || FileManager.default.isExecutableFile(atPath: "/usr/local/bin/mas")
+    }
+
+    /// Returns true if any Homebrew process is currently running on the system,
+    /// so cache cleaners never move `~/Library/Caches/Homebrew` out from under active downloads.
+    public static func isHomebrewProcessRunning() -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        proc.arguments = ["-f", "Homebrew/brew\\.rb"]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    /// Async off-MainActor check for active Homebrew processes so UI never stalls.
+    public static func isHomebrewProcessRunningAsync() async -> Bool {
+        await Task.detached(priority: .utility) {
+            isHomebrewProcessRunning()
+        }.value
+    }
+
+    /// Result of validating the current user's macOS administrator password via `/usr/bin/sudo -S -k -v`.
+    public enum AdminPasswordValidationResult: Equatable, Sendable {
+        case valid
+        case incorrectPassword
+        case notAdminAccount
+        case failed(String)
+    }
+
+    /// Verifies a macOS administrator password off the main actor using `/usr/bin/sudo -S -k -v`
+    /// over an in-memory stdin pipe (never written to disk, argv, or environment variables).
+    public static func validateAdminPassword(_ password: String) async -> AdminPasswordValidationResult {
+        guard !password.isEmpty else { return .incorrectPassword }
+        return await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+            proc.arguments = ["-S", "-k", "-v"]
+            var env = ProcessInfo.processInfo.environment
+            env["LC_ALL"] = "C"
+            proc.environment = env
+
+            let stdinPipe = Pipe()
+            let stderrPipe = Pipe()
+            proc.standardInput = stdinPipe
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = stderrPipe
+
+            do {
+                try proc.run()
+            } catch {
+                return .failed("无法启动管理员校验进程：\(error.localizedDescription)")
+            }
+
+            var payload = Array((password + "\n").utf8)
+            stdinPipe.fileHandleForWriting.write(Data(payload))
+            for idx in payload.indices { payload[idx] = 0 }
+            try? stdinPipe.fileHandleForWriting.close()
+
+            let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+
+            // Clear any cached sudo timestamp ticket immediately after validation (never leave ticket on disk).
+            if proc.terminationStatus == 0 {
+                let clearProc = Process()
+                clearProc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+                clearProc.arguments = ["-k"]
+                clearProc.standardOutput = FileHandle.nullDevice
+                clearProc.standardError = FileHandle.nullDevice
+                try? clearProc.run()
+                clearProc.waitUntilExit()
+                return .valid
+            }
+            let stderrText = String(data: stderrData, encoding: .utf8)?.lowercased() ?? ""
+            if stderrText.contains("not in the sudoers") || stderrText.contains("may not run sudo") {
+                return .notAdminAccount
+            }
+            if stderrText.contains("incorrect password") || stderrText.contains("sorry, try again") || stderrText.contains("password") {
+                return .incorrectPassword
+            }
+            return .failed("管理员权限校验失败（退出码 \(proc.terminationStatus)）")
+        }.value
+    }
+
+    /// Strictly validates a Homebrew Formula/Cask token (`pkg` or `user/repo/pkg`),
+    /// rejecting leading `/`/`.`/`-`, `..`, and local `.rb` file paths.
+    public static func isValidBrewToken(_ token: String) -> Bool {
+        guard !token.isEmpty,
+              !token.hasPrefix("-"),
+              !token.hasPrefix("/"),
+              !token.hasPrefix("."),
+              !token.contains(".."),
+              !token.lowercased().hasSuffix(".rb")
+        else { return false }
+        let segments = token.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.count == 1 || segments.count == 3 else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._+-")
+        let alnum = CharacterSet.alphanumerics
+        return segments.allSatisfy { seg in
+            guard let first = seg.unicodeScalars.first, alnum.contains(first) else { return false }
+            return seg.unicodeScalars.allSatisfy { allowed.contains($0) }
+        }
+    }
+
+    /// Formats a previewable, POSIX-safe Homebrew shell command string without executing anything.
+    public static func formatBrewCommandPreview(
+        token: String,
+        isCask: Bool,
+        isAdoptCask: Bool = false,
+        forceOverwrite: Bool = true,
+        appdir: String? = nil
+    ) -> String {
+        let brewPath = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
+            ? "/opt/homebrew/bin/brew"
+            : "/usr/local/bin/brew"
+        var parts = [brewPath]
+        if isAdoptCask {
+            parts.append(contentsOf: ["install", "--cask", forceOverwrite ? "--force" : "--adopt"])
+            if let appdir, !appdir.isEmpty, appdir != "/Applications" {
+                parts.append("--appdir=\(appdir)")
+            }
+        } else {
+            parts.append("upgrade")
+            if isCask { parts.append("--cask") }
+        }
+        parts.append(token)
+        return parts.map(posixSingleQuote).joined(separator: " ")
+    }
+
+    private static func posixSingleQuote(_ s: String) -> String {
+        if !s.isEmpty && s.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._+-/:=").contains($0) }) {
+            return s
+        }
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Opens an interactive Terminal window running `brew upgrade [--cask] <token>` or
+    /// `brew install --cask --force|--adopt [--appdir=...] <token>` via an isolated `0700` `.command`
+    /// launcher using strict POSIX single-quoting (zero shell interpolation / command injection).
+    @MainActor
+    @discardableResult
+    public static func openBrewUpgradeInTerminal(
+        token: String,
+        isCask: Bool,
+        isAdoptCask: Bool = false,
+        forceOverwrite: Bool = true,
+        appdir: String? = nil
+    ) -> Bool {
+        guard isValidBrewToken(token) else { return false }
+        if let appdir, !appdir.isEmpty {
+            let norm = URL(fileURLWithPath: appdir).standardizedFileURL.path
+            let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+            guard norm == "/Applications" || norm.hasPrefix("/Applications/") || norm == homeApps || norm.hasPrefix(homeApps + "/") else {
+                return false
+            }
+        }
+
+        let brewPath = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
+            ? "/opt/homebrew/bin/brew"
+            : "/usr/local/bin/brew"
+
+        var argv: [String] = []
+        if isAdoptCask {
+            argv.append(contentsOf: ["install", "--cask", forceOverwrite ? "--force" : "--adopt"])
+            if let appdir, !appdir.isEmpty, appdir != "/Applications" {
+                argv.append("--appdir=\(appdir)")
+            }
+        } else {
+            argv.append("upgrade")
+            if isCask { argv.append("--cask") }
+        }
+        argv.append(token)
+
+        let quotedDisplay = ([brewPath] + argv).map(posixSingleQuote).joined(separator: " ")
+        let safeDisplayLiteral = posixSingleQuote("$ " + quotedDisplay)
+        let quotedArgs = argv.map(posixSingleQuote).joined(separator: " ")
+        let quotedBrew = posixSingleQuote(brewPath)
+
+        // Create private 0700 per-operation directory with full 128-bit UUID and O_CREAT|O_EXCL file creation.
+        let opDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("omm-term-\(UUID().uuidString)", isDirectory: true)
+        let safeFileToken = token.replacingOccurrences(of: "/", with: "_")
+        let scriptURL = opDir.appendingPathComponent("ohmymac-upgrade-\(safeFileToken).command")
+
+        let script = """
+        #!/bin/sh
+        clear
+        printf '%s\\n' '=== OhMyMac · Homebrew 终端升级 ==='
+        printf '%s\\n\\n' \(safeDisplayLiteral)
+        \(quotedBrew) \(quotedArgs)
+        STATUS=$?
+        printf '\\n'
+        if [ $STATUS -eq 0 ]; then
+          printf '%s\\n' '✅ 操作完成！请返回 OhMyMac 点击「重新检查更新」。'
+        else
+          printf '❌ 操作结束（退出码 %s），请查看上方日志。\\n' "$STATUS"
+        fi
+        rm -f "$0"
+        rmdir "$(dirname "$0")" 2>/dev/null || true
+        """
+
+        do {
+            try FileManager.default.createDirectory(
+                at: opDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let fd = Darwin.open(scriptURL.path, O_CREAT | O_EXCL | O_WRONLY, 0o700)
+            guard fd >= 0 else { return false }
+            defer { Darwin.close(fd) }
+            let bytes = Array(script.utf8)
+            let written = bytes.withUnsafeBytes { buf in
+                Darwin.write(fd, buf.baseAddress, buf.count)
+            }
+            guard written == bytes.count else { return false }
+            return NSWorkspace.shared.open(scriptURL)
+        } catch {
+            return false
+        }
     }
 
     /// Accurate macOS TCC Full Disk Access check using real read-only `open()` / directory reads
@@ -154,6 +488,7 @@ public enum MacOSHostServices {
     }
 
     /// Cleanly relaunches the running `.app` bundle after the user toggles Full Disk Access on.
+    /// Terminates the current process ONLY if launching the new instance succeeds.
     @MainActor
     public static func relaunchCurrentApp() {
         let bundleURL = currentAppBundleURL
@@ -161,7 +496,8 @@ public enum MacOSHostServices {
 
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
+            guard error == nil else { return }
             Task { @MainActor in
                 NSApp.terminate(nil)
             }
@@ -317,6 +653,10 @@ public final class AppIconCache {
         let key = path as NSString
         if let existing = cache.object(forKey: key) {
             return existing
+        }
+        if path.lowercased().hasSuffix(".app"), !FileManager.default.fileExists(atPath: path) {
+            // Do not cache the fallback. The bundle may become available on the next refresh.
+            return NSWorkspace.shared.icon(for: .applicationBundle)
         }
         let icon = NSWorkspace.shared.icon(forFile: path)
         cache.setObject(icon, forKey: key)

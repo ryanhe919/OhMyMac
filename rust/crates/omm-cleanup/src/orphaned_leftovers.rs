@@ -176,14 +176,15 @@ fn collect_installed_app_signatures(home: &Path) -> InstalledSignatures {
         home.join("Applications"),
     ];
 
-    for bundle in discover_app_bundles(&app_roots) {
+    for discovered in discover_app_bundles(&app_roots) {
+        let bundle = &discovered.path;
         if let Some(stem) = bundle.file_stem().and_then(|s| s.to_str()) {
             let norm = normalize_token(stem);
             if !norm.is_empty() {
                 sigs.normalized_names.insert(norm);
             }
         }
-        if let Some(info) = read_app_bundle_plist_info(&bundle) {
+        if let Some(info) = read_app_bundle_plist_info(bundle) {
             if let Some(bid) = info.bundle_id {
                 let lower = bid.to_lowercase();
                 if let Some(last) = lower.rsplit('.').next() {

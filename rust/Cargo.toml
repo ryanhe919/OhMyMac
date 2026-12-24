@@ -22,6 +22,8 @@ license = "MIT"
 async-trait = "0.1.92"
 blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
+glob = "0.3.4"
+libc = "0.2"
 plist = "1.11.0"
 rayon = "1.12.0"
 regex = "1.13.2"
@@ -29,7 +31,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 thiserror = "2.0.22"
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "process"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "net"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 uniffi = { version = "0.33.0", features = ["tokio"] }

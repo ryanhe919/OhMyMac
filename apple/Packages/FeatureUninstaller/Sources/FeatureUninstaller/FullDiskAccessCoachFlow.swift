@@ -17,10 +17,10 @@ public enum FDACoachStep: Int, CaseIterable, Identifiable, Sendable {
 
     public var shortLabel: String {
         switch self {
-        case .openFullDiskAccessPane: "进子页"
-        case .addApp: "添应用"
-        case .enableToggle: "开开关"
-        case .relaunch: "重启"
+        case .openFullDiskAccessPane: "进入完全磁盘访问权限"
+        case .addApp: "添加应用"
+        case .enableToggle: "开启权限"
+        case .relaunch: "重新打开"
         case .granted: "已完成"
         }
     }
@@ -43,7 +43,6 @@ public final class FDACoachSession {
     public var showSpotlightOverlay: Bool
     public var dockEdge: MacOSHostServices.DockEdge
     public var isSystemSettingsVisible: Bool
-    public var copiedPath = false
     public var isCheckingStatus = false
     public var hasDraggedApp = false
 
@@ -99,12 +98,11 @@ public final class FDACoachSession {
 
 // MARK: - Panel A: Click-Through Spotlight Highlight Drawn Over macOS System Settings
 
-/// Transparent, click-through overlay positioned directly over macOS System Settings.
-/// Glides its glowing spotlight frame between the App List/+ Drop Zone -> Toggle Column -> Relaunch Dialog.
+/// Only the outline floats over System Settings. All instructions stay in the companion panel.
 public struct SystemSettingsSpotlightOverlayView: View {
     @Bindable var session: FDACoachSession
     let glowPadding: CGFloat
-    @State private var isPulsing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(session: FDACoachSession, glowPadding: CGFloat = 16) {
         self.session = session
@@ -113,188 +111,49 @@ public struct SystemSettingsSpotlightOverlayView: View {
 
     public var body: some View {
         GeometryReader { proxy in
-            let winW = max(proxy.size.width - glowPadding * 2, 320)
-            let winH = max(proxy.size.height - glowPadding * 2, 260)
-            let sidebarW = min(max(winW * 0.30, 195), 235)
-            let detailX = glowPadding + sidebarW + 14
-            let detailW = max(winW - sidebarW - 30, 180)
+            let width = max(proxy.size.width - glowPadding * 2, 320)
+            let height = max(proxy.size.height - glowPadding * 2, 260)
+            let sidebar = min(max(width * 0.30, 195), 235)
+            let detailX = glowPadding + sidebar + 14
+            let detailWidth = max(width - sidebar - 30, 180)
+            let list = CGRect(x: detailX, y: glowPadding + 88,
+                              width: detailWidth, height: max(height - 154, 110))
 
             ZStack(alignment: .topLeading) {
                 switch session.currentStep {
                 case .openFullDiskAccessPane:
-                    // On macOS 27.3+, Privacy_AllFiles lands on top-level Privacy & Security with
-                    // Full Disk Access scrolled near the top of the right list. Place the callout
-                    // cleanly BELOW the spotlight so the Full Disk Access row stays 100% unobstructed.
-                    let rowZone = CGRect(
-                        x: detailX,
-                        y: glowPadding + 52,
-                        width: detailW,
-                        height: 82
-                    )
-                    spotlightFrame(rect: rowZone, tint: OhMyMacTheme.brewAmber, cornerRadius: 14)
-
-                    floatingCalloutPill(
-                        stepBadge: "\(session.stepNumber(for: .openFullDiskAccessPane))",
-                        text: "↑ 找到并点击「Full Disk Access / 完全磁盘访问权限」",
-                        tint: OhMyMacTheme.brewAmber
-                    )
-                    .position(x: rowZone.midX, y: rowZone.maxY + 24)
-
+                    outline(CGRect(x: detailX, y: glowPadding + 52, width: detailWidth, height: 82))
                 case .addApp:
-                    // Primary spotlight: Full Disk Access app list & drag-drop target (covers row 1 down to above +/- bar)
-                    let listRect = CGRect(
-                        x: detailX,
-                        y: glowPadding + 88,
-                        width: detailW,
-                        height: max(winH - 154, 120)
-                    )
-                    spotlightFrame(rect: listRect, tint: OhMyMacTheme.accentBlue, cornerRadius: 14)
-
-                    floatingCalloutPill(
-                        stepBadge: "\(session.stepNumber(for: .addApp))",
-                        text: "在此列表中查找 OhMyMac，或直接把悬浮卡片拖到这里",
-                        tint: OhMyMacTheme.accentBlue
-                    )
-                    .position(x: listRect.midX, y: max(glowPadding + 64, listRect.minY - 22))
-
-                    // Secondary subtle pulse centered right on bottom-left `+` button area of right pane
-                    let plusRect = CGRect(
-                        x: detailX,
-                        y: glowPadding + winH - 50,
-                        width: 64,
-                        height: 32
-                    )
-                    spotlightFrame(rect: plusRect, tint: OhMyMacTheme.brewAmber, cornerRadius: 9, dashed: true)
-
-                    floatingCalloutPill(
-                        stepBadge: "+",
-                        text: "列表中没有时点这里添加",
-                        tint: OhMyMacTheme.brewAmber
-                    )
-                    .position(x: plusRect.maxX + 96, y: plusRect.midY)
-
+                    outline(list)
+                    outline(CGRect(x: detailX, y: glowPadding + height - 50, width: 64, height: 32), dashed: true)
                 case .enableToggle:
-                    // Spotlight glides tightly over the right-side toggle switch column from row 1 downward
-                    let toggleW: CGFloat = 68
-                    let toggleRect = CGRect(
-                        x: detailX + detailW - toggleW - 4,
-                        y: glowPadding + 88,
-                        width: toggleW,
-                        height: max(winH - 154, 110)
-                    )
-                    spotlightFrame(rect: toggleRect, tint: OhMyMacTheme.safeEmerald, cornerRadius: 14)
-
-                    floatingCalloutPill(
-                        stepBadge: "\(session.stepNumber(for: .enableToggle))",
-                        text: "打开 OhMyMac 右侧开关 → 验证密码并确认允许",
-                        tint: OhMyMacTheme.safeEmerald
-                    )
-                    .position(
-                        x: min(toggleRect.midX - 96, glowPadding + winW - 165),
-                        y: max(glowPadding + 64, toggleRect.minY - 22)
-                    )
-
+                    outline(CGRect(x: list.maxX - 72, y: list.minY, width: 68, height: list.height))
                 case .relaunch:
-                    // Spotlight gently frames the center-top macOS "Quit & Reopen" prompt sheet area
-                    let dialogW = min(detailW * 0.82, 320)
-                    let dialogH: CGFloat = 176
-                    let dialogRect = CGRect(
-                        x: glowPadding + (winW - dialogW) / 2,
-                        y: glowPadding + 84,
-                        width: dialogW,
-                        height: dialogH
-                    )
-                    spotlightFrame(rect: dialogRect, tint: OhMyMacTheme.storeIndigo, cornerRadius: 16)
-
-                    floatingCalloutPill(
-                        stepBadge: "\(session.stepNumber(for: .relaunch))",
-                        text: "在系统弹窗中点击「退出并重新打开 / Quit & Reopen」",
-                        tint: OhMyMacTheme.storeIndigo
-                    )
-                    .position(x: dialogRect.midX, y: max(glowPadding + 58, dialogRect.minY - 22))
-
+                    let dialogWidth = min(detailWidth * 0.82, 320)
+                    outline(CGRect(x: glowPadding + (width - dialogWidth) / 2, y: glowPadding + 84,
+                                   width: dialogWidth, height: 176))
                 case .granted:
-                    // Full window emerald completion ring with badge perched cleanly on top rim
-                    let fullRect = CGRect(x: glowPadding, y: glowPadding, width: winW, height: winH)
-                    spotlightFrame(rect: fullRect, tint: OhMyMacTheme.safeEmerald, cornerRadius: 16)
-
-                    floatingCalloutPill(
-                        stepBadge: "✓",
-                        text: "完全磁盘访问权限已开启",
-                        tint: OhMyMacTheme.safeEmerald
-                    )
-                    .position(x: fullRect.midX, y: glowPadding + 4)
+                    outline(CGRect(x: glowPadding, y: glowPadding, width: width, height: height),
+                            tint: OhMyMacTheme.safeEmerald)
                 }
             }
-            .animation(.spring(response: 0.42, dampingFraction: 0.84), value: session.currentStep)
-        }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.25).repeatForever(autoreverses: true)) {
-                isPulsing = true
-            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: session.currentStep)
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
-    private func spotlightFrame(
-        rect: CGRect,
-        tint: Color,
-        cornerRadius: CGFloat,
-        dashed: Bool = false
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return ZStack {
-            shape
-                .fill(tint.opacity(isPulsing ? 0.10 : 0.05))
-
-            if dashed {
-                shape
-                    .strokeBorder(
-                        tint.opacity(isPulsing ? 0.95 : 0.60),
-                        style: StrokeStyle(lineWidth: 2, dash: [6, 4])
-                    )
-            } else {
-                shape
-                    .strokeBorder(tint.opacity(isPulsing ? 0.96 : 0.68), lineWidth: 2.4)
-                    .shadow(color: tint.opacity(isPulsing ? 0.65 : 0.30), radius: isPulsing ? 12 : 6)
-            }
-        }
-        .frame(width: rect.width, height: rect.height)
-        .position(x: rect.midX, y: rect.midY)
-    }
-
-    private func floatingCalloutPill(stepBadge: String, text: String, tint: Color) -> some View {
-        HStack(spacing: 7) {
-            Text(stepBadge)
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .frame(width: 19, height: 19)
-                .background(tint, in: Circle())
-
-            Text(text)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-        }
-        .padding(.leading, 6)
-        .padding(.trailing, 12)
-        .frame(height: 30)
-        .background(
-            Color(red: 0.09, green: 0.11, blue: 0.16).opacity(0.92),
-            in: Capsule()
-        )
-        .overlay {
-            Capsule().strokeBorder(tint.opacity(0.85), lineWidth: 1.1)
-        }
-        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+    private func outline(_ rect: CGRect, tint: Color = OhMyMacTheme.accentBlue, dashed: Bool = false) -> some View {
+        RoundedRectangle(cornerRadius: dashed ? 9 : 14, style: .continuous)
+            .strokeBorder(tint, style: StrokeStyle(lineWidth: 2, dash: dashed ? [6, 4] : []))
+            .shadow(color: tint.opacity(0.15), radius: 4)
+            .frame(width: rect.width, height: rect.height)
+            .position(x: rect.midX, y: rect.midY)
     }
 }
 
-// MARK: - Panel B: Interactive Always-On-Top Floating Liquid Glass Coach Card
+// MARK: - Floating permission guide
 
-/// Compact floating step-by-step companion window docked right beside macOS System Settings.
-/// Highlights only ONE focused step at a time, lets users drag OhMyMac.app straight into System Settings,
-/// and automatically advances to success as soon as TCC grants Full Disk Access.
 public struct FullDiskAccessCoachCardView: View {
     @Bindable var session: FDACoachSession
     let onOpenSettings: () -> Void
@@ -302,8 +161,8 @@ public struct FullDiskAccessCoachCardView: View {
     let onRelaunch: () -> Void
     let onClose: () -> Void
 
-    @State private var animateCue = false
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     public init(
         session: FDACoachSession,
@@ -320,542 +179,192 @@ public struct FullDiskAccessCoachCardView: View {
     }
 
     public var body: some View {
-        GlassSurfaceCard(padding: 16, cornerRadius: 20, elevatedBackdrop: true) {
-            VStack(alignment: .leading, spacing: 14) {
-                headerRow
-                stepProgressBar
-                activeStepCard
-                footerMicroBar
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            if session.currentStep == .granted {
+                MacArtwork.crystal.view(72).frame(maxWidth: .infinity).padding(.vertical, 26)
+            } else {
+                progress.padding(.vertical, 8)
             }
-        }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                animateCue = true
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 19, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(instruction)
+                    .foregroundStyle(OhMyMacTheme.detail)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                stepContent.padding(.top, 9)
             }
-        }
-    }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: session.currentStep)
+            Spacer(minLength: 10)
 
-    // MARK: - Header
-
-    private var headerRow: some View {
-        HStack(spacing: 9) {
-            Image(systemName: session.currentStep == .granted ? "checkmark.shield.fill" : "sparkles")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(session.currentStep == .granted ? OhMyMacTheme.safeEmerald : OhMyMacTheme.accentBlue)
-                .frame(width: 28, height: 28)
-                .ohMyMacGlassBubble(
-                    tint: session.currentStep == .granted ? OhMyMacTheme.safeEmerald : OhMyMacTheme.accentBlue,
-                    isSelected: true,
-                    isInteractive: false,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("磁盘权限分步引导")
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-
-                HStack(spacing: 4) {
-                    Image(systemName: session.dockEdge == .trailingOfTarget ? "arrow.left" : "arrow.right")
-                        .font(.system(size: 9, weight: .bold))
-                    Text(session.isSystemSettingsVisible
-                        ? (session.dockEdge == .trailingOfTarget ? "已贴靠在系统设置右侧" : "已贴靠在系统设置左侧")
-                        : "请先打开系统设置窗口")
-                        .font(.system(size: 10.5))
-                        .lineLimit(1)
+            MacControlGroup {
+                HStack {
+                    if session.currentStep != session.guideSteps.first && session.currentStep != .granted {
+                        Button("上一步") { session.previousStep() }.buttonStyle(MacButtonStyle())
+                    }
+                    Spacer()
+                    if session.currentStep == .granted {
+                        Button("完成", action: onClose).buttonStyle(MacButtonStyle(.primary))
+                    } else if session.currentStep == .relaunch {
+                        Button("重新打开 OhMyMac", action: onRelaunch)
+                            .buttonStyle(MacButtonStyle(.primary))
+                            .disabled(session.fdaStatus.appBundleURL.pathExtension != "app")
+                    } else {
+                        Button("下一步") { session.advanceStep() }.buttonStyle(MacButtonStyle(.primary))
+                    }
                 }
-                .foregroundStyle(.secondary)
             }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 14)
 
-            GlassBubbleButton(
-                systemImage: session.showSpotlightOverlay ? "viewfinder.circle.fill" : "viewfinder.circle",
-                tooltip: session.showSpotlightOverlay ? "隐藏系统设置上的高亮引导框" : "显示系统设置上的高亮引导框",
-                tint: session.showSpotlightOverlay ? OhMyMacTheme.accentBlue : nil,
-                isProminent: session.showSpotlightOverlay,
-                fixedWidth: 28
-            ) {
-                session.showSpotlightOverlay.toggle()
+            if session.currentStep != .granted {
+                MacRule()
+                HStack(spacing: 8) {
+                    Text(session.isSystemSettingsVisible ? "等待授权" : "设置未打开")
+                        .font(.system(size: 12))
+                        .foregroundStyle(OhMyMacTheme.detail)
+                    Spacer()
+                    MacControlGroup {
+                        HStack(spacing: 6) {
+                            Button("重开设置", action: onOpenSettings)
+                            Button(session.isCheckingStatus ? "检测中…" : "重新检测", action: onCheckNow)
+                                .disabled(session.isCheckingStatus)
+                        }
+                        .buttonStyle(MacButtonStyle(.link))
+                    }
+                }
+                .padding(.top, 9)
             }
+        }
+        .padding(.top, 14).padding(.horizontal, 16).padding(.bottom, 12)
+        .frame(width: 356, height: 392)
+        .font(.system(size: 13))
+        .foregroundStyle(OhMyMacTheme.ink)
+        .macGlassPanel(cornerRadius: 26)
+    }
 
-            GlassBubbleButton(
-                systemImage: "xmark",
-                tooltip: "关闭悬浮引导",
-                fixedWidth: 28,
-                action: onClose
-            )
+    private var header: some View {
+        HStack(spacing: 9) {
+            MacArtwork.mark.view(26)
+            Text("磁盘权限引导").fontWeight(.semibold)
+            if session.currentStep != .granted {
+                Text("\(session.stepNumber(for: session.currentStep)) / \(session.guideSteps.count)")
+                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(OhMyMacTheme.detail)
+            }
+            Spacer()
+            MacControlGroup(spacing: 6) {
+                HStack(spacing: 8) {
+                    MacIconButton(session.showSpotlightOverlay ? "隐藏高亮框" : "显示高亮框",
+                                  symbol: session.showSpotlightOverlay ? "viewfinder.circle.fill" : "viewfinder.circle",
+                                  style: .accessory) { session.showSpotlightOverlay.toggle() }
+                    MacIconButton("关闭引导", symbol: "xmark", style: .close, action: onClose)
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
         }
     }
 
-    // MARK: - Interactive Step Pill Stepper (Adapts 4 Steps on macOS 27.3+ / 3 Steps on Older macOS)
-
-    private var stepProgressBar: some View {
-        let steps = session.guideSteps
-        return HStack(spacing: 5) {
-            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                let isCurrent = session.currentStep == step
-                let isDone = session.currentStep.rawValue > step.rawValue
-
-                Button {
-                    withAnimation(.snappy(duration: 0.24)) {
-                        session.currentStep = step
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    isDone
-                                        ? OhMyMacTheme.safeEmerald
-                                        : (isCurrent ? OhMyMacTheme.accentBlue : Color.primary.opacity(0.14))
-                                )
-                            if isDone {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                            } else {
-                                Text("\(index + 1)")
-                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                    .foregroundStyle(isCurrent ? .white : .secondary)
-                            }
-                        }
-                        .frame(width: 15, height: 15)
-
-                        Text(step.shortLabel)
-                            .font(.system(size: 11, weight: isCurrent ? .semibold : .medium))
-                            .foregroundStyle(isCurrent ? .primary : .secondary)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 28)
-                    .background {
-                        if isCurrent {
-                            Capsule()
-                                .fill(OhMyMacTheme.accentBlue.opacity(colorScheme == .dark ? 0.22 : 0.14))
-                                .overlay {
-                                    Capsule().strokeBorder(OhMyMacTheme.accentBlue.opacity(0.45), lineWidth: 0.8)
-                                }
-                        } else {
-                            Capsule().fill(Color.primary.opacity(0.04))
-                        }
-                    }
+    private var progress: some View {
+        HStack(spacing: 4) {
+            ForEach(session.guideSteps) { step in
+                Button { session.currentStep = step } label: {
+                    Capsule()
+                        .fill(step.rawValue <= session.currentStep.rawValue ? OhMyMacTheme.primaryButton : OhMyMacTheme.edge)
+                        .frame(height: 4)
+                        .frame(height: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(step.shortLabel)
+                .accessibilityLabel("第 \(session.stepNumber(for: step)) 步，\(step.shortLabel)")
+                .accessibilityAddTraits(step == session.currentStep ? .isSelected : [])
             }
         }
     }
 
-    // MARK: - Focused Single Active Step Content
+    private var title: String {
+        switch session.currentStep {
+        case .openFullDiskAccessPane: "进入完全磁盘访问权限"
+        case .addApp: "添加 OhMyMac"
+        case .enableToggle: "打开应用开关"
+        case .relaunch: "退出并重新打开"
+        case .granted: "权限已开启"
+        }
+    }
 
-    @ViewBuilder
-    private var activeStepCard: some View {
+    private var instruction: String {
         switch session.currentStep {
         case .openFullDiskAccessPane:
-            step0OpenSubpaneView
+            "在“隐私与安全性”中选择“完全磁盘访问权限”。"
         case .addApp:
-            step1AddAppView
+            "将应用拖入设置列表，或点「＋」后按 ⌘⇧G 粘贴路径。列表中已有时可直接继续。"
         case .enableToggle:
-            step2EnableToggleView
+            "找到 OhMyMac，开启右侧开关，按系统提示验证身份并允许访问。"
         case .relaunch:
-            step3RelaunchView
+            "在系统提示中选择“退出并重新打开”。如果选择了“稍后”，也可以用下方按钮重新启动。"
         case .granted:
-            step4GrantedView
+            "已检测到授权，OhMyMac 可以读取受保护的应用数据。"
         }
     }
 
-    private var step0OpenSubpaneView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("第 \(session.stepNumber(for: .openFullDiskAccessPane)) 步 · 点击进入「完全磁盘访问权限」")
-                    .font(.system(size: 14.5, weight: .semibold))
-                Text("macOS 27.3+ 安全策略不允许第三方应用直接跳过一级页。请在左侧「Privacy & Security / 隐私与安全性」列表中上下微滚，点击下面这一行进入：")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // Miniature visual preview of the exact row to click (bilingual for EN & ZH macOS)
-            HStack(spacing: 10) {
-                Image(systemName: "internaldrive.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(Color.gray, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text("Full Disk Access")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("完全磁盘访问权限")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-
+    @ViewBuilder
+    private var stepContent: some View {
+        switch session.currentStep {
+        case .openFullDiskAccessPane:
+            exampleRow {
+                Image(systemName: "checkmark.shield").foregroundStyle(OhMyMacTheme.accentBlue)
+                Text("Full Disk Access")
                 Spacer()
-
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(OhMyMacTheme.brewAmber)
-                    .offset(x: animateCue ? 2.5 : -1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                OhMyMacTheme.brewAmber.opacity(colorScheme == .dark ? 0.14 : 0.10),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(OhMyMacTheme.brewAmber.opacity(animateCue ? 0.85 : 0.45), lineWidth: 1.3)
-            }
-
-            HStack {
+        case .addApp:
+            exampleRow {
+                MacArtwork.mark.view(34)
+                Text("\(session.fdaStatus.appDisplayName).app").lineLimit(1)
                 Spacer()
-                GlassBubbleButton(
-                    "我已点进此页面，下一步",
-                    systemImage: "arrow.right",
-                    tint: OhMyMacTheme.brewAmber,
-                    isProminent: true
-                ) {
-                    withAnimation(.snappy(duration: 0.25)) {
-                        session.advanceStep()
-                    }
-                }
+                Image(systemName: session.hasDraggedApp ? "arrow.up.doc" : "circle.grid.2x2.fill")
+                    .foregroundStyle(OhMyMacTheme.detail)
             }
-        }
-        .padding(14)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private var step1AddAppView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("第 \(session.stepNumber(for: .addApp)) 步 · 确认 OhMyMac 在列表中")
-                    .font(.system(size: 14.5, weight: .semibold))
-                Text("在 Full Disk Access 列表中查找 OhMyMac；若已在列表中直接点「下一步」，若没有，按住下方卡片直接拖进高亮列表区。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // Prominent draggable OhMyMac.app tile pointing toward System Settings
-            HStack(spacing: 10) {
-                if session.dockEdge == .trailingOfTarget {
-                    Image(systemName: "arrow.left.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(OhMyMacTheme.accentBlue)
-                        .offset(x: animateCue ? -3 : 1)
-                }
-
-                Image(nsImage: AppIconCache.shared.icon(forPath: session.fdaStatus.appPath))
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 34, height: 34)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(session.fdaStatus.appDisplayName).app")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                    Text(session.hasDraggedApp ? "松手放入列表后即可点下一步" : "按住我，直接拖进高亮的列表区")
-                        .font(.system(size: 11))
-                        .foregroundStyle(OhMyMacTheme.accentBlue)
-                        .lineLimit(1)
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-                if session.dockEdge == .leadingOfTarget {
-                    Image(systemName: "arrow.right.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(OhMyMacTheme.accentBlue)
-                        .offset(x: animateCue ? 3 : -1)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                OhMyMacTheme.accentBlue.opacity(colorScheme == .dark ? 0.14 : 0.09),
-                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(
-                        OhMyMacTheme.accentBlue.opacity(animateCue ? 0.85 : 0.45),
-                        style: StrokeStyle(lineWidth: 1.4, dash: [6, 4])
-                    )
-            }
-            .help("按住直接拖拽到系统设置的「完全磁盘访问权限」列表中：\(session.fdaStatus.appPath)")
+            .contentShape(Rectangle())
             .onDrag {
                 session.hasDraggedApp = true
                 return NSItemProvider(object: session.fdaStatus.appBundleURL as NSURL)
             }
-
-            // Secondary helper for `+` button path entry
-            VStack(alignment: .leading, spacing: 7) {
-                Text("或点系统设置左下角「+」号后按 ⌘⇧G 粘贴路径：")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: 8) {
-                    GlassBubbleButton(
-                        session.copiedPath ? "已复制路径" : "复制路径",
-                        systemImage: session.copiedPath ? "checkmark" : "doc.on.doc",
-                        tooltip: session.fdaStatus.appPath,
-                        tint: session.copiedPath ? OhMyMacTheme.safeEmerald : nil,
-                        isProminent: session.copiedPath,
-                        fixedWidth: 106
-                    ) {
-                        MacOSHostServices.copyCurrentAppPathToClipboard()
-                        session.copiedPath = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(2))
-                            session.copiedPath = false
-                        }
-                    }
-
-                    GlassBubbleButton(
-                        "在 Finder 定位",
-                        systemImage: "folder",
-                        tooltip: "在 Finder 中高亮当前 OhMyMac.app"
-                    ) {
-                        MacOSHostServices.revealCurrentAppInFinder()
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                if session.requiresManualDrillDown {
-                    GlassBubbleButton("上一步", systemImage: "arrow.left", fixedWidth: 84) {
-                        withAnimation(.snappy(duration: 0.25)) {
-                            session.previousStep()
-                        }
-                    }
-                }
+            .help("拖入系统设置列表，或点击加号并粘贴路径：\(session.fdaStatus.appPath)")
+            AccessPathActions(status: session.fdaStatus)
+        case .enableToggle:
+            exampleRow {
+                MacArtwork.mark.view(32)
+                Text("OhMyMac")
                 Spacer()
-                GlassBubbleButton(
-                    "已在列表中，下一步",
-                    systemImage: "arrow.right",
-                    tint: OhMyMacTheme.accentBlue,
-                    isProminent: true
-                ) {
-                    withAnimation(.snappy(duration: 0.25)) {
-                        session.advanceStep()
-                    }
-                }
+                AccessSwitchIllustration()
             }
-        }
-        .padding(14)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private var step2EnableToggleView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("第 \(session.stepNumber(for: .enableToggle)) 步 · 打开 OhMyMac 右侧开关")
-                    .font(.system(size: 14.5, weight: .semibold))
-                Text("在绿色高亮列找到 OhMyMac，把开关拨至开启，验证密码/触控 ID，并在 macOS 安全确认弹窗中点击「允许 / Allow」。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("开关示意，请在系统设置中开启")
+        case .relaunch:
+            exampleRow {
+                Image(systemName: "arrow.clockwise")
+                Text("退出并重新打开 · Quit & Reopen")
             }
-
-            // Live animated toggle demonstration card
-            HStack(spacing: 10) {
-                Image(systemName: "macbook.gen2")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(OhMyMacTheme.accentBlue)
-                    .frame(width: 28, height: 28)
-                    .background(OhMyMacTheme.accentBlue.opacity(0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-                Text(session.fdaStatus.appDisplayName)
-                    .font(.system(size: 13, weight: .semibold))
-
-                Spacer()
-
-                ZStack(alignment: animateCue ? .trailing : .leading) {
-                    Capsule()
-                        .fill(animateCue ? OhMyMacTheme.safeEmerald : Color.primary.opacity(0.22))
-                        .frame(width: 38, height: 21)
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 17, height: 17)
-                        .padding(2)
-                        .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
-                }
-                .overlay {
-                    Capsule()
-                        .strokeBorder(OhMyMacTheme.safeEmerald.opacity(animateCue ? 0.85 : 0.25), lineWidth: 1.5)
-                        .padding(-3)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(OhMyMacTheme.safeEmerald.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(OhMyMacTheme.safeEmerald.opacity(0.32), lineWidth: 0.8)
-            }
-
-            HStack(spacing: 8) {
-                GlassBubbleButton("上一步", systemImage: "arrow.left", fixedWidth: 88) {
-                    withAnimation(.snappy(duration: 0.25)) {
-                        session.previousStep()
-                    }
-                }
-                Spacer()
-                GlassBubbleButton(
-                    "已打开开关，下一步",
-                    systemImage: "arrow.right",
-                    tint: OhMyMacTheme.safeEmerald,
-                    isProminent: true
-                ) {
-                    withAnimation(.snappy(duration: 0.25)) {
-                        session.advanceStep()
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private var step3RelaunchView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("第 \(session.stepNumber(for: .relaunch)) 步 · 点击「退出并重新打开」")
-                    .font(.system(size: 14.5, weight: .semibold))
-                Text("系统弹窗中请点击蓝色的「退出并重新打开 / Quit & Reopen」使权限生效；若刚才点了“稍后”，可直接点下方按钮一键重启。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // Miniature macOS alert preview highlighting "退出并重新打开"
-            VStack(spacing: 8) {
-                Text("“OhMyMac”需要退出后才能访问所有文件")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                HStack(spacing: 8) {
-                    Text("稍后")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-
-                    Text("退出并重新打开")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .background(OhMyMacTheme.accentBlue, in: Capsule())
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(Color.white.opacity(animateCue ? 0.9 : 0.3), lineWidth: 1.4)
-                                .padding(-2)
-                        }
-                }
-            }
-            .padding(11)
-            .frame(maxWidth: .infinity)
-            .background(OhMyMacTheme.storeIndigo.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(OhMyMacTheme.storeIndigo.opacity(0.32), lineWidth: 0.8)
-            }
-
-            HStack(spacing: 8) {
-                GlassBubbleButton("上一步", systemImage: "arrow.left", fixedWidth: 84) {
-                    withAnimation(.snappy(duration: 0.25)) {
-                        session.previousStep()
-                    }
-                }
-                Spacer()
-                let canRelaunch = session.fdaStatus.appBundleURL.pathExtension == "app"
-                GlassBubbleButton(
-                    "立即重启生效",
-                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90",
-                    tooltip: canRelaunch ? "立即重启 OhMyMac 使新权限生效" : "仅独立 .app 包支持重启",
-                    tint: OhMyMacTheme.accentBlue,
-                    isProminent: true,
-                    isDisabled: !canRelaunch,
-                    action: onRelaunch
-                )
-            }
-        }
-        .padding(14)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private var step4GrantedView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 32))
-                .foregroundStyle(OhMyMacTheme.safeEmerald)
-                .padding(.top, 4)
-
-            VStack(spacing: 4) {
-                Text("完全磁盘访问权限已开启！")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("OhMyMac 已自动检测到授权生效，现在可以安全深度扫描 ~/Library 关联残留。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            GlassBubbleButton(
-                "完成并关闭引导",
-                systemImage: "checkmark",
-                tint: OhMyMacTheme.safeEmerald,
-                isProminent: true,
-                action: onClose
-            )
-            .padding(.top, 2)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity)
-        .background(OhMyMacTheme.safeEmerald.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(OhMyMacTheme.safeEmerald.opacity(0.36), lineWidth: 0.9)
+        case .granted:
+            EmptyView()
         }
     }
 
-    // MARK: - Bottom Micro-Footer
-
-    private var footerMicroBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(session.currentStep == .granted ? OhMyMacTheme.safeEmerald : OhMyMacTheme.brewAmber)
-                    .frame(width: 6.5, height: 6.5)
-                Text(session.currentStep == .granted ? "授权已通过" : "每秒自动检测权限状态")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+    private func exampleRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return HStack(spacing: 10) { content() }
+            .padding(.horizontal, 13)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .background {
+                if reduceTransparency {
+                    shape.fill(OhMyMacTheme.paper)
+                } else {
+                    shape.fill(.thinMaterial)
+                }
             }
-
-            Spacer()
-
-            Button("重开设置") {
-                onOpenSettings()
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(OhMyMacTheme.accentBlue)
-            .help("重新打开或前置系统设置「完全磁盘访问权限」页面")
-
-            Text("·").foregroundStyle(.tertiary)
-
-            Button(session.isCheckingStatus ? "检测中…" : "立即检测") {
-                onCheckNow()
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
-            .disabled(session.isCheckingStatus)
-        }
+            .overlay(shape.strokeBorder(OhMyMacTheme.edge, lineWidth: 0.8))
     }
 }
 
@@ -876,6 +385,7 @@ public final class FullDiskAccessCoachController {
     private var spotlightPanel: NSPanel?
     private var trackingTask: Task<Void, Never>?
     private var onStatusChanged: ((FullDiskAccessStatus) -> Void)?
+    private var canRelaunch: () -> Bool = { true }
     private var userDraggedCoachPanel = false
     private var lastAppliedCoachOrigin: CGPoint?
 
@@ -885,7 +395,11 @@ public final class FullDiskAccessCoachController {
         coachPanel != nil
     }
 
-    public func start(onStatusChanged: ((FullDiskAccessStatus) -> Void)? = nil) {
+    public func start(
+        canRelaunch: @escaping () -> Bool = { true },
+        onStatusChanged: ((FullDiskAccessStatus) -> Void)? = nil
+    ) {
+        self.canRelaunch = canRelaunch
         self.onStatusChanged = onStatusChanged
 
         // Always jump System Settings directly to Privacy & Security -> Full Disk Access.
@@ -924,6 +438,7 @@ public final class FullDiskAccessCoachController {
         coachPanel = nil
 
         session = nil
+        onStatusChanged = nil
     }
 
     private func setupPanels(for session: FDACoachSession) {
@@ -989,7 +504,8 @@ public final class FullDiskAccessCoachController {
                     current.isCheckingStatus = false
                 }
             },
-            onRelaunch: {
+            onRelaunch: { [weak self] in
+                guard self?.canRelaunch() ?? true else { return }
                 MacOSHostServices.relaunchCurrentApp()
             },
             onClose: { [weak self] in
@@ -1085,9 +601,9 @@ public final class FullDiskAccessCoachController {
         let wasGranted = session.fdaStatus.isGranted
         session.fdaStatus = latest
         if latest.isGranted && session.currentStep != .granted {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                session.currentStep = .granted
-            }
+            session.currentStep = .granted
+        } else if !latest.isGranted && session.currentStep == .granted {
+            session.currentStep = session.guideSteps.first ?? .addApp
         }
         if latest.isGranted != wasGranted {
             onStatusChanged?(latest)

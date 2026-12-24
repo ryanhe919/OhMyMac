@@ -1,584 +1,482 @@
-import AppKit
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
+private typealias Theme = OhMyMacTheme
+
 public struct SoftwareDashboardView: View {
     @Bindable private var store: SoftwareStore
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.macLayout) private var layout
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @FocusState private var listFocused: Bool
 
     public init(store: SoftwareStore) {
         self.store = store
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            unifiedHeader
+        VStack(alignment: .leading, spacing: 0) {
+            header
 
-            GeometryReader { proxy in
-                let availableWidth = proxy.size.width
-                let dockInspectorSideBySide = availableWidth >= 820
-                let mainColumnWidth = (dockInspectorSideBySide && store.selectedItem != nil)
-                    ? max(availableWidth - OhMyMacTheme.inspectorWidth - 50, 360)
-                    : max(availableWidth - 36, 360)
-
-                ZStack(alignment: .trailing) {
-                    HStack(alignment: .top, spacing: 6) {
-                        mainColumn(
-                            columnWidth: mainColumnWidth,
-                            hasDockedInspector: dockInspectorSideBySide && store.selectedItem != nil
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        if dockInspectorSideBySide, let item = store.selectedItem {
-                            SoftwareInspectorCard(item: item, isFloatingOverlay: false) {
-                                withAnimation(.snappy(duration: 0.22)) {
-                                    store.selectedItemID = nil
-                                }
-                            }
-                            .frame(width: OhMyMacTheme.inspectorWidth)
-                            .padding(.top, 2)
-                            .padding(.trailing, 18)
-                            .padding(.bottom, 16)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                        }
-                    }
-
-                    // On narrower windows (e.g. 920×600), float the Inspector as a frosted glass drawer
-                    // with an elevated backdrop so the scene cards stay spacious and text never bleeds through.
-                    if !dockInspectorSideBySide, let item = store.selectedItem {
-                        Color.black.opacity(colorScheme == .dark ? 0.34 : 0.16)
-                            .ignoresSafeArea()
-                            .onTapGesture {
-                                withAnimation(.snappy(duration: 0.22)) {
-                                    store.selectedItemID = nil
-                                }
-                            }
-                            .transition(.opacity)
-
-                        SoftwareInspectorCard(item: item, isFloatingOverlay: true) {
-                            withAnimation(.snappy(duration: 0.22)) {
-                                store.selectedItemID = nil
-                            }
-                        }
-                        .frame(width: OhMyMacTheme.inspectorWidth)
-                        .padding(.top, 2)
-                        .padding(.trailing, 18)
-                        .padding(.bottom, 16)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
-                }
-                .animation(.snappy(duration: 0.22), value: store.selectedItemID != nil)
+            if let receipt = store.lastTrashReceipt {
+                trashReceiptBanner(receipt)
+                    .padding(.bottom, 10)
             }
+
+            if let error = store.lastError {
+                errorNotice(error)
+                    .padding(.bottom, 10)
+            }
+
+            Group {
+                switch store.mode {
+                case .allApps:
+                    if let target = store.inspectingFilesItem {
+                        AssociatedFilesCleanerView(store: store, target: target)
+                    } else {
+                        allAppsWorkspace
+                    }
+                case .updates:
+                    SoftwareUpdaterView(store: store)
+                case .spaceCleanup:
+                    SpaceCleanupView(store: store)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .task {
-            if store.autoRefreshOnAppear && store.items.isEmpty && !store.isScanning {
+            store.refreshRunningApplications()
+            guard store.autoRefreshOnAppear, store.refreshCount == 0 else { return }
+            if store.items.isEmpty && !store.isScanning {
                 await store.refresh()
+            } else {
+                Task { await store.loadGlobalSpace() }
+                Task { await store.checkUpdates() }
+            }
+            if !layout.floatingInspector, store.selectedItemID == nil,
+               store.searchText.isEmpty, store.selectedFilter == .all {
+                store.selectedItemID = store.filteredItems.first?.id
+            }
+        }
+        .onChange(of: store.searchText) { store.reconcileSelection() }
+        .onChange(of: store.selectedFilter) { store.reconcileSelection() }
+        .onChange(of: store.quickInsight) { store.reconcileSelection() }
+        .onChange(of: store.showFormulaDependencies) { store.reconcileSelection() }
+        .onChange(of: store.selectedItemID) { old, new in
+            if old != nil && new == nil && layout.floatingInspector { listFocused = true }
+            if let item = store.selectedItem {
+                Task { await store.loadBreakdown(for: item) }
+            }
+        }
+        .onChange(of: store.mode) { _, newMode in
+            if newMode != .allApps {
+                store.closeDeepFileCleaner()
+            }
+            if newMode == .spaceCleanup && store.spaceReport == nil {
+                Task { await store.loadGlobalSpace() }
+            }
+            if newMode == .updates && store.lastUpdateCheckDate == nil && !store.items.isEmpty {
+                Task { await store.checkUpdates() }
             }
         }
     }
 
-    // MARK: - Unified Borderless Header (Fixed Height = Zero Jitter on Refresh)
+    // MARK: - Unified Borderless Toolbar (Screens 11–15)
 
-    private var unifiedHeader: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Text("软件总览")
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-                    .fixedSize()
+    private var header: some View {
+        MacToolbar("应用管理") {
+            statusIndicator
 
-                FixedStatusPill(mode: headerStatusMode)
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            MacFloatingGlassBar(
+                selection: $store.mode,
+                options: AppManagementMode.allCases,
+                title: { $0.rawValue },
+                badge: { mode in
+                    if mode == .updates && store.outdatedCount > 0 {
+                        return "\(store.outdatedCount)"
+                    }
+                    return nil
+                }
+            )
 
-            HStack(spacing: 8) {
-                GlassSearchField(text: $store.searchText, prompt: "搜索名称、Bundle ID、路径")
-                    .frame(minWidth: 150, idealWidth: 210, maxWidth: 225)
+            Spacer(minLength: 4)
 
-                GlassBubbleMenu(store.sortOrder.rawValue, systemImage: "arrow.up.arrow.down", tooltip: "排序与视图选项") {
-                    Section("排序方式") {
-                        ForEach(SoftwareSortOrder.allCases) { order in
-                            Button {
-                                store.sortOrder = order
-                            } label: {
-                                if store.sortOrder == order {
-                                    Label(order.rawValue, systemImage: "checkmark")
-                                } else {
-                                    Text(order.rawValue)
+            MacControlGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    if store.mode == .allApps || store.mode == .spaceCleanup {
+                        GlassSearchField(
+                            text: $store.searchText,
+                            prompt: store.mode == .spaceCleanup ? "筛选缓存或残余" : "搜索应用或路径"
+                        )
+                        .frame(width: layout.narrow ? 172 : 212)
+                    }
+
+                    if store.mode == .allApps && store.inspectingFilesItem == nil {
+                        Menu {
+                            Picker("排序方式", selection: $store.sortOrder) {
+                                ForEach(SoftwareSortOrder.allCases) { order in
+                                    Text(order.rawValue).tag(order)
                                 }
                             }
+                            .pickerStyle(.inline)
+                            Divider()
+                            Toggle(
+                                "显示 Formula 传递依赖（+\(store.transitiveDependencyCount)）",
+                                isOn: $store.showFormulaDependencies
+                            )
+                            Toggle("批量多选卸载模式", isOn: $store.isBatchSelectionMode)
+                            Divider()
+                            Button("重置筛选条件") { store.clearFilters() }
+                                .disabled(store.selectedFilter == .all && store.searchText.isEmpty && store.quickInsight == .none)
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
                         }
+                        .macGlassMenu(iconOnly: true)
+                        .accessibilityLabel("排序与视图选项")
+                        .help("排序、批量选择与依赖显示选项")
                     }
-                    Divider()
-                    Button("重置筛选条件") {
-                        store.clearFilters()
+
+                    Menu {
+                        Button("导出本机清单 / Brewfile…", systemImage: "square.and.arrow.up") {
+                            store.openManifestSheet(tab: .export)
+                        }
+                        Button("导入清单并换机恢复…", systemImage: "square.and.arrow.down") {
+                            store.openManifestSheet(tab: .restore)
+                        }
+                    } label: {
+                        Image(systemName: "doc.badge.gearshape")
                     }
-                    .disabled(store.searchText.isEmpty && store.selectedFilter == .all)
-                }
+                    .macGlassMenu(iconOnly: true)
+                    .accessibilityLabel("换机清单与环境备份")
+                    .help("导出 OhMyMac 清单 / Brewfile 或从清单恢复软件")
 
-                // Fixed width guarantees zero horizontal shift when toggling idle <-> scanning.
-                GlassBubbleButton(
-                    store.isScanning ? "扫描中" : "刷新",
-                    systemImage: "arrow.clockwise",
-                    tooltip: store.isScanning ? "Rust 引擎正在并行扫描" : "重新扫描本机已安装软件",
-                    tint: OhMyMacTheme.accentBlue,
-                    isProminent: store.isScanning,
-                    isSpinning: store.isScanning,
-                    isDisabled: store.isScanning,
-                    fixedWidth: 88
-                ) {
-                    Task { await store.refresh() }
-                }
-            }
-        }
-        .padding(.horizontal, 18)
-        .frame(height: OhMyMacTheme.headerHeight)
-    }
-
-    private var headerStatusMode: FixedStatusPill.Mode {
-        if store.isScanning {
-            let fraction = store.progress?.fractionCompleted ?? 0.15
-            let message = store.progress?.message ?? "正在扫描已安装软件..."
-            return .busy(message: message, fraction: fraction)
-        }
-        if let error = store.lastError {
-            return .error(message: error)
-        }
-        if store.items.isEmpty {
-            return .idle(text: "暂无软件记录", tint: .secondary)
-        }
-        return .idle(text: "已同步 · \(store.items.count) 项", tint: OhMyMacTheme.safeEmerald)
-    }
-
-    // MARK: - Main Scrollable Column
-
-    private func mainColumn(columnWidth: CGFloat, hasDockedInspector: Bool) -> some View {
-        let cardColumns = columnWidth >= 560 ? 4 : 2
-        let useCompactSegments = columnWidth < 600
-
-        return OhMyMacScrollView(trailingInset: 4) {
-            VStack(alignment: .leading, spacing: 14) {
-                sceneMetricCards(columns: cardColumns)
-                filterToolbar(compact: useCompactSegments)
-                softwareListSection
-            }
-            .padding(.leading, 18)
-            .padding(.trailing, hasDockedInspector ? 12 : 18)
-            .padding(.top, 2)
-            .padding(.bottom, 18)
-        }
-    }
-
-    // MARK: - Surge-Style Overview Scene Cards ("场景卡")
-
-    private func sceneMetricCards(columns: Int) -> some View {
-        LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns),
-            spacing: 10
-        ) {
-            SceneMetricCard(
-                title: "全部软件",
-                value: "\(store.items.count)",
-                subtitle: store.items.isEmpty ? "暂无数据" : "已纳管",
-                systemImage: "square.grid.2x2.fill",
-                tint: OhMyMacTheme.accentBlue,
-                isSelected: store.selectedFilter == .all,
-                isDimmed: store.items.isEmpty
-            ) {
-                withAnimation(.snappy(duration: 0.2)) {
-                    store.selectedFilter = .all
-                }
-            }
-
-            SceneMetricCard(
-                title: "应用程序",
-                value: "\(store.appCount)",
-                subtitle: store.appStoreCount > 0 ? "含 \(store.appStoreCount) MAS" : (store.appCount == 0 ? "暂无应用" : ".app 包"),
-                systemImage: "app.badge.fill",
-                tint: OhMyMacTheme.storeIndigo,
-                isSelected: store.selectedFilter == .apps,
-                isDimmed: store.appCount == 0
-            ) {
-                withAnimation(.snappy(duration: 0.2)) {
-                    store.selectedFilter = .apps
-                }
-            }
-
-            SceneMetricCard(
-                title: "Formula",
-                value: "\(store.formulaCount)",
-                subtitle: store.formulaCount == 0 ? "未检测到" : "Homebrew",
-                systemImage: "terminal.fill",
-                tint: OhMyMacTheme.brewAmber,
-                isSelected: store.selectedFilter == .brewFormula,
-                isDimmed: store.formulaCount == 0
-            ) {
-                withAnimation(.snappy(duration: 0.2)) {
-                    store.selectedFilter = .brewFormula
-                }
-            }
-
-            SceneMetricCard(
-                title: "Brew Cask",
-                value: "\(store.caskCount)",
-                subtitle: store.caskCount == 0 ? "未检测到" : "Caskroom",
-                systemImage: "shippingbox.fill",
-                tint: OhMyMacTheme.caskViolet,
-                isSelected: store.selectedFilter == .brewCask,
-                isDimmed: store.caskCount == 0
-            ) {
-                withAnimation(.snappy(duration: 0.2)) {
-                    store.selectedFilter = .brewCask
+                    if store.mode == .updates {
+                        Button {
+                            Task { await store.checkUpdates() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.clockwise")
+                                    .symbolEffect(.rotate, isActive: store.isCheckingUpdates && !reduceMotion)
+                                Text(store.isCheckingUpdates ? "检查中…" : "重新检查更新")
+                            }
+                            .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .buttonStyle(MacButtonStyle(.secondary))
+                        .keyboardShortcut("r", modifiers: .command)
+                        .disabled(store.isCheckingUpdates)
+                    } else {
+                        Button {
+                            Task { await store.refresh() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .medium))
+                                .symbolEffect(.rotate, isActive: store.isScanning && !reduceMotion)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(MacButtonStyle(.toolbar))
+                        .help("重新扫描已安装软件与空间 (⌘R)")
+                        .accessibilityLabel("刷新")
+                        .keyboardShortcut("r", modifiers: .command)
+                        .disabled(store.isScanning)
+                    }
                 }
             }
         }
     }
 
-    // MARK: - Floating Glass Filter Bar
+    @ViewBuilder
+    private var statusIndicator: some View {
+        HStack(spacing: 5) {
+            if store.isScanning {
+                ProgressView().controlSize(.small)
+                Text("扫描中…")
+            } else if store.lastError != nil {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.dangerCoral)
+                Text("更新失败")
+            } else if !store.items.isEmpty && !layout.narrow {
+                Image(systemName: "checkmark.circle").foregroundStyle(Theme.safeEmerald)
+                Text("已同步 · \(store.visibleUniverse.count) 项")
+                    .monospacedDigit()
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(Theme.detail)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
 
-    private func filterToolbar(compact: Bool) -> some View {
+    // MARK: - Mode 1: All Apps Workspace (Screens 11 & 12)
+
+    private var allAppsWorkspace: some View {
+        HStack(alignment: .top, spacing: layout.gap) {
+            VStack(alignment: .leading, spacing: 0) {
+                insightStrip
+                    .padding(.bottom, layout.short ? 10 : 14)
+
+                sourceFilterRow
+                    .padding(.bottom, layout.short ? 10 : 14)
+
+                if store.isBatchSelectionMode {
+                    batchSelectionBar
+                        .padding(.bottom, 10)
+                }
+
+                results
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if !layout.floatingInspector, let item = store.selectedItem {
+                SoftwareInspector(item: item, store: store) {
+                    store.selectedItemID = nil
+                    listFocused = true
+                }
+                .frame(width: layout.inspector)
+            }
+        }
+    }
+
+    private var insightStrip: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+        return LazyVGrid(columns: columns, spacing: 10) {
+            MacInsightCard(
+                title: "可更新",
+                value: store.isCheckingUpdates ? "检测中…" : "\(store.outdatedCount) 款",
+                symbol: "arrow.down.circle",
+                tint: Theme.accentBlue,
+                isSelected: store.quickInsight == .updatable
+            ) {
+                if store.outdatedCount > 0 {
+                    store.mode = .updates
+                } else {
+                    store.quickInsight = store.quickInsight == .updatable ? .none : .updatable
+                }
+            }
+
+            MacInsightCard(
+                title: "可清理缓存",
+                value: store.isScanningSpace && store.spaceReport == nil
+                    ? "计算中…"
+                    : formatBytes(store.totalCleanableCacheBytes),
+                symbol: "sparkles",
+                tint: Theme.safeEmerald,
+                isSelected: false
+            ) {
+                store.mode = .spaceCleanup
+            }
+
+            MacInsightCard(
+                title: "大体积 / 久未用",
+                value: "\(store.largeOrUnusedCount) 款",
+                symbol: "clock.arrow.circlepath",
+                tint: Theme.brewAmber,
+                isSelected: store.quickInsight == .largeOrUnused
+            ) {
+                withAnimation(.snappy(duration: 0.2)) {
+                    store.quickInsight = store.quickInsight == .largeOrUnused ? .none : .largeOrUnused
+                }
+            }
+
+            MacInsightCard(
+                title: "孤立残余",
+                value: store.isScanningSpace && store.spaceReport == nil
+                    ? "扫描中…"
+                    : formatBytes(store.totalOrphanBytes),
+                symbol: "trash.slash",
+                tint: Theme.caskViolet,
+                isSelected: false
+            ) {
+                store.mode = .spaceCleanup
+            }
+        }
+    }
+
+    private var sourceFilterRow: some View {
         HStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
-                GlassSegmentedBar(
+                MacFloatingGlassBar(
                     selection: $store.selectedFilter,
-                    options: SoftwareFilter.allCases,
-                    compact: compact,
+                    options: SoftwareFilter.managerFilters,
                     title: { $0.rawValue },
-                    icon: { $0.systemImage }
+                    badge: { store.count(for: $0).formatted() },
+                    help: { $0.rawValue }
                 )
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            Spacer(minLength: 8)
-
-            Text("显示 \(store.filteredItems.count) / \(store.items.count) 项")
-                .font(.system(size: 11.5, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            if store.selectedFilter == .brewFormula && store.transitiveDependencyCount > 0 {
+                Toggle(isOn: $store.showFormulaDependencies) {
+                    Text("含依赖库 (+\(store.transitiveDependencyCount))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.detail)
+                }
+                .toggleStyle(.checkbox)
                 .fixedSize()
+            }
         }
     }
 
-    // MARK: - Software List Card / Empty States
+    private var batchSelectionBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checklist")
+                .foregroundStyle(Theme.accentBlue)
+            Text("批量卸载模式：已选 \(store.batchSelectedAppIDs.count) 款应用")
+                .font(.system(size: 12.5, weight: .medium))
+                .monospacedDigit()
+            Spacer()
+            Button("取消多选") {
+                store.isBatchSelectionMode = false
+                store.batchSelectedAppIDs.removeAll()
+            }
+            .buttonStyle(MacButtonStyle(.secondary))
+
+            Button("卸载所选 (\(store.batchSelectedAppIDs.count))") {
+                Task { await store.requestBatchUninstallSelectedApps() }
+            }
+            .buttonStyle(MacButtonStyle(.destructive))
+            .disabled(store.batchSelectedAppIDs.isEmpty)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .macGlassPanel(cornerRadius: 14)
+    }
 
     @ViewBuilder
-    private var softwareListSection: some View {
-        if store.items.isEmpty && !store.isScanning {
-            GlassEmptyStateCard(
-                title: "尚未发现已安装软件",
-                subtitle: "点击下方按钮让 Rust 引擎高速扫描 /Applications 与 Homebrew 目录，也可稍后接入更多包管理源。",
-                systemImage: "sparkles.rectangle.stack",
-                tint: OhMyMacTheme.accentBlue,
-                actionTitle: "立即扫描",
-                actionIcon: "arrow.clockwise"
-            ) {
-                Task { await store.refresh() }
-            }
-        } else if store.filteredItems.isEmpty && !store.isScanning {
-            GlassEmptyStateCard(
-                title: "当前筛选下暂无匹配软件",
-                subtitle: store.searchText.isEmpty
-                    ? "该来源分类下暂无记录，可切换到“全部”查看其余软件。"
-                    : "未找到包含“\(store.searchText)”的软件名称、路径或 Bundle ID。",
-                systemImage: "magnifyingglass",
-                tint: OhMyMacTheme.storeIndigo,
-                actionTitle: "清除筛选",
-                actionIcon: "line.3.horizontal.decrease.circle"
-            ) {
-                withAnimation(.snappy(duration: 0.2)) {
-                    store.clearFilters()
-                }
-            }
+    private var results: some View {
+        let visible = store.filteredItems
+        if visible.isEmpty {
+            emptyState
         } else {
-            GlassSurfaceCard(padding: 6, cornerRadius: OhMyMacTheme.cardCornerRadius) {
-                LazyVStack(spacing: 2) {
-                    ForEach(store.filteredItems) { item in
-                        SoftwareRowView(
-                            item: item,
-                            isSelected: store.selectedItemID == item.id
-                        ) {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                if store.selectedItemID == item.id {
-                                    store.selectedItemID = nil
-                                } else {
-                                    store.selectedItemID = item.id
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Software Row (Overflow-Safe & Tooltip-Backed)
-
-private struct SoftwareRowView: View {
-    let item: SoftwareItem
-    let isSelected: Bool
-    let onSelect: () -> Void
-
-    @State private var isHovered = false
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: 11) {
-            Image(nsImage: AppIconCache.shared.icon(forPath: item.installPath))
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 30, height: 30)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 6) {
-                    TruncatedTooltipText(
-                        item.name,
-                        font: .system(size: 13.5, weight: .medium),
-                        color: .primary,
-                        truncationMode: .tail
-                    )
-                    .frame(minWidth: 80, alignment: .leading)
-                    .layoutPriority(0.8)
-
-                    if let version = item.version, !version.isEmpty {
-                        TruncatedTooltipText(
-                            version,
-                            font: .system(size: 10.5, weight: .medium, design: .monospaced),
-                            color: .secondary,
-                            truncationMode: .tail
-                        )
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
-                        .frame(minWidth: 42, maxWidth: 102, alignment: .leading)
-                        .layoutPriority(1.0)
-                    }
-
-                    if item.isProtected {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
-                            .help("受 macOS 系统保护（只读）")
-                    }
-                }
-
-                TruncatedTooltipText(
-                    item.installPath,
-                    font: .system(size: 11.5),
-                    color: .secondary,
-                    truncationMode: .middle
-                )
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 8) {
-                if let diskBytes = item.diskBytes {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(diskBytes), countStyle: .file))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-
-                StatusBadge(
-                    shortSourceLabel(for: item.source),
-                    systemImage: item.source.systemImage,
-                    tint: sourceTint(for: item.source),
-                    maxWidth: 116
-                )
-                .help(item.source.displayName)
-                .fixedSize()
-
-                Button {
-                    MacOSHostServices.revealInFinder(path: item.installPath)
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            Color.primary.opacity(isHovered ? 0.08 : 0.001),
-                            in: Circle()
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("在 Finder 中显示")
-                .opacity(isHovered || isSelected ? 1.0 : 0.5)
-            }
-            .fixedSize()
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: OhMyMacTheme.rowCornerRadius, style: .continuous)
-            if isSelected {
-                shape
-                    .fill(OhMyMacTheme.accentBlue.opacity(colorScheme == .dark ? 0.24 : 0.14))
-                    .overlay {
-                        shape.strokeBorder(OhMyMacTheme.accentBlue.opacity(0.42), lineWidth: 0.75)
-                    }
-            } else if isHovered {
-                shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.065 : 0.045))
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: OhMyMacTheme.rowCornerRadius, style: .continuous))
-        .onTapGesture(perform: onSelect)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) {
-                isHovered = hovering
-            }
-        }
-        .contextMenu {
-            Button("在 Finder 中显示") {
-                MacOSHostServices.revealInFinder(path: item.installPath)
-            }
-            Button("复制安装路径") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(item.installPath, forType: .string)
-            }
+            SoftwareList(store: store, items: visible, focused: $listFocused)
         }
     }
 
-    private func shortSourceLabel(for source: InstallSource) -> String {
-        switch source {
-        case .appBundle: "App"
-        case .appStore: "App Store"
-        case .homebrewCask: "Brew Cask"
-        case .homebrewFormula: "Formula"
-        case .system: "System"
-        case .unknown: "Unknown"
-        }
-    }
+    // MARK: - Banners & Empty States
 
-    private func sourceTint(for source: InstallSource) -> Color {
-        switch source {
-        case .appBundle: OhMyMacTheme.accentBlue
-        case .appStore: OhMyMacTheme.storeIndigo
-        case .homebrewCask: OhMyMacTheme.caskViolet
-        case .homebrewFormula: OhMyMacTheme.brewAmber
-        case .system: .secondary
-        case .unknown: .gray
-        }
-    }
-}
-
-// MARK: - In-Canvas Floating Glass Inspector (Zero NSWindow Resize Jitter)
-
-private struct SoftwareInspectorCard: View {
-    let item: SoftwareItem
-    let isFloatingOverlay: Bool
-    let onClose: () -> Void
-
-    var body: some View {
-        GlassSurfaceCard(padding: 16, cornerRadius: 18, elevatedBackdrop: isFloatingOverlay) {
-            OhMyMacScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(nsImage: AppIconCache.shared.icon(forPath: item.installPath))
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.name)
-                                .font(.system(size: 15, weight: .semibold))
-                                .lineLimit(2)
-                                .truncationMode(.tail)
-                                .help(item.name)
-
-                            StatusBadge(
-                                item.source.displayName,
-                                systemImage: item.source.systemImage,
-                                tint: OhMyMacTheme.accentBlue,
-                                maxWidth: 168
-                            )
-                        }
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-                        GlassBubbleButton(
-                            systemImage: "xmark",
-                            tooltip: "关闭详情面板",
-                            fixedWidth: 28,
-                            action: onClose
-                        )
-                    }
-
-                    VStack(spacing: 8) {
-                        inspectorRow(label: "版本", value: item.version ?? "待 M1 Info.plist 解析")
-                        inspectorRow(label: "架构", value: item.architecture.displayName)
-                        inspectorRow(
-                            label: "占用空间",
-                            value: item.diskBytes.map {
-                                ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
-                            } ?? "待 M1 APFS 统计"
-                        )
-                        inspectorRow(label: "Bundle ID", value: item.bundleID ?? "无 / 待 M1 解析")
-                        inspectorRow(label: "安全策略", value: item.isProtected ? "受系统保护（只读）" : "允许安全移入废纸篓")
-                    }
-                    .padding(12)
-                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("安装路径")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-
-                        Text(item.installPath)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .lineLimit(3)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                            .help(item.installPath)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-
-                    HStack(spacing: 8) {
-                        GlassBubbleButton(
-                            "在 Finder 显示",
-                            systemImage: "folder",
-                            tint: OhMyMacTheme.accentBlue,
-                            isProminent: true
-                        ) {
-                            MacOSHostServices.revealInFinder(path: item.installPath)
-                        }
-
-                        GlassBubbleButton(
-                            "复制路径",
-                            systemImage: "doc.on.doc",
-                            tooltip: "复制完整安装路径"
-                        ) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(item.installPath, forType: .string)
-                        }
-                    }
+    private func trashReceiptBanner(_ receipt: TrashExecutionReport) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: receipt.failures.isEmpty ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundStyle(receipt.failures.isEmpty ? Theme.safeEmerald : Theme.brewAmber)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("已将 \(receipt.movedCount) 项移入废纸篓，释放约 \(formatBytes(receipt.freedBytes))")
+                    .font(.system(size: 12.5, weight: .semibold))
+                if !receipt.failures.isEmpty {
+                    let previewReasons = receipt.failures.prefix(2).map { "\(($0.path as NSString).lastPathComponent)：\($0.reason)" }.joined(separator: "；")
+                    let allReasons = receipt.failures.map { "\($0.path)：\($0.reason)" }.joined(separator: "\n")
+                    Text("另有 \(receipt.failures.count) 项未移除（\(previewReasons)）")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.detail)
+                        .lineLimit(2)
+                        .help(allReasons)
                 }
             }
-        }
-    }
-
-    private func inspectorRow(label: String, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .fixedSize()
             Spacer(minLength: 8)
-            TruncatedTooltipText(
-                value,
-                font: .system(size: 12, weight: .medium),
-                color: .primary,
-                truncationMode: .middle
-            )
-            .multilineTextAlignment(.trailing)
+            Button("在废纸篓查看") {
+                MacOSHostServices.openTrashInFinder()
+            }
+            .buttonStyle(MacButtonStyle(.link))
+
+            MacIconButton("关闭提示", symbol: "xmark", style: .close) {
+                store.dismissTrashReceipt()
+            }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .macGlassPanel(cornerRadius: 14)
+    }
+
+    private func errorNotice(_ error: String) -> some View {
+        HStack(spacing: 10) {
+            Label("扫描未完成", systemImage: "exclamationmark.triangle")
+                .foregroundStyle(Theme.dangerCoral)
+                .fixedSize()
+            Text(error)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .help(error)
+            Spacer(minLength: 0)
+            Button("重试") { Task { await store.refresh() } }
+                .buttonStyle(MacButtonStyle(.link))
+            MacIconButton("关闭错误提示", symbol: "xmark", style: .close) {
+                store.dismissError()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background {
+            if reduceTransparency {
+                Capsule().fill(Theme.soft)
+            } else {
+                Capsule().fill(.thinMaterial)
+            }
+        }
+        .overlay(Capsule().strokeBorder(Theme.edge, lineWidth: 0.8))
+    }
+
+    private var emptyState: some View {
+        let firstRun = store.items.isEmpty
+        return VStack(spacing: 10) {
+            if store.isScanning {
+                ProgressView()
+                Text(store.progress?.message ?? "正在扫描软件…")
+            } else {
+                EmptySoftwareMark()
+                    .padding(.bottom, 18)
+                Text(firstRun ? "尚无软件记录" : "没有匹配的软件")
+                    .font(.system(size: 19, weight: .semibold))
+                Text(firstRun
+                     ? "扫描「应用程序」、系统应用与 Homebrew，建立本机完整软件资产清单。"
+                     : store.searchText.isEmpty
+                        ? "当前筛选条件下暂无记录，试试切换来源或清除筛选。"
+                        : "未找到与“\(store.searchText)”匹配的名称、版本、Bundle ID 或路径。")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(Theme.detail)
+                    .lineLimit(3).truncationMode(.middle)
+                    .frame(maxWidth: 420)
+                if !firstRun || store.lastError == nil {
+                    Button(firstRun ? "立即扫描" : "清除筛选") {
+                        if firstRun {
+                            Task { await store.refresh() }
+                        } else {
+                            store.clearFilters()
+                        }
+                    }
+                    .buttonStyle(MacButtonStyle(.primary)).padding(.top, 10)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+
+    private func formatBytes(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    }
+}
+
+private struct EmptySoftwareMark: View {
+    var body: some View {
+        Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+            GridRow {
+                tile(.cyan, .blue)
+                tile(.white, .cyan).rotationEffect(.degrees(21)).offset(x: 6, y: -4)
+            }
+            GridRow {
+                tile(.blue, .indigo)
+                tile(.cyan, .indigo)
+            }
+        }
+        .rotationEffect(.degrees(-9))
+        .shadow(color: Color.blue.opacity(0.15), radius: 11, y: 11)
+        .accessibilityHidden(true)
+    }
+
+    private func tile(_ start: Color, _ end: Color) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return shape.fill(LinearGradient(colors: [start, end], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(shape.strokeBorder(Color.white.opacity(0.5), lineWidth: 1))
+            .frame(width: 37, height: 37)
     }
 }
