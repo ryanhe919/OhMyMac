@@ -5,7 +5,10 @@ use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
 
-use omm_domain::{DomainError, LaunchItemScope, OperationLogEvent};
+use omm_domain::{
+    ActivityModule, ActivityStatus, DomainError, LaunchItemScope, NewActivityEvent,
+    OperationLogEvent,
+};
 use tokio::process::Command;
 
 use crate::OhMyMacEngine;
@@ -98,8 +101,35 @@ impl OhMyMacEngine {
         drop(askpass_bridge);
         let final_line =
             format_launchctl_final_message(&request.label, request.enabled, primary_ok);
+        self.record_launch_toggle_activity(&request, primary_ok, &final_line);
         emit_finished_log(&on_log, request.operation_id, final_line, primary_ok);
         Ok(primary_ok)
+    }
+
+    /// 将后台启动项启停操作结果持久化记录至性能治理活动历史。
+    fn record_launch_toggle_activity(
+        &self,
+        request: &LaunchItemToggleRequest,
+        succeeded: bool,
+        detail: &str,
+    ) {
+        let verb = if request.enabled { "启用" } else { "禁用" };
+        let event = NewActivityEvent {
+            module: ActivityModule::Performance,
+            action: "toggle_launch_item".to_string(),
+            title: format!("{verb}后台启动项 {}", request.label),
+            detail: Some(detail.to_string()),
+            reclaimed_bytes: 0,
+            item_count: 1,
+            status: if succeeded {
+                ActivityStatus::Succeeded
+            } else {
+                ActivityStatus::Failed
+            },
+        };
+        if let Err(err) = self.record_activity(event) {
+            tracing::warn!(error = %err, "failed to persist launch item toggle activity");
+        }
     }
 
     /// 重置指定应用的某项系统隐私授权状态。
@@ -176,6 +206,17 @@ fn validate_launch_toggle_request(request: &LaunchItemToggleRequest) -> Result<(
             "无效的 plist 文件路径: {}",
             request.plist_path.display()
         )));
+    }
+    let plist_str = request.plist_path.to_string_lossy();
+    if omm_maintenance::is_apple_or_self_startup_item(&request.label, Some(&plist_str), None, None)
+    {
+        return Err(DomainError::ProtectedPath {
+            path: request.plist_path.clone(),
+            reason: format!(
+                "Apple 系统或 OhMyMac 受保护启动项不可修改: {}",
+                request.label
+            ),
+        });
     }
     Ok(())
 }

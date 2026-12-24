@@ -1,13 +1,19 @@
 //! 系统性能维护核心服务，统一编排八项维护例程、流式日志、超时控制与取消安全回收。
 
+mod btm_parser;
 mod catalog;
 mod disk_spotlight_tasks;
 mod home_periodic_tasks;
+mod login_background_items;
 mod mail_backup;
 mod mail_vacuum;
 mod memory_disk;
+mod process_control;
+mod process_guard;
+mod process_monitor;
 mod runner;
 mod spotlight_volume;
+mod startup_app_index;
 mod system_tasks;
 
 use std::time::Instant;
@@ -18,11 +24,18 @@ use omm_domain::{
 };
 use omm_scanner::now_epoch_secs;
 
+pub use btm_parser::{
+    BtmRecord, LaunchctlSnapshot, merge_launchctl_output, parse_sfltool_dumpbtm_output,
+    query_btm_records_async, query_launchctl_snapshot_async,
+};
 pub use catalog::{default_task_descriptors, recommended_task_count};
 pub use disk_spotlight_tasks::{parse_diskutil_verify_verdict, shell_single_quote};
 pub use home_periodic_tasks::{
     DiagnosticLogSummary, HomePermissionAuditSummary, audit_and_repair_home_permissions,
     inspect_user_diagnostic_logs,
+};
+pub use login_background_items::{
+    StartupScanConfig, scan_global_startup_items_async, scan_global_startup_items_with_config,
 };
 pub use mail_backup::{
     MailBackupSession, MailIndexLookup, find_mail_envelope_index, is_apple_mail_running,
@@ -36,6 +49,15 @@ pub use memory_disk::{
     parse_diskutil_apfs_list, parse_proc_meminfo_output, parse_tmutil_local_snapshot_count,
     parse_vm_stat_output, read_host_memory_snapshot, read_volume_space_snapshot,
 };
+pub use process_control::terminate_process;
+pub use process_guard::{
+    ProcessProtectionVerdict, SelfProcessContext, evaluate_process_protection,
+    validate_terminable_process, validate_terminable_process_with_context,
+};
+pub use process_monitor::{
+    lookup_live_process_async, parse_ps_cpu_time_secs, parse_ps_output,
+    sample_running_processes_async,
+};
 pub use runner::{
     CommandRunOutcome, CommandSpec, MaintenanceCancelToken, is_privilege_error,
     run_streaming_command,
@@ -44,6 +66,7 @@ pub use spotlight_volume::{
     discover_selectable_volumes, is_blocked_system_volume_path, parse_mdutil_status,
     validate_spotlight_volume, validate_spotlight_volume_under,
 };
+pub use startup_app_index::{InstalledAppIndex, is_apple_or_self_startup_item};
 
 use crate::disk_spotlight_tasks::{
     run_free_up_purgeable_space, run_reindex_spotlight, run_verify_startup_disk,

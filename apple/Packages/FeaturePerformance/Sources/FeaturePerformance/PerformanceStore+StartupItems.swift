@@ -1,0 +1,280 @@
+// 扩展性能状态容器，提供全局登录与后台项筛选、launchctl 启停、废纸篓安全移除与提权桥接。
+
+import Foundation
+import OhMyMacCore
+import Synchronization
+
+extension PerformanceStore {
+  /// 返回全机已扫描的登录项与后台启动项总数量。
+  public var startupTotalCount: Int {
+    startupInventory.loginItems.count + startupInventory.backgroundItems.count
+  }
+
+  /// 返回全机已检测到的孤立残留启动项总数。
+  public var startupOrphanCount: Int {
+    Int(startupInventory.orphanedCount)
+  }
+
+  /// 返回当前实时运行中的启动项总数。
+  public var startupRunningCount: Int {
+    Int(startupInventory.runningCount)
+  }
+
+  /// 返回按当前筛选芯片与搜索词过滤后的登录与后台启动项列表。
+  public var filteredStartupItems: [GlobalStartupItem] {
+    let base: [GlobalStartupItem]
+    switch startupFilter {
+    case .all:
+      base = startupInventory.allItems
+    case .loginItems:
+      base = startupInventory.loginItems
+    case .backgroundItems:
+      base = startupInventory.backgroundItems
+    case .orphaned:
+      base = startupInventory.allItems.filter(\.isOrphaned)
+    case .running:
+      base = startupInventory.allItems.filter(\.isRunning)
+    }
+
+    let query = startupSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !query.isEmpty else { return base }
+    return base.filter { item in
+      item.displayName.lowercased().contains(query)
+        || item.label.lowercased().contains(query)
+        || (item.hostAppName?.lowercased().contains(query) ?? false)
+        || (item.plistPath?.lowercased().contains(query) ?? false)
+        || (item.programPath?.lowercased().contains(query) ?? false)
+    }
+  }
+
+  /// 首次切换至登录与后台项面板时异步加载全机清单。
+  public func loadStartupItemsIfNeeded() async {
+    guard !hasLoadedStartupItems, !isLoadingStartupItems else { return }
+    await refreshStartupItems()
+  }
+
+  /// 异步重新扫描全机登录项、后台代理、守护进程与单次实时进程关联状态。
+  public func refreshStartupItems() async {
+    guard !isLoadingStartupItems else { return }
+    isLoadingStartupItems = true
+    defer { isLoadingStartupItems = false }
+
+    let latest = await engine.scanGlobalStartupItems()
+    startupInventory = latest
+    hasLoadedStartupItems = true
+  }
+
+  /// 切换可直控非 Apple 后台启动项的启用或停用状态，并按需桥接管理员密码授权。
+  public func toggleStartupItem(_ item: GlobalStartupItem, enabled: Bool) async {
+    guard !item.isAppleSystem,
+      item.canToggleDirectly,
+      let plistPath = item.plistPath,
+      let scope = item.kind.launchItemScope
+    else {
+      lastError = L10n.tr("perf.startup.error.protectedReadOnly", item.label)
+      return
+    }
+    guard !togglingStartupItemIDs.contains(item.id) else { return }
+    togglingStartupItemIDs.insert(item.id)
+    lastError = nil
+    startupNotice = nil
+
+    let opID = "perf-launch-\(UUID().uuidString.prefix(8))"
+    activeLaunchToggleOperationID = opID
+    defer {
+      togglingStartupItemIDs.remove(item.id)
+      if activeLaunchToggleOperationID == opID {
+        activeLaunchToggleOperationID = nil
+      }
+      cancelSudoPrompt()
+    }
+
+    do {
+      let request = LaunchItemToggleRequest(
+        operationID: opID,
+        label: item.label,
+        plistPath: plistPath,
+        scope: scope,
+        enabled: enabled
+      )
+      let ok = try await engine.setLaunchItemEnabled(
+        request,
+        onLog: nil,
+        onSudoPrompt: { [weak self] sudoReq in
+          self?.requestSudoPasswordBlocking(sudoReq, label: item.label, enabled: enabled)
+        }
+      )
+      if ok {
+        applyLocalStartupToggle(itemID: item.id, enabled: enabled)
+        startupNotice =
+          enabled
+          ? L10n.tr("perf.startup.notice.toggledOn", item.displayName)
+          : L10n.tr("perf.startup.notice.toggledOff", item.displayName)
+      } else {
+        lastError = L10n.tr("perf.startup.error.toggleFailed", item.label)
+      }
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  /// 校验目标启动项是否允许移入废纸篓，通过后弹出二次确认对话框。
+  public func requestTrashStartupItem(_ item: GlobalStartupItem) {
+    guard !item.isAppleSystem, item.canRemoveToTrash, !item.requiresAdmin, item.plistPath != nil
+    else {
+      lastError = L10n.tr("perf.startup.error.trashNotAllowed", item.label)
+      return
+    }
+    lastError = nil
+    pendingTrashStartupItem = item
+  }
+
+  /// 取消当前待确认的启动项移入废纸篓弹窗。
+  public func cancelTrashStartupItem() {
+    pendingTrashStartupItem = nil
+  }
+
+  /// 复验安全边界后通过 MacOsSafetyGuard 与 FileManager.trashItem 将配置移入废纸篓。
+  public func confirmTrashStartupItem() async {
+    guard let item = pendingTrashStartupItem else { return }
+    pendingTrashStartupItem = nil
+    guard !item.isAppleSystem,
+      item.canRemoveToTrash,
+      !item.requiresAdmin,
+      let plistPath = item.plistPath
+    else {
+      lastError = L10n.tr("perf.startup.error.trashNotAllowed", item.label)
+      return
+    }
+
+    do {
+      _ = try MacOSHostServices.moveToTrash(path: plistPath, validatedBy: engine)
+      removeLocalStartupItem(itemID: item.id)
+      startupNotice = L10n.tr("perf.startup.notice.trashed", item.displayName)
+      _ = try? engine.recordActivity(
+        NewActivityEvent(
+          module: .performance,
+          action: "remove_startup_item",
+          title: L10n.tr("perf.startup.activity.removeTitle", item.label),
+          detail: plistPath,
+          reclaimedBytes: 0,
+          itemCount: 1,
+          status: .succeeded
+        )
+      )
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  /// 打开系统设置的登录项与后台扩展页面以便管理受 BTM 保护项。
+  public func openLoginItemsSystemSettings() {
+    _ = MacOSHostServices.openLoginItemsSettings()
+  }
+
+  /// 在访达中定位指定启动项的属性列表或程序文件。
+  public func revealStartupItemInFinder(_ item: GlobalStartupItem) {
+    guard let targetPath = item.plistPath ?? item.programPath else { return }
+    MacOSHostServices.revealInFinder(path: targetPath)
+  }
+
+  /// 校验用户输入的管理员密码并恢复阻塞等待的 launchctl 提权回调。
+  public func submitSudoPassword(
+    _ password: String
+  ) async -> MacOSHostServices.AdminPasswordValidationResult {
+    guard let currentPrompt = pendingSudoPrompt else {
+      return .failed(L10n.tr("perf.sudo.expired"))
+    }
+    let result = await sudoPasswordValidator(password)
+    guard result == .valid else {
+      return result
+    }
+    guard pendingSudoPrompt?.id == currentPrompt.id else {
+      return .failed(L10n.tr("perf.sudo.expired"))
+    }
+    let continuation = pendingSudoContinuation
+    pendingSudoContinuation = nil
+    pendingSudoPrompt = nil
+    continuation?(password)
+    return .valid
+  }
+
+  /// 取消当前管理员密码弹窗并向阻塞中的提权线程返回空密码以中止提权。
+  public func cancelSudoPrompt() {
+    let continuation = pendingSudoContinuation
+    pendingSudoContinuation = nil
+    pendingSudoPrompt = nil
+    continuation?(nil)
+  }
+
+  /// 关闭登录与后台项区域的顶部状态提示横幅。
+  public func dismissStartupNotice() {
+    startupNotice = nil
+  }
+
+  /// 在后台线程阻塞等待主线程弹窗完成管理员密码授权。
+  nonisolated func requestSudoPasswordBlocking(
+    _ request: SudoPromptRequest,
+    label: String,
+    enabled: Bool
+  ) -> String? {
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = Mutex<String?>(nil)
+    let verb = enabled ? "enable/bootstrap" : "disable/bootout"
+    let preview = "sudo /bin/launchctl \(verb) \(label)"
+
+    Task { @MainActor [weak self] in
+      guard let self, self.activeLaunchToggleOperationID == request.operationID else {
+        semaphore.signal()
+        return
+      }
+      self.pendingSudoContinuation = { password in
+        box.withLock { $0 = password }
+        semaphore.signal()
+      }
+      self.pendingSudoPrompt = PerformancePendingSudoPrompt(
+        operationID: request.operationID,
+        label: label,
+        commandPreview: preview,
+        prompt: request.prompt,
+        attempt: request.attempt
+      )
+    }
+
+    semaphore.wait()
+    return box.withLock { $0 }
+  }
+
+  /// 在本地内存清单中立即反映单项后台服务的最新启停状态。
+  private func applyLocalStartupToggle(itemID: String, enabled: Bool) {
+    let updatedLogins = startupInventory.loginItems.map {
+      $0.id == itemID ? $0.withEnabled(enabled) : $0
+    }
+    let updatedBackground = startupInventory.backgroundItems.map {
+      $0.id == itemID ? $0.withEnabled(enabled) : $0
+    }
+    rebuildStartupInventory(logins: updatedLogins, background: updatedBackground)
+  }
+
+  /// 在本地内存清单中移除已移入废纸篓的启动项并重算汇总计数。
+  private func removeLocalStartupItem(itemID: String) {
+    let remainingLogins = startupInventory.loginItems.filter { $0.id != itemID }
+    let remainingBackground = startupInventory.backgroundItems.filter { $0.id != itemID }
+    rebuildStartupInventory(logins: remainingLogins, background: remainingBackground)
+  }
+
+  /// 根据更新后的登录与后台列表重算孤立数与运行数。
+  private func rebuildStartupInventory(
+    logins: [GlobalStartupItem],
+    background: [GlobalStartupItem]
+  ) {
+    let combined = logins + background
+    startupInventory = GlobalStartupInventory(
+      loginItems: logins,
+      backgroundItems: background,
+      orphanedCount: UInt32(combined.filter(\.isOrphaned).count),
+      runningCount: UInt32(combined.filter(\.isRunning).count),
+      scannedAtEpochSecs: startupInventory.scannedAtEpochSecs
+    )
+  }
+}

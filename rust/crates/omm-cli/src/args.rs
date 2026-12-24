@@ -75,6 +75,14 @@ pub enum Command {
         #[command(subcommand)]
         action: ExtensionsCommand,
     },
+    /// Inventory global Login Items, LaunchAgents, LaunchDaemons, and orphaned helpers
+    LaunchItems,
+    /// Sample top running heavy CPU/memory processes with system protection indicators
+    Processes {
+        /// Maximum process rows printed in table mode
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。

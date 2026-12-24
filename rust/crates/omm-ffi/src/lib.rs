@@ -3,14 +3,17 @@
 mod conversions_cleanup;
 mod conversions_extensions;
 mod conversions_maintenance;
+mod conversions_processes;
 mod conversions_smart_care;
 mod conversions_software;
 mod conversions_storage;
 mod handle;
 mod handle_extensions;
+mod handle_processes;
 mod models_cleanup;
 mod models_extensions;
 mod models_maintenance;
+mod models_processes;
 mod models_smart_care;
 mod models_software;
 mod models_storage;
@@ -32,6 +35,10 @@ pub use models_maintenance::{
     FfiMaintenanceRunReport, FfiMaintenanceRunRequest, FfiMaintenanceTaskDescriptor,
     FfiMaintenanceTaskId, FfiMaintenanceTaskResult, FfiMaintenanceTaskStatus,
     FfiMaintenanceVolumeOption, MaintenanceLogListener,
+};
+pub use models_processes::{
+    FfiBackgroundItemKind, FfiGlobalStartupInventory, FfiGlobalStartupItem, FfiProcessActionResult,
+    FfiProcessSample, FfiProcessSignalKind, FfiProcessSnapshot,
 };
 pub use models_smart_care::{
     FfiHealthGrade, FfiHealthScoreFactor, FfiMacHealthScore, FfiRecommendationPriority,

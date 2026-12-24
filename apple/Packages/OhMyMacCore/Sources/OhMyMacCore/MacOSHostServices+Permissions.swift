@@ -144,6 +144,50 @@ extension MacOSHostServices {
     }
   }
 
+  /// 打开系统设置的通用登录项与后台扩展管理界面。
+  @MainActor
+  @discardableResult
+  public static func openLoginItemsSettings() -> Bool {
+    let modernURL = URL(
+      string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+    )
+    if let modernURL, NSWorkspace.shared.open(modernURL) {
+      return true
+    }
+    let fallbackURL = URL(string: "x-apple.systempreferences:com.apple.preference.users")
+    if let fallbackURL {
+      return NSWorkspace.shared.open(fallbackURL)
+    }
+    return false
+  }
+
+  /// 采集当前桌面端运行应用的名称、包标识与安全无响应启发式状态叠加表。
+  @MainActor
+  public static func runningApplicationProcessOverlays(
+    referenceDate: Date = Date()
+  ) -> [UInt32: RunningAppProcessOverlay] {
+    let hangLaunchThresholdSecs: TimeInterval = 15
+    var overlays: [UInt32: RunningAppProcessOverlay] = [:]
+    for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+      let rawPID = app.processIdentifier
+      guard rawPID > 0 else { continue }
+      let pid = UInt32(rawPID)
+      let isRegular = app.activationPolicy == .regular
+      let stalledLaunch =
+        isRegular && !app.isFinishedLaunching
+        && (app.launchDate.map { referenceDate.timeIntervalSince($0) > hangLaunchThresholdSecs }
+          ?? false)
+      overlays[pid] = RunningAppProcessOverlay(
+        pid: pid,
+        localizedName: app.localizedName,
+        bundleID: app.bundleIdentifier,
+        isRegularGuiApp: isRegular,
+        isUnresponsive: stalledLaunch
+      )
+    }
+    return overlays
+  }
+
   /// 重新启动当前运行的应用实例并在新实例拉起成功后退出旧进程
   @MainActor
   public static func relaunchCurrentApp() {

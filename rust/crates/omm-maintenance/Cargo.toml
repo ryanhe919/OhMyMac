@@ -9,6 +9,8 @@ publish = false
 libc.workspace = true
 omm-domain.workspace = true
 omm-scanner.workspace = true
+plist.workspace = true
+rayon.workspace = true
 rusqlite.workspace = true
 tokio.workspace = true
 

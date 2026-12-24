@@ -166,8 +166,64 @@ extension VisualRegressionTests {
     }
   }
 
+  /// 校验登录与后台项以及资源大户子视图在浅深色模式下的对比度与确定性渲染完整性。
+  @Test("Performance startup items and heavy consumers tabs render with light/dark contrast")
+  func performanceStartupAndProcessTabsVisualIntegrity() throws {
+    let outDir = try prepareOutputDirectory()
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+
+    try verifyLightDarkPair(
+      pairID: "contrast_performance_startup_items",
+      lightSpec: VisualCaptureSpec(
+        id: "core_performance_startup_light",
+        category: "integrity",
+        filename: "reg_49_performance_startup_light.png",
+        size: Self.standardWindowSize,
+        dark: false,
+        language: .chineseSimplified
+      ),
+      darkSpec: VisualCaptureSpec(
+        id: "core_performance_startup_dark",
+        category: "integrity",
+        filename: "reg_50_performance_startup_dark.png",
+        size: Self.standardWindowSize,
+        dark: true,
+        language: .chineseSimplified
+      ),
+      in: outDir
+    ) {
+      makePerformanceRootView(engine: engine, mode: .startupItems)
+    }
+
+    try verifyLightDarkPair(
+      pairID: "contrast_performance_processes",
+      lightSpec: VisualCaptureSpec(
+        id: "core_performance_processes_light",
+        category: "integrity",
+        filename: "reg_51_performance_processes_light.png",
+        size: Self.standardWindowSize,
+        dark: false,
+        language: .chineseSimplified
+      ),
+      darkSpec: VisualCaptureSpec(
+        id: "core_performance_processes_dark",
+        category: "integrity",
+        filename: "reg_52_performance_processes_dark.png",
+        size: Self.standardWindowSize,
+        dark: true,
+        language: .chineseSimplified
+      ),
+      in: outDir
+    ) {
+      makePerformanceRootView(engine: engine, mode: .processes)
+    }
+  }
+
   /// 构建确定性时间戳、回执与流式日志抽屉状态的性能维护状态容器。
-  private func makeDeterministicPerformanceStore(engine: MockOhMyMacEngine) -> PerformanceStore {
+  private func makeDeterministicPerformanceStore(
+    engine: MockOhMyMacEngine,
+    mode: PerformanceMode = .maintenance
+  ) -> PerformanceStore {
     let report = MaintenanceRunReport(
       results: [
         MaintenanceTaskResult(
@@ -221,12 +277,19 @@ extension VisualRegressionTests {
       initialOverview: MockOhMyMacEngine.sampleMaintenanceOverview,
       initialReport: report,
       initialLogEvents: logs,
-      initialLogDrawerExpanded: true
+      initialLogDrawerExpanded: true,
+      initialMode: mode,
+      initialStartupInventory: MockOhMyMacEngine.sampleStartupInventory,
+      initialProcessSnapshot: MockOhMyMacEngine.sampleProcessSnapshot,
+      runningAppOverlayProvider: { [:] }
     )
   }
 
   /// 构建确定性性能维护主窗口根视图用于零漂移视觉回归测试。
-  private func makePerformanceRootView(engine: MockOhMyMacEngine) -> RootSplitView {
+  private func makePerformanceRootView(
+    engine: MockOhMyMacEngine,
+    mode: PerformanceMode = .maintenance
+  ) -> RootSplitView {
     let fixedDate = Date(timeIntervalSince1970: 1_766_550_000)
     let smartCareStore = SmartCareStore(
       engine: engine,
@@ -252,7 +315,7 @@ extension VisualRegressionTests {
       initialSection: .performance,
       smartCareStore: smartCareStore,
       softwareStore: SoftwareStore(engine: engine, autoRefreshOnAppear: false),
-      performanceStore: makeDeterministicPerformanceStore(engine: engine)
+      performanceStore: makeDeterministicPerformanceStore(engine: engine, mode: mode)
     )
   }
 }

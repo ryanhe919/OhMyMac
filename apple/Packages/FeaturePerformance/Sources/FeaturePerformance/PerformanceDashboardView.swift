@@ -1,4 +1,4 @@
-// 系统性能维护主工作区视图，呈现 Liquid Glass 内存仪表总览、8 大例程勾选清单与流式日志抽屉。
+// 系统性能治理主工作区视图，集成 8 大维护例程、全局登录与后台项及实时资源大户进程治理。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -6,12 +6,12 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// 承载 8 大系统维护任务勾选执行、风险权限说明、前后对比回执与实时日志抽屉的主视图。
+/// 承载性能维护、登录与后台项治理及实时资源大户进程监控三合一工作区的主视图。
 public struct PerformanceDashboardView: View {
   @Bindable private var store: PerformanceStore
   @Environment(\.macLayout) private var layout
 
-  /// 初始化系统性能维护主工作区视图。
+  /// 初始化系统性能治理主工作区视图。
   public init(store: PerformanceStore) {
     self.store = store
   }
@@ -19,31 +19,146 @@ public struct PerformanceDashboardView: View {
   public var body: some View {
     VStack(spacing: 0) {
       toolbar
-      OhMyMacScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          heroCard
-          if let error = store.lastError {
-            errorBanner(error)
-          }
-          if let report = store.lastReport {
-            completionBanner(report)
-          }
-          tasksSection
-          MaintenanceLogDrawerView(store: store)
+      Group {
+        switch store.mode {
+        case .maintenance:
+          maintenanceWorkspace
+        case .startupItems:
+          LoginAndBackgroundView(store: store)
+        case .processes:
+          HeavyConsumersView(store: store)
         }
-        .padding(.vertical, 6)
-        .padding(.bottom, 16)
       }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
     .task {
       await store.loadOverviewIfNeeded()
+    }
+    .onChange(of: store.mode) { _, newMode in
+      if newMode != .processes {
+        store.stopProcessAutoRefresh()
+      }
+    }
+    .sheet(item: $store.pendingSudoPrompt) { prompt in
+      PerformanceSudoSheet(
+        prompt: prompt,
+        onSubmit: { password in
+          await store.submitSudoPassword(password)
+        },
+        onCancel: {
+          store.cancelSudoPrompt()
+        }
+      )
+    }
+    .alert(
+      L10n.tr("perf.startup.trash.title"),
+      isPresented: Binding(
+        get: { store.pendingTrashStartupItem != nil },
+        set: { presented in
+          if !presented { store.cancelTrashStartupItem() }
+        }
+      ),
+      presenting: store.pendingTrashStartupItem
+    ) { _ in
+      Button(L10n.tr("perf.startup.trash.confirm"), role: .destructive) {
+        Task { await store.confirmTrashStartupItem() }
+      }
+      Button(L10n.tr("common.cancel"), role: .cancel) {
+        store.cancelTrashStartupItem()
+      }
+    } message: { item in
+      Text(
+        L10n.tr(
+          "perf.startup.trash.message",
+          item.displayName,
+          item.shortPlistPath ?? item.label
+        )
+      )
+    }
+    .alert(
+      quitAlertTitle,
+      isPresented: Binding(
+        get: { store.pendingQuitRequest != nil },
+        set: { presented in
+          if !presented { store.cancelTerminateProcess() }
+        }
+      ),
+      presenting: store.pendingQuitRequest
+    ) { request in
+      Button(
+        request.signal == .forceKill
+          ? L10n.tr("perf.process.action.forceQuit")
+          : L10n.tr("perf.process.action.gracefulQuit"),
+        role: .destructive
+      ) {
+        Task { await store.confirmTerminateProcess() }
+      }
+      Button(L10n.tr("common.cancel"), role: .cancel) {
+        store.cancelTerminateProcess()
+      }
+    } message: { request in
+      Text(
+        request.signal == .forceKill
+          ? L10n.tr("perf.process.confirm.forceMessage", String(request.process.pid))
+          : L10n.tr("perf.process.confirm.gracefulMessage", String(request.process.pid))
+      )
+    }
+  }
+
+  private var quitAlertTitle: String {
+    guard let request = store.pendingQuitRequest else { return "" }
+    return request.signal == .forceKill
+      ? L10n.tr("perf.process.confirm.forceTitle", request.process.name)
+      : L10n.tr("perf.process.confirm.gracefulTitle", request.process.name)
+  }
+
+  private var maintenanceWorkspace: some View {
+    OhMyMacScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        heroCard
+        if let error = store.lastError {
+          errorBanner(error)
+        }
+        if let report = store.lastReport {
+          completionBanner(report)
+        }
+        tasksSection
+        MaintenanceLogDrawerView(store: store)
+      }
+      .padding(.vertical, 6)
+      .padding(.bottom, 16)
     }
   }
 
   private var toolbar: some View {
     MacToolbar(L10n.tr("perf.title")) {
       FixedStatusPill(mode: statusPillMode)
-      Spacer(minLength: 8)
+
+      MacFloatingGlassBar(
+        selection: $store.mode,
+        options: PerformanceMode.allCases,
+        title: { $0.displayName },
+        badge: { mode in
+          if mode == .startupItems && store.startupOrphanCount > 0 {
+            return "\(store.startupOrphanCount)"
+          }
+          if mode == .processes && store.hungProcessCount > 0 {
+            return "\(store.hungProcessCount)"
+          }
+          return nil
+        }
+      )
+
+      Spacer(minLength: 6)
+
+      trailingToolbarControls
+    }
+  }
+
+  @ViewBuilder
+  private var trailingToolbarControls: some View {
+    switch store.mode {
+    case .maintenance:
       HStack(spacing: 8) {
         GlassBubbleButton(
           layout.narrow ? nil : L10n.tr("perf.action.toggleLogs"),
@@ -64,9 +179,7 @@ public struct PerformanceDashboardView: View {
           tooltip: L10n.tr("perf.action.refresh"),
           isDisabled: store.isRunning || store.isLoadingOverview
         ) {
-          Task {
-            await store.refreshOverview()
-          }
+          Task { await store.refreshOverview() }
         }
         .fixedSize()
 
@@ -91,6 +204,57 @@ public struct PerformanceDashboardView: View {
           }
           .fixedSize()
         }
+      }
+
+    case .startupItems:
+      HStack(spacing: 8) {
+        GlassSearchField(
+          text: $store.startupSearchText,
+          prompt: L10n.tr("perf.startup.searchPrompt")
+        )
+        .frame(width: layout.narrow ? 156 : 210)
+
+        GlassBubbleButton(
+          nil,
+          systemImage: "arrow.clockwise",
+          tooltip: L10n.tr("perf.action.refresh"),
+          isSpinning: store.isLoadingStartupItems,
+          isDisabled: store.isLoadingStartupItems
+        ) {
+          Task { await store.refreshStartupItems() }
+        }
+        .fixedSize()
+      }
+
+    case .processes:
+      HStack(spacing: 8) {
+        GlassSearchField(
+          text: $store.processSearchText,
+          prompt: L10n.tr("perf.process.searchPrompt")
+        )
+        .frame(width: layout.narrow ? 148 : 196)
+
+        GlassBubbleButton(
+          layout.narrow ? nil : L10n.tr("perf.process.toggle.autoRefresh"),
+          systemImage: store.autoRefreshProcesses ? "pause.circle.fill" : "play.circle",
+          tooltip: L10n.tr("perf.process.toggle.autoRefresh"),
+          tint: store.autoRefreshProcesses ? Theme.safeEmerald : nil,
+          isProminent: store.autoRefreshProcesses
+        ) {
+          store.toggleProcessAutoRefresh()
+        }
+        .fixedSize()
+
+        GlassBubbleButton(
+          nil,
+          systemImage: "arrow.clockwise",
+          tooltip: L10n.tr("perf.action.refresh"),
+          isSpinning: store.isSamplingProcesses,
+          isDisabled: store.isSamplingProcesses
+        ) {
+          Task { await store.refreshProcesses() }
+        }
+        .fixedSize()
       }
     }
   }
@@ -343,6 +507,38 @@ public struct PerformanceDashboardView: View {
   }
 
   private var statusPillMode: FixedStatusPill.Mode {
+    switch store.mode {
+    case .maintenance:
+      return maintenanceStatusPillMode
+    case .startupItems:
+      if store.isLoadingStartupItems {
+        return .busy(message: L10n.tr("perf.startup.status.loading"), fraction: 0.5)
+      }
+      return .idle(
+        text: L10n.tr(
+          "perf.startup.status.summary",
+          store.startupTotalCount,
+          store.startupOrphanCount
+        ),
+        tint: store.startupOrphanCount > 0 ? Theme.dangerCoral : Theme.safeEmerald
+      )
+    case .processes:
+      if store.isSamplingProcesses {
+        return .busy(message: L10n.tr("perf.process.status.sampling"), fraction: 0.5)
+      }
+      let heavyTotal = store.heavyCPUProcessCount + store.heavyMemoryProcessCount
+      return .idle(
+        text: L10n.tr(
+          "perf.process.status.summary",
+          Int(store.processSnapshot.totalProcessCount),
+          heavyTotal
+        ),
+        tint: store.hungProcessCount > 0 ? Theme.dangerCoral : Theme.accentBlue
+      )
+    }
+  }
+
+  private var maintenanceStatusPillMode: FixedStatusPill.Mode {
     if store.isRunning {
       return .busy(message: L10n.tr("perf.status.running"), fraction: 0.45)
     }
