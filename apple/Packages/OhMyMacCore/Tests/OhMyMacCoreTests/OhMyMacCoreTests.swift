@@ -1,17 +1,24 @@
+// 验证核心引擎集成扫描、安全护栏、深度清理、版本比较与更新检查行为。
+
 import Foundation
 import Testing
 
 @testable import OhMyMacCore
 
+/// 线程安全地收集异步扫描过程中上报的进度事件。
 private actor EventRecorder {
   private(set) var events: [ScanProgressEvent] = []
+
+  /// 追加一条新接收的扫描进度事件。
   func append(_ event: ScanProgressEvent) {
     events.append(event)
   }
 }
 
+/// 覆盖核心引擎跨语言集成与基础更新检查能力的测试套件。
 @Suite("OhMyMacCore UniFFI Integration")
 struct OhMyMacCoreTests {
+  /// 验证核心引擎健康信息、宿主机架构与已注册提供者列表。
   @Test("Rust engine reports health and registered providers")
   func rustEngineHealth() {
     let engine = RustOhMyMacEngine()
@@ -23,6 +30,7 @@ struct OhMyMacCoreTests {
     #expect(health.registeredProviders.contains("homebrew"))
   }
 
+  /// 验证异步软件扫描流式推送进度事件并刷新本地缓存列表。
   @Test("Rust engine executes async scan and streams progress events")
   func rustEngineAsyncScanStreamsProgress() async throws {
     let engine = RustOhMyMacEngine()
@@ -34,7 +42,6 @@ struct OhMyMacCoreTests {
       }
     }
 
-    // Allow detached listener tasks to flush.
     try await Task.sleep(for: .milliseconds(50))
     let events = await recorder.events
 
@@ -42,6 +49,7 @@ struct OhMyMacCoreTests {
     #expect(engine.cachedSoftware().count == items.count)
   }
 
+  /// 验证跨接口路径安全护栏拒绝系统路径、版本库目录与用户顶层目录。
   @Test("Rust safety guard blocks system paths, .git, and top-level user directories")
   func rustSafetyGuardEnforcedAcrossFFI() throws {
     let engine = RustOhMyMacEngine()
@@ -69,6 +77,7 @@ struct OhMyMacCoreTests {
     }
   }
 
+  /// 验证深度清理扫描准确识别重复文件与旧版安装包并计算可回收空间。
   @Test("Rust deep cleanup scans temp duplicates and multi-version installers across UniFFI")
   func rustDeepCleanupScanAcrossFFI() async throws {
     let engine = RustOhMyMacEngine()
@@ -130,6 +139,7 @@ struct OhMyMacCoreTests {
     #expect(report.totalReclaimableBytes > 0)
   }
 
+  /// 验证版本比较器对语义版本、构建号、字母补丁、预发布与修订号的排序准确性。
   @Test(
     "VersionComparator handles semantic, comma-build, patch letters, prereleases, and brew revision strings"
   )
@@ -147,6 +157,7 @@ struct OhMyMacCoreTests {
     #expect(VersionComparator.compare("1.99.0", "1.99") == .orderedSame)
   }
 
+  /// 验证已自行升级领先于包管理器记录的应用不会被误报为需要更新。
   @Test("UpdateCheckService prevents false outdated alerts for self-updated Cask apps")
   func updateCheckerRespectsSelfUpdatedCasks() async {
     let selfUpdatedITerm = SoftwareItem(
@@ -181,6 +192,7 @@ struct OhMyMacCoreTests {
     }
   }
 
+  /// 验证带字母补丁后缀的命令行软件包更新能够被准确识别为可用更新。
   @Test(
     "UpdateCheckService trusts brew outdated for Formulae with letter suffixes like tmux 3.8 -> 3.8a"
   )
@@ -215,6 +227,7 @@ struct OhMyMacCoreTests {
     }
   }
 
+  /// 验证应用存储分解扫描在存在系统权限受限目录时保持稳定返回。
   @Test("Rust engine inspects app storage breakdown and global space without crashing on TCC dirs")
   func rustStorageAndSpaceInspection() async throws {
     let engine = RustOhMyMacEngine()

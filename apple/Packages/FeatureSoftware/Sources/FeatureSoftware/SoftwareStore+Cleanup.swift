@@ -1,0 +1,284 @@
+// 安全移入废纸篓确认、运行中应用保护与全局空间选择逻辑。
+
+import Foundation
+import OhMyMacCore
+
+extension SoftwareStore {
+  /// 检查安全前置条件并发起文件移入废纸篓的确认弹窗请求。
+  public func requestTrash(
+    artifacts: [AssociatedArtifact],
+    title: String,
+    subtitle: String,
+    isDestructiveUninstall: Bool,
+    isDestructiveReset: Bool = false,
+    relatedApps: [SoftwareItem]
+  ) {
+    guard !isUpgrading else {
+      lastError = L10n.tr("store.error.upgradeRunningBeforeTrash")
+      return
+    }
+    guard !artifacts.isEmpty else { return }
+    refreshRunningApplications()
+
+    Task { @MainActor in
+      let externalBrew = await MacOSHostServices.isHomebrewProcessRunningAsync()
+      let brewActive = isUpgrading || externalBrew
+      let filteredArtifacts =
+        brewActive
+        ? artifacts.filter { $0.category != .homebrewCache }
+        : artifacts
+      let skippedBrewCache = filteredArtifacts.count < artifacts.count
+
+      if filteredArtifacts.isEmpty, skippedBrewCache {
+        lastError = L10n.tr("store.error.brewCacheSkipped")
+        return
+      }
+
+      let effectiveSubtitle =
+        skippedBrewCache
+        ? L10n.tr("store.status.skippedBrewCacheNote", subtitle)
+        : subtitle
+      let running = relatedApps.filter { isRunning($0) }
+      pendingTrashRequest = TrashConfirmationRequest(
+        title: title,
+        subtitle: effectiveSubtitle,
+        isDestructiveUninstall: isDestructiveUninstall,
+        isDestructiveReset: isDestructiveReset,
+        artifacts: filteredArtifacts,
+        relatedApps: relatedApps,
+        runningApps: running
+      )
+    }
+  }
+
+  /// 收集批量勾选应用的精确关联文件并发起批量卸载确认。
+  public func requestBatchUninstallSelectedApps() async {
+    let visibleIDs = Set(filteredItems.map(\.id))
+    let selectedApps = items.filter {
+      batchSelectedAppIDs.contains($0.id) && visibleIDs.contains($0.id) && !$0.isProtected
+    }
+    guard !selectedApps.isEmpty else { return }
+
+    var allArtifacts: [AssociatedArtifact] = []
+    for app in selectedApps {
+      await loadBreakdown(for: app)
+      if let breakdown = breakdowns[app.id] {
+        let exacts = breakdown.artifacts.filter {
+          $0.confidence == .exact && $0.isSelectableForRemoval
+        }
+        allArtifacts.append(contentsOf: exacts)
+      }
+    }
+    guard !allArtifacts.isEmpty else {
+      lastError = L10n.tr("store.error.noRemovableFiles")
+      return
+    }
+    requestTrash(
+      artifacts: allArtifacts,
+      title: L10n.tr("store.status.batchUninstallTitle", selectedApps.count),
+      subtitle: L10n.tr("store.status.batchUninstallSubtitle"),
+      isDestructiveUninstall: true,
+      relatedApps: selectedApps
+    )
+  }
+
+  /// 执行文件移入废纸篓、退出关联运行中应用、刷新偏好缓存与回执更新。
+  public func executeTrash(
+    artifacts: [AssociatedArtifact],
+    quitRunningApps: [SoftwareItem],
+    isDestructiveReset: Bool = false
+  ) async {
+    guard !isMovingToTrash, !isUpgrading, !artifacts.isEmpty else { return }
+    isMovingToTrash = true
+    defer { isMovingToTrash = false }
+
+    let (refusedApps, quitFailures) = await terminateRunningAppsForTrash(quitRunningApps)
+    let blockedArtifactIDs = collectBlockedArtifactIDs(for: refusedApps, in: artifacts)
+    let afterQuitArtifacts = artifacts.filter { !blockedArtifactIDs.contains($0.id) }
+    let (allowedArtifacts, blockedBrewFailures) = await filterArtifactsForActiveBrew(
+      afterQuitArtifacts)
+
+    let rawReport = await MacOSHostServices.moveArtifactsToTrash(
+      allowedArtifacts, validatedBy: engine)
+
+    await flushDefaultsCacheIfNeeded(
+      artifacts: allowedArtifacts,
+      quitRunningApps: quitRunningApps,
+      refusedApps: refusedApps,
+      isDestructiveReset: isDestructiveReset
+    )
+
+    let report = TrashExecutionReport(
+      movedCount: rawReport.movedCount,
+      freedBytes: rawReport.freedBytes,
+      movedPaths: rawReport.movedPaths,
+      failures: rawReport.failures + quitFailures + blockedBrewFailures
+    )
+    self.pendingTrashRequest = nil
+    self.lastTrashReceipt = report
+    self.batchSelectedAppIDs.removeAll()
+    self.isBatchSelectionMode = false
+
+    let removedBinaries = allowedArtifacts.contains { $0.category == .appBinary }
+    await refreshAfterTrash(removedBinaries: removedBinaries)
+  }
+
+  /// 清除当前展示的废纸篓执行回执横幅。
+  public func dismissTrashReceipt() {
+    lastTrashReceipt = nil
+  }
+
+  /// 计算全局空间报告中默认可安全勾选的清理文件标识集合。
+  public static func defaultSafeSpaceSelection(
+    from report: GlobalSpaceReport,
+    includeSystem: Bool
+  ) -> Set<String> {
+    var ids = Set<String>()
+    for summary in report.appCacheSummaries {
+      if !includeSystem && summary.isProtected { continue }
+      for art in summary.artifacts where art.safeToClean && art.isSelectableForRemoval {
+        ids.insert(art.id)
+      }
+    }
+    for quick in report.quickCleanItems where quick.safeToClean && quick.isSelectableForRemoval {
+      ids.insert(quick.id)
+    }
+    for group in report.orphanGroups where group.confidence == .exact {
+      for art in group.artifacts where art.safeToClean && art.isSelectableForRemoval {
+        ids.insert(art.id)
+      }
+    }
+    return ids
+  }
+
+  /// 一键勾选当前全局空间报告中所有安全可清理项目。
+  public func selectAllSafeSpaceItems() {
+    guard let report = spaceReport else { return }
+    selectedSpaceArtifactIDs = Self.defaultSafeSpaceSelection(
+      from: report,
+      includeSystem: includeSystemAppCaches
+    )
+  }
+
+  /// 汇总当前全局空间清理页全部可选的去重文件列表。
+  public func allSelectableSpaceArtifacts() -> [AssociatedArtifact] {
+    guard let report = spaceReport else { return [] }
+    var map: [String: AssociatedArtifact] = [:]
+    for summary in report.appCacheSummaries {
+      if !includeSystemAppCaches && summary.isProtected { continue }
+      for art in summary.artifacts { map[art.id] = art }
+    }
+    for q in report.quickCleanItems { map[q.id] = q }
+    for g in report.orphanGroups {
+      for art in g.artifacts { map[art.id] = art }
+    }
+    return Array(map.values)
+  }
+
+  /// 返回当前勾选且未被升级锁定保护的全局空间清理文件列表。
+  public func selectedSpaceArtifacts() -> [AssociatedArtifact] {
+    allSelectableSpaceArtifacts().filter { art in
+      if isHomebrewCacheProtected && art.category == .homebrewCache {
+        return false
+      }
+      return selectedSpaceArtifactIDs.contains(art.id)
+    }
+  }
+
+  /// 逐一请求退出指定运行中应用并记录未能退出的应用和失败信息。
+  private func terminateRunningAppsForTrash(_ apps: [SoftwareItem]) async -> (
+    refused: [SoftwareItem], failures: [TrashFailure]
+  ) {
+    var refusedApps: [SoftwareItem] = []
+    var quitFailures: [TrashFailure] = []
+    for app in apps {
+      let closed = await MacOSHostServices.terminateApplication(
+        bundleID: app.bundleID,
+        installPath: app.installPath
+      )
+      if !closed {
+        refusedApps.append(app)
+        quitFailures.append(
+          TrashFailure(
+            path: app.installPath,
+            reason: L10n.tr("store.status.refusedQuit", app.name)
+          )
+        )
+      }
+    }
+    return (refusedApps, quitFailures)
+  }
+
+  /// 收集因拒绝退出而必须跳过移除的关联文件标识集合。
+  private func collectBlockedArtifactIDs(
+    for refusedApps: [SoftwareItem],
+    in artifacts: [AssociatedArtifact]
+  ) -> Set<String> {
+    var blockedArtifactIDs = Set<String>()
+    for app in refusedApps {
+      if let breakdown = breakdowns[app.id] {
+        for art in breakdown.artifacts { blockedArtifactIDs.insert(art.id) }
+      }
+      if let summary = spaceReport?.appCacheSummaries.first(where: { $0.appID == app.id }) {
+        for art in summary.artifacts { blockedArtifactIDs.insert(art.id) }
+      }
+      for art in artifacts {
+        if art.path == app.installPath
+          || (app.bundleID.map { art.path.localizedCaseInsensitiveContains($0) } ?? false)
+        {
+          blockedArtifactIDs.insert(art.id)
+        }
+      }
+    }
+    return blockedArtifactIDs
+  }
+
+  /// 在 Homebrew 运行期间过滤掉下载缓存文件并生成跳过失败说明。
+  private func filterArtifactsForActiveBrew(
+    _ artifacts: [AssociatedArtifact]
+  ) async -> (allowed: [AssociatedArtifact], failures: [TrashFailure]) {
+    let externalBrew = await MacOSHostServices.isHomebrewProcessRunningAsync()
+    let brewActive = isUpgrading || externalBrew
+    guard brewActive else { return (artifacts, []) }
+    let allowed = artifacts.filter { $0.category != .homebrewCache }
+    let failures =
+      artifacts
+      .filter { $0.category == .homebrewCache }
+      .map {
+        TrashFailure(path: $0.path, reason: L10n.tr("store.status.brewBusyCacheSkipped"))
+      }
+    return (allowed, failures)
+  }
+
+  /// 在应用重置或清理偏好文件后刷新对应应用的系统偏好缓存。
+  private func flushDefaultsCacheIfNeeded(
+    artifacts: [AssociatedArtifact],
+    quitRunningApps: [SoftwareItem],
+    refusedApps: [SoftwareItem],
+    isDestructiveReset: Bool
+  ) async {
+    let removedPrefs = artifacts.contains { $0.category == .preferences }
+    guard isDestructiveReset || removedPrefs else { return }
+    let related = pendingTrashRequest?.relatedApps ?? quitRunningApps
+    let refusedIDs = Set(refusedApps.map(\.id))
+    for app in related where !refusedIDs.contains(app.id) {
+      if let bid = app.bundleID, !bid.isEmpty {
+        _ = try? await engine.clearAppDefaultsCache(bundleID: bid)
+      }
+    }
+  }
+
+  /// 在废纸篓操作结束后按是否卸载应用本体刷新对应视图缓存与空间报告。
+  private func refreshAfterTrash(removedBinaries: Bool) async {
+    if removedBinaries {
+      breakdowns.removeAll()
+      inspectingFilesForAppID = nil
+      await refresh(triggerBackgroundEnrichment: true)
+      return
+    }
+    if let focused = inspectingFilesItem ?? selectedItem {
+      await loadBreakdown(for: focused, force: true)
+    }
+    await loadGlobalSpace(force: true)
+  }
+}

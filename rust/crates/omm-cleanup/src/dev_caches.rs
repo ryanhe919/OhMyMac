@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+//! 开发者工具链与包管理器全局缓存目录扫描。
+
+use std::path::{Path, PathBuf};
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
@@ -6,8 +8,9 @@ use omm_domain::{
 use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs, now_epoch_secs};
 use rayon::prelude::*;
 
-const MIN_CACHE_BYTES: u64 = 5 * 1_048_576; // 5 MB
+const MIN_CACHE_BYTES: u64 = 5 * 1_048_576; // 开发者缓存纳入扫描的最小体积阈值
 
+/// 描述单个开发者工具缓存目录的扫描与风险规则。
 struct DevCacheRule {
     id: &'static str,
     ecosystem: &'static str,
@@ -19,6 +22,7 @@ struct DevCacheRule {
 }
 
 const DEV_CACHE_RULES: &[DevCacheRule] = &[
+    // 常见开发者包管理与构建工具全局缓存规则表
     DevCacheRule {
         id: "homebrew_cache",
         ecosystem: "Homebrew",
@@ -210,6 +214,7 @@ const DEV_CACHE_RULES: &[DevCacheRule] = &[
     },
 ];
 
+/// 扫描当前用户主目录下的常见开发者工具缓存。
 pub fn scan_dev_tool_caches(config: &CleanupConfig) -> Vec<CleanupItem> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
@@ -217,8 +222,9 @@ pub fn scan_dev_tool_caches(config: &CleanupConfig) -> Vec<CleanupItem> {
     scan_dev_tool_caches_in(&home, config, MIN_CACHE_BYTES)
 }
 
+/// 在指定主目录与最小体积阈值下扫描开发者工具缓存。
 pub fn scan_dev_tool_caches_in(
-    home: &std::path::Path,
+    home: &Path,
     config: &CleanupConfig,
     min_bytes: u64,
 ) -> Vec<CleanupItem> {
@@ -226,52 +232,7 @@ pub fn scan_dev_tool_caches_in(
 
     let mut items: Vec<CleanupItem> = DEV_CACHE_RULES
         .par_iter()
-        .filter_map(|rule| {
-            let path = home.join(rule.rel_path);
-            if !path.is_dir() {
-                return None;
-            }
-            let path_str = path.to_string_lossy().to_string();
-            if config.is_ignored(&path_str) {
-                return None;
-            }
-            let size_bytes = calculate_path_size_bytes(&path);
-            if size_bytes < min_bytes {
-                return None;
-            }
-            let mtime = mtime_epoch_secs(&path);
-            let inactive = mtime.map(|ts| days_since(ts, now));
-
-            Some(CleanupItem {
-                id: format!("devcache:{}", rule.id),
-                category: CleanupCategory::DevToolCaches,
-                subcategory: rule.ecosystem.to_string(),
-                title: rule.title.to_string(),
-                target_path: path_str.clone(),
-                resource_id: path_str,
-                size_bytes,
-                last_modified_epoch_secs: mtime,
-                inactive_days: inactive,
-                risk: if rule.safe {
-                    CleanupRiskLevel::Safe
-                } else {
-                    CleanupRiskLevel::ReviewRequired
-                },
-                action: CleanupActionKind::MoveToTrash,
-                recommended_selected: rule.safe,
-                reason: rule.reason.to_string(),
-                rebuild_hint: Some(rule.rebuild_hint.to_string()),
-                group_id: None,
-                group_title: None,
-                is_group_primary: false,
-                project_root: None,
-                protection_reason: None,
-                metadata_notes: vec![
-                    format!("工具链：{}", rule.ecosystem),
-                    "类型：全局包管理下载缓存".to_string(),
-                ],
-            })
-        })
+        .filter_map(|rule| build_dev_cache_item(home, rule, config, min_bytes, now))
         .collect();
 
     items.sort_by(|a, b| {
@@ -280,4 +241,58 @@ pub fn scan_dev_tool_caches_in(
             .then_with(|| a.title.cmp(&b.title))
     });
     items
+}
+
+/// 根据单条开发者缓存规则评估目录并构造清理项。
+fn build_dev_cache_item(
+    home: &Path,
+    rule: &DevCacheRule,
+    config: &CleanupConfig,
+    min_bytes: u64,
+    now: i64,
+) -> Option<CleanupItem> {
+    let path = home.join(rule.rel_path);
+    if !path.is_dir() {
+        return None;
+    }
+    let path_str = path.to_string_lossy().to_string();
+    if config.is_ignored(&path_str) {
+        return None;
+    }
+    let size_bytes = calculate_path_size_bytes(&path);
+    if size_bytes < min_bytes {
+        return None;
+    }
+    let mtime = mtime_epoch_secs(&path);
+    let inactive = mtime.map(|ts| days_since(ts, now));
+
+    Some(CleanupItem {
+        id: format!("devcache:{}", rule.id),
+        category: CleanupCategory::DevToolCaches,
+        subcategory: rule.ecosystem.to_string(),
+        title: rule.title.to_string(),
+        target_path: path_str.clone(),
+        resource_id: path_str,
+        size_bytes,
+        last_modified_epoch_secs: mtime,
+        inactive_days: inactive,
+        risk: if rule.safe {
+            CleanupRiskLevel::Safe
+        } else {
+            CleanupRiskLevel::ReviewRequired
+        },
+        action: CleanupActionKind::MoveToTrash,
+        recommended_selected: rule.safe,
+        reason: rule.reason.to_string(),
+        rebuild_hint: Some(rule.rebuild_hint.to_string()),
+        group_id: None,
+        group_title: None,
+        is_group_primary: false,
+        project_root: None,
+        protection_reason: None,
+        metadata_notes: vec![
+            format!("工具链：{}", rule.ecosystem),
+            "类型：全局包管理下载缓存".to_string(),
+        ],
+    })
 }

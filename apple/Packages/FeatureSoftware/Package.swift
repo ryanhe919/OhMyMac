@@ -19,6 +19,11 @@ let package = Package(
       name: "FeatureSoftware",
       dependencies: ["OhMyMacCore", "OhMyMacUI"],
       path: "Sources/FeatureSoftware"
-    )
+    ),
+    .testTarget(
+      name: "FeatureSoftwareTests",
+      dependencies: ["FeatureSoftware", "OhMyMacCore", "OhMyMacUI"],
+      path: "Tests/FeatureSoftwareTests"
+    ),
   ]
 )

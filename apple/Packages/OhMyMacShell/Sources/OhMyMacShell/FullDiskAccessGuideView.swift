@@ -1,3 +1,5 @@
+// 完全磁盘访问权限图文引导视图及相关辅助控件。
+
 import AppKit
 import OhMyMacCore
 import OhMyMacUI
@@ -5,6 +7,7 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 展示完全磁盘访问权限四步图文授权流程的弹窗视图。
 public struct FullDiskAccessGuideView: View {
   @State private var status: FullDiskAccessStatus
   @State private var hasOpenedSettings: Bool
@@ -15,6 +18,7 @@ public struct FullDiskAccessGuideView: View {
   private let onClose: (() -> Void)?
   @Environment(\.dismiss) private var dismiss
 
+  /// 初始化完全磁盘访问权限图文引导视图。
   public init(
     initialStatus: FullDiskAccessStatus? = nil,
     initialHasOpenedSettings: Bool = false,
@@ -170,6 +174,7 @@ public struct FullDiskAccessGuideView: View {
     { _ in refresh() }
   }
 
+  /// 渲染带步骤编号的引导条目容器。
   private func step<Content: View>(_ number: Int, @ViewBuilder content: () -> Content) -> some View
   {
     HStack(alignment: .top, spacing: 13) {
@@ -183,6 +188,7 @@ public struct FullDiskAccessGuideView: View {
     .frame(minHeight: number == 2 ? 163 : 77, alignment: .leading)
   }
 
+  /// 渲染单个步骤的标题与说明文本。
   private func description(_ title: String, _ note: String) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       MacSectionTitle(title)
@@ -190,16 +196,19 @@ public struct FullDiskAccessGuideView: View {
     }
   }
 
+  /// 重新检测完全磁盘访问权限状态并记录检查时间。
   private func refresh() {
     status = onRefreshStatus()
     lastChecked = Date()
   }
 
+  /// 关闭当前权限引导视图。
   private func close() {
     if let onClose { onClose() } else { dismiss() }
   }
 }
 
+/// 提供应用路径复制与访达定位操作栏视图。
 struct AccessPathActions: View {
   let status: FullDiskAccessStatus
   @State private var copied = false
@@ -233,6 +242,7 @@ struct AccessPathActions: View {
   }
 }
 
+/// 展示系统权限开关样式的示意视图。
 struct AccessSwitchIllustration: View {
   var body: some View {
     Toggle(L10n.tr("fda.switchLabel"), isOn: .constant(true))

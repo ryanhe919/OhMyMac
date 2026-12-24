@@ -1,41 +1,64 @@
-# OhMyMac CI/CD、Google 规范与版本发布指南
+# OhMyMac CI/CD、企业级规范与版本发布指南
 
-## 1. Google 开源代码风格与命名检查（CI）
+## 1. 企业级静态代码质量、安全与风格门禁
 
-仓库统一在 `.github/workflows/ci.yml` 与本地 `just lint`（调用 `scripts/check-style.sh`）中强制校验以下规则：
+仓库统一在 `.github/workflows/ci.yml` 与本地 `just lint`（调用 `scripts/check-style.sh`）中强制校验完整规范（详细规则见 [docs/code-standards.md](code-standards.md)）：
 
-| 语言 | 规范基线 | 校验工具与配置 | 文件 / 符号命名要求 |
-| :--- | :--- | :--- | :--- |
-| **Swift** | Google Swift Style Guide | `swift format lint --strict` + `swift format format`（`.swift-format`：2 空格缩进、100 列宽、导入排序、`AlwaysUseLowerCamelCase`、`TypeNamesShouldBeCapitalized`、`IdentifiersMustBeASCII`） | 文件：`UpperCamelCase.swift` 或 `Type+Category.swift`；类型：`UpperCamelCase`；函数：`lowerCamelCase` |
-| **Rust** | Google / Official Rust Style | `cargo fmt --all -- --check`（`rust/rustfmt.toml`）+ `cargo clippy --workspace --all-targets -- -D warnings -D non_snake_case -D non_camel_case_types -D non_upper_case_globals` | Crate 目录：`kebab-case`；文件：`snake_case.rs`；函数：`snake_case`；类型：`UpperCamelCase` |
-| **Shell** | Google Shell Style Guide | `shellcheck scripts/*.sh` + `scripts/check_naming.py` | 文件：小写 `kebab-case.sh` / `snake_case.sh`；必须含 `#!/usr/bin/env bash` 与 `set -euo pipefail`；函数：`snake_case` |
-| **Python** | Google Python Style Guide | `scripts/check_naming.py`（AST 静态分析） | 文件：`snake_case.py`；类：`UpperCamelCase`；函数：`snake_case` |
+| 维度 | 校验工具与配置 | 强制基线 |
+| :--- | :--- | :--- |
+| **注释与复杂度** | `scripts/check_code_quality.py` | 统一中文功能注释（文件头 + 全量类/函数 + 常量行内说明）、函数体内零注释、单文件 ≤ 600 行、单函数 ≤ 100 行、嵌套深度 ≤ 4、常规函数参数 ≤ 6 |
+| **Swift 风格与安全** | `swift format lint --strict` + `swift format format`（`.swift-format`） | Google Swift 规范、Swift 6 严格并发、零强制解包（`NeverForceUnwrap`）、零 `try!`/`as!`、零隐式解包可选值 |
+| **Rust 风格与安全** | `cargo fmt --check` + `cargo clippy`（`rust/clippy.toml`） | `-D warnings`、命名规范、`too_many_arguments (≤6)`、`too_many_lines (≤100)`、生产代码零 `unwrap()`/`expect()` |
+| **供应链与静态安全** | `cargo-deny`（`rust/deny.toml`）+ `scripts/quality/rules_security.py` | CVE 漏洞与许可证合规、防密钥泄露、Entitlements / Info.plist 最小权限不变量、Workflow 最小 `permissions` |
+| **架构分层边界** | `scripts/quality/rules_architecture.py` | Swift 单向分层（`OhMyMacUI` 禁引 `OhMyMacCore`、`Feature*` 禁引 FFI 绑定）、Rust 单向 DAG、零未使用依赖、中英文本地化键 100% 一致 |
+| **Shell 与 Python** | `shellcheck scripts/*.sh` + `scripts/check_code_quality.py` | 严格模式 `set -euo pipefail`、AST 复杂度与命名校验 |
 
 ### 本地常用命令
 
 ```bash
-# 一键按 Google 规范自动格式化 Swift 与 Rust 代码
+# 安装本地 Git pre-commit 静态质量门禁钩子
+just install-hooks
+
+# 一键格式化全部 Swift 与 Rust 代码
 just format
 
-# 运行完整规范检查（命名 + 格式化 + Lint + Clippy + ShellCheck）
+# 运行完整企业级规范检查（注释/行数/复杂度/架构/安全/风格/Clippy/ShellCheck）
 just lint
 
-# 运行全部测试（Rust 单元测试 + Swift UniFFI/更新器测试 + 视觉回归测试）
-just test
+# 快速运行静态质量门禁（毫秒级）
+just lint-fast
 
-# 完整模拟 CI（规范检查 + 全部测试）
-just check
+# 按维度独立运行五大类测试
+just test-unit
+just test-security
+just test-stress
+just test-e2e
+just visual-test
+
+# 运行全量测试矩阵并生成分类耗时报告（输出至 build/test-report.md）
+just test-report
 ```
 
 ---
 
-## 2. CI 测试矩阵
+## 2. 高并发企业级 CI 流水线（精准匹配 GitHub 开源并发配额）
 
-每次向 `main` 推送或提交 Pull Request 时，`.github/workflows/ci.yml` 在 Apple Silicon `macos-26` Runner 上并行执行：
+GitHub 开源免费额度总并发为 20（Linux Runner 秒级启动，`macos-15` GA Apple Silicon 池满配 5 并发且内置 Xcode 26.3 / macOS 26.2 SDK，彻底避开 `macos-26` 预览节点排队拥塞）。`.github/workflows/ci.yml` 顶层声明最小权限 `permissions: contents: read`，采用 **9 个三阶段并行 Job**（3 个 Linux 零排队门禁 + Stage 1 单路 macOS + Stage 2 四路 macOS 满速扇出）：
 
-1. **Google Style & Naming**：命名规范、`swift format lint --strict`、格式一致性、`cargo fmt`、`cargo clippy -D warnings`、`shellcheck`。
-2. **Rust Workspace Tests & CLI Smoke**：`cargo test --workspace --all-targets` + `omm ping` / `omm check-safety` 冒烟测试。
-3. **Swift Tests, Visual Verification & App Build**：编译 Rust UniFFI `XCFramework` → 运行 `OhMyMacCore`（含 UniFFI 集成与更新器单元测试）→ 运行 `OhMyMacShell`（23 组视觉与防抖测试，截图作为 Artifact 上传）→ XcodeGen 生成工程并 `xcodebuild` 验证完整 `OhMyMac.app` 编译通过。
+### Stage 1（T=0 立即并行启动：3 路 Linux + 1 路 macOS）
+1. **`static-quality-gate`**（`ubuntu-latest`）：`scripts/check_code_quality.py` 全量门禁 + `shellcheck`（约 6–8s）。
+2. **`rust-supply-chain-audit`**（`ubuntu-latest`）：`cargo fmt --check` + `cargo-deny`（CVE / 许可证 / 来源校验，约 8s）。
+3. **`rust-clippy-linux`**（`ubuntu-latest`）：全工作区严格 Clippy 门禁（约 19s，不占用 macOS 配额）。
+4. **`rust-macos-tests-and-ffi`**（`macos-15` + Xcode 26）：单台热缓存 macOS Runner 连续运行 Rust Unit / Security / Stress / `omm` CLI E2E，并**单次**编译 `OhMyMacCoreFFI.xcframework` + UniFFI Swift 绑定上传为 Artifact 供 Stage 2 共享。
+
+### Stage 2（下载预编译 FFI Artifact 后 4 路 GA macOS 并行扇出，严守 ≤ 5 并发上限）
+5. **`swift-core-tests`**（`macos-15` + Xcode 26）：`OhMyMacCore` 单元测试（输出行覆盖率）+ 安全对抗 + UniFFI E2E + 并发吞吐压测。
+6. **`swift-style-ui-features`**（`macos-15` + Xcode 26）：全仓 Swift 严格风格与 4 路并发格式化比对 + `OhMyMacUI` + `FeatureSoftware` + `FeatureCleanup` 单元与压测。
+7. **`swift-visual-regression`**（`macos-15` + Xcode 26）：`OhMyMacShell` 视觉稳定性、0.0pt 防抖与严格像素/感知哈希回归，上传截图与 `visual-regression-report.json`。
+8. **`app-build-and-e2e-smoke`**（`macos-15` + Xcode 26）：XcodeGen 生成工程 + `xcodebuild` 构建 `OhMyMac.app` + `scripts/verify-app-bundle.sh` 产物冒烟校验。
+
+### Stage 3（统一汇总门禁）
+9. **`ci-gate-summary`**（`ubuntu-latest`）：汇总全部 8 个上游 Job 状态写入 `$GITHUB_STEP_SUMMARY`，作为分支保护单一必选门禁。
 
 ---
 
@@ -50,59 +73,20 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-`.github/workflows/release.yml` 会自动执行：
+`.github/workflows/release.yml` 顶层遵循最小只读权限，仅在最终发布 Job 按需申请 `contents: write`，流程包括：
 
-1. **Pre-Release 门禁**：完整运行 Google 规范检查与 Rust/Swift 全部测试，全部通过后才进入打包阶段。
-2. **版本注入**：自动提取 Tag 版本号（`v0.2.0` → `0.2.0`）并注入：
-   - `OhMyMac.app` 的 `CFBundleShortVersionString`（`MARKETING_VERSION`）与 `CFBundleVersion`（基于提交计数）
-   - Rust 内核 `omm-engine` 的 `OHMYMAC_RELEASE_VERSION`（应用与内核版本号自动一致）
-3. **打包与校验**：运行 `scripts/package-dmg.sh`（本地也可通过 `just package-dmg 0.2.0` 复现），生成：
-   - `OhMyMac-<version>-arm64.dmg`（含 `OhMyMac.app` 与 `Applications` 快捷方式）
-   - `OhMyMac-<version>-arm64.dmg.sha256`（SHA-256 完整性摘要）
-4. **发布 GitHub Release**：自动生成 Release Notes 并上传 `.dmg` 与 `.sha256` 资产；含 `-` 的版本（如 `v0.2.0-beta.1`）自动标记为 Pre-release。
+1. **Pre-Release 门禁**：完整运行企业级静态门禁、Rust 全量测试与全部 5 个 Swift Package 测试。
+2. **版本注入**：自动提取 Tag 版本号并注入 `OhMyMac.app` 的 `CFBundleShortVersionString` / `CFBundleVersion` 与 Rust 内核 `OHMYMAC_RELEASE_VERSION`。
+3. **打包与校验**：运行 `scripts/package-dmg.sh` 生成 `OhMyMac-<version>-arm64.dmg` 与 `.sha256`。
+4. **发布 GitHub Release**：自动生成 Release Notes 并上传资产；预发布版本自动标记 Pre-release。
 
-### 可选：升级到 Apple Developer ID 签名与公证（Notarization）
+### 可选：Apple Developer ID 签名与公证（Notarization）
 
-默认在未配置证书 Secret 时自动采用 **Ad-hoc 签名**，开箱即用。后续获取 Apple Developer 账号后，只需在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中添加以下 Secrets，Release 流水线即会自动启用正式签名与 Apple 公证（无需改代码）：
-
-| Secret 名称 | 说明 |
-| :--- | :--- |
-| `MACOS_CERTIFICATE_P12` | Base64 编码的 Developer ID Application `.p12` 证书 |
-| `MACOS_CERTIFICATE_PASSWORD` | `.p12` 证书导出密码 |
-| `DEVELOPER_ID_APPLICATION` | 签名身份全称（如 `Developer ID Application: Your Name (TEAMID)`） |
-| `APPLE_ID` | 用于 `notarytool` 公证的 Apple ID 邮箱（可选） |
-| `APPLE_APP_SPECIFIC_PASSWORD` | Apple ID 专用密码（可选） |
-| `APPLE_TEAM_ID` | Apple Developer Team ID（可选） |
+未配置证书 Secret 时自动采用 Ad-hoc 签名；配置 `MACOS_CERTIFICATE_P12`、`MACOS_CERTIFICATE_PASSWORD`、`DEVELOPER_ID_APPLICATION`（以及可选的 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`）后自动启用正式签名与公证。
 
 ---
 
-## 4. 软件内更新识别与定时检查功能
+## 4. 软件内更新识别与国际化（i18n）架构
 
-- **版本识别**：`AppUpdateManager` 读取应用包内 `CFBundleShortVersionString` 与 `OhMyMacGitHubRepository`，按 SemVer 2.0.0 规则比对 GitHub Releases 中的最新 Tag。
-- **定时检查更新**：
-  - 打开 **OhMyMac → 设置（`⌘,`）** 或点击侧边栏右上角齿轮图标，可配置：
-    - 开启 / 关闭 **自动定时检查更新**
-    - 检查频率：**仅启动时检查** / **每 6 小时** / **每天一次** / **每周一次**
-    - 是否接收 **Pre-release 预发布版本**
-  - 支持从菜单栏 **OhMyMac → 检查更新…** 或设置页随时手动立即检查。
-- **应用内更新提醒与 `.dmg` 下载校验**：
-  - 发现新版本后，侧边栏底部会自动浮现「发现新版本 vX.Y.Z」液态玻璃卡片。
-  - 点击可查看更新日志、**应用内流式下载 `.dmg`**（实时显示进度与字节数，支持随时取消）、自动核对 `.dmg.sha256` 摘要，并一键调用系统挂载打开 `.dmg` 完成拖拽覆盖升级；也可选择「跳过此版本」或「稍后」。
-- **公开仓库免密更新**：
-  - 仓库已公开，直接通过公开 GitHub Releases API 与公开资产链接检查并下载 `.dmg` 与 `.sha256`，无需配置任何 GitHub Token 或钥匙串访问凭证。
-
----
-
-## 5. 国际化（i18n）架构（中 / 英）
-
-应用内文案统一通过 `.lproj/Localizable.strings` 与响应式的 `LocalizationStore` 驱动，支持在 **设置 → 通用 → 界面语言** 中实时切换 **跟随系统 / 简体中文 / English**（无需重启）：
-
-- **`OhMyMacCore`（主文案表）**：
-  - [Localization.swift](../apple/Packages/OhMyMacCore/Sources/OhMyMacCore/Localization.swift) 提供 `AppLanguage`、`LocalizationStore`（`@Observable` + `UserDefaults` 持久化）与 `L10n.tr(...)` 查询接口。
-  - 文案表位于 `apple/Packages/OhMyMacCore/Sources/OhMyMacCore/Resources/{zh-Hans,en}.lproj/Localizable.strings`。
-- **`OhMyMacUI`（基础控件独立文案表）**：
-  - 遵循架构边界，`OhMyMacUI` 不依赖 `OhMyMacCore`，通过 [UILocalizer.swift](../apple/Packages/OhMyMacUI/Sources/OhMyMacUI/UILocalizer.swift) 响应 SwiftUI `@Environment(\.locale)`，文案表位于 `apple/Packages/OhMyMacUI/Sources/OhMyMacUI/Resources/{zh-Hans,en}.lproj/Localizable.strings`。
-- **扩展新语言**：
-  1. 在 `AppLanguage` 中新增枚举项及语言代码，并在 `Info.plist` 的 `CFBundleLocalizations` 中登记；
-  2. 在 `OhMyMacCore` 与 `OhMyMacUI` 的 `Resources/` 下分别新增 `<lang>.lproj/Localizable.strings`；
-  3. 运行 `just test`，`LocalizationTests` 会自动校验所有语言表的键值覆盖率与格式化占位符（`%@` / `%lld`）一致性。
+- **公开仓库免密更新**：`AppUpdateManager` 按 SemVer 2.0.0 比对公开 GitHub Releases，支持流式下载 `.dmg`、自动核验 `.sha256`、定时检查频率配置与跳过版本。
+- **中 / 英双语实时切换**：`OhMyMacCore`（`LocalizationStore` + `L10n`）与 `OhMyMacUI`（`UILocalizer`）各自维护 `zh-Hans.lproj` / `en.lproj`，由静态架构门禁与 `LocalizationTests` 双重校验键覆盖率与格式化占位符一致性。

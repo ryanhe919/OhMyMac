@@ -1,10 +1,14 @@
+// 验证中英文本地化键值一致性、占位符对齐及语言偏好持久化逻辑。
+
 import Foundation
 import Testing
 
 @testable import OhMyMacCore
 
+/// 覆盖国际化字符串表完整性与语言切换持久化的测试套件。
 @Suite("Internationalization & Localization", .serialized)
 struct LocalizationTests {
+  /// 提取本地化文案中的全部格式化占位符序列。
   private static func formatSpecifiers(in value: String) -> [String] {
     let pattern = #"%(\d+\$)?(ll|l)?[@dDuUxXoOfeEgGcCsSp]"#
     guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
@@ -14,6 +18,7 @@ struct LocalizationTests {
     }
   }
 
+  /// 验证简体中文与英文本地化资源表的键集合、非空值及格式化占位符完全一致。
   @Test("zh-Hans and en Localizable.strings have exact key and format-specifier parity")
   func stringsTableParity() throws {
     let zh = try #require(L10n.stringsTable(forLanguageCode: "zh-Hans"))
@@ -46,6 +51,7 @@ struct LocalizationTests {
     }
   }
 
+  /// 验证系统首选语言列表向受支持语言代码的映射规则。
   @Test("AppLanguage maps system preferred languages to zh-Hans or en cleanly")
   func systemLanguageResolution() {
     #expect(AppLanguage.resolveSystemLanguageCode(["zh-Hans-CN", "en-US"]) == "zh-Hans")
@@ -55,6 +61,7 @@ struct LocalizationTests {
     #expect(AppLanguage.resolveSystemLanguageCode([]) == "en")
   }
 
+  /// 验证语言偏好存储持久化、临时覆盖作用域及缺失键兜底查找。
   @Test("LocalizationStore persists preference and supports isolated temporary overrides")
   func localizationStorePersistenceAndLookup() throws {
     let suiteName = "dev.ohmymac.tests.i18n.\(UUID().uuidString)"

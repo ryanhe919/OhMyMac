@@ -1,10 +1,12 @@
+// 提供桌面端按钮样式、玻璃控件容器、悬浮导航栏、图标按钮与基础表面修饰器。
+
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// Keep the original Button action, keyboard equivalent and accessibility role.
-/// Let the system render native Liquid Glass bezels on macOS 26+ and standard controls earlier.
+/// 提供符合桌面端语义层级的自定义原生按钮样式。
 public struct MacButtonStyle: PrimitiveButtonStyle {
+  /// 定义按钮支持的语义外观类型。
   public enum Kind { case primary, secondary, destructive, link, toolbar, close, accessory, quiet }
 
   private let kind: Kind
@@ -13,6 +15,7 @@ public struct MacButtonStyle: PrimitiveButtonStyle {
   @Environment(\.controlActiveState) private var activeState
   @Environment(\.isEnabled) private var isEnabled
 
+  /// 初始化桌面端按钮样式类型与是否铺满宽度。
   public init(_ kind: Kind = .secondary, wide: Bool = false) {
     self.kind = kind
     self.wide = wide
@@ -28,6 +31,7 @@ public struct MacButtonStyle: PrimitiveButtonStyle {
     }
   }
 
+  /// 根据按钮语义类型构建对应的交互视图。
   public func makeBody(configuration: Configuration) -> some View {
     let button = Button(configuration)
       .lineLimit(1)
@@ -35,75 +39,11 @@ public struct MacButtonStyle: PrimitiveButtonStyle {
       if kind == .quiet {
         button.buttonStyle(.plain).foregroundStyle(Theme.detail)
       } else if kind == .link {
-        Button(action: configuration.trigger) {
-          configuration.label
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(Theme.accentBlue)
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .opacity(isEnabled ? 1.0 : 0.45)
+        linkButton(configuration: configuration)
       } else if prominent {
-        // Keep Sapphire Blue / Destructive Red primary CTAs crisp and unmistakable in
-        // both active windows and inactive/offscreen snapshots (fixing washed-out gray fill).
-        let accent = kind == .destructive ? Theme.destructiveButton : Theme.primaryButton
-        Button(action: configuration.trigger) {
-          configuration.label
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Color.white)
-            .lineLimit(1)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: wide ? .infinity : nil)
-            .frame(height: 34)
-            .background {
-              Capsule()
-                .fill(
-                  LinearGradient(
-                    colors: [accent.opacity(0.92), accent],
-                    startPoint: .top,
-                    endPoint: .bottom
-                  )
-                )
-                .overlay {
-                  Capsule()
-                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
-                }
-                .shadow(
-                  color: accent.opacity(activeState == .inactive ? 0.14 : 0.30), radius: 7, y: 3)
-            }
-            .opacity(isEnabled ? (activeState == .inactive ? 0.88 : 1.0) : 0.45)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
+        prominentButton(configuration: configuration)
       } else if kind == .secondary {
-        Button(action: configuration.trigger) {
-          configuration.label
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(Theme.ink)
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: wide ? .infinity : nil)
-            .frame(height: 32)
-            .background {
-              if reduceTransparency {
-                Capsule().fill(Theme.paper)
-              } else {
-                ZStack {
-                  Capsule().fill(.ultraThinMaterial)
-                  Capsule().fill(Theme.paper.opacity(0.72))
-                }
-              }
-            }
-            .overlay {
-              Capsule().strokeBorder(Theme.edge, lineWidth: 0.85)
-            }
-            .shadow(color: Color.black.opacity(0.05), radius: 4, y: 1.5)
-            .opacity(isEnabled ? 1.0 : 0.45)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
+        secondaryButton(configuration: configuration)
       } else if #available(macOS 26.0, *), !reduceTransparency {
         button.buttonStyle(.glass)
           .buttonSizing(wide ? .flexible : .automatic)
@@ -117,13 +57,91 @@ public struct MacButtonStyle: PrimitiveButtonStyle {
     )
     .frame(maxWidth: wide ? .infinity : nil)
   }
+
+  /// 构建文字链接样式的按钮视图。
+  private func linkButton(configuration: Configuration) -> some View {
+    Button(action: configuration.trigger) {
+      configuration.label
+        .font(.system(size: 12.5, weight: .medium))
+        .foregroundStyle(Theme.accentBlue)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .opacity(isEnabled ? 1.0 : 0.45)
+  }
+
+  /// 构建主操作或危险操作强调按钮视图。
+  private func prominentButton(configuration: Configuration) -> some View {
+    let accent = kind == .destructive ? Theme.destructiveButton : Theme.primaryButton
+    return Button(action: configuration.trigger) {
+      configuration.label
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(Color.white)
+        .lineLimit(1)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: wide ? .infinity : nil)
+        .frame(height: 34)
+        .background {
+          Capsule()
+            .fill(
+              LinearGradient(
+                colors: [accent.opacity(0.92), accent],
+                startPoint: .top,
+                endPoint: .bottom
+              )
+            )
+            .overlay {
+              Capsule()
+                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
+            }
+            .shadow(
+              color: accent.opacity(activeState == .inactive ? 0.14 : 0.30), radius: 7, y: 3)
+        }
+        .opacity(isEnabled ? (activeState == .inactive ? 0.88 : 1.0) : 0.45)
+        .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+  }
+
+  /// 构建次级操作胶囊按钮视图。
+  private func secondaryButton(configuration: Configuration) -> some View {
+    Button(action: configuration.trigger) {
+      configuration.label
+        .font(.system(size: 12.5, weight: .medium))
+        .foregroundStyle(Theme.ink)
+        .lineLimit(1)
+        .padding(.horizontal, 14)
+        .frame(maxWidth: wide ? .infinity : nil)
+        .frame(height: 32)
+        .background {
+          if reduceTransparency {
+            Capsule().fill(Theme.paper)
+          } else {
+            ZStack {
+              Capsule().fill(.ultraThinMaterial)
+              Capsule().fill(Theme.paper.opacity(0.72))
+            }
+          }
+        }
+        .overlay {
+          Capsule().strokeBorder(Theme.edge, lineWidth: 0.85)
+        }
+        .shadow(color: Color.black.opacity(0.05), radius: 4, y: 1.5)
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+  }
 }
 
-/// Group neighbouring Liquid Glass controls so macOS coordinates their specular reflections.
+/// 将相邻玻璃控件分组以协调统一的反射与材质表现。
 public struct MacControlGroup<Content: View>: View {
   private let spacing: CGFloat
   private let content: Content
 
+  /// 初始化控件分组的间距与子视图内容。
   public init(spacing: CGFloat = 6, @ViewBuilder content: () -> Content) {
     self.spacing = spacing
     self.content = content()
@@ -138,7 +156,7 @@ public struct MacControlGroup<Content: View>: View {
   }
 }
 
-/// Native macOS 26+ floating Liquid Glass capsule switcher that floats over scrolling content.
+/// 悬浮于内容区上方的胶囊式玻璃分段导航栏。
 public struct MacFloatingGlassBar<Option: Identifiable & Hashable>: View {
   @Binding private var selection: Option
   private let options: [Option]
@@ -153,6 +171,7 @@ public struct MacFloatingGlassBar<Option: Identifiable & Hashable>: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.locale) private var locale
 
+  /// 初始化悬浮导航栏的选中项绑定、选项列表及标签提供器。
   public init(
     selection: Binding<Option>,
     options: [Option],
@@ -246,8 +265,7 @@ public struct MacFloatingGlassBar<Option: Identifiable & Hashable>: View {
   }
 }
 
-/// The editor and its embedded controls share one surface. Menus use an
-/// interactive surface on the label so AppKit doesn't draw a second pop-up bezel.
+/// 为输入框与嵌入式菜单控件提供统一的胶囊玻璃表面与焦点描边。
 private struct ControlSurface: ViewModifier {
   let focused: Bool
   let interactive: Bool
@@ -256,6 +274,7 @@ private struct ControlSurface: ViewModifier {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.controlActiveState) private var activeState
 
+  /// 为目标控件应用统一的玻璃背景与焦点指示边框。
   func body(content: Content) -> some View {
     let showFocus = focused && activeState != .inactive
     let outline = contrast == .increased ? Theme.detail : Color.clear
@@ -280,12 +299,14 @@ private struct ControlSurface: ViewModifier {
   }
 }
 
+/// 为胶囊容器应用自适应降低透明度的原生玻璃效果修饰器。
 private struct NativeGlassCapsuleModifier: ViewModifier {
   let interactive: Bool
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
 
+  /// 为内容视图附加胶囊形状的玻璃或降级材质表面。
   func body(content: Content) -> some View {
     if #available(macOS 26.0, *), !reduceTransparency {
       content
@@ -307,11 +328,13 @@ private struct NativeGlassCapsuleModifier: ViewModifier {
   }
 }
 
+/// 为圆角矩形面板应用自适应降低透明度的原生玻璃效果修饰器。
 private struct NativeGlassPanelModifier: ViewModifier {
   let cornerRadius: CGFloat
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.colorScheme) private var colorScheme
 
+  /// 为内容视图附加圆角矩形的玻璃或降级材质表面。
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     if #available(macOS 26.0, *), !reduceTransparency {
@@ -335,10 +358,12 @@ private struct NativeGlassPanelModifier: ViewModifier {
 }
 
 extension View {
+  /// 为输入类控件应用胶囊玻璃表面与焦点状态样式。
   public func macFieldSurface(focused: Bool) -> some View {
     modifier(ControlSurface(focused: focused, interactive: false))
   }
 
+  /// 为菜单控件应用无原生边框的交互式玻璃胶囊样式。
   public func macGlassMenu(iconOnly: Bool = false) -> some View {
     self.menuStyle(.button)
       .menuIndicator(.hidden)
@@ -350,15 +375,18 @@ extension View {
       .modifier(ControlSurface(focused: false, interactive: true))
   }
 
+  /// 为视图附加原生胶囊玻璃容器外观。
   public func macGlassCapsule(interactive: Bool = false) -> some View {
     modifier(NativeGlassCapsuleModifier(interactive: interactive))
   }
 
+  /// 为视图附加指定圆角的原生玻璃面板外观。
   public func macGlassPanel(cornerRadius: CGFloat = 20) -> some View {
     modifier(NativeGlassPanelModifier(cornerRadius: cornerRadius))
   }
 }
 
+/// 展示带无障碍标签与悬停提示的圆形桌面端图标按钮。
 public struct MacIconButton: View {
   let label: String
   let symbol: String
@@ -375,6 +403,7 @@ public struct MacIconButton: View {
     }
   }
 
+  /// 初始化图标按钮的无障碍标签、系统图标名、按钮样式与点击回调。
   public init(
     _ label: String, symbol: String, style: MacButtonStyle.Kind = .toolbar,
     action: @escaping () -> Void
@@ -397,311 +426,5 @@ public struct MacIconButton: View {
     .onHover { hovered = $0 }
     .accessibilityLabel(label)
     .help(label)
-  }
-}
-
-public struct MacToolbar<Content: View>: View {
-  let title: String
-  let content: Content
-  @Environment(\.macLayout) private var layout
-
-  public init(_ title: String, @ViewBuilder content: () -> Content) {
-    self.title = title
-    self.content = content()
-  }
-
-  public var body: some View {
-    HStack(spacing: 12) {
-      Text(title)
-        .font(.system(size: 21, weight: .semibold))
-        .accessibilityAddTraits(.isHeader)
-        .fixedSize()
-      content
-    }
-    .frame(height: layout.header)
-  }
-}
-
-public struct MacGroup<Content: View>: View {
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-  @Environment(\.colorScheme) private var colorScheme
-  let cornerRadius: CGFloat
-  let horizontalPadding: CGFloat
-  let content: Content
-
-  public init(
-    cornerRadius: CGFloat = 18, horizontalPadding: CGFloat = 17, @ViewBuilder content: () -> Content
-  ) {
-    self.cornerRadius = cornerRadius
-    self.horizontalPadding = horizontalPadding
-    self.content = content()
-  }
-
-  public var body: some View {
-    let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-    VStack(spacing: 0) { content }
-      .frame(maxWidth: .infinity)
-      .padding(.horizontal, horizontalPadding)
-      .background {
-        if reduceTransparency {
-          shape.fill(Theme.paper)
-        } else {
-          ZStack {
-            shape.fill(.ultraThinMaterial)
-            shape.fill(
-              colorScheme == .dark
-                ? Color.white.opacity(0.035)
-                : Color.white.opacity(0.58)
-            )
-          }
-        }
-      }
-      .overlay {
-        if reduceTransparency {
-          shape.strokeBorder(Theme.edge, lineWidth: 0.8)
-            .allowsHitTesting(false)
-        } else {
-          ZStack {
-            shape.strokeBorder(
-              LinearGradient(
-                colors: colorScheme == .dark
-                  ? [Color.white.opacity(0.22), Color.white.opacity(0.07)]
-                  : [Color.black.opacity(0.06), Color.black.opacity(0.11)],
-                startPoint: .top,
-                endPoint: .bottom
-              ),
-              lineWidth: 0.75
-            )
-            shape.inset(by: 0.75).strokeBorder(
-              LinearGradient(
-                colors: colorScheme == .dark
-                  ? [Color.white.opacity(0.10), Color.clear]
-                  : [Color.white.opacity(0.90), Color.white.opacity(0.18)],
-                startPoint: .top,
-                endPoint: .bottom
-              ),
-              lineWidth: 0.75
-            )
-          }
-          .allowsHitTesting(false)
-        }
-      }
-  }
-}
-
-public struct MacInfoRow: View {
-  let title: String
-  let value: String
-  let technical: Bool
-  @Environment(\.macLayout) private var layout
-
-  public init(_ title: String, _ value: String, technical: Bool = false) {
-    self.title = title
-    self.value = value
-    self.technical = technical
-  }
-
-  public var body: some View {
-    HStack(spacing: 10) {
-      Text(title).foregroundStyle(Theme.detail).fixedSize()
-      Spacer(minLength: 0)
-      Text(value)
-        .font(
-          technical ? .system(size: 12.5, design: .monospaced) : .system(size: 13, weight: .medium)
-        )
-        .multilineTextAlignment(.trailing)
-        .textSelection(.enabled)
-        .help(value)
-    }
-    .frame(minHeight: layout.short ? 36 : 42)
-  }
-}
-
-public struct MacRule: View {
-  public init() {}
-  public var body: some View {
-    Rectangle().fill(Theme.line).frame(height: 0.75).accessibilityHidden(true)
-  }
-}
-
-public struct MacSectionTitle: View {
-  let title: String
-  public init(_ title: String) { self.title = title }
-  public var body: some View {
-    Text(title)
-      .font(.system(size: 14, weight: .semibold))
-      .accessibilityAddTraits(.isHeader)
-  }
-}
-
-extension View {
-  public func macPageContent() -> some View {
-    self.frame(maxWidth: 740, alignment: .leading)
-      .padding(.vertical, 7)
-      .frame(maxWidth: .infinity)
-  }
-
-  public func macSheetSurface() -> some View {
-    self.font(.system(size: 13))
-      .foregroundStyle(Theme.ink)
-      .background(Theme.panel, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-      .presentationCornerRadius(26)
-  }
-}
-
-/// Clean 2-line Liquid Glass summary insight card matching Stitch Screens 11 & 12.
-public struct MacInsightCard: View {
-  public let title: String
-  public let value: String
-  public let symbol: String
-  public let tint: Color
-  public let isSelected: Bool
-  public let action: () -> Void
-
-  @State private var hovered = false
-  @Environment(\.colorScheme) private var scheme
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-  @Environment(\.locale) private var locale
-
-  public init(
-    title: String,
-    value: String,
-    symbol: String,
-    tint: Color,
-    isSelected: Bool = false,
-    action: @escaping () -> Void
-  ) {
-    self.title = title
-    self.value = value
-    self.symbol = symbol
-    self.tint = tint
-    self.isSelected = isSelected
-    self.action = action
-  }
-
-  public var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
-    Button(action: action) {
-      VStack(alignment: .leading, spacing: 6) {
-        HStack(spacing: 5) {
-          Image(systemName: symbol)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(tint)
-          Text(title)
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(Theme.detail)
-            .lineLimit(1)
-            .truncationMode(.tail)
-        }
-        Text(value)
-          .font(.system(size: 16.5, weight: .semibold, design: .rounded))
-          .monospacedDigit()
-          .foregroundStyle(isSelected ? tint : Theme.ink)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
-      .background {
-        if reduceTransparency {
-          shape.fill(isSelected ? Theme.selection : Theme.soft)
-        } else {
-          ZStack {
-            shape.fill(.ultraThinMaterial)
-            shape.fill(
-              isSelected
-                ? tint.opacity(scheme == .dark ? 0.20 : 0.12)
-                : (scheme == .dark
-                  ? Color.white.opacity(hovered ? 0.07 : 0.04)
-                  : Color.white.opacity(hovered ? 0.85 : 0.68))
-            )
-          }
-        }
-      }
-      .overlay {
-        shape.strokeBorder(
-          isSelected ? tint.opacity(0.45) : Theme.edge,
-          lineWidth: isSelected ? 1.0 : 0.75
-        )
-      }
-      .contentShape(shape)
-    }
-    .buttonStyle(.plain)
-    .onHover { hovered = $0 }
-    .help(UILocalizer.tr("ui.metric.tooltip", locale: locale, title, value))
-  }
-}
-
-/// Horizontal segmented bar breaking down disk space (e.g. 本体 / 用户数据 / 缓存日志).
-public struct StorageCompositionBar: View {
-  public struct Segment: Identifiable, Sendable {
-    public let id: String
-    public let label: String
-    public let bytes: UInt64
-    public let color: Color
-
-    public init(id: String, label: String, bytes: UInt64, color: Color) {
-      self.id = id
-      self.label = label
-      self.bytes = bytes
-      self.color = color
-    }
-  }
-
-  public let segments: [Segment]
-  public let showLegend: Bool
-
-  public init(segments: [Segment], showLegend: Bool = true) {
-    self.segments = segments
-    self.showLegend = showLegend
-  }
-
-  private var totalBytes: UInt64 {
-    max(segments.reduce(0) { $0 &+ $1.bytes }, 1)
-  }
-
-  public var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      GeometryReader { proxy in
-        let width = max(proxy.size.width, 1)
-        let nonZero = segments.filter { $0.bytes > 0 }
-        HStack(spacing: 2) {
-          if nonZero.isEmpty {
-            Capsule().fill(Theme.field)
-          } else {
-            ForEach(nonZero) { seg in
-              let ratio = Double(seg.bytes) / Double(totalBytes)
-              RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(seg.color)
-                .frame(width: max(6, width * ratio - 2))
-            }
-          }
-        }
-      }
-      .frame(height: 7)
-      .clipShape(Capsule())
-      .background(Theme.field, in: Capsule())
-
-      if showLegend {
-        HStack(spacing: 10) {
-          ForEach(segments) { seg in
-            HStack(spacing: 4) {
-              Circle()
-                .fill(seg.color)
-                .frame(width: 6, height: 6)
-              Text(
-                "\(seg.label) \(ByteCountFormatter.string(fromByteCount: Int64(clamping: seg.bytes), countStyle: .file))"
-              )
-              .font(.system(size: 10.5, weight: .medium))
-              .monospacedDigit()
-              .foregroundStyle(Theme.detail)
-              .lineLimit(1)
-            }
-          }
-          Spacer(minLength: 0)
-        }
-      }
-    }
   }
 }

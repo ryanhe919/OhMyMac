@@ -1,0 +1,334 @@
+//! 验证 FFI 核心句柄接口、路径安全边界、清理配置读取与跨语言请求和错误类型契约。
+
+use std::io;
+use std::path::PathBuf;
+
+use omm_domain::{
+    CleanupActionKind, CleanupActionRequest, CleanupCategory, CleanupConfig, DomainError,
+};
+use omm_engine::{BrewAdoptCaskRequest, BrewInstallRequest, LaunchItemToggleRequest};
+use omm_ffi::{
+    FfiBrewAdoptCaskRequest, FfiBrewInstallRequest, FfiCleanupActionKind, FfiCleanupActionRequest,
+    FfiCleanupCategory, FfiCleanupConfig, FfiError, FfiLaunchItemScope, FfiLaunchItemToggleRequest,
+    OhMyMacCoreHandle,
+};
+
+/// 验证核心引擎句柄健康检查返回完整的版本、目标平台与提供方元信息。
+#[test]
+fn handle_health_reports_runtime_metadata() {
+    let handle = OhMyMacCoreHandle::new();
+    let health = handle.health();
+
+    assert!(!health.engine_version.is_empty());
+    assert_eq!(health.host_arch, std::env::consts::ARCH);
+    assert_eq!(
+        health.rust_target,
+        format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
+    );
+    assert!(
+        health
+            .registered_providers
+            .iter()
+            .any(|p| p == "app_bundle")
+    );
+    assert!(health.registered_providers.iter().any(|p| p == "homebrew"));
+
+    let later = handle.health();
+    assert!(later.uptime_ms >= health.uptime_ms);
+}
+
+/// 验证核心引擎句柄初始缓存为空且清理配置与工具探测接口行为稳定。
+#[test]
+fn handle_initial_cache_and_cleanup_config_are_valid() {
+    let handle = OhMyMacCoreHandle::new();
+
+    assert!(handle.cached_software().is_empty());
+    assert!(handle.cached_cleanup_report().is_none());
+
+    let cfg = handle.cleanup_config();
+    assert!(cfg.stale_project_days > 0);
+    assert!(cfg.duplicate_min_bytes > 0);
+    assert!(cfg.large_file_min_bytes > 0);
+    assert!(!cfg.enabled_categories.is_empty());
+
+    let _brew_installed = handle.is_homebrew_installed();
+    let _mas_installed = handle.is_mas_installed();
+}
+
+/// 验证核心引擎句柄路径移除校验对合法路径放行并对受保护及空路径返回精确错误。
+#[test]
+fn handle_validate_removable_path_enforces_safety_boundary() {
+    let handle = OhMyMacCoreHandle::new();
+
+    for allowed in [
+        "/Applications/ExampleTool.app",
+        "/Users/example/Library/Caches/com.example.tool",
+        "/private/tmp/ohmymac-ffi-safe-probe",
+    ] {
+        assert!(
+            matches!(
+                handle.validate_removable_path(allowed.to_string()),
+                Ok(true)
+            ),
+            "expected valid path to pass: {allowed}"
+        );
+    }
+
+    for blocked in [
+        "/",
+        "/System/Applications/Safari.app",
+        "/Applications/../System/Library",
+        "/Users/example/repo/.git/HEAD",
+        "relative/path",
+    ] {
+        match handle.validate_removable_path(blocked.to_string()) {
+            Err(FfiError::ProtectedPath { message }) => assert!(!message.is_empty()),
+            other => panic!("expected ProtectedPath for {blocked}, got {other:?}"),
+        }
+    }
+
+    for blank in ["", "   "] {
+        match handle.validate_removable_path(blank.to_string()) {
+            Err(FfiError::InvalidArgument { message }) => assert!(!message.is_empty()),
+            other => panic!("expected InvalidArgument for {blank:?}, got {other:?}"),
+        }
+    }
+}
+
+/// 验证取消不存在的任务标识时返回未命中状态且不产生副作用。
+#[test]
+fn handle_cancel_operation_returns_false_for_unknown_operation() {
+    let handle = OhMyMacCoreHandle::new();
+    assert!(!handle.cancel_operation("op-does-not-exist".to_string()));
+    assert!(!handle.cancel_operation(String::new()));
+}
+
+/// 验证异步查询未知应用与执行只读或废纸篓类清理动作时返回安全结果。
+#[tokio::test]
+async fn handle_async_queries_and_safe_cleanup_actions() {
+    let handle = OhMyMacCoreHandle::new();
+
+    assert!(matches!(
+        handle
+            .inspect_app_storage("unknown:app:id".to_string())
+            .await,
+        Err(FfiError::InvalidArgument { .. })
+    ));
+    assert!(matches!(
+        handle
+            .inspect_app_launch_items("unknown:app:id".to_string())
+            .await,
+        Err(FfiError::InvalidArgument { .. })
+    ));
+
+    let advisory = handle
+        .execute_cleanup_action(FfiCleanupActionRequest {
+            item_id: "item-advisory".to_string(),
+            action: FfiCleanupActionKind::AdvisoryOnly,
+            resource_id: "res-1".to_string(),
+            target_path: "/private/tmp/advisory".to_string(),
+        })
+        .await;
+    assert_eq!(advisory.item_id, "item-advisory");
+    assert!(!advisory.succeeded);
+    assert_eq!(advisory.reclaimed_bytes, 0);
+    assert!(!advisory.message.is_empty());
+
+    let trash = handle
+        .execute_cleanup_action(FfiCleanupActionRequest {
+            item_id: "item-trash".to_string(),
+            action: FfiCleanupActionKind::MoveToTrash,
+            resource_id: "res-2".to_string(),
+            target_path: "/private/tmp/trash-probe".to_string(),
+        })
+        .await;
+    assert_eq!(trash.item_id, "item-trash");
+    assert!(!trash.succeeded);
+    assert_eq!(trash.reclaimed_bytes, 0);
+}
+
+/// 验证启动项切换、Cask 接管与软件安装请求的类型契约及向引擎层的转换。
+#[test]
+fn ffi_request_types_preserve_contract_and_convert_to_engine_requests() {
+    let scopes = [
+        FfiLaunchItemScope::UserAgent,
+        FfiLaunchItemScope::GlobalAgent,
+        FfiLaunchItemScope::GlobalDaemon,
+        FfiLaunchItemScope::LoginItem,
+    ];
+    for scope in scopes {
+        let req = FfiLaunchItemToggleRequest {
+            operation_id: "op-launch-1".to_string(),
+            label: "com.example.agent".to_string(),
+            plist_path: "/Users/example/Library/LaunchAgents/com.example.agent.plist".to_string(),
+            scope,
+            enabled: false,
+        };
+        assert_eq!(req, req.clone());
+        let engine_req: LaunchItemToggleRequest = req.into();
+        assert_eq!(engine_req.operation_id, "op-launch-1");
+        assert_eq!(engine_req.label, "com.example.agent");
+        assert_eq!(
+            engine_req.plist_path,
+            PathBuf::from("/Users/example/Library/LaunchAgents/com.example.agent.plist")
+        );
+        assert!(!engine_req.enabled);
+    }
+
+    let adopt = FfiBrewAdoptCaskRequest {
+        operation_id: "op-adopt-1".to_string(),
+        token: "visual-studio-code".to_string(),
+        appdir: Some("/Applications".to_string()),
+        force_overwrite: true,
+    };
+    assert_eq!(adopt, adopt.clone());
+    let engine_adopt: BrewAdoptCaskRequest = adopt.into();
+    assert_eq!(engine_adopt.operation_id, "op-adopt-1");
+    assert_eq!(engine_adopt.token, "visual-studio-code");
+    assert_eq!(engine_adopt.appdir, Some(PathBuf::from("/Applications")));
+    assert!(engine_adopt.force_overwrite);
+
+    let install = FfiBrewInstallRequest {
+        operation_id: "op-install-1".to_string(),
+        token: "ripgrep".to_string(),
+        is_cask: false,
+        appdir: None,
+    };
+    assert_eq!(install, install.clone());
+    let engine_install: BrewInstallRequest = install.into();
+    assert_eq!(engine_install.operation_id, "op-install-1");
+    assert_eq!(engine_install.token, "ripgrep");
+    assert!(!engine_install.is_cask);
+    assert!(engine_install.appdir.is_none());
+}
+
+/// 验证深度清理配置与动作请求在 FFI 层和领域层之间的完整往返转换契约。
+#[test]
+fn ffi_cleanup_config_and_action_requests_round_trip() {
+    let all_categories = vec![
+        FfiCleanupCategory::StaleProjectArtifacts,
+        FfiCleanupCategory::DuplicateFiles,
+        FfiCleanupCategory::OldInstallers,
+        FfiCleanupCategory::DockerSlimming,
+        FfiCleanupCategory::DevToolCaches,
+        FfiCleanupCategory::XcodeAppleDev,
+        FfiCleanupCategory::AiModelsAndCaches,
+        FfiCleanupCategory::OrphanedAppLeftovers,
+        FfiCleanupCategory::LargeOldFiles,
+        FfiCleanupCategory::SystemAndAppCaches,
+    ];
+    let config = FfiCleanupConfig {
+        stale_project_days: 45,
+        project_roots: vec!["~/Projects".to_string()],
+        auto_detect_project_roots: true,
+        scan_directories: vec!["~/Downloads".to_string()],
+        duplicate_min_bytes: 5 * 1024 * 1024,
+        large_file_min_bytes: 200 * 1024 * 1024,
+        large_file_inactive_days: 90,
+        docker_unused_days: 30,
+        xcode_derived_data_days: 14,
+        enabled_categories: all_categories,
+        ignored_paths: vec!["~/Projects/keep".to_string()],
+    };
+
+    let domain_config: CleanupConfig = config.clone().into();
+    assert_eq!(
+        domain_config.enabled_categories.len(),
+        CleanupCategory::all().len()
+    );
+    let round_tripped: FfiCleanupConfig = domain_config.into();
+    assert_eq!(round_tripped, config);
+
+    let action_pairs = [
+        (
+            FfiCleanupActionKind::MoveToTrash,
+            CleanupActionKind::MoveToTrash,
+        ),
+        (
+            FfiCleanupActionKind::DockerImageRemove,
+            CleanupActionKind::DockerImageRemove,
+        ),
+        (
+            FfiCleanupActionKind::DockerVolumeRemove,
+            CleanupActionKind::DockerVolumeRemove,
+        ),
+        (
+            FfiCleanupActionKind::DockerContainerRemove,
+            CleanupActionKind::DockerContainerRemove,
+        ),
+        (
+            FfiCleanupActionKind::DockerBuildCachePrune,
+            CleanupActionKind::DockerBuildCachePrune,
+        ),
+        (
+            FfiCleanupActionKind::OllamaModelRemove,
+            CleanupActionKind::OllamaModelRemove,
+        ),
+        (
+            FfiCleanupActionKind::AdvisoryOnly,
+            CleanupActionKind::AdvisoryOnly,
+        ),
+    ];
+    for (ffi_kind, expected_domain_kind) in action_pairs {
+        let req = FfiCleanupActionRequest {
+            item_id: "id-1".to_string(),
+            action: ffi_kind,
+            resource_id: "res-1".to_string(),
+            target_path: "/private/tmp/x".to_string(),
+        };
+        let converted: CleanupActionRequest = req.into();
+        assert_eq!(converted.action, expected_domain_kind);
+    }
+}
+
+/// 验证领域错误到 FFI 错误枚举的映射覆盖全部错误分支并保持可读展示文本。
+#[test]
+fn ffi_error_maps_all_domain_error_variants() {
+    let protected: FfiError = DomainError::ProtectedPath {
+        path: PathBuf::from("/System"),
+        reason: "critical root".to_string(),
+    }
+    .into();
+    match protected {
+        FfiError::ProtectedPath { ref message } => {
+            assert!(message.contains("/System"));
+            assert_eq!(protected.to_string(), *message);
+        }
+        other => panic!("expected FfiError::ProtectedPath, got {other:?}"),
+    }
+
+    let invalid: FfiError = DomainError::InvalidArgument("empty path".to_string()).into();
+    match invalid {
+        FfiError::InvalidArgument { ref message } => {
+            assert!(message.contains("empty path"));
+            assert_eq!(invalid.to_string(), *message);
+        }
+        other => panic!("expected FfiError::InvalidArgument, got {other:?}"),
+    }
+
+    let provider_err: FfiError = DomainError::ProviderFailure {
+        provider: "homebrew".to_string(),
+        message: "timeout".to_string(),
+    }
+    .into();
+    match provider_err {
+        FfiError::OperationFailed { ref message } => {
+            assert!(message.contains("homebrew"));
+            assert_eq!(provider_err.to_string(), *message);
+        }
+        other => panic!("expected FfiError::OperationFailed, got {other:?}"),
+    }
+
+    let io_err: FfiError = DomainError::Io {
+        path: PathBuf::from("/private/tmp/missing"),
+        source: io::Error::new(io::ErrorKind::NotFound, "missing file"),
+    }
+    .into();
+    match io_err {
+        FfiError::OperationFailed { ref message } => {
+            assert!(message.contains("missing"));
+            assert_eq!(io_err.to_string(), *message);
+        }
+        other => panic!("expected FfiError::OperationFailed for IO error, got {other:?}"),
+    }
+}

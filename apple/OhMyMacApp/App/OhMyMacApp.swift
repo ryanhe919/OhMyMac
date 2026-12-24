@@ -1,7 +1,10 @@
+// 应用程序入口，负责注册主窗口、设置窗口及更新菜单命令。
+
 import OhMyMacCore
 import OhMyMacShell
 import SwiftUI
 
+/// 应用程序主入口，声明主工作区窗口与系统设置场景。
 @main
 struct OhMyMacApp: App {
   private let engine: any OhMyMacEngineProtocol = RustOhMyMacEngine()
@@ -53,6 +56,7 @@ struct OhMyMacApp: App {
   }
 }
 
+/// 应用菜单栏中的检查更新命令组。
 private struct AppUpdateCommands: Commands {
   var body: some Commands {
     CommandGroup(after: .appInfo) {
@@ -66,9 +70,11 @@ private struct AppUpdateCommands: Commands {
   }
 }
 
-/// Settings uses a separate AppKit panel whose default opaque title bar would mask the custom heading.
+/// 设置窗口外观适配视图，使标题栏风格与自定义内容一致。
 private struct SettingsWindowChrome: NSViewRepresentable {
+  /// 挂载于设置窗口内的宿主锚点视图。
   final class Anchor: NSView {
+    /// 视图挂载至窗口后配置设置窗口外观及默认尺寸。
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       guard let window else { return }
@@ -83,6 +89,9 @@ private struct SettingsWindowChrome: NSViewRepresentable {
     }
   }
 
+  /// 创建设置窗口外观锚点视图。
   func makeNSView(context: Context) -> Anchor { Anchor() }
+
+  /// 更新设置窗口外观锚点视图。
   func updateNSView(_ nsView: Anchor, context: Context) {}
 }

@@ -1,0 +1,264 @@
+// 定义核心引擎对外抽象协议及其通用默认实现
+import Foundation
+
+/// 解耦上层界面与底层扫描、治理、升级和清理引擎的核心协议
+public protocol OhMyMacEngineProtocol: Sendable {
+  /// 返回引擎当前健康状态与运行时元数据
+  func health() -> CoreHealthInfo
+  /// 检查本机是否已安装可用的 Homebrew 环境
+  func isHomebrewInstalled() -> Bool
+  /// 检查本机是否已安装可用的 mas 命令行工具
+  func isMasInstalled() -> Bool
+  /// 获取最近一次扫描缓存的已安装软件清单
+  func cachedSoftware() -> [SoftwareItem]
+  /// 异步扫描本机已安装软件并通过回调上报进度
+  func scanSoftware(
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> [SoftwareItem]
+  /// 校验指定路径是否允许执行移除或移入废纸篓操作
+  func validateRemovablePath(_ path: String) throws -> Bool
+  /// 分析指定应用程序的本体、缓存、用户数据及关联产物占用
+  func inspectAppStorage(appID: String) async throws -> AppStorageBreakdown
+  /// 查询指定应用关联的后台启动项记录列表
+  func inspectAppLaunchItems(appID: String) async throws -> [LaunchItemRecord]
+  /// 按请求参数启用或禁用指定的后台启动项
+  func setLaunchItemEnabled(
+    _ request: LaunchItemToggleRequest,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool
+  /// 重置指定应用在某项系统隐私服务中的授权记录
+  func resetAppTccPermission(service: String, bundleID: String) async throws -> Bool
+  /// 清除指定应用的系统偏好设置缓存
+  func clearAppDefaultsCache(bundleID: String) async throws -> Bool
+  /// 执行全局磁盘缓存与孤立残留空间扫描
+  func scanGlobalSpace() async throws -> GlobalSpaceReport
+  /// 检查本机 Homebrew 软件包的过期更新列表
+  func checkBrewOutdated(greedy: Bool) async throws -> [BrewOutdatedEntry]
+  /// 检查本机 Mac App Store 应用的过期更新列表
+  func checkMasOutdated() async throws -> [MasOutdatedEntry]
+  /// 执行指定 Homebrew Formula 或 Cask 的升级流程
+  func runBrewUpgrade(
+    operationID: String,
+    tokens: [String],
+    isCask: Bool,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool
+  /// 将独立安装应用纳管至 Homebrew Cask 并执行更新
+  func runBrewAdoptCask(
+    operationID: String,
+    token: String,
+    appdir: String?,
+    forceOverwrite: Bool,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool
+  /// 安装指定的 Homebrew Formula 或 Cask 软件包
+  func runBrewInstall(
+    operationID: String,
+    token: String,
+    isCask: Bool,
+    appdir: String?,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool
+  /// 固定或取消固定指定 Homebrew 软件包的当前版本
+  func runBrewPin(token: String, isCask: Bool, pin: Bool) async throws -> Bool
+  /// 清理指定 Homebrew 软件包对应的下载与旧版本缓存
+  func runBrewCleanupTokens(
+    operationID: String,
+    tokens: [String],
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool
+  /// 升级指定的 Mac App Store 应用集合
+  func runMasUpgrade(
+    operationID: String,
+    appIDs: [UInt64],
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool
+  /// 安装指定的 Mac App Store 应用
+  func runMasInstall(
+    operationID: String,
+    appID: UInt64,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool
+  /// 使用系统安装器执行指定路径的 pkg 安装包
+  func runPkgInstaller(
+    operationID: String,
+    pkgPath: String,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool
+  /// 取消正在执行的长耗时后台操作
+  func cancelOperation(operationID: String) -> Bool
+  /// 获取当前持久化的深度清理扫描配置
+  func cleanupConfig() -> CleanupConfig
+  /// 保存更新后的深度清理扫描配置
+  func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig
+  /// 将指定路径或资源标识加入深度清理忽略清单
+  func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig
+  /// 获取最近一次缓存的深度清理扫描报告
+  func cachedCleanupReport() -> CleanupScanReport?
+  /// 按指定或默认配置执行深度清理扫描
+  func scanDeepCleanup(
+    config: CleanupConfig?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> CleanupScanReport
+  /// 执行单项命令行清理动作并返回结果
+  func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome
+}
+
+extension OhMyMacEngineProtocol {
+  /// 返回默认的深度清理配置
+  public func cleanupConfig() -> CleanupConfig { CleanupConfig() }
+
+  /// 直接返回传入的深度清理配置作为默认持久化占位
+  public func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig { config }
+
+  /// 在默认配置副本中追加忽略路径并返回结果
+  public func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig {
+    var cfg = cleanupConfig()
+    if !cfg.ignoredPaths.contains(pathOrID) {
+      cfg.ignoredPaths.append(pathOrID)
+    }
+    return cfg
+  }
+
+  /// 默认返回空的深度清理缓存报告
+  public func cachedCleanupReport() -> CleanupScanReport? { nil }
+
+  /// 默认返回空的深度清理扫描结果报告
+  public func scanDeepCleanup(
+    config: CleanupConfig?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> CleanupScanReport {
+    CleanupScanReport(
+      items: [],
+      categorySummaries: [],
+      totalReclaimableBytes: 0,
+      safeReclaimableBytes: 0
+    )
+  }
+
+  /// 默认返回不支持命令行清理的失败结果
+  public func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome {
+    CleanupActionOutcome(
+      itemID: request.itemID,
+      succeeded: false,
+      reclaimedBytes: 0,
+      message: L10n.tr("engine.error.cleanupUnsupported")
+    )
+  }
+
+  /// 默认声明宿主机已安装 Homebrew
+  public func isHomebrewInstalled() -> Bool { true }
+
+  /// 默认声明宿主机未安装 mas 工具
+  public func isMasInstalled() -> Bool { false }
+
+  /// 默认返回空的后台启动项列表
+  public func inspectAppLaunchItems(appID: String) async throws -> [LaunchItemRecord] { [] }
+
+  /// 默认返回后台启动项启停成功
+  public func setLaunchItemEnabled(
+    _ request: LaunchItemToggleRequest,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool { true }
+
+  /// 默认返回隐私权限重置成功
+  public func resetAppTccPermission(service: String, bundleID: String) async throws -> Bool { true }
+
+  /// 默认返回偏好设置缓存清理成功
+  public func clearAppDefaultsCache(bundleID: String) async throws -> Bool { true }
+
+  /// 默认返回空的 Mac App Store 过期列表
+  public func checkMasOutdated() async throws -> [MasOutdatedEntry] { [] }
+
+  /// 不附带提权回调地执行 Homebrew 升级
+  public func runBrewUpgrade(
+    operationID: String,
+    tokens: [String],
+    isCask: Bool,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool {
+    try await runBrewUpgrade(
+      operationID: operationID,
+      tokens: tokens,
+      isCask: isCask,
+      onLog: onLog,
+      onSudoPrompt: nil
+    )
+  }
+
+  /// 默认通过 Cask 升级接口回退执行纳管安装
+  public func runBrewAdoptCask(
+    operationID: String,
+    token: String,
+    appdir: String?,
+    forceOverwrite: Bool,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool {
+    try await runBrewUpgrade(
+      operationID: operationID,
+      tokens: [token],
+      isCask: true,
+      onLog: onLog,
+      onSudoPrompt: onSudoPrompt
+    )
+  }
+
+  /// 默认通过升级接口回退执行 Homebrew 安装
+  public func runBrewInstall(
+    operationID: String,
+    token: String,
+    isCask: Bool,
+    appdir: String?,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool {
+    try await runBrewUpgrade(
+      operationID: operationID,
+      tokens: [token],
+      isCask: isCask,
+      onLog: onLog,
+      onSudoPrompt: onSudoPrompt
+    )
+  }
+
+  /// 默认返回版本固定操作成功
+  public func runBrewPin(token: String, isCask: Bool, pin: Bool) async throws -> Bool { true }
+
+  /// 默认返回缓存清理操作成功
+  public func runBrewCleanupTokens(
+    operationID: String,
+    tokens: [String],
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool { true }
+
+  /// 默认返回 App Store 升级操作成功
+  public func runMasUpgrade(
+    operationID: String,
+    appIDs: [UInt64],
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool { true }
+
+  /// 默认返回 App Store 安装操作成功
+  public func runMasInstall(
+    operationID: String,
+    appID: UInt64,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool { true }
+
+  /// 默认抛出不支持系统安装包执行的引擎错误
+  public func runPkgInstaller(
+    operationID: String,
+    pkgPath: String,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool {
+    throw OhMyMacEngineError.operationFailed(L10n.tr("engine.error.pkgUnsupported"))
+  }
+}

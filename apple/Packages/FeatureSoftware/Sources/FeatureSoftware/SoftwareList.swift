@@ -1,3 +1,5 @@
+// 软件清单表格列表、图标视图与更新状态胶囊组件。
+
 import AppKit
 import OhMyMacCore
 import OhMyMacUI
@@ -23,12 +25,14 @@ extension SoftwareItem {
     return formatter.localizedString(for: date, relativeTo: Date())
   }
 
+  /// 复制当前软件的安装路径到系统剪贴板。
   @MainActor func copyPath() {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(installPath, forType: .string)
   }
 }
 
+/// 展示软件图标或命令行工具标识的通用图标视图。
 struct SoftwareIcon: View {
   let item: SoftwareItem
   let size: CGFloat
@@ -59,6 +63,7 @@ struct SoftwareIcon: View {
   }
 }
 
+/// 支持列排序、键盘导航与批量勾选的软件列表视图。
 struct SoftwareList: View {
   @Bindable var store: SoftwareStore
   let items: [SoftwareItem]
@@ -125,7 +130,8 @@ struct SoftwareList: View {
                       store.batchSelectedAppIDs.insert(item.id)
                     }
                   },
-                  onInspectFiles: { preset in store.openDeepFileCleaner(for: item, preset: preset)
+                  onInspectFiles: { preset in
+                    store.openDeepFileCleaner(for: item, preset: preset)
                   },
                   select: {
                     store.selectedItemID = store.selectedItemID == item.id ? nil : item.id
@@ -161,16 +167,19 @@ struct SoftwareList: View {
     }
   }
 
+  /// 按方向键偏移移动当前选中软件并滚动至可见区域。
   private func move(_ delta: Int, using reader: ScrollViewProxy) -> KeyPress.Result {
     guard let id = store.moveSelection(by: delta) else { return .ignored }
     reader.scrollTo(id)
     return .handled
   }
 
+  /// 将列表滚动回首条软件记录位置。
   private func scrollToFirst(using reader: ScrollViewProxy) {
     if let id = items.first?.id { reader.scrollTo(id, anchor: .top) }
   }
 
+  /// 渲染表头排序切换按钮。
   private func sortButton(_ title: String, order: SoftwareSortOrder) -> some View {
     Button {
       store.sortOrder = order
@@ -233,6 +242,7 @@ struct SoftwareList: View {
   }
 }
 
+/// 展示单个软件摘要信息与快捷右键菜单的列表行视图。
 private struct SoftwareRow: View {
   let item: SoftwareItem
   let selected: Bool
@@ -370,6 +380,7 @@ private struct SoftwareRow: View {
   }
 }
 
+/// 展示软件更新、固定、忽略或受系统管理状态的胶囊标签视图。
 struct UpdateStatusPill: View {
   let status: SoftwareUpdateStatus
 

@@ -1,8 +1,9 @@
+// 提供多语言偏好管理、实时界面语言状态同步与本地化文案查询能力
 import Foundation
 import Observation
 import Synchronization
 
-/// User-selectable interface language for OhMyMac.
+/// 应用支持的界面语言选项
 public enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
   case system = "system"
   case chineseSimplified = "zh-Hans"
@@ -10,11 +11,8 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
 
   public var id: String { rawValue }
 
-  /// Supported concrete `.lproj` bundle codes.
-  public static let supportedCodes: [String] = ["zh-Hans", "en"]
+  public static let supportedCodes: [String] = ["zh-Hans", "en"]  // 支持的具体本地化语言代码
 
-  /// Human-readable name displayed in Settings.
-  /// Concrete languages use their native autonym so users can always recognize them.
   public var displayName: String {
     switch self {
     case .system: L10n.tr("language.system")
@@ -23,7 +21,6 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
     }
   }
 
-  /// Resolves this option to a concrete `.lproj` code (`"zh-Hans"` or `"en"`).
   public var resolvedCode: String {
     switch self {
     case .system: Self.resolveSystemLanguageCode(Locale.preferredLanguages)
@@ -32,7 +29,7 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
     }
   }
 
-  /// Maps macOS `Locale.preferredLanguages` to the best supported `.lproj` code.
+  /// 根据系统首选语言列表解析最匹配的受支持本地化代码
   public static func resolveSystemLanguageCode(_ preferredLanguages: [String]) -> String {
     for candidate in preferredLanguages {
       let lower = candidate.lowercased()
@@ -47,14 +44,12 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
   }
 }
 
-/// Thread-safe, SwiftUI-observable language coordinator shared across all packages.
-/// Reading `language` or `resolvedLanguageCode` inside any SwiftUI `View.body` (including via
-/// `L10n.tr`) automatically registers observation tracking so switching language in Settings
-/// updates every open window immediately without restarting the app.
+/// 跨模块共享的可观测界面语言状态管理器
 public final class LocalizationStore: Observable, @unchecked Sendable {
-  public static let shared = LocalizationStore()
-  public static let defaultsKey = "dev.ohmymac.app.language.v1"
+  public static let shared = LocalizationStore()  // 全局共享的语言状态实例
+  public static let defaultsKey = "dev.ohmymac.app.language.v1"  // 语言偏好持久化存储键
 
+  /// 语言状态的内部可变存储结构
   private struct State: Sendable {
     var language: AppLanguage
     var temporaryOverride: AppLanguage?
@@ -65,6 +60,7 @@ public final class LocalizationStore: Observable, @unchecked Sendable {
   private let userDefaults: UserDefaults
   private let persistenceKey: String
 
+  /// 初始化语言状态管理器并加载持久化或指定语言偏好
   public init(
     userDefaults: UserDefaults = .standard,
     persistenceKey: String = LocalizationStore.defaultsKey,
@@ -79,7 +75,6 @@ public final class LocalizationStore: Observable, @unchecked Sendable {
     self.state = Mutex(State(language: stored, temporaryOverride: nil))
   }
 
-  /// Persisted user preference (`.system`, `.chineseSimplified`, or `.english`).
   public var language: AppLanguage {
     get {
       registrar.access(self, keyPath: \.language)
@@ -93,20 +88,17 @@ public final class LocalizationStore: Observable, @unchecked Sendable {
     }
   }
 
-  /// Effective language code (`"zh-Hans"` or `"en"`), respecting any active test override.
   public var resolvedLanguageCode: String {
     registrar.access(self, keyPath: \.language)
     let active = state.withLock { $0.temporaryOverride ?? $0.language }
     return active.resolvedCode
   }
 
-  /// Effective `Locale` injected into SwiftUI `.environment(\.locale, ...)` and formatters.
   public var effectiveLocale: Locale {
     Locale(identifier: resolvedLanguageCode)
   }
 
-  /// Temporarily forces a concrete language without writing to `UserDefaults` (useful in tests
-  /// and multilingual snapshot rendering).
+  /// 在闭包执行期间临时切换生效语言且不修改持久化偏好
   public func withTemporaryLanguage<T>(_ language: AppLanguage, perform body: () throws -> T)
     rethrows -> T
   {
@@ -124,17 +116,17 @@ public final class LocalizationStore: Observable, @unchecked Sendable {
   }
 }
 
-/// Centralized localization lookup backed by `.lproj/Localizable.strings` inside `OhMyMacCore`.
+/// 统一的本地化文案查询与格式化入口
 public enum L10n {
-  private static let missingSentinel = "\u{0000}__OHMYMAC_MISSING_KEY__\u{0000}"
-  private static let bundleCache = Mutex<[String: Bundle]>([:])
+  private static let missingSentinel = "\u{0000}__OHMYMAC_MISSING_KEY__\u{0000}"  // 缺失键哨兵值
+  private static let bundleCache = Mutex<[String: Bundle]>([:])  // 语言资源包缓存
 
-  /// Looks up a localized string for `key` using the currently active `LocalizationStore.shared`.
+  /// 按当前生效语言查询指定键对应的本地化文本
   public static func tr(_ key: String) -> String {
     lookup(key, languageCode: LocalizationStore.shared.resolvedLanguageCode)
   }
 
-  /// Looks up a localized format string and formats it with the active locale.
+  /// 按当前生效语言查询并格式化带参数的本地化文本
   public static func tr(_ key: String, _ first: CVarArg, _ rest: CVarArg...) -> String {
     let code = LocalizationStore.shared.resolvedLanguageCode
     let format = lookup(key, languageCode: code)
@@ -143,23 +135,22 @@ public enum L10n {
     return String(format: format, locale: Locale(identifier: code), arguments: args)
   }
 
-  /// Looks up a localized string for an explicit language (deterministic for tests).
+  /// 按显式指定的语言查询对应的本地化文本
   public static func string(_ key: String, language: AppLanguage) -> String {
     lookup(key, languageCode: language.resolvedCode)
   }
 
-  /// Looks up and formats a localized string for an explicit language.
+  /// 按显式指定的语言查询并格式化带参数的本地化文本
   public static func string(_ key: String, language: AppLanguage, arguments: [CVarArg]) -> String {
     let code = language.resolvedCode
     let format = lookup(key, languageCode: code)
     return String(format: format, locale: Locale(identifier: code), arguments: arguments)
   }
 
-  /// Loads the raw `.strings` dictionary for a concrete `.lproj` code (used by parity tests).
+  /// 读取指定语言代码对应的原始本地化键值字典
   public static func stringsTable(forLanguageCode code: String) -> [String: String]? {
     guard
-      let lprojPath = Bundle.module.path(forResource: code, ofType: "lproj"),
-      let lprojBundle = Bundle(path: lprojPath),
+      let lprojBundle = bundle(forCode: code),
       let tableURL = lprojBundle.url(forResource: "Localizable", withExtension: "strings"),
       let dict = NSDictionary(contentsOf: tableURL) as? [String: String]
     else {
@@ -168,6 +159,7 @@ public enum L10n {
     return dict
   }
 
+  /// 按目标语言及回退顺序查找文案键
   private static func lookup(_ key: String, languageCode: String) -> String {
     if let resolved = resolve(key, inCode: languageCode) {
       return resolved
@@ -180,23 +172,64 @@ public enum L10n {
     return key
   }
 
+  /// 在单个语言资源包中解析指定键的文本值
   private static func resolve(_ key: String, inCode code: String) -> String? {
     guard let bundle = bundle(forCode: code) else { return nil }
     let value = bundle.localizedString(forKey: key, value: missingSentinel, table: nil)
     return value == missingSentinel ? nil : value
   }
 
+  /// 获取或加载指定语言代码对应的资源包
   private static func bundle(forCode code: String) -> Bundle? {
     if let cached = bundleCache.withLock({ $0[code] }) {
       return cached
     }
-    guard
-      let path = Bundle.module.path(forResource: code, ofType: "lproj"),
-      let loaded = Bundle(path: path)
-    else {
+    guard let loaded = locateLprojBundle(forCode: code) else {
       return nil
     }
     bundleCache.withLock { $0[code] = loaded }
     return loaded
+  }
+
+  /// 在资源包内兼容大小写与扁平结构查找目标语言目录包
+  private static func locateLprojBundle(forCode code: String) -> Bundle? {
+    for candidate in [code, code.lowercased(), code.replacingOccurrences(of: "-", with: "_")] {
+      if let tableURL = Bundle.module.url(
+        forResource: "Localizable",
+        withExtension: "strings",
+        subdirectory: nil,
+        localization: candidate
+      ), let loaded = Bundle(url: tableURL.deletingLastPathComponent()) {
+        return loaded
+      }
+      if let path = Bundle.module.path(forResource: candidate, ofType: "lproj"),
+        let loaded = Bundle(path: path)
+      {
+        return loaded
+      }
+    }
+    return scanLprojDirectory(matching: code)
+  }
+
+  /// 遍历资源目录按大小写不敏感方式匹配语言包目录
+  private static func scanLprojDirectory(matching code: String) -> Bundle? {
+    let normalized = code.replacingOccurrences(of: "_", with: "-").lowercased()
+    let expected = "\(normalized).lproj"
+    let roots = [
+      Bundle.module.resourceURL,
+      Bundle.module.bundleURL,
+      Bundle.module.bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true),
+    ].compactMap { $0 }
+    for root in roots {
+      let entries =
+        (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))
+        ?? []
+      if let match = entries.first(where: {
+        $0.lastPathComponent.replacingOccurrences(of: "_", with: "-").lowercased() == expected
+      }), let loaded = Bundle(url: match) {
+        return loaded
+      }
+    }
+    return nil
   }
 }

@@ -1,9 +1,14 @@
+// 提供发布版本查询、安装包流式下载与校验和验证的网络客户端能力。
+
 import CryptoKit
 import Foundation
 
-/// Network transport abstraction enabling deterministic offline testing of the updater.
+/// 抽象应用更新所需的网络数据请求与文件下载通道。
 public protocol AppUpdateTransport: Sendable {
+  /// 发送网络请求并返回响应数据与状态信息。
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
+
+  /// 将远程资源下载到目标本地路径并持续汇报传输进度。
   func download(
     for request: URLRequest,
     to destinationURL: URL,
@@ -11,18 +16,24 @@ public protocol AppUpdateTransport: Sendable {
   ) async throws -> HTTPURLResponse
 }
 
-/// Production `URLSession`-backed transport supporting streaming downloads with progress reporting.
+/// 基于系统网络会话的更新传输实现。
 public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
+  private static let writeChunkBytes = 64 * 1024  // 下载写入缓冲区容量字节数
+  private static let progressStepBytes = 128 * 1024  // 进度回调触发间隔字节数
+  private static let resourceTimeoutSeconds: TimeInterval = 60 * 15  // 单次资源下载超时秒数
+
   private let session: URLSession
 
+  /// 创建带指定请求超时时间的网络传输实例。
   public init(timeoutInterval: TimeInterval = 30) {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = timeoutInterval
-    config.timeoutIntervalForResource = 60 * 15
+    config.timeoutIntervalForResource = Self.resourceTimeoutSeconds
     config.waitsForConnectivity = false
     self.session = URLSession(configuration: config)
   }
 
+  /// 执行普通数据请求并返回响应体与状态码。
   public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     do {
       let (data, response) = try await session.data(for: request)
@@ -37,6 +48,7 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
     }
   }
 
+  /// 流式下载远程文件至指定本地位置并汇报实时进度。
   public func download(
     for request: URLRequest,
     to destinationURL: URL,
@@ -51,53 +63,17 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
         return httpResponse
       }
 
-      let parentDir = destinationURL.deletingLastPathComponent()
-      try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-
-      let partURL = destinationURL.appendingPathExtension("part")
-      if FileManager.default.fileExists(atPath: partURL.path) {
-        try FileManager.default.removeItem(at: partURL)
-      }
-      FileManager.default.createFile(atPath: partURL.path, contents: nil)
-
-      let handle = try FileHandle(forWritingTo: partURL)
+      let partURL = try preparePartFile(for: destinationURL)
       let expectedLength = max(httpResponse.expectedContentLength, 0)
-      var receivedBytes: Int64 = 0
-      var buffer = Data()
-      buffer.reserveCapacity(64 * 1024)
-      var lastReportedBytes: Int64 = 0
-
-      do {
-        for try await byte in asyncBytes {
-          try Task.checkCancellation()
-          buffer.append(byte)
-          if buffer.count >= 64 * 1024 {
-            try handle.write(contentsOf: buffer)
-            receivedBytes += Int64(buffer.count)
-            buffer.removeAll(keepingCapacity: true)
-            if receivedBytes - lastReportedBytes >= 128 * 1024 {
-              lastReportedBytes = receivedBytes
-              onProgress(receivedBytes, expectedLength)
-            }
-          }
-        }
-        if !buffer.isEmpty {
-          try handle.write(contentsOf: buffer)
-          receivedBytes += Int64(buffer.count)
-        }
-        try handle.close()
-      } catch {
-        try? handle.close()
-        try? FileManager.default.removeItem(at: partURL)
-        throw error
-      }
+      let receivedBytes = try await writeDownloadedStream(
+        asyncBytes,
+        to: partURL,
+        expectedLength: expectedLength,
+        onProgress: onProgress
+      )
 
       onProgress(receivedBytes, expectedLength > 0 ? expectedLength : receivedBytes)
-
-      if FileManager.default.fileExists(atPath: destinationURL.path) {
-        try FileManager.default.removeItem(at: destinationURL)
-      }
-      try FileManager.default.moveItem(at: partURL, to: destinationURL)
+      try commitDownloadedFile(from: partURL, to: destinationURL)
       return httpResponse
     } catch is CancellationError {
       throw CancellationError()
@@ -107,14 +83,81 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
       throw AppUpdateError.networkFailure(error.localizedDescription)
     }
   }
+
+  /// 准备目标目录并创建用于暂存下载数据的临时文件。
+  private func preparePartFile(for destinationURL: URL) throws -> URL {
+    let fileManager = FileManager.default
+    let parentDir = destinationURL.deletingLastPathComponent()
+    try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
+
+    let partURL = destinationURL.appendingPathExtension("part")
+    if fileManager.fileExists(atPath: partURL.path) {
+      try fileManager.removeItem(at: partURL)
+    }
+    fileManager.createFile(atPath: partURL.path, contents: nil)
+    return partURL
+  }
+
+  /// 将异步字节流分块写入暂存文件并按间隔上报已接收字节数。
+  private func writeDownloadedStream(
+    _ asyncBytes: URLSession.AsyncBytes,
+    to partURL: URL,
+    expectedLength: Int64,
+    onProgress: @escaping @Sendable (Int64, Int64) -> Void
+  ) async throws -> Int64 {
+    let handle = try FileHandle(forWritingTo: partURL)
+    var receivedBytes: Int64 = 0
+    var lastReportedBytes: Int64 = 0
+    var buffer = Data()
+    buffer.reserveCapacity(Self.writeChunkBytes)
+
+    do {
+      for try await byte in asyncBytes {
+        try Task.checkCancellation()
+        buffer.append(byte)
+        if buffer.count >= Self.writeChunkBytes {
+          try handle.write(contentsOf: buffer)
+          receivedBytes += Int64(buffer.count)
+          buffer.removeAll(keepingCapacity: true)
+          if receivedBytes - lastReportedBytes >= Self.progressStepBytes {
+            lastReportedBytes = receivedBytes
+            onProgress(receivedBytes, expectedLength)
+          }
+        }
+      }
+      if !buffer.isEmpty {
+        try handle.write(contentsOf: buffer)
+        receivedBytes += Int64(buffer.count)
+      }
+      try handle.close()
+      return receivedBytes
+    } catch {
+      try? handle.close()
+      try? FileManager.default.removeItem(at: partURL)
+      throw error
+    }
+  }
+
+  /// 将完成下载的暂存文件原子移动到最终目标路径。
+  private func commitDownloadedFile(from partURL: URL, to destinationURL: URL) throws {
+    let fileManager = FileManager.default
+    if fileManager.fileExists(atPath: destinationURL.path) {
+      try fileManager.removeItem(at: destinationURL)
+    }
+    try fileManager.moveItem(at: partURL, to: destinationURL)
+  }
 }
 
-/// Client for querying GitHub Releases, selecting `.dmg` assets, and verifying SHA-256 digests.
+/// 负责查询发布记录、筛选匹配安装包并校验完整性的客户端。
 public final class GitHubReleaseClient: Sendable {
+  private static let hashChunkBytes = 256 * 1024  // 校验和计算读取分块大小字节数
+  private static let sha256HexLength = 64  // 标准摘要十六进制字符串长度
+
   public let repository: String
   public let preferredArchitecture: String
   private let transport: any AppUpdateTransport
 
+  /// 创建面向指定仓库与目标架构的发布查询客户端。
   public init(
     repository: String = "ryanhe919/OhMyMac",
     preferredArchitecture: String = "arm64",
@@ -125,21 +168,11 @@ public final class GitHubReleaseClient: Sendable {
     self.transport = transport
   }
 
-  /// Queries GitHub Releases and returns the highest semantic version matching `includePrereleases`.
+  /// 查询公开仓库中符合发布频道条件的最新语义化版本。
   public func fetchLatestRelease(
     includePrereleases: Bool
   ) async throws -> UpdateReleaseInfo? {
-    let trimmedRepo = repository.trimmingCharacters(in: .whitespacesAndNewlines)
-    let repoParts = trimmedRepo.split(separator: "/")
-    guard repoParts.count == 2, !repoParts[0].isEmpty, !repoParts[1].isEmpty else {
-      throw AppUpdateError.invalidRepository(repository)
-    }
-
-    guard let url = URL(string: "https://api.github.com/repos/\(trimmedRepo)/releases?per_page=20")
-    else {
-      throw AppUpdateError.invalidRepository(repository)
-    }
-
+    let url = try makeReleasesListURL()
     var request = URLRequest(url: url)
     request.httpMethod = "GET"
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -160,44 +193,13 @@ public final class GitHubReleaseClient: Sendable {
         L10n.tr("updater.error.parseFailed", error.localizedDescription))
     }
 
-    let candidates: [UpdateReleaseInfo] = rawReleases.compactMap { payload in
-      guard !payload.draft else { return nil }
-      guard let version = SemanticVersion(payload.tagName) else { return nil }
-      let isPrerelease = payload.prerelease || version.isPrerelease
-      if isPrerelease && !includePrereleases {
-        return nil
-      }
-
-      let mappedAssets = payload.assets.map { asset in
-        UpdateReleaseAsset(
-          id: asset.id,
-          name: asset.name,
-          downloadURL: asset.browserDownloadURL,
-          sizeBytes: asset.size,
-          contentType: asset.contentType
-        )
-      }
-
-      let dmgAsset = selectBestDMGAsset(from: mappedAssets)
-      let sha256Asset = selectSHA256Asset(from: mappedAssets, matching: dmgAsset)
-
-      return UpdateReleaseInfo(
-        tagName: payload.tagName,
-        version: version,
-        title: payload.name?.isEmpty == false ? payload.name! : payload.tagName,
-        releaseNotes: payload.body ?? "",
-        publishedAt: payload.publishedAt,
-        htmlURL: payload.htmlURL,
-        isPrerelease: isPrerelease,
-        dmgAsset: dmgAsset,
-        sha256Asset: sha256Asset
-      )
+    let candidates = rawReleases.compactMap {
+      mapReleasePayload($0, includePrereleases: includePrereleases)
     }
-
     return candidates.max(by: { $0.version < $1.version })
   }
 
-  /// Downloads the `.dmg` installer for `release` and verifies its SHA-256 checksum if published.
+  /// 下载目标版本的安装包并在提供校验文件时验证摘要一致性。
   public func downloadInstaller(
     for release: UpdateReleaseInfo,
     to directory: URL,
@@ -207,8 +209,10 @@ public final class GitHubReleaseClient: Sendable {
     guard let dmgAsset = release.dmgAsset else {
       throw AppUpdateError.missingInstallerAsset
     }
+    try Self.validateHTTPSAssetURL(dmgAsset.downloadURL)
+    let safeAssetName = try Self.validateAssetFilename(dmgAsset.name)
 
-    let destinationURL = directory.appendingPathComponent(dmgAsset.name)
+    let destinationURL = directory.appendingPathComponent(safeAssetName)
     let downloadRequest = makeAssetDownloadRequest(asset: dmgAsset)
 
     let response = try await transport.download(
@@ -221,6 +225,7 @@ public final class GitHubReleaseClient: Sendable {
     guard let sha256Asset = release.sha256Asset else {
       return (destinationURL, false)
     }
+    try Self.validateHTTPSAssetURL(sha256Asset.downloadURL)
 
     onStageVerifying?()
     let checksumRequest = makeAssetDownloadRequest(asset: sha256Asset)
@@ -228,7 +233,7 @@ public final class GitHubReleaseClient: Sendable {
     try validateAPIResponse(checksumResponse)
 
     let checksumText = String(decoding: checksumData, as: UTF8.self)
-    guard let expectedHash = Self.parseSHA256Checksum(from: checksumText, filename: dmgAsset.name)
+    guard let expectedHash = Self.parseSHA256Checksum(from: checksumText, filename: safeAssetName)
     else {
       return (destinationURL, false)
     }
@@ -242,13 +247,34 @@ public final class GitHubReleaseClient: Sendable {
     return (destinationURL, true)
   }
 
-  /// Computes lowercase hex SHA-256 digest for a file on disk using streaming reads.
+  /// 校验更新资产下载地址必须为合法安全的 HTTPS 协议。
+  private static func validateHTTPSAssetURL(_ url: URL) throws {
+    guard url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty else {
+      throw AppUpdateError.networkFailure(
+        L10n.tr("updater.error.network", "HTTPS required: \(url.absoluteString)"))
+    }
+  }
+
+  /// 校验下载资产文件名不包含路径分隔符、穿越片段或空字节。
+  private static func validateAssetFilename(_ rawName: String) throws -> String {
+    let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let hasUnsafeChars =
+      trimmed.isEmpty || trimmed == "." || trimmed == ".." || trimmed.contains("/")
+      || trimmed.contains("\\") || trimmed.contains("..") || trimmed.contains("\0")
+    guard !hasUnsafeChars else {
+      throw AppUpdateError.fileOperationFailed(
+        L10n.tr("updater.error.saveFailed", rawName))
+    }
+    return trimmed
+  }
+
+  /// 计算本地文件的十六进制摘要字符串。
   public static func computeFileSHA256(at fileURL: URL) throws -> String {
     do {
       let handle = try FileHandle(forReadingFrom: fileURL)
       defer { try? handle.close() }
       var hasher = SHA256()
-      while let chunk = try handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
+      while let chunk = try handle.read(upToCount: hashChunkBytes), !chunk.isEmpty {
         hasher.update(data: chunk)
       }
       let digest = hasher.finalize()
@@ -259,7 +285,7 @@ public final class GitHubReleaseClient: Sendable {
     }
   }
 
-  /// Extracts a 64-character lowercase SHA-256 hex digest from `shasum -a 256` output.
+  /// 从校验和文本中提取匹配目标文件名的摘要值。
   public static func parseSHA256Checksum(from text: String, filename: String) -> String? {
     let lines =
       text
@@ -286,13 +312,73 @@ public final class GitHubReleaseClient: Sendable {
     return fallbackHash
   }
 
+  /// 构造校验通过的发布列表查询地址。
+  private func makeReleasesListURL() throws -> URL {
+    let trimmedRepo = repository.trimmingCharacters(in: .whitespacesAndNewlines)
+    let repoParts = trimmedRepo.split(separator: "/")
+    guard repoParts.count == 2, !repoParts[0].isEmpty, !repoParts[1].isEmpty else {
+      throw AppUpdateError.invalidRepository(repository)
+    }
+    guard let url = URL(string: "https://api.github.com/repos/\(trimmedRepo)/releases?per_page=20")
+    else {
+      throw AppUpdateError.invalidRepository(repository)
+    }
+    return url
+  }
+
+  /// 将原始接口发布项筛选并映射为标准化发布信息。
+  private func mapReleasePayload(
+    _ payload: GitHubReleasePayload,
+    includePrereleases: Bool
+  ) -> UpdateReleaseInfo? {
+    guard !payload.draft else { return nil }
+    guard let version = SemanticVersion(payload.tagName) else { return nil }
+    let isPrerelease = payload.prerelease || version.isPrerelease
+    if isPrerelease && !includePrereleases {
+      return nil
+    }
+
+    let mappedAssets = payload.assets.map { asset in
+      UpdateReleaseAsset(
+        id: asset.id,
+        name: asset.name,
+        downloadURL: asset.browserDownloadURL,
+        sizeBytes: asset.size,
+        contentType: asset.contentType
+      )
+    }
+
+    let dmgAsset = selectBestDMGAsset(from: mappedAssets)
+    let sha256Asset = selectSHA256Asset(from: mappedAssets, matching: dmgAsset)
+    let resolvedTitle: String
+    if let name = payload.name, !name.isEmpty {
+      resolvedTitle = name
+    } else {
+      resolvedTitle = payload.tagName
+    }
+
+    return UpdateReleaseInfo(
+      tagName: payload.tagName,
+      version: version,
+      title: resolvedTitle,
+      releaseNotes: payload.body ?? "",
+      publishedAt: payload.publishedAt,
+      htmlURL: payload.htmlURL,
+      isPrerelease: isPrerelease,
+      dmgAsset: dmgAsset,
+      sha256Asset: sha256Asset
+    )
+  }
+
+  /// 校验字符串是否为合法的小写十六进制摘要值。
   private static func isValidSHA256Hex(_ text: String) -> Bool {
-    guard text.count == 64 else { return false }
+    guard text.count == sha256HexLength else { return false }
     return text.unicodeScalars.allSatisfy { scalar in
       (scalar >= "0" && scalar <= "9") || (scalar >= "a" && scalar <= "f")
     }
   }
 
+  /// 按架构偏好从发布资产中选出最合适的磁盘映像安装包。
   private func selectBestDMGAsset(from assets: [UpdateReleaseAsset]) -> UpdateReleaseAsset? {
     let dmgAssets = assets.filter(\.isDMG)
     guard !dmgAssets.isEmpty else { return nil }
@@ -307,6 +393,7 @@ public final class GitHubReleaseClient: Sendable {
     return dmgAssets.first
   }
 
+  /// 为已选定的安装包查找对应的校验和文件资产。
   private func selectSHA256Asset(
     from assets: [UpdateReleaseAsset],
     matching dmgAsset: UpdateReleaseAsset?
@@ -322,6 +409,7 @@ public final class GitHubReleaseClient: Sendable {
     return checksumAssets.first
   }
 
+  /// 为指定发布资产构造下载请求。
   private func makeAssetDownloadRequest(asset: UpdateReleaseAsset) -> URLRequest {
     var request = URLRequest(url: asset.downloadURL)
     request.httpMethod = "GET"
@@ -329,6 +417,7 @@ public final class GitHubReleaseClient: Sendable {
     return request
   }
 
+  /// 校验接口响应状态码并将异常状态转换为更新错误。
   private func validateAPIResponse(_ response: HTTPURLResponse) throws {
     let code = response.statusCode
     if (200..<300).contains(code) {
@@ -356,6 +445,7 @@ public final class GitHubReleaseClient: Sendable {
   }
 }
 
+/// 映射远端发布列表接口返回的单个版本数据结构。
 private struct GitHubReleasePayload: Decodable {
   let tagName: String
   let name: String?
@@ -366,6 +456,7 @@ private struct GitHubReleasePayload: Decodable {
   let htmlURL: URL
   let assets: [GitHubAssetPayload]
 
+  /// 定义发布数据结构字段与远端键名的映射关系。
   enum CodingKeys: String, CodingKey {
     case tagName = "tag_name"
     case name
@@ -378,6 +469,7 @@ private struct GitHubReleasePayload: Decodable {
   }
 }
 
+/// 映射远端发布版本附带的单个文件资产数据结构。
 private struct GitHubAssetPayload: Decodable {
   let id: Int
   let name: String
@@ -385,6 +477,7 @@ private struct GitHubAssetPayload: Decodable {
   let size: Int64
   let contentType: String
 
+  /// 定义资产数据结构字段与远端键名的映射关系。
   enum CodingKeys: String, CodingKey {
     case id
     case name

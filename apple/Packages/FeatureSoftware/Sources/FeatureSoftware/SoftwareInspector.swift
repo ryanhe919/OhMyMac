@@ -1,9 +1,12 @@
+// 软件详情检查器与窄窗悬浮抽屉容器视图。
+
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 窄窗模式下以悬浮遮罩形式呈现的软件详情检查器视图。
 public struct FloatingSoftwareInspector: View {
   public let item: SoftwareItem
   private let store: SoftwareStore?
@@ -11,6 +14,7 @@ public struct FloatingSoftwareInspector: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.macLayout) private var layout
 
+  /// 创建悬浮式软件详情检查器实例。
   public init(item: SoftwareItem, store: SoftwareStore? = nil, onClose: @escaping () -> Void) {
     self.item = item
     self.store = store
@@ -33,55 +37,56 @@ public struct FloatingSoftwareInspector: View {
   }
 }
 
+/// 展示软件基础元数据、存储占用、治理信息与快捷操作的检查器视图。
 struct SoftwareInspector: View {
   let item: SoftwareItem
   let store: SoftwareStore?
   let onClose: () -> Void
 
-  @Environment(\.macLayout) private var layout
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.macLayout) var layout
+  @Environment(\.colorScheme) var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-  @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.fullDiskAccessActions) var fdaActions
   @State private var copied = false
   @FocusState private var closeFocused: Bool
 
-  private var breakdown: AppStorageBreakdown? {
+  var breakdown: AppStorageBreakdown? {
     store?.breakdowns[item.id]
   }
 
-  private var isLoadingBreakdown: Bool {
+  var isLoadingBreakdown: Bool {
     store?.loadingBreakdownIDs.contains(item.id) ?? false
   }
 
-  private var launchItems: [LaunchItemRecord] {
+  var launchItems: [LaunchItemRecord] {
     store?.launchItemsByAppID[item.id] ?? []
   }
 
-  private var isLoadingLaunchItems: Bool {
+  var isLoadingLaunchItems: Bool {
     store?.loadingLaunchItemsIDs.contains(item.id) ?? false
   }
 
-  private var tccResult: TccInspectionResult? {
+  var tccResult: TccInspectionResult? {
     store?.tccResultsByAppID[item.id]
   }
 
-  private var isLoadingTcc: Bool {
+  var isLoadingTcc: Bool {
     store?.loadingTccIDs.contains(item.id) ?? false
   }
 
-  private var updateStatus: SoftwareUpdateStatus {
+  var updateStatus: SoftwareUpdateStatus {
     store?.updateStatus(for: item) ?? (item.source == .system ? .systemManaged : .unchecked)
   }
 
-  private var isRunning: Bool {
+  var isRunning: Bool {
     store?.isRunning(item) ?? false
   }
 
-  private var safeCacheArtifacts: [AssociatedArtifact] {
+  var safeCacheArtifacts: [AssociatedArtifact] {
     breakdown?.artifacts.filter { $0.safeToClean && $0.confidence == .exact } ?? []
   }
 
-  private var safeCacheBytes: UInt64 {
+  var safeCacheBytes: UInt64 {
     safeCacheArtifacts.reduce(0) { $0 &+ ($1.sizeBytes ?? 0) }
   }
 
@@ -199,8 +204,6 @@ struct SoftwareInspector: View {
     }
   }
 
-  // MARK: - Hero Header
-
   private var identity: some View {
     VStack(spacing: 0) {
       SoftwareIcon(item: item, size: layout.short ? 58 : 66)
@@ -286,8 +289,6 @@ struct SoftwareInspector: View {
     .background(Theme.field.opacity(0.7), in: Capsule())
   }
 
-  // MARK: - Storage Composition Bar
-
   private var storageBreakdownCard: some View {
     let binary = breakdown?.binaryBytes ?? (item.diskBytes ?? 0)
     let data = breakdown?.userDataBytes ?? 0
@@ -327,227 +328,7 @@ struct SoftwareInspector: View {
     }
   }
 
-  // MARK: - Top 2: Background Launch Items & Privacy Permissions Governance
-
-  private var governanceSection: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      VStack(alignment: .leading, spacing: 6) {
-        HStack {
-          Label(L10n.tr("inspector.backgroundItems"), systemImage: "bolt.circle")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Theme.ink)
-          Spacer()
-          if isLoadingLaunchItems {
-            ProgressView().controlSize(.mini)
-          } else {
-            Text(L10n.tr("common.itemsCount", launchItems.count))
-              .font(.system(size: 11).monospacedDigit())
-              .foregroundStyle(Theme.detail)
-          }
-        }
-
-        if launchItems.isEmpty && !isLoadingLaunchItems {
-          Text(L10n.tr("inspector.backgroundEmpty"))
-            .font(.system(size: 11))
-            .foregroundStyle(Theme.detail)
-        } else {
-          VStack(spacing: 6) {
-            ForEach(launchItems) { record in
-              launchItemRow(record)
-            }
-          }
-        }
-      }
-
-      VStack(alignment: .leading, spacing: 6) {
-        HStack {
-          Label(L10n.tr("inspector.privacy"), systemImage: "hand.raised")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Theme.ink)
-          Spacer()
-          if isLoadingTcc {
-            ProgressView().controlSize(.mini)
-          } else if let perms = tccResult?.permissions {
-            Text(L10n.tr("common.itemsCount", perms.count))
-              .font(.system(size: 11).monospacedDigit())
-              .foregroundStyle(Theme.detail)
-          }
-        }
-
-        if let tccResult {
-          if !tccResult.permissions.isEmpty {
-            VStack(spacing: 5) {
-              ForEach(tccResult.permissions) { perm in
-                tccRow(perm)
-              }
-            }
-          } else if tccResult.isPartiallyRestricted {
-            Text(L10n.tr("inspector.privacyRestricted"))
-              .font(.system(size: 11))
-              .foregroundStyle(Theme.brewAmber)
-              .fixedSize(horizontal: false, vertical: true)
-          } else {
-            Text(L10n.tr("inspector.privacyEmpty"))
-              .font(.system(size: 11))
-              .foregroundStyle(Theme.detail)
-          }
-
-          if !tccResult.permissions.isEmpty && tccResult.isPartiallyRestricted {
-            Text(L10n.tr("inspector.privacyPartialNote"))
-              .font(.system(size: 10.5))
-              .foregroundStyle(Theme.detail)
-          }
-
-          if tccResult.isPartiallyRestricted {
-            HStack(spacing: 8) {
-              if let fdaActions {
-                Button {
-                  fdaActions.startCoach()
-                } label: {
-                  Label(L10n.tr("fda.coachButton"), systemImage: "checkmark.shield")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.accentBlue)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(Theme.accentBlue.opacity(0.11), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(L10n.tr("fda.coachTooltip"))
-
-                Button(L10n.tr("fda.illustratedGuide")) {
-                  fdaActions.openGuide()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.detail)
-                .help(L10n.tr("fda.illustratedGuideTooltip"))
-              } else {
-                Button(L10n.tr("fda.openSettings")) {
-                  MacOSHostServices.openFullDiskAccessSettings()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.accentBlue)
-              }
-              Spacer(minLength: 0)
-            }
-            .padding(.top, 2)
-          }
-        }
-      }
-    }
-    .padding(.vertical, 10)
-  }
-
-  private func launchItemRow(_ record: LaunchItemRecord) -> some View {
-    let isEnabled = !record.isDisabled
-    let stateText =
-      record.isLoaded
-      ? L10n.tr("inspector.launch.running")
-      : (record.isDisabled
-        ? L10n.tr("inspector.launch.disabled") : L10n.tr("inspector.launch.unloaded"))
-    return HStack(spacing: 7) {
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 4) {
-          Circle()
-            .fill(
-              record.isLoaded
-                ? Theme.safeEmerald
-                : (record.isDisabled ? Theme.detail.opacity(0.4) : Theme.brewAmber)
-            )
-            .frame(width: 6, height: 6)
-          Text(record.label)
-            .font(.system(size: 11, design: .monospaced))
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help("\(record.label)\n\(record.plistPath)")
-        }
-        Text("\(record.scope.displayName) · \(stateText)")
-          .font(.system(size: 10))
-          .foregroundStyle(Theme.detail)
-      }
-      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-      if record.scope != .loginItem, let store {
-        Button(
-          isEnabled ? L10n.tr("inspector.launch.disable") : L10n.tr("inspector.launch.enable")
-        ) {
-          store.requestToggleLaunchItem(app: item, record: record, enabled: !isEnabled)
-        }
-        .buttonStyle(.plain)
-        .font(.system(size: 10.5, weight: .semibold))
-        .foregroundStyle(isEnabled ? Theme.dangerCoral : Theme.accentBlue)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background((isEnabled ? Theme.dangerCoral : Theme.accentBlue).opacity(0.11), in: Capsule())
-        .disabled(store.isExecutingGovernanceAction)
-        .help(L10n.tr("inspector.launch.toggleTooltip"))
-      } else {
-        Button(L10n.tr("inspector.launch.locate")) {
-          MacOSHostServices.revealInFinder(path: record.plistPath)
-        }
-        .buttonStyle(.plain)
-        .font(.system(size: 10.5, weight: .medium))
-        .foregroundStyle(Theme.accentBlue)
-      }
-    }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 6)
-    .background(
-      Theme.field.opacity(0.65), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-  }
-
-  private func tccRow(_ perm: TccPermissionRecord) -> some View {
-    HStack(spacing: 7) {
-      Image(systemName: perm.symbolName)
-        .font(.system(size: 11))
-        .foregroundStyle(perm.allowed ? Theme.safeEmerald : Theme.detail)
-        .frame(width: 15)
-
-      VStack(alignment: .leading, spacing: 1) {
-        Text(perm.displayName)
-          .font(.system(size: 11.5, weight: .medium))
-          .lineLimit(1)
-        Text(
-          "\(perm.allowed ? L10n.tr("inspector.privacyAllowed") : L10n.tr("inspector.privacyDenied")) · \(perm.scope.displayName)"
-        )
-        .font(.system(size: 10))
-        .foregroundStyle(perm.allowed ? Theme.safeEmerald : Theme.detail)
-      }
-      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-      if let url = perm.settingsURL {
-        Button {
-          MacOSHostServices.openExternalURL(url)
-        } label: {
-          Image(systemName: "gearshape")
-            .font(.system(size: 11))
-            .foregroundStyle(Theme.detail)
-        }
-        .buttonStyle(.plain)
-        .help(L10n.tr("inspector.privacySettingsTooltip", perm.displayName))
-      }
-
-      if perm.tccutilServiceName != nil, let store {
-        Button(L10n.tr("common.reset")) {
-          store.requestResetTccPermission(app: item, permission: perm)
-        }
-        .buttonStyle(.plain)
-        .font(.system(size: 10.5, weight: .semibold))
-        .foregroundStyle(Theme.dangerCoral)
-        .padding(.horizontal, 6.5)
-        .padding(.vertical, 2.5)
-        .background(Theme.dangerCoral.opacity(0.10), in: Capsule())
-        .disabled(store.isExecutingGovernanceAction)
-        .help(L10n.tr("inspector.privacyResetTooltip"))
-      }
-    }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 5.5)
-    .background(
-      Theme.field.opacity(0.65), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-  }
-
+  /// 渲染自适应排版的属性键值展示行。
   private func pair(
     _ title: String,
     _ value: String,
@@ -608,134 +389,14 @@ struct SoftwareInspector: View {
     .padding(.top, 10)
     .padding(.bottom, 10)
   }
-
-  // MARK: - Bottom Action Stack
-
-  private var bottomActionStack: some View {
-    VStack(spacing: 8) {
-      if safeCacheBytes > 0, let store {
-        let formatted = ByteCountFormatter.string(
-          fromByteCount: Int64(clamping: safeCacheBytes), countStyle: .file)
-        Button {
-          store.requestTrash(
-            artifacts: safeCacheArtifacts,
-            title: L10n.tr("inspector.cleanCacheTitle", item.name),
-            subtitle: L10n.tr("inspector.cleanCacheSubtitle"),
-            isDestructiveUninstall: false,
-            relatedApps: [item]
-          )
-        } label: {
-          HStack(spacing: 6) {
-            Image(systemName: "sparkles")
-            Text(L10n.tr("inspector.cleanCacheButton", formatted))
-          }
-        }
-        .buttonStyle(MacButtonStyle(.primary, wide: true))
-      } else {
-        Button {
-          MacOSHostServices.revealInFinder(path: item.installPath)
-        } label: {
-          HStack(spacing: 6) {
-            Image(systemName: "folder")
-            Text(L10n.tr("common.showInFinder"))
-          }
-        }
-        .buttonStyle(MacButtonStyle(.primary, wide: true))
-      }
-
-      HStack(spacing: 8) {
-        if case .updateAvailable(_, _, _, _, let url, let execution) = updateStatus {
-          Button {
-            if execution.supportsInAppUpgrade, let store {
-              store.focusedUpdateAppID = item.id
-              store.requestUpgradeConfirmation(for: [item])
-            } else if let url {
-              MacOSHostServices.openExternalURL(url)
-            } else {
-              store?.focusedUpdateAppID = item.id
-              store?.mode = .updates
-            }
-          } label: {
-            let buttonTitle: String =
-              switch execution {
-              case .brewUpgrade: L10n.tr("inspector.action.upgrade")
-              case .brewCaskAdopt: L10n.tr("inspector.action.adoptUpgrade")
-              case .masUpgrade: L10n.tr("inspector.action.update")
-              case .sparkleDirect: L10n.tr("inspector.action.directUpdate")
-              case .openExternal: L10n.tr("inspector.action.openUpdate")
-              }
-            Text(buttonTitle)
-              .font(.system(size: 12, weight: .medium))
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(MacButtonStyle(.secondary, wide: true))
-        } else if let adoptToken = updateStatus.adoptableCaskToken, let store,
-          store.isHomebrewInstalled
-        {
-          Button {
-            store.requestAdoptUpToDateCask(for: item, token: adoptToken)
-          } label: {
-            Text(L10n.tr("inspector.action.adopt"))
-              .font(.system(size: 12, weight: .medium))
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(MacButtonStyle(.secondary, wide: true))
-          .help(L10n.tr("inspector.action.adoptTooltip", adoptToken))
-        } else {
-          Button {
-            store?.openDeepFileCleaner(for: item, preset: .cachesOnly)
-          } label: {
-            Text(L10n.tr("inspector.action.files"))
-              .font(.system(size: 12, weight: .medium))
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(MacButtonStyle(.secondary, wide: true))
-        }
-
-        Button {
-          MacOSHostServices.revealInFinder(path: item.installPath)
-        } label: {
-          Text(L10n.tr("common.showInFinder"))
-            .font(.system(size: 12, weight: .medium))
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(MacButtonStyle(.secondary, wide: true))
-      }
-
-      if !item.isProtected, let store {
-        HStack(spacing: 14) {
-          Button {
-            store.openDeepFileCleaner(for: item, preset: .resetApp)
-          } label: {
-            Text(L10n.tr("inspector.action.reset"))
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(Theme.brewAmber)
-          }
-          .buttonStyle(.plain)
-          .help(L10n.tr("inspector.action.resetTooltip"))
-
-          Text("·").foregroundStyle(Theme.detail)
-
-          Button {
-            store.openDeepFileCleaner(for: item, preset: .fullUninstall)
-          } label: {
-            Text(L10n.tr("inspector.action.uninstall"))
-              .font(.system(size: 12, weight: .medium))
-              .foregroundStyle(Theme.dangerCoral)
-          }
-          .buttonStyle(.plain)
-          .help(L10n.tr("inspector.action.uninstallTooltip"))
-        }
-        .padding(.top, 2)
-      }
-    }
-  }
 }
 
+/// 根据悬浮或停靠状态应用检查器边框与裁切样式的视图修饰器。
 private struct InspectorBorderAndClip: ViewModifier {
   let floating: Bool
   let dockedShape: RoundedRectangle
 
+  /// 为检查器主体附加对应的边框描边与圆角裁切。
   func body(content: Content) -> some View {
     if floating {
       if #available(macOS 26.0, *) {

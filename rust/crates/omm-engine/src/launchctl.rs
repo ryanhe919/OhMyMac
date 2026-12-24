@@ -1,0 +1,328 @@
+//! 后台启动项控制、应用隐私权限重置与偏好设置缓存清理。
+
+use std::path::PathBuf;
+use std::process::Output;
+use std::sync::Arc;
+use std::time::Duration;
+
+use omm_domain::{DomainError, LaunchItemScope, OperationLogEvent};
+use tokio::process::Command;
+
+use crate::OhMyMacEngine;
+use crate::askpass::{AskpassBridge, SudoAskpassCallback};
+use crate::cancellation::CancellationSignal;
+use crate::process_exec::{LogCallback, emit_finished_log, emit_status_log};
+
+const LAUNCHCTL_TIMEOUT_SECS: u64 = 30; // 后台服务控制命令超时秒数
+const TCCUTIL_TIMEOUT_SECS: u64 = 15; // 隐私权限重置命令超时秒数
+const DEFAULTS_TIMEOUT_SECS: u64 = 10; // 偏好设置缓存清理命令超时秒数
+const MAX_IDENTIFIER_LEN: usize = 255; // 服务标签与包标识符允许的最大长度
+const ALLOWED_TCC_SERVICES: &[&str] = &[
+    "All",
+    "Accessibility",
+    "AddressBook",
+    "AppleEvents",
+    "Calendar",
+    "Camera",
+    "ListenEvent",
+    "Location",
+    "MediaLibrary",
+    "Microphone",
+    "Photos",
+    "PostEvent",
+    "Reminders",
+    "ScreenCapture",
+    "SystemPolicyAllFiles",
+    "SystemPolicyDesktopFolder",
+    "SystemPolicyDocumentsFolder",
+    "SystemPolicyDownloadsFolder",
+    "SystemPolicyNetworkVolumes",
+    "SystemPolicyRemovableVolumes",
+]; // 允许重置的隐私权限服务白名单
+
+/// 后台启动项启用状态切换请求参数。
+#[derive(Debug, Clone)]
+pub struct LaunchItemToggleRequest {
+    pub operation_id: String,
+    pub label: String,
+    pub plist_path: PathBuf,
+    pub scope: LaunchItemScope,
+    pub enabled: bool,
+}
+
+impl OhMyMacEngine {
+    /// 启用或禁用指定的系统或用户级后台启动项。
+    pub async fn set_launch_item_enabled_with_askpass<F>(
+        &self,
+        request: LaunchItemToggleRequest,
+        on_log: F,
+        askpass: Option<SudoAskpassCallback>,
+    ) -> Result<bool, DomainError>
+    where
+        F: Fn(OperationLogEvent) + Send + Sync + 'static,
+    {
+        validate_launch_toggle_request(&request)?;
+
+        let needs_sudo = matches!(
+            request.scope,
+            LaunchItemScope::GlobalAgent | LaunchItemScope::GlobalDaemon
+        );
+        let domain = resolve_launch_domain(request.scope);
+        let plist_str = request.plist_path.to_string_lossy().to_string();
+        let steps = build_launchctl_steps(&domain, &request.label, &plist_str, request.enabled);
+
+        let on_log: LogCallback = Arc::new(on_log);
+        let askpass_bridge =
+            start_launchctl_askpass(needs_sudo, &request.operation_id, &on_log, askpass)?;
+
+        let mut primary_ok = true;
+        for (idx, step_args) in steps.iter().enumerate() {
+            let display_cmd = format_launchctl_display_cmd(needs_sudo, step_args);
+            emit_status_log(
+                &on_log,
+                &request.operation_id,
+                display_cmd,
+                Some(if idx == 0 { 0.4 } else { 0.8 }),
+            );
+
+            let out =
+                execute_launchctl_step(step_args, needs_sudo, askpass_bridge.as_ref()).await?;
+            emit_launchctl_stderr(&on_log, &request.operation_id, &out);
+
+            if idx == 0 && !out.status.success() {
+                primary_ok = false;
+                break;
+            }
+        }
+
+        drop(askpass_bridge);
+        let final_line =
+            format_launchctl_final_message(&request.label, request.enabled, primary_ok);
+        emit_finished_log(&on_log, request.operation_id, final_line, primary_ok);
+        Ok(primary_ok)
+    }
+
+    /// 重置指定应用的某项系统隐私授权状态。
+    pub async fn reset_app_tcc_permission(
+        &self,
+        service: &str,
+        bundle_id: &str,
+    ) -> Result<(), DomainError> {
+        if !ALLOWED_TCC_SERVICES.contains(&service) {
+            return Err(DomainError::InvalidArgument(format!(
+                "不支持重置该 TCC 权限项: {service}"
+            )));
+        }
+        if !is_valid_bundle_id(bundle_id) {
+            return Err(DomainError::InvalidArgument(format!(
+                "无效的 Bundle ID: {bundle_id}"
+            )));
+        }
+
+        let mut cmd = Command::new("/usr/bin/tccutil");
+        cmd.args(["reset", service, bundle_id]).kill_on_drop(true);
+        let out = tokio::time::timeout(Duration::from_secs(TCCUTIL_TIMEOUT_SECS), cmd.output())
+            .await
+            .map_err(|_| DomainError::ProviderFailure {
+                provider: "tccutil".to_string(),
+                message: "tccutil 执行超时".to_string(),
+            })?
+            .map_err(|e| DomainError::ProviderFailure {
+                provider: "tccutil".to_string(),
+                message: format!("无法运行 tccutil: {e}"),
+            })?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(DomainError::ProviderFailure {
+                provider: "tccutil".to_string(),
+                message: format!("tccutil reset 失败: {}", stderr.trim()),
+            });
+        }
+        Ok(())
+    }
+
+    /// 清除指定应用缓存在系统中的偏好设置数据。
+    pub async fn clear_app_defaults_cache(&self, bundle_id: &str) -> Result<(), DomainError> {
+        if !is_valid_bundle_id(bundle_id) {
+            return Err(DomainError::InvalidArgument(format!(
+                "无效的 Bundle ID: {bundle_id}"
+            )));
+        }
+        let mut cmd = Command::new("/usr/bin/defaults");
+        cmd.args(["delete", bundle_id]).kill_on_drop(true);
+        let _ =
+            tokio::time::timeout(Duration::from_secs(DEFAULTS_TIMEOUT_SECS), cmd.output()).await;
+        Ok(())
+    }
+}
+
+/// 校验后台启动项切换请求的标签、作用域与配置文件路径。
+fn validate_launch_toggle_request(request: &LaunchItemToggleRequest) -> Result<(), DomainError> {
+    if !is_valid_launch_label(&request.label) {
+        return Err(DomainError::InvalidArgument(format!(
+            "无效的 LaunchAgent Label: {}",
+            request.label
+        )));
+    }
+    if request.scope == LaunchItemScope::LoginItem {
+        return Err(DomainError::InvalidArgument(
+            "应用内嵌 LoginItem 请在「系统设置 › 通用 › 登录项与扩展」中管理".to_string(),
+        ));
+    }
+    if !request.plist_path.is_file()
+        || request.plist_path.extension().and_then(|s| s.to_str()) != Some("plist")
+    {
+        return Err(DomainError::InvalidArgument(format!(
+            "无效的 plist 文件路径: {}",
+            request.plist_path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// 根据后台服务作用域解析对应的系统服务域名称。
+fn resolve_launch_domain(scope: LaunchItemScope) -> String {
+    if scope == LaunchItemScope::GlobalDaemon {
+        "system".to_string()
+    } else {
+        let uid = unsafe { libc::getuid() };
+        format!("gui/{uid}")
+    }
+}
+
+/// 生成启用或禁用后台服务所需的命令参数步骤列表。
+fn build_launchctl_steps(
+    domain: &str,
+    label: &str,
+    plist_str: &str,
+    enabled: bool,
+) -> Vec<Vec<String>> {
+    let service_target = format!("{domain}/{label}");
+    if enabled {
+        vec![
+            vec!["enable".into(), service_target],
+            vec!["bootstrap".into(), domain.into(), plist_str.into()],
+        ]
+    } else {
+        vec![
+            vec!["disable".into(), service_target],
+            vec!["bootout".into(), domain.into(), plist_str.into()],
+        ]
+    }
+}
+
+/// 按需为系统级后台服务操作启动管理员授权桥接器。
+fn start_launchctl_askpass(
+    needs_sudo: bool,
+    operation_id: &str,
+    on_log: &LogCallback,
+    askpass: Option<SudoAskpassCallback>,
+) -> Result<Option<AskpassBridge>, DomainError> {
+    if !needs_sudo {
+        return Ok(None);
+    }
+    let Some(handler) = askpass else {
+        return Err(DomainError::ProviderFailure {
+            provider: "launchctl".to_string(),
+            message: "修改系统级后台服务需要管理员授权".to_string(),
+        });
+    };
+    let cancel_signal = Arc::new(CancellationSignal::new());
+    AskpassBridge::start(
+        operation_id.to_string(),
+        handler,
+        Arc::clone(on_log),
+        cancel_signal,
+    )
+    .map(Some)
+}
+
+/// 格式化用于日志展示的后台服务控制命令行。
+fn format_launchctl_display_cmd(needs_sudo: bool, step_args: &[String]) -> String {
+    if needs_sudo {
+        format!("$ sudo -A /bin/launchctl {}", step_args.join(" "))
+    } else {
+        format!("$ /bin/launchctl {}", step_args.join(" "))
+    }
+}
+
+/// 执行单步后台服务控制命令并返回进程输出。
+async fn execute_launchctl_step(
+    step_args: &[String],
+    needs_sudo: bool,
+    askpass_bridge: Option<&AskpassBridge>,
+) -> Result<Output, DomainError> {
+    let mut cmd = if needs_sudo {
+        let mut c = Command::new("/usr/bin/sudo");
+        c.arg("-A").arg("/bin/launchctl").args(step_args);
+        if let Some(bridge) = askpass_bridge {
+            c.env("SUDO_ASKPASS", bridge.script_path());
+        }
+        c
+    } else {
+        let mut c = Command::new("/bin/launchctl");
+        c.args(step_args);
+        c
+    };
+    cmd.kill_on_drop(true);
+
+    tokio::time::timeout(Duration::from_secs(LAUNCHCTL_TIMEOUT_SECS), cmd.output())
+        .await
+        .map_err(|_| DomainError::ProviderFailure {
+            provider: "launchctl".to_string(),
+            message: "launchctl 执行超时".to_string(),
+        })?
+        .map_err(|e| DomainError::ProviderFailure {
+            provider: "launchctl".to_string(),
+            message: format!("无法启动 launchctl: {e}"),
+        })
+}
+
+/// 将非空的后台服务控制错误输出转发到操作日志流。
+fn emit_launchctl_stderr(on_log: &LogCallback, operation_id: &str, output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if stderr.is_empty() {
+        return;
+    }
+    on_log(OperationLogEvent {
+        operation_id: operation_id.to_string(),
+        stream: "stderr".to_string(),
+        line: stderr,
+        progress: None,
+        is_finished: false,
+        succeeded: None,
+    });
+}
+
+/// 根据执行结果生成后台服务切换的最终提示文案。
+fn format_launchctl_final_message(label: &str, enabled: bool, primary_ok: bool) -> String {
+    if !primary_ok {
+        return format!("修改后台服务 {label} 状态失败");
+    }
+    if enabled {
+        format!("已启用后台服务 {label}")
+    } else {
+        format!("已禁用并停止后台服务 {label}")
+    }
+}
+
+/// 校验后台启动项服务标签格式是否安全有效。
+fn is_valid_launch_label(label: &str) -> bool {
+    !label.is_empty()
+        && !label.starts_with('-')
+        && label.len() <= MAX_IDENTIFIER_LEN
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@'))
+}
+
+/// 校验应用包标识符格式是否安全有效。
+fn is_valid_bundle_id(bundle_id: &str) -> bool {
+    !bundle_id.is_empty()
+        && !bundle_id.starts_with('-')
+        && bundle_id.contains('.')
+        && bundle_id.len() <= MAX_IDENTIFIER_LEN
+        && bundle_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}

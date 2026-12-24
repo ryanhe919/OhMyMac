@@ -1,0 +1,386 @@
+//! 深度清理模块安全集成测试，覆盖命令注入拦截、符号链接隔离与受保护路径防护。
+
+use std::error::Error;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use omm_cleanup::DeepCleanupService;
+use omm_cleanup::active_guard::ActiveUsageSnapshot;
+use omm_cleanup::duplicates::scan_duplicate_files;
+use omm_cleanup::installers::scan_old_installers;
+use omm_cleanup::stale_projects::scan_stale_projects_with_threshold;
+use omm_domain::{
+    CleanupActionKind, CleanupActionRequest, CleanupCategory, CleanupConfig, DomainError,
+    MacOsSafetyGuard, SafetyGuard,
+};
+use omm_scanner::now_epoch_secs;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const MALICIOUS_RESOURCE_IDS: &[&str] = &[
+    // 用于验证不可逆命令行清理动作拒绝注入与越界标识的测试样本
+    "",
+    "   ",
+    "--force",
+    "-f",
+    "-a",
+    "--all",
+    "; rm -rf /",
+    "$(id)",
+    "valid\nrm -rf /",
+    "../../etc/passwd",
+    "target | cat /etc/passwd",
+];
+
+const DOCKER_REMOVE_ACTIONS: &[CleanupActionKind] = &[
+    // 不可逆的 Docker 资源删除动作集合
+    CleanupActionKind::DockerImageRemove,
+    CleanupActionKind::DockerVolumeRemove,
+    CleanupActionKind::DockerContainerRemove,
+];
+
+const PROTECTED_SYSTEM_PATHS: &[&str] = &[
+    // 禁止删除的系统核心目录与敏感路径样本
+    "/",
+    "/System/Applications/Safari.app",
+    "/etc/hosts",
+    "/private/etc/hosts",
+    "/Applications",
+    "/Applications/../System/Applications/Safari.app",
+    "/Users/demo/project/.git",
+    "/Users/demo/project/.git/HEAD",
+];
+
+/// 仅拦截指定受保护目录前缀的测试安全守卫。
+struct PrefixBlockingGuard {
+    blocked_prefix: PathBuf,
+}
+
+impl SafetyGuard for PrefixBlockingGuard {
+    /// 拒绝落入受保护前缀下的任意删除请求并委托默认系统守卫检查其余路径。
+    fn validate_removable(&self, path: &Path) -> Result<(), DomainError> {
+        if path.starts_with(&self.blocked_prefix) {
+            return Err(DomainError::ProtectedPath {
+                path: path.to_path_buf(),
+                reason: "test protected prefix".to_string(),
+            });
+        }
+        MacOsSafetyGuard.validate_removable(path)
+    }
+}
+
+/// 构造用于安全测试的单条清理动作请求。
+fn build_action_request(
+    item_id: &str,
+    action: CleanupActionKind,
+    resource_id: &str,
+    target_path: &str,
+) -> CleanupActionRequest {
+    CleanupActionRequest {
+        item_id: item_id.to_string(),
+        action,
+        resource_id: resource_id.to_string(),
+        target_path: target_path.to_string(),
+    }
+}
+
+/// 将指定文件的最后修改时间回拨给定天数。
+fn backdate_file(path: &Path, age_days: u64) -> TestResult {
+    let target = SystemTime::now() - Duration::from_secs(age_days * 86_400);
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    file.set_modified(target)?;
+    Ok(())
+}
+
+/// 构建针对指定目录与分类的孤立清理配置。
+fn build_isolated_config(
+    scan_dirs: Vec<String>,
+    categories: Vec<CleanupCategory>,
+) -> CleanupConfig {
+    let mut cfg = CleanupConfig::default_macos();
+    cfg.auto_detect_project_roots = false;
+    cfg.project_roots = vec![];
+    cfg.scan_directories = scan_dirs;
+    cfg.duplicate_min_bytes = 1024;
+    cfg.enabled_categories = categories;
+    cfg
+}
+
+/// 验证 Docker 镜像、数据卷与容器删除动作严格拦截恶意参数与命令注入。
+#[tokio::test]
+async fn docker_actions_reject_malicious_ids_and_command_injection() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let canary = tmp.path().join("docker_injection_canary");
+    let canary_semicolon = format!("nonexistent; touch {}", canary.display());
+    let canary_subshell = format!("$(touch {})", canary.display());
+
+    let service = DeepCleanupService::new(Arc::new(MacOsSafetyGuard), CleanupConfig::default());
+    let mut payloads: Vec<&str> = MALICIOUS_RESOURCE_IDS.to_vec();
+    payloads.push(&canary_semicolon);
+    payloads.push(&canary_subshell);
+
+    for &action in DOCKER_REMOVE_ACTIONS {
+        for (idx, payload) in payloads.iter().enumerate() {
+            let req = build_action_request(
+                &format!("docker-sec-{idx}"),
+                action,
+                payload,
+                &format!("docker://{payload}"),
+            );
+            let outcome = service.execute_cli_action(&req).await;
+            assert!(
+                !outcome.succeeded,
+                "Docker action {action:?} must reject payload {payload:?}, got: {}",
+                outcome.message
+            );
+            assert_eq!(outcome.reclaimed_bytes, 0);
+            assert!(!outcome.message.is_empty());
+            assert!(
+                !canary.exists(),
+                "command injection created canary for payload {payload:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 验证 Ollama 模型删除动作严格拦截恶意模型名与命令注入。
+#[tokio::test]
+async fn ollama_remove_rejects_malicious_names_and_command_injection() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let canary = tmp.path().join("ollama_injection_canary");
+    let canary_semicolon = format!("llama3; touch {}", canary.display());
+    let canary_subshell = format!("$(touch {})", canary.display());
+
+    let service = DeepCleanupService::new(Arc::new(MacOsSafetyGuard), CleanupConfig::default());
+    let mut payloads: Vec<&str> = MALICIOUS_RESOURCE_IDS.to_vec();
+    payloads.push(&canary_semicolon);
+    payloads.push(&canary_subshell);
+
+    for (idx, payload) in payloads.iter().enumerate() {
+        let req = build_action_request(
+            &format!("ollama-sec-{idx}"),
+            CleanupActionKind::OllamaModelRemove,
+            payload,
+            &format!("ollama://{payload}"),
+        );
+        let outcome = service.execute_cli_action(&req).await;
+        assert!(
+            !outcome.succeeded,
+            "Ollama remove must reject payload {payload:?}, got: {}",
+            outcome.message
+        );
+        assert_eq!(outcome.reclaimed_bytes, 0);
+        assert!(!outcome.message.is_empty());
+        assert!(
+            !canary.exists(),
+            "command injection created canary for payload {payload:?}"
+        );
+    }
+    Ok(())
+}
+
+/// 验证重复文件扫描遇到指向外部受保护目录及文件的符号链接时绝不跟随。
+#[tokio::test]
+async fn duplicate_scan_never_follows_symlinks_to_external_or_protected_targets() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let scan_dir = root.join("scan_zone");
+    let external_dir = root.join("external_protected");
+    fs::create_dir_all(&scan_dir)?;
+    fs::create_dir_all(&external_dir)?;
+
+    let payload = vec![0x5Au8; 4096];
+    fs::write(scan_dir.join("local.bin"), &payload)?;
+    fs::write(external_dir.join("secret.bin"), &payload)?;
+    fs::write(external_dir.join("secret_copy.bin"), &payload)?;
+
+    symlink(&external_dir, scan_dir.join("link_to_external"))?;
+    symlink(
+        external_dir.join("secret.bin"),
+        scan_dir.join("link_to_secret.bin"),
+    )?;
+    symlink(Path::new("/etc"), scan_dir.join("link_to_etc"))?;
+    symlink(Path::new("/etc/hosts"), scan_dir.join("link_to_hosts"))?;
+
+    let cfg = build_isolated_config(
+        vec![scan_dir.to_string_lossy().to_string()],
+        vec![CleanupCategory::DuplicateFiles],
+    );
+    let direct_items = scan_duplicate_files(std::slice::from_ref(&scan_dir), &cfg);
+    assert!(
+        direct_items.is_empty(),
+        "symlink targets must never produce duplicate items: {direct_items:?}"
+    );
+
+    fs::write(scan_dir.join("local (1).bin"), &payload)?;
+    let service = DeepCleanupService::new(Arc::new(MacOsSafetyGuard), cfg.clone());
+    let report = service.scan(Some(cfg), |_| {}).await?;
+    assert_eq!(report.items.len(), 2);
+    for item in &report.items {
+        let target = Path::new(&item.target_path);
+        assert!(
+            target.starts_with(&scan_dir),
+            "unexpected path outside scan_dir: {}",
+            item.target_path
+        );
+        assert!(!item.target_path.contains("external_protected"));
+        assert!(!item.target_path.contains("link_to_"));
+        assert!(!item.target_path.starts_with("/etc"));
+    }
+    Ok(())
+}
+
+/// 验证休眠项目扫描遇到指向外部受保护目录的产物或项目符号链接时绝不跟随。
+#[test]
+fn stale_project_scan_never_follows_symlinks_to_protected_targets() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let projects_root = root.join("projects");
+    let external_dir = root.join("external_protected");
+    let external_proj = external_dir.join("hidden_stale_app");
+    fs::create_dir_all(projects_root.join("symlink_artifact_app"))?;
+    fs::create_dir_all(external_proj.join("node_modules/pkg"))?;
+
+    fs::write(external_proj.join("package.json"), "{}")?;
+    fs::write(external_proj.join("node_modules/pkg/index.js"), "x")?;
+    backdate_file(&external_proj.join("package.json"), 90)?;
+
+    let local_proj = projects_root.join("symlink_artifact_app");
+    fs::write(local_proj.join("package.json"), "{}")?;
+    fs::write(local_proj.join("Cargo.toml"), "[package]\nname='x'\n")?;
+    backdate_file(&local_proj.join("package.json"), 90)?;
+    backdate_file(&local_proj.join("Cargo.toml"), 90)?;
+
+    symlink(&external_dir, local_proj.join("node_modules"))?;
+    symlink(Path::new("/etc"), local_proj.join("target"))?;
+    symlink(&external_proj, projects_root.join("linked_project"))?;
+
+    let mut cfg = CleanupConfig::default_macos();
+    cfg.stale_project_days = 30;
+    let items = scan_stale_projects_with_threshold(
+        &[projects_root],
+        &cfg,
+        &ActiveUsageSnapshot::default(),
+        0,
+        now_epoch_secs(),
+    );
+    assert!(
+        items.is_empty(),
+        "stale project scan must not follow symlinks: {items:?}"
+    );
+    Ok(())
+}
+
+/// 验证旧安装包扫描遇到指向外部受保护目录或文件的符号链接时绝不跟随。
+#[test]
+fn old_installer_scan_never_follows_symlinks_to_protected_targets() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let scan_dir = root.join("downloads");
+    let external_dir = root.join("external_protected");
+    fs::create_dir_all(&scan_dir)?;
+    fs::create_dir_all(&external_dir)?;
+
+    fs::write(
+        external_dir.join("ProtectedSuite-1.0.0.dmg"),
+        vec![1u8; 2048],
+    )?;
+    fs::write(
+        external_dir.join("ProtectedSuite-2.0.0.dmg"),
+        vec![2u8; 2048],
+    )?;
+
+    symlink(&external_dir, scan_dir.join("linked_external_dir"))?;
+    symlink(Path::new("/etc"), scan_dir.join("linked_etc_dir"))?;
+    symlink(
+        external_dir.join("ProtectedSuite-1.0.0.dmg"),
+        scan_dir.join("LinkedSuite-1.0.0.dmg"),
+    )?;
+    symlink(
+        external_dir.join("ProtectedSuite-2.0.0.dmg"),
+        scan_dir.join("LinkedSuite-2.0.0.dmg"),
+    )?;
+
+    let cfg = CleanupConfig::default_macos();
+    let items = scan_old_installers(&[scan_dir], &cfg);
+    assert!(
+        items.is_empty(),
+        "old installer scan must not follow symlinks: {items:?}"
+    );
+    Ok(())
+}
+
+/// 验证只读提示动作与受保护系统路径执行请求被严格拦截且扫描层会过滤不安全路径。
+#[tokio::test]
+async fn advisory_only_and_protected_paths_are_safely_blocked() -> TestResult {
+    let service = DeepCleanupService::new(Arc::new(MacOsSafetyGuard), CleanupConfig::default());
+
+    let advisory_req = build_action_request(
+        "advisory-protected",
+        CleanupActionKind::AdvisoryOnly,
+        "/System/Applications/Safari.app",
+        "/System/Applications/Safari.app",
+    );
+    let advisory_outcome = service.execute_cli_action(&advisory_req).await;
+    assert!(!advisory_outcome.succeeded);
+    assert_eq!(advisory_outcome.reclaimed_bytes, 0);
+    assert!(advisory_outcome.message.contains("受保护"));
+
+    for path_str in PROTECTED_SYSTEM_PATHS {
+        assert!(
+            MacOsSafetyGuard
+                .validate_removable(Path::new(path_str))
+                .is_err(),
+            "safety guard must reject {path_str}"
+        );
+        let trash_req = build_action_request(
+            "trash-protected",
+            CleanupActionKind::MoveToTrash,
+            path_str,
+            path_str,
+        );
+        let trash_outcome = service.execute_cli_action(&trash_req).await;
+        assert!(!trash_outcome.succeeded);
+        assert_eq!(trash_outcome.reclaimed_bytes, 0);
+    }
+
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let protected_zone = root.join("protected_zone");
+    let allowed_zone = root.join("allowed_zone");
+    fs::create_dir_all(&protected_zone)?;
+    fs::create_dir_all(&allowed_zone)?;
+
+    let payload = vec![0x77u8; 4096];
+    fs::write(protected_zone.join("secret.bin"), &payload)?;
+    fs::write(protected_zone.join("secret (1).bin"), &payload)?;
+    fs::write(allowed_zone.join("safe.bin"), &payload)?;
+    fs::write(allowed_zone.join("safe (1).bin"), &payload)?;
+
+    let guard = Arc::new(PrefixBlockingGuard {
+        blocked_prefix: protected_zone.clone(),
+    });
+    let cfg = build_isolated_config(
+        vec![
+            protected_zone.to_string_lossy().to_string(),
+            allowed_zone.to_string_lossy().to_string(),
+        ],
+        vec![CleanupCategory::DuplicateFiles],
+    );
+    let guarded_service = DeepCleanupService::new(guard, cfg.clone());
+    let report = guarded_service.scan(Some(cfg), |_| {}).await?;
+
+    assert!(!report.items.is_empty());
+    assert!(
+        report
+            .items
+            .iter()
+            .all(|item| !Path::new(&item.target_path).starts_with(&protected_zone)),
+        "protected zone items must be stripped by safety guard"
+    );
+    Ok(())
+}

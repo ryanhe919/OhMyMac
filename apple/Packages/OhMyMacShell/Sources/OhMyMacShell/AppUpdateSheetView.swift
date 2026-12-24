@@ -1,13 +1,15 @@
+// 应用内软件更新弹窗视图，展示更新状态、下载进度与版本说明。
+
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
-/// Liquid Glass modal sheet presenting software update details, `.dmg` download progress,
-/// SHA-256 verification status, and one-click installer launch.
+/// 展示应用更新详情、下载校验状态与安装入口的模态面板视图。
 public struct AppUpdateSheetView: View {
   @Bindable private var updateManager: AppUpdateManager
   private let onClose: () -> Void
 
+  /// 初始化应用更新弹窗视图。
   public init(
     updateManager: AppUpdateManager,
     onClose: @escaping () -> Void
@@ -52,8 +54,6 @@ public struct AppUpdateSheetView: View {
       return updateManager.availableRelease
     }
   }
-
-  // MARK: - Header
 
   private var headerBar: some View {
     HStack(spacing: 12) {
@@ -116,8 +116,6 @@ public struct AppUpdateSheetView: View {
     default: OhMyMacTheme.accentBlue
     }
   }
-
-  // MARK: - Status Content Card
 
   @ViewBuilder
   private var statusCard: some View {
@@ -408,8 +406,7 @@ public struct AppUpdateSheetView: View {
     }
   }
 
-  // MARK: - Release Notes Card
-
+  /// 渲染目标发行版本的更新说明卡片。
   private func releaseNotesCard(release: UpdateReleaseInfo) -> some View {
     GlassSurfaceCard(padding: 15, cornerRadius: 16) {
       VStack(alignment: .leading, spacing: 9) {
@@ -433,8 +430,6 @@ public struct AppUpdateSheetView: View {
       }
     }
   }
-
-  // MARK: - Footer
 
   private var footerBar: some View {
     HStack {
@@ -460,6 +455,7 @@ public struct AppUpdateSheetView: View {
     .padding(.vertical, 12)
   }
 
+  /// 将时间格式化为可读的日期时间文本。
   private static func formatTimestamp(_ date: Date) -> String {
     let formatter = DateFormatter()
     formatter.dateFormat = "yyyy-MM-dd HH:mm"

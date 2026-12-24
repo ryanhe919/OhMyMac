@@ -1,16 +1,19 @@
+// 通过 UniFFI 桥接调用底层 Rust 核心引擎实现协议能力
 import Foundation
 internal import OhMyMacCoreBindings
 import Synchronization
 
-/// Production implementation of `OhMyMacEngineProtocol` backed by the Rust core via UniFFI.
+/// 基于 Rust 核心库实现的生产级引擎实例
 public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
   private let handle: OhMyMacCoreHandle
   private let displaySnapshot = Mutex<[SoftwareItem]?>(nil)
 
+  /// 初始化底层 Rust 核心引擎句柄
   public init() {
     self.handle = OhMyMacCoreHandle()
   }
 
+  /// 获取底层引擎的健康状态与运行时元数据
   public func health() -> CoreHealthInfo {
     let raw = handle.health()
     return CoreHealthInfo(
@@ -22,25 +25,28 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     )
   }
 
+  /// 检测本机是否安装可用的 Homebrew 环境
   public func isHomebrewInstalled() -> Bool {
     handle.isHomebrewInstalled()
   }
 
+  /// 检测本机是否安装可用的 mas 命令行工具
   public func isMasInstalled() -> Bool {
     handle.isMasInstalled()
   }
 
+  /// 获取最近一次扫描缓存的已安装软件清单
   public func cachedSoftware() -> [SoftwareItem] {
     displaySnapshot.withLock { $0 } ?? handle.cachedSoftware().map(Self.mapItem)
   }
 
+  /// 扫描本机已安装软件并补全应用展示信息
   public func scanSoftware(
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> [SoftwareItem] {
     let listener: ScanProgressListener? = onProgress.map { ProgressCallbackBridge(handler: $0) }
     do {
       let rawItems = try await handle.scanSoftware(listener: listener)
-      // Enrich missing fields and Spotlight `kMDItemLastUsedDate` off the main actor.
       let items = rawItems.map { Self.mapItem($0).withIndexedApplicationInfo() }
       displaySnapshot.withLock { $0 = items }
       return items
@@ -49,6 +55,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 校验指定路径是否满足安全移除条件
   public func validateRemovablePath(_ path: String) throws -> Bool {
     do {
       return try handle.validateRemovablePath(path: path)
@@ -57,12 +64,12 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
-  // MARK: - Deep Cleanup
-
+  /// 获取当前持久化的深度清理扫描配置
   public func cleanupConfig() -> CleanupConfig {
     Self.mapCleanupConfig(handle.cleanupConfig())
   }
 
+  /// 持久化保存深度清理扫描配置
   public func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig {
     do {
       let saved = try handle.saveCleanupConfig(config: Self.toFfiCleanupConfig(config))
@@ -72,6 +79,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 将路径或资源标识添加至深度清理忽略清单
   public func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig {
     do {
       let saved = try handle.addCleanupIgnoredPath(pathOrId: pathOrID)
@@ -81,10 +89,12 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 获取最近一次缓存的深度清理扫描报告
   public func cachedCleanupReport() -> CleanupScanReport? {
     handle.cachedCleanupReport().map(Self.mapCleanupReport)
   }
 
+  /// 执行深度清理全量或自定义配置扫描
   public func scanDeepCleanup(
     config: CleanupConfig?,
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
@@ -101,6 +111,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 执行单项命令行清理任务并返回回收结果
   public func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome {
     let raw = await handle.executeCleanupAction(request: Self.toFfiActionRequest(request))
     return CleanupActionOutcome(
@@ -111,6 +122,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     )
   }
 
+  /// 分析单个应用的存储占用明细与关联产物
   public func inspectAppStorage(appID: String) async throws -> AppStorageBreakdown {
     do {
       let raw = try await handle.inspectAppStorage(appId: appID)
@@ -120,6 +132,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 查询指定应用关联的后台启动项记录列表
   public func inspectAppLaunchItems(appID: String) async throws -> [LaunchItemRecord] {
     do {
       let raw = try await handle.inspectAppLaunchItems(appId: appID)
@@ -129,12 +142,9 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 按请求参数启用或禁用指定的后台启动项
   public func setLaunchItemEnabled(
-    operationID: String,
-    label: String,
-    plistPath: String,
-    scope: LaunchItemScope,
-    enabled: Bool,
+    _ request: LaunchItemToggleRequest,
     onLog: (@Sendable (OperationLogEvent) -> Void)?,
     onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
   ) async throws -> Bool {
@@ -142,11 +152,13 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     let askpass: SudoAskpassProvider? = onSudoPrompt.map { SudoAskpassBridge(handler: $0) }
     do {
       return try await handle.setLaunchItemEnabled(
-        operationId: operationID,
-        label: label,
-        plistPath: plistPath,
-        scope: Self.toFfiLaunchScope(scope),
-        enabled: enabled,
+        request: FfiLaunchItemToggleRequest(
+          operationId: request.operationID,
+          label: request.label,
+          plistPath: request.plistPath,
+          scope: Self.toFfiLaunchScope(request.scope),
+          enabled: request.enabled
+        ),
         listener: listener,
         askpass: askpass
       )
@@ -155,6 +167,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 重置指定应用在某项系统隐私服务中的授权记录
   public func resetAppTccPermission(service: String, bundleID: String) async throws -> Bool {
     do {
       return try await handle.resetAppTccPermission(service: service, bundleId: bundleID)
@@ -163,6 +176,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 清除指定应用的偏好设置缓存
   public func clearAppDefaultsCache(bundleID: String) async throws -> Bool {
     do {
       return try await handle.clearAppDefaultsCache(bundleId: bundleID)
@@ -171,6 +185,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 执行全局磁盘缓存与孤立残留空间扫描
   public func scanGlobalSpace() async throws -> GlobalSpaceReport {
     do {
       let raw = try await handle.scanGlobalSpace()
@@ -180,6 +195,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 查询本机过期的 Homebrew 软件包列表
   public func checkBrewOutdated(greedy: Bool) async throws -> [BrewOutdatedEntry] {
     do {
       let raw = try await handle.checkBrewOutdated(greedy: greedy)
@@ -189,6 +205,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 查询本机过期的 Mac App Store 应用列表
   public func checkMasOutdated() async throws -> [MasOutdatedEntry] {
     do {
       let raw = try await handle.checkMasOutdated()
@@ -205,6 +222,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 执行指定的 Homebrew 软件包升级操作
   public func runBrewUpgrade(
     operationID: String,
     tokens: [String],
@@ -227,6 +245,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 将独立安装应用纳管至 Homebrew Cask 并执行更新
   public func runBrewAdoptCask(
     operationID: String,
     token: String,
@@ -239,10 +258,12 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     let askpass: SudoAskpassProvider? = onSudoPrompt.map { SudoAskpassBridge(handler: $0) }
     do {
       return try await handle.runBrewAdoptCask(
-        operationId: operationID,
-        token: token,
-        appdir: appdir,
-        forceOverwrite: forceOverwrite,
+        request: FfiBrewAdoptCaskRequest(
+          operationId: operationID,
+          token: token,
+          appdir: appdir,
+          forceOverwrite: forceOverwrite
+        ),
         listener: listener,
         askpass: askpass
       )
@@ -251,6 +272,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 安装指定的 Homebrew 软件包
   public func runBrewInstall(
     operationID: String,
     token: String,
@@ -263,10 +285,12 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     let askpass: SudoAskpassProvider? = onSudoPrompt.map { SudoAskpassBridge(handler: $0) }
     do {
       return try await handle.runBrewInstall(
-        operationId: operationID,
-        token: token,
-        isCask: isCask,
-        appdir: appdir,
+        request: FfiBrewInstallRequest(
+          operationId: operationID,
+          token: token,
+          isCask: isCask,
+          appdir: appdir
+        ),
         listener: listener,
         askpass: askpass
       )
@@ -275,6 +299,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 固定或取消固定指定 Homebrew 软件包的当前版本
   public func runBrewPin(token: String, isCask: Bool, pin: Bool) async throws -> Bool {
     do {
       return try await handle.runBrewPin(token: token, isCask: isCask, pin: pin)
@@ -283,6 +308,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 清理指定 Homebrew 软件包对应的下载与旧版本缓存
   public func runBrewCleanupTokens(
     operationID: String,
     tokens: [String],
@@ -300,6 +326,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 升级指定的 Mac App Store 应用列表
   public func runMasUpgrade(
     operationID: String,
     appIDs: [UInt64],
@@ -317,6 +344,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 安装指定的 Mac App Store 应用
   public func runMasInstall(
     operationID: String,
     appID: UInt64,
@@ -334,6 +362,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 通过系统安装器执行指定路径的 pkg 安装包
   public func runPkgInstaller(
     operationID: String,
     pkgPath: String,
@@ -354,359 +383,22 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     }
   }
 
+  /// 取消正在执行的长耗时后台操作
   public func cancelOperation(operationID: String) -> Bool {
     handle.cancelOperation(operationId: operationID)
   }
-
-  // MARK: - FFI Mappers
-
-  private static func mapItem(_ raw: FfiSoftwareItem) -> SoftwareItem {
-    SoftwareItem(
-      id: raw.id,
-      name: raw.name,
-      bundleID: raw.bundleId,
-      version: raw.version,
-      bundleVersion: raw.bundleVersion,
-      source: mapSource(raw.source),
-      installPath: raw.installPath,
-      resolvedPath: raw.resolvedPath,
-      architecture: mapArchitecture(raw.architecture),
-      diskBytes: raw.diskBytes,
-      isProtected: raw.isProtected,
-      brewToken: raw.brewToken,
-      brewTap: raw.brewTap,
-      installedOnRequest: raw.installedOnRequest,
-      isPinned: raw.isPinned,
-      masAppID: raw.masAppId,
-      sparkleFeedURL: raw.sparkleFeedUrl,
-      sparklePublicEDKey: raw.sparklePublicEdKey,
-      caskZapPaths: raw.caskZapPaths,
-      lastUsedEpoch: raw.lastUsedEpoch,
-      appGroupIDs: raw.appGroupIds,
-      requiresAdminUpgrade: raw.requiresAdminUpgrade
-    )
-  }
-
-  private static func mapSource(_ raw: FfiInstallSource) -> InstallSource {
-    switch raw {
-    case .appBundle: .appBundle
-    case .appStore: .appStore
-    case .homebrewCask: .homebrewCask
-    case .homebrewFormula: .homebrewFormula
-    case .system: .system
-    case .unknown: .unknown
-    }
-  }
-
-  private static func mapArchitecture(_ raw: FfiBinaryArchitecture) -> BinaryArchitecture {
-    switch raw {
-    case .appleSilicon: .appleSilicon
-    case .intel: .intel
-    case .universal: .universal
-    case .archIndependent: .archIndependent
-    case .unknown: .unknown
-    }
-  }
-
-  // MARK: - Deep Cleanup Mappers
-
-  private static func mapCleanupCategory(_ raw: FfiCleanupCategory) -> CleanupCategory {
-    switch raw {
-    case .staleProjectArtifacts: .staleProjectArtifacts
-    case .duplicateFiles: .duplicateFiles
-    case .oldInstallers: .oldInstallers
-    case .dockerSlimming: .dockerSlimming
-    case .devToolCaches: .devToolCaches
-    case .xcodeAppleDev: .xcodeAppleDev
-    case .aiModelsAndCaches: .aiModelsAndCaches
-    case .orphanedAppLeftovers: .orphanedAppLeftovers
-    case .largeOldFiles: .largeOldFiles
-    case .systemAndAppCaches: .systemAndAppCaches
-    }
-  }
-
-  private static func toFfiCleanupCategory(_ value: CleanupCategory) -> FfiCleanupCategory {
-    switch value {
-    case .staleProjectArtifacts: .staleProjectArtifacts
-    case .duplicateFiles: .duplicateFiles
-    case .oldInstallers: .oldInstallers
-    case .dockerSlimming: .dockerSlimming
-    case .devToolCaches: .devToolCaches
-    case .xcodeAppleDev: .xcodeAppleDev
-    case .aiModelsAndCaches: .aiModelsAndCaches
-    case .orphanedAppLeftovers: .orphanedAppLeftovers
-    case .largeOldFiles: .largeOldFiles
-    case .systemAndAppCaches: .systemAndAppCaches
-    }
-  }
-
-  private static func mapActionKind(_ raw: FfiCleanupActionKind) -> CleanupActionKind {
-    switch raw {
-    case .moveToTrash: .moveToTrash
-    case .dockerImageRemove: .dockerImageRemove
-    case .dockerVolumeRemove: .dockerVolumeRemove
-    case .dockerContainerRemove: .dockerContainerRemove
-    case .dockerBuildCachePrune: .dockerBuildCachePrune
-    case .ollamaModelRemove: .ollamaModelRemove
-    case .advisoryOnly: .advisoryOnly
-    }
-  }
-
-  private static func toFfiActionKind(_ value: CleanupActionKind) -> FfiCleanupActionKind {
-    switch value {
-    case .moveToTrash: .moveToTrash
-    case .dockerImageRemove: .dockerImageRemove
-    case .dockerVolumeRemove: .dockerVolumeRemove
-    case .dockerContainerRemove: .dockerContainerRemove
-    case .dockerBuildCachePrune: .dockerBuildCachePrune
-    case .ollamaModelRemove: .ollamaModelRemove
-    case .advisoryOnly: .advisoryOnly
-    }
-  }
-
-  private static func mapRiskLevel(_ raw: FfiCleanupRiskLevel) -> CleanupRiskLevel {
-    switch raw {
-    case .safe: .safe
-    case .reviewRequired: .reviewRequired
-    case .protected: .protected
-    }
-  }
-
-  private static func mapCleanupConfig(_ raw: FfiCleanupConfig) -> CleanupConfig {
-    CleanupConfig(
-      staleProjectDays: raw.staleProjectDays,
-      projectRoots: raw.projectRoots,
-      autoDetectProjectRoots: raw.autoDetectProjectRoots,
-      scanDirectories: raw.scanDirectories,
-      duplicateMinBytes: raw.duplicateMinBytes,
-      largeFileMinBytes: raw.largeFileMinBytes,
-      largeFileInactiveDays: raw.largeFileInactiveDays,
-      dockerUnusedDays: raw.dockerUnusedDays,
-      xcodeDerivedDataDays: raw.xcodeDerivedDataDays,
-      enabledCategories: raw.enabledCategories.map(mapCleanupCategory),
-      ignoredPaths: raw.ignoredPaths
-    )
-  }
-
-  private static func toFfiCleanupConfig(_ value: CleanupConfig) -> FfiCleanupConfig {
-    FfiCleanupConfig(
-      staleProjectDays: value.staleProjectDays,
-      projectRoots: value.projectRoots,
-      autoDetectProjectRoots: value.autoDetectProjectRoots,
-      scanDirectories: value.scanDirectories,
-      duplicateMinBytes: value.duplicateMinBytes,
-      largeFileMinBytes: value.largeFileMinBytes,
-      largeFileInactiveDays: value.largeFileInactiveDays,
-      dockerUnusedDays: value.dockerUnusedDays,
-      xcodeDerivedDataDays: value.xcodeDerivedDataDays,
-      enabledCategories: value.enabledCategories.map(toFfiCleanupCategory),
-      ignoredPaths: value.ignoredPaths
-    )
-  }
-
-  private static func mapCleanupItem(_ raw: FfiCleanupItem) -> CleanupItem {
-    CleanupItem(
-      id: raw.id,
-      category: mapCleanupCategory(raw.category),
-      subcategory: raw.subcategory,
-      title: raw.title,
-      targetPath: raw.targetPath,
-      resourceID: raw.resourceId,
-      sizeBytes: raw.sizeBytes,
-      lastModifiedEpochSecs: raw.lastModifiedEpochSecs,
-      inactiveDays: raw.inactiveDays,
-      risk: mapRiskLevel(raw.risk),
-      action: mapActionKind(raw.action),
-      recommendedSelected: raw.recommendedSelected,
-      reason: raw.reason,
-      rebuildHint: raw.rebuildHint,
-      groupID: raw.groupId,
-      groupTitle: raw.groupTitle,
-      isGroupPrimary: raw.isGroupPrimary,
-      projectRoot: raw.projectRoot,
-      protectionReason: raw.protectionReason,
-      metadataNotes: raw.metadataNotes
-    )
-  }
-
-  private static func mapCleanupReport(_ raw: FfiCleanupScanReport) -> CleanupScanReport {
-    CleanupScanReport(
-      items: raw.items.map(mapCleanupItem),
-      categorySummaries: raw.categorySummaries.map {
-        CategorySummary(
-          category: mapCleanupCategory($0.category),
-          itemCount: $0.itemCount,
-          reclaimableBytes: $0.reclaimableBytes,
-          protectedCount: $0.protectedCount,
-          statusNote: $0.statusNote
-        )
-      },
-      totalReclaimableBytes: raw.totalReclaimableBytes,
-      safeReclaimableBytes: raw.safeReclaimableBytes,
-      scannedProjectRoots: raw.scannedProjectRoots,
-      scannedDirectories: raw.scannedDirectories,
-      dockerRuntime: raw.dockerRuntime,
-      dockerAvailable: raw.dockerAvailable,
-      warnings: raw.warnings,
-      durationMs: raw.durationMs
-    )
-  }
-
-  private static func toFfiActionRequest(_ value: CleanupActionRequest) -> FfiCleanupActionRequest {
-    FfiCleanupActionRequest(
-      itemId: value.itemID,
-      action: toFfiActionKind(value.action),
-      resourceId: value.resourceID,
-      targetPath: value.targetPath
-    )
-  }
-
-  private static func mapConfidence(_ raw: FfiConfidenceLevel) -> ConfidenceLevel {
-    switch raw {
-    case .exact: .exact
-    case .heuristic: .heuristic
-    }
-  }
-
-  private static func mapCategory(_ raw: FfiArtifactCategory) -> ArtifactCategory {
-    switch raw {
-    case .appBinary: .appBinary
-    case .cache: .cache
-    case .logs: .logs
-    case .userData: .userData
-    case .preferences: .preferences
-    case .container: .container
-    case .groupContainer: .groupContainer
-    case .launchAgent: .launchAgent
-    case .privilegedHelper: .privilegedHelper
-    case .shipItUpdater: .shipItUpdater
-    case .homebrewCache: .homebrewCache
-    }
-  }
-
-  private static func mapArtifact(_ raw: FfiAssociatedArtifact) -> AssociatedArtifact {
-    AssociatedArtifact(
-      id: raw.id,
-      path: raw.path,
-      displayName: raw.displayName,
-      sizeBytes: raw.sizeBytes,
-      confidence: mapConfidence(raw.confidence),
-      category: mapCategory(raw.category),
-      reason: raw.reason,
-      isProtected: raw.isProtected,
-      requiresAdmin: raw.requiresAdmin,
-      safeToClean: raw.safeToClean
-    )
-  }
-
-  private static func mapBreakdown(_ raw: FfiAppStorageBreakdown) -> AppStorageBreakdown {
-    AppStorageBreakdown(
-      appID: raw.appId,
-      binaryBytes: raw.binaryBytes,
-      cacheBytes: raw.cacheBytes,
-      userDataBytes: raw.userDataBytes,
-      otherBytes: raw.otherBytes,
-      artifacts: raw.artifacts.map(mapArtifact),
-      restrictedDirCount: raw.restrictedDirCount
-    )
-  }
-
-  private static func mapGlobalSpace(_ raw: FfiGlobalSpaceReport) -> GlobalSpaceReport {
-    GlobalSpaceReport(
-      totalCacheBytes: raw.totalCacheBytes,
-      totalOrphanBytes: raw.totalOrphanBytes,
-      totalQuickCleanBytes: raw.totalQuickCleanBytes,
-      appCacheSummaries: raw.appCacheSummaries.map {
-        AppCacheSummary(
-          appID: $0.appId,
-          appName: $0.appName,
-          source: mapSource($0.source),
-          installPath: $0.installPath,
-          isProtected: $0.isProtected,
-          cacheBytes: $0.cacheBytes,
-          artifactCount: $0.artifactCount,
-          categoriesSummary: $0.categoriesSummary,
-          artifacts: $0.artifacts.map(mapArtifact)
-        )
-      },
-      orphanGroups: raw.orphanGroups.map {
-        OrphanLeftoverGroup(
-          id: $0.id,
-          inferredName: $0.inferredName,
-          bundleID: $0.bundleId,
-          confidence: mapConfidence($0.confidence),
-          totalBytes: $0.totalBytes,
-          artifacts: $0.artifacts.map(mapArtifact)
-        )
-      },
-      quickCleanItems: raw.quickCleanItems.map(mapArtifact),
-      restrictedDirCount: raw.restrictedDirCount
-    )
-  }
-
-  private static func mapLaunchScope(_ raw: FfiLaunchItemScope) -> LaunchItemScope {
-    switch raw {
-    case .userAgent: .userAgent
-    case .globalAgent: .globalAgent
-    case .globalDaemon: .globalDaemon
-    case .loginItem: .loginItem
-    }
-  }
-
-  private static func toFfiLaunchScope(_ scope: LaunchItemScope) -> FfiLaunchItemScope {
-    switch scope {
-    case .userAgent: .userAgent
-    case .globalAgent: .globalAgent
-    case .globalDaemon: .globalDaemon
-    case .loginItem: .loginItem
-    }
-  }
-
-  private static func mapLaunchItem(_ raw: FfiLaunchItemRecord) -> LaunchItemRecord {
-    LaunchItemRecord(
-      id: raw.id,
-      label: raw.label,
-      plistPath: raw.plistPath,
-      scope: mapLaunchScope(raw.scope),
-      program: raw.program,
-      runAtLoad: raw.runAtLoad,
-      keepAlive: raw.keepAlive,
-      isDisabled: raw.isDisabled,
-      isLoaded: raw.isLoaded,
-      requiresAdmin: raw.requiresAdmin
-    )
-  }
-
-  private static func mapBrewOutdated(_ raw: FfiBrewOutdatedEntry) -> BrewOutdatedEntry {
-    BrewOutdatedEntry(
-      token: raw.token,
-      isCask: raw.isCask,
-      installedVersions: raw.installedVersions,
-      currentVersion: raw.currentVersion,
-      pinned: raw.pinned,
-      installedOnRequest: raw.installedOnRequest
-    )
-  }
-
-  private static func mapError(_ raw: FfiError) -> OhMyMacEngineError {
-    switch raw {
-    case .ProtectedPath(let message):
-      return .protectedPath(message)
-    case .InvalidArgument(let message):
-      return .invalidArgument(message)
-    case .OperationFailed(let message):
-      return .operationFailed(message)
-    }
-  }
 }
 
+/// 将 Rust 扫描进度监听回调转发至 Swift 闭包
 private final class ProgressCallbackBridge: ScanProgressListener, Sendable {
   private let handler: @Sendable (ScanProgressEvent) -> Void
 
+  /// 创建进度回调桥接器
   init(handler: @escaping @Sendable (ScanProgressEvent) -> Void) {
     self.handler = handler
   }
 
+  /// 接收底层进度事件并转换为领域进度模型后转发
   func onProgress(event: FfiScanProgressEvent) {
     handler(
       ScanProgressEvent(
@@ -720,13 +412,16 @@ private final class ProgressCallbackBridge: ScanProgressListener, Sendable {
   }
 }
 
+/// 将 Rust 操作日志监听回调转发至 Swift 闭包
 private final class OperationLogBridge: OperationLogListener, Sendable {
   private let handler: @Sendable (OperationLogEvent) -> Void
 
+  /// 创建操作日志回调桥接器
   init(handler: @escaping @Sendable (OperationLogEvent) -> Void) {
     self.handler = handler
   }
 
+  /// 接收底层日志事件并转换为领域日志模型后转发
   func onLog(event: FfiOperationLogEvent) {
     handler(
       OperationLogEvent(
@@ -741,13 +436,16 @@ private final class OperationLogBridge: OperationLogListener, Sendable {
   }
 }
 
+/// 将 Rust 管理员提权询问回调转发至 Swift 闭包
 private final class SudoAskpassBridge: SudoAskpassProvider, Sendable {
   private let handler: @Sendable (SudoPromptRequest) -> String?
 
+  /// 创建管理员提权回调桥接器
   init(handler: @escaping @Sendable (SudoPromptRequest) -> String?) {
     self.handler = handler
   }
 
+  /// 接收底层提权请求并向宿主获取密码输入
   func requestPassword(request: FfiSudoPromptRequest) -> String? {
     handler(
       SudoPromptRequest(

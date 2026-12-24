@@ -1,10 +1,12 @@
+// 管理员密码授权弹窗视图，提供提权操作密码输入与校验交互。
+
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// Native macOS 26 Liquid Glass administrator password sheet bridged to `SUDO_ASKPASS`.
+/// 管理员密码输入与授权校验弹窗视图。
 public struct SudoPasswordSheet: View {
   let prompt: PendingSudoPrompt
   let onSubmit: (String, Bool) async -> MacOSHostServices.AdminPasswordValidationResult
@@ -12,12 +14,12 @@ public struct SudoPasswordSheet: View {
   let onOpenInTerminal: () -> Void
 
   @State private var password = ""
-  // Audit P0 fix: default opt-in OFF for session password reuse
   @State private var rememberForQueue = false
   @State private var isValidating = false
   @State private var errorMessage: String?
   @FocusState private var fieldFocused: Bool
 
+  /// 创建管理员密码授权弹窗视图实例。
   public init(
     prompt: PendingSudoPrompt,
     onSubmit: @escaping (String, Bool) async -> MacOSHostServices.AdminPasswordValidationResult,
@@ -58,7 +60,6 @@ public struct SudoPasswordSheet: View {
       }
       .padding(.bottom, 16)
 
-      // Target package summary card
       HStack(spacing: 12) {
         SoftwareIcon(item: prompt.item, size: 38)
         VStack(alignment: .leading, spacing: 2) {
@@ -214,6 +215,7 @@ public struct SudoPasswordSheet: View {
     }
   }
 
+  /// 提交管理员密码并反馈校验结果。
   private func triggerSubmit() {
     guard !password.isEmpty, !isValidating else { return }
     let candidate = password

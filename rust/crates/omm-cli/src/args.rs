@@ -1,0 +1,106 @@
+//! 命令行参数结构体与子命令定义。
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+/// OhMyMac 命令行工具顶层参数定义。
+#[derive(Debug, Parser)]
+#[command(
+    name = "omm",
+    version,
+    about = "OhMyMac CLI — shares the same Rust core engine as the OhMyMac macOS app"
+)]
+pub struct Cli {
+    /// Emit machine-readable JSON to stdout
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// 命令行工具支持的顶层子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Print Rust core engine health and registered providers
+    Ping,
+    /// Scan installed macOS applications and Homebrew packages
+    Scan {
+        /// Optional maximum rows printed in table mode
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Inspect associated directories, caches, preferences, and containers for an application
+    Inspect {
+        /// Substring match on app name, bundle ID, or software ID
+        query: String,
+    },
+    /// Scan global reclaimable caches, ShipIt/Brew caches, and orphan leftovers
+    Space,
+    /// Check outdated Homebrew Formulae and Casks
+    BrewOutdated {
+        /// Include auto-updating Casks (--greedy)
+        #[arg(long)]
+        greedy: bool,
+    },
+    /// Adopt (or force-upgrade) an independent macOS app via Homebrew Cask (Route A)
+    AdoptCask(AdoptCaskArgs),
+    /// Verify whether a path passes the OhMyMac removal safety guard
+    CheckSafety {
+        /// Absolute path to evaluate
+        path: PathBuf,
+    },
+    /// Deep Cleanup scanning & configuration commands
+    Cleanup {
+        #[command(subcommand)]
+        action: CleanupCommand,
+    },
+}
+
+/// Homebrew Cask 接管或覆写子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct AdoptCaskArgs {
+    /// Homebrew Cask token (e.g. blender, stats)
+    pub token: String,
+    /// Optional custom Applications directory (defaults to /Applications)
+    #[arg(long)]
+    pub appdir: Option<PathBuf>,
+    /// Overwrite an outdated local `.app` via `--force` instead of non-destructive `--adopt`
+    #[arg(long)]
+    pub force: bool,
+    /// Skip interactive confirmation prompt for `--force` overwrite
+    #[arg(long)]
+    pub yes: bool,
+}
+
+/// 深度清理子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum CleanupCommand {
+    /// Run a read-only deep cleanup scan (never deletes anything automatically)
+    Scan(CleanupScanArgs),
+    /// Show persisted Deep Cleanup configuration
+    Config,
+    /// Add a path or Docker/Ollama resource ID to the permanent ignore list
+    Ignore { path_or_id: String },
+}
+
+/// 深度清理只读扫描子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct CleanupScanArgs {
+    /// Override stale project inactivity threshold in days
+    #[arg(long)]
+    pub stale_days: Option<u32>,
+    /// Filter to one or more category IDs (e.g. stale_project_artifacts, duplicate_files, docker_slimming)
+    #[arg(long = "category")]
+    pub categories: Vec<String>,
+    /// Additional scan directory for duplicates / installers / large files
+    #[arg(long = "dir")]
+    pub scan_dirs: Vec<String>,
+    /// Additional project root for stale project scanning
+    #[arg(long = "project-root")]
+    pub project_roots: Vec<String>,
+    /// Maximum items printed in table mode
+    #[arg(long, default_value_t = 40)]
+    pub limit: usize,
+}

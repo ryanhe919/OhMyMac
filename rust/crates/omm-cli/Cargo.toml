@@ -3,6 +3,7 @@ name = "omm-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [[bin]]
 name = "omm"
@@ -14,5 +15,7 @@ omm-domain.workspace = true
 omm-engine.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -17,6 +17,10 @@ apple/Packages/OhMyMacCore/Frameworks/
 rust/target/
 **/*.rs.bk
 
+# Python
+__pycache__/
+*.py[cod]
+
 # Local artifacts & logs
 *.log
 *.dmg

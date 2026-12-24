@@ -1,6 +1,7 @@
+// 定义软件清单核心实体、健康状态、实时进度日志、引擎错误及版本比较器
 import Foundation
 
-/// Source from which a software item was installed or discovered.
+/// 软件安装来源分类
 public enum InstallSource: String, Sendable, CaseIterable, Identifiable {
   case appBundle = "app_bundle"
   case appStore = "app_store"
@@ -34,7 +35,7 @@ public enum InstallSource: String, Sendable, CaseIterable, Identifiable {
   }
 }
 
-/// CPU / binary architecture reported by the Rust core.
+/// 应用程序或二进制产物的处理器架构类型
 public enum BinaryArchitecture: String, Sendable, CaseIterable {
   case appleSilicon
   case intel
@@ -53,79 +54,7 @@ public enum BinaryArchitecture: String, Sendable, CaseIterable {
   }
 }
 
-/// Confidence tier for associated files and orphan leftovers.
-public enum ConfidenceLevel: String, Sendable, Hashable, CaseIterable {
-  case exact
-  case heuristic
-
-  public var displayName: String {
-    switch self {
-    case .exact: L10n.tr("confidence.exact")
-    case .heuristic: L10n.tr("confidence.heuristic")
-    }
-  }
-}
-
-/// Functional category for associated files, caches, containers, and system helpers.
-public enum ArtifactCategory: String, Sendable, Hashable, CaseIterable {
-  case appBinary
-  case cache
-  case logs
-  case userData
-  case preferences
-  case container
-  case groupContainer
-  case launchAgent
-  case privilegedHelper
-  case shipItUpdater
-  case homebrewCache
-
-  public var isSafeCache: Bool {
-    switch self {
-    case .cache, .logs, .shipItUpdater, .homebrewCache: true
-    default: false
-    }
-  }
-
-  public var groupTitle: String {
-    switch self {
-    case .cache, .logs, .shipItUpdater, .homebrewCache: L10n.tr("artifact.group.cache")
-    case .userData, .preferences, .container, .groupContainer: L10n.tr("artifact.group.userData")
-    case .launchAgent, .privilegedHelper: L10n.tr("artifact.group.background")
-    case .appBinary: L10n.tr("artifact.group.binary")
-    }
-  }
-
-  public var displayName: String {
-    switch self {
-    case .appBinary: L10n.tr("artifact.appBinary")
-    case .cache: L10n.tr("artifact.cache")
-    case .logs: L10n.tr("artifact.logs")
-    case .userData: L10n.tr("artifact.userData")
-    case .preferences: L10n.tr("artifact.preferences")
-    case .container: L10n.tr("artifact.container")
-    case .groupContainer: L10n.tr("artifact.groupContainer")
-    case .launchAgent: L10n.tr("artifact.launchAgent")
-    case .privilegedHelper: L10n.tr("artifact.privilegedHelper")
-    case .shipItUpdater: L10n.tr("artifact.shipItUpdater")
-    case .homebrewCache: L10n.tr("artifact.homebrewCache")
-    }
-  }
-
-  public var systemImage: String {
-    switch self {
-    case .appBinary: "app.badge"
-    case .cache, .shipItUpdater, .homebrewCache: "folder.badge.minus"
-    case .logs: "doc.text"
-    case .userData, .container, .groupContainer: "folder"
-    case .preferences: "slider.horizontal.3"
-    case .launchAgent: "bolt.circle"
-    case .privilegedHelper: "lock.shield"
-    }
-  }
-}
-
-/// Canonical Swift domain model exposed to all SwiftUI Feature packages.
+/// 跨功能模块共享的已安装软件领域模型
 public struct SoftwareItem: Identifiable, Hashable, Sendable {
   public let id: String
   public let name: String
@@ -150,6 +79,7 @@ public struct SoftwareItem: Identifiable, Hashable, Sendable {
   public let appGroupIDs: [String]
   public let requiresAdminUpgrade: Bool
 
+  /// 创建已安装软件领域模型实例
   public init(
     id: String,
     name: String,
@@ -198,7 +128,6 @@ public struct SoftwareItem: Identifiable, Hashable, Sendable {
     self.requiresAdminUpgrade = requiresAdminUpgrade
   }
 
-  /// Canonical stable key for persisting Pin / Ignore update rules across scans.
   public var stableRuleKey: String {
     if let token = brewToken, !token.isEmpty {
       return source == .homebrewFormula
@@ -218,7 +147,6 @@ public struct SoftwareItem: Identifiable, Hashable, Sendable {
     lastUsedEpoch.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }
 
-  /// True if app exceeds 1 GB or has not been used for 90+ days (CleanMyMac Large & Unused).
   public var isLargeOrUnused: Bool {
     if source == .system || source == .homebrewFormula { return false }
     if let bytes = diskBytes, bytes >= 1_000_000_000 { return true }
@@ -229,626 +157,7 @@ public struct SoftwareItem: Identifiable, Hashable, Sendable {
   }
 }
 
-/// Associated file or directory discovered for an application or global cache sweep.
-public struct AssociatedArtifact: Identifiable, Hashable, Sendable {
-  public let id: String
-  public let path: String
-  public let displayName: String
-  public let sizeBytes: UInt64?
-  public let confidence: ConfidenceLevel
-  public let category: ArtifactCategory
-  public let reason: String
-  public let isProtected: Bool
-  public let requiresAdmin: Bool
-  public let safeToClean: Bool
-
-  public init(
-    id: String,
-    path: String,
-    displayName: String,
-    sizeBytes: UInt64?,
-    confidence: ConfidenceLevel,
-    category: ArtifactCategory,
-    reason: String,
-    isProtected: Bool = false,
-    requiresAdmin: Bool = false,
-    safeToClean: Bool = false
-  ) {
-    self.id = id
-    self.path = path
-    self.displayName = displayName
-    self.sizeBytes = sizeBytes
-    self.confidence = confidence
-    self.category = category
-    self.reason = reason
-    self.isProtected = isProtected
-    self.requiresAdmin = requiresAdmin
-    self.safeToClean = safeToClean
-  }
-
-  public var isSelectableForRemoval: Bool {
-    !isProtected && !requiresAdmin
-  }
-
-  public var shortDisplayPath: String {
-    let home = FileManager.default.homeDirectoryForCurrentUser.path
-    if path.hasPrefix(home) {
-      return "~" + path.dropFirst(home.count)
-    }
-    return path
-  }
-}
-
-/// Categorized storage breakdown for a single application.
-public struct AppStorageBreakdown: Equatable, Sendable {
-  public let appID: String
-  public let binaryBytes: UInt64
-  public let cacheBytes: UInt64
-  public let userDataBytes: UInt64
-  public let otherBytes: UInt64
-  public let artifacts: [AssociatedArtifact]
-  public let restrictedDirCount: UInt32
-
-  public init(
-    appID: String,
-    binaryBytes: UInt64,
-    cacheBytes: UInt64,
-    userDataBytes: UInt64,
-    otherBytes: UInt64,
-    artifacts: [AssociatedArtifact],
-    restrictedDirCount: UInt32 = 0
-  ) {
-    self.appID = appID
-    self.binaryBytes = binaryBytes
-    self.cacheBytes = cacheBytes
-    self.userDataBytes = userDataBytes
-    self.otherBytes = otherBytes
-    self.artifacts = artifacts
-    self.restrictedDirCount = restrictedDirCount
-  }
-
-  public var totalBytes: UInt64 {
-    binaryBytes &+ cacheBytes &+ userDataBytes &+ otherBytes
-  }
-}
-
-/// Per-application summary of safely cleanable caches.
-public struct AppCacheSummary: Identifiable, Hashable, Sendable {
-  public var id: String { appID }
-  public let appID: String
-  public let appName: String
-  public let source: InstallSource
-  public let installPath: String
-  public let isProtected: Bool
-  public let cacheBytes: UInt64
-  public let artifactCount: UInt32
-  public let categoriesSummary: String
-  public let artifacts: [AssociatedArtifact]
-
-  public init(
-    appID: String,
-    appName: String,
-    source: InstallSource,
-    installPath: String,
-    isProtected: Bool,
-    cacheBytes: UInt64,
-    artifactCount: UInt32,
-    categoriesSummary: String,
-    artifacts: [AssociatedArtifact]
-  ) {
-    self.appID = appID
-    self.appName = appName
-    self.source = source
-    self.installPath = installPath
-    self.isProtected = isProtected
-    self.cacheBytes = cacheBytes
-    self.artifactCount = artifactCount
-    self.categoriesSummary = categoriesSummary
-    self.artifacts = artifacts
-  }
-}
-
-/// Grouped orphan files left behind by a deleted application.
-public struct OrphanLeftoverGroup: Identifiable, Hashable, Sendable {
-  public let id: String
-  public let inferredName: String
-  public let bundleID: String?
-  public let confidence: ConfidenceLevel
-  public let totalBytes: UInt64
-  public let artifacts: [AssociatedArtifact]
-
-  public init(
-    id: String,
-    inferredName: String,
-    bundleID: String?,
-    confidence: ConfidenceLevel,
-    totalBytes: UInt64,
-    artifacts: [AssociatedArtifact]
-  ) {
-    self.id = id
-    self.inferredName = inferredName
-    self.bundleID = bundleID
-    self.confidence = confidence
-    self.totalBytes = totalBytes
-    self.artifacts = artifacts
-  }
-}
-
-/// Global space-reclaim report returned by Rust `scan_global_space`.
-public struct GlobalSpaceReport: Equatable, Sendable {
-  public let totalCacheBytes: UInt64
-  public let totalOrphanBytes: UInt64
-  public let totalQuickCleanBytes: UInt64
-  public let appCacheSummaries: [AppCacheSummary]
-  public let orphanGroups: [OrphanLeftoverGroup]
-  public let quickCleanItems: [AssociatedArtifact]
-  public let restrictedDirCount: UInt32
-
-  public init(
-    totalCacheBytes: UInt64,
-    totalOrphanBytes: UInt64,
-    totalQuickCleanBytes: UInt64,
-    appCacheSummaries: [AppCacheSummary],
-    orphanGroups: [OrphanLeftoverGroup],
-    quickCleanItems: [AssociatedArtifact],
-    restrictedDirCount: UInt32 = 0
-  ) {
-    self.totalCacheBytes = totalCacheBytes
-    self.totalOrphanBytes = totalOrphanBytes
-    self.totalQuickCleanBytes = totalQuickCleanBytes
-    self.appCacheSummaries = appCacheSummaries
-    self.orphanGroups = orphanGroups
-    self.quickCleanItems = quickCleanItems
-    self.restrictedDirCount = restrictedDirCount
-  }
-
-  public var totalReclaimableBytes: UInt64 {
-    totalCacheBytes &+ totalQuickCleanBytes &+ totalOrphanBytes
-  }
-}
-
-/// Outdated Homebrew package reported by `brew outdated --json=v2`.
-public struct BrewOutdatedEntry: Identifiable, Hashable, Sendable {
-  public var id: String { "\(isCask ? "cask" : "formula"):\(token)" }
-  public let token: String
-  public let isCask: Bool
-  public let installedVersions: [String]
-  public let currentVersion: String
-  public let pinned: Bool
-  public let installedOnRequest: Bool
-
-  public init(
-    token: String,
-    isCask: Bool,
-    installedVersions: [String],
-    currentVersion: String,
-    pinned: Bool = false,
-    installedOnRequest: Bool = true
-  ) {
-    self.token = token
-    self.isCask = isCask
-    self.installedVersions = installedVersions
-    self.currentVersion = currentVersion
-    self.pinned = pinned
-    self.installedOnRequest = installedOnRequest
-  }
-}
-
-/// Streaming log event emitted during Homebrew upgrade operations.
-public struct OperationLogEvent: Identifiable, Equatable, Sendable {
-  public let id: UUID
-  public let operationID: String
-  public let stream: String
-  public let line: String
-  public let progress: Double?
-  public let isFinished: Bool
-  public let succeeded: Bool?
-
-  public init(
-    id: UUID = UUID(),
-    operationID: String,
-    stream: String,
-    line: String,
-    progress: Double? = nil,
-    isFinished: Bool = false,
-    succeeded: Bool? = nil
-  ) {
-    self.id = id
-    self.operationID = operationID
-    self.stream = stream
-    self.line = line
-    self.progress = progress
-    self.isFinished = isFinished
-    self.succeeded = succeeded
-  }
-}
-
-/// Request dispatched from the Rust `SUDO_ASKPASS` bridge when `brew` needs administrator privileges.
-public struct SudoPromptRequest: Equatable, Sendable {
-  public let operationID: String
-  public let prompt: String
-  public let attempt: UInt32
-
-  public init(operationID: String, prompt: String, attempt: UInt32) {
-    self.operationID = operationID
-    self.prompt = prompt
-    self.attempt = attempt
-  }
-}
-
-/// Channel through which an application's latest version was determined.
-public enum UpdateCheckChannel: String, Sendable, Hashable, CaseIterable {
-  case homebrewCask
-  case homebrewFormula
-  case appStore
-  case sparkle
-  case caskCatalog
-  case system
-  case unsupported
-
-  public var displayName: String {
-    switch self {
-    case .homebrewCask: L10n.tr("channel.homebrewCask")
-    case .homebrewFormula: L10n.tr("channel.homebrewFormula")
-    case .appStore: L10n.tr("channel.appStore")
-    case .sparkle: L10n.tr("channel.sparkle")
-    case .caskCatalog: L10n.tr("channel.caskCatalog")
-    case .system: L10n.tr("channel.system")
-    case .unsupported: L10n.tr("channel.unsupported")
-    }
-  }
-
-  public var supportsSilentBrewUpgrade: Bool {
-    self == .homebrewCask || self == .homebrewFormula
-  }
-}
-
-/// Outdated Mac App Store entry reported by `mas outdated`.
-public struct MasOutdatedEntry: Identifiable, Hashable, Sendable {
-  public var id: UInt64 { appID }
-  public let appID: UInt64
-  public let name: String
-  public let installedVersion: String
-  public let latestVersion: String
-
-  public init(appID: UInt64, name: String, installedVersion: String, latestVersion: String) {
-    self.appID = appID
-    self.name = name
-    self.installedVersion = installedVersion
-    self.latestVersion = latestVersion
-  }
-}
-
-/// Scope of a macOS background LaunchAgent / LaunchDaemon / LoginItem.
-public enum LaunchItemScope: String, Sendable, Hashable, CaseIterable {
-  case userAgent
-  case globalAgent
-  case globalDaemon
-  case loginItem
-
-  public var displayName: String {
-    switch self {
-    case .userAgent: L10n.tr("launchScope.userAgent")
-    case .globalAgent: L10n.tr("launchScope.globalAgent")
-    case .globalDaemon: L10n.tr("launchScope.globalDaemon")
-    case .loginItem: L10n.tr("launchScope.loginItem")
-    }
-  }
-
-  public var requiresAdmin: Bool {
-    self == .globalAgent || self == .globalDaemon
-  }
-}
-
-/// Discovered macOS background launch item associated with an application.
-public struct LaunchItemRecord: Identifiable, Hashable, Sendable {
-  public let id: String
-  public let label: String
-  public let plistPath: String
-  public let scope: LaunchItemScope
-  public let program: String?
-  public let runAtLoad: Bool
-  public let keepAlive: Bool
-  public let isDisabled: Bool
-  public let isLoaded: Bool
-  public let requiresAdmin: Bool
-
-  public init(
-    id: String,
-    label: String,
-    plistPath: String,
-    scope: LaunchItemScope,
-    program: String? = nil,
-    runAtLoad: Bool = false,
-    keepAlive: Bool = false,
-    isDisabled: Bool = false,
-    isLoaded: Bool = false,
-    requiresAdmin: Bool = false
-  ) {
-    self.id = id
-    self.label = label
-    self.plistPath = plistPath
-    self.scope = scope
-    self.program = program
-    self.runAtLoad = runAtLoad
-    self.keepAlive = keepAlive
-    self.isDisabled = isDisabled
-    self.isLoaded = isLoaded
-    self.requiresAdmin = requiresAdmin
-  }
-
-  public var shortPlistPath: String {
-    let home = FileManager.default.homeDirectoryForCurrentUser.path
-    if plistPath.hasPrefix(home) {
-      return "~" + plistPath.dropFirst(home.count)
-    }
-    return plistPath
-  }
-}
-
-/// Scope of a read-only macOS TCC privacy database entry.
-public enum TccPermissionScope: String, Sendable, Hashable, CaseIterable {
-  case user
-  case system
-
-  public var displayName: String {
-    self == .user ? L10n.tr("tcc.scope.user") : L10n.tr("tcc.scope.system")
-  }
-}
-
-/// Read-only macOS TCC privacy permission record discovered for an application.
-public struct TccPermissionRecord: Identifiable, Hashable, Sendable {
-  public var id: String { "\(scope.rawValue):\(service)" }
-  public let service: String
-  public let tccutilServiceName: String?
-  public let displayName: String
-  public let symbolName: String
-  public let allowed: Bool
-  public let scope: TccPermissionScope
-  public let settingsURL: URL?
-
-  public init(
-    service: String,
-    tccutilServiceName: String?,
-    displayName: String,
-    symbolName: String,
-    allowed: Bool,
-    scope: TccPermissionScope,
-    settingsURL: URL?
-  ) {
-    self.service = service
-    self.tccutilServiceName = tccutilServiceName
-    self.displayName = displayName
-    self.symbolName = symbolName
-    self.allowed = allowed
-    self.scope = scope
-    self.settingsURL = settingsURL
-  }
-}
-
-/// Aggregate result of inspecting TCC privacy grants for one application.
-public struct TccInspectionResult: Equatable, Sendable {
-  public let permissions: [TccPermissionRecord]
-  public let systemDBRestricted: Bool
-  public let userDBRestricted: Bool
-
-  public init(
-    permissions: [TccPermissionRecord],
-    systemDBRestricted: Bool,
-    userDBRestricted: Bool
-  ) {
-    self.permissions = permissions
-    self.systemDBRestricted = systemDBRestricted
-    self.userDBRestricted = userDBRestricted
-  }
-
-  public var isPartiallyRestricted: Bool {
-    systemDBRestricted || userDBRestricted
-  }
-}
-
-/// Persisted user rule to ignore a specific version or permanently mute update alerts for an app.
-public struct UserUpdateRule: Identifiable, Codable, Equatable, Hashable, Sendable {
-  public enum Kind: Codable, Equatable, Hashable, Sendable {
-    case ignoreVersion(String)
-    case ignoreAll
-  }
-
-  public var id: String { targetKey }
-  public let targetKey: String
-  public let appName: String
-  public let kind: Kind
-  public let createdAt: Date
-
-  public init(targetKey: String, appName: String, kind: Kind, createdAt: Date = Date()) {
-    self.targetKey = targetKey
-    self.appName = appName
-    self.kind = kind
-    self.createdAt = createdAt
-  }
-
-  public var displaySummary: String {
-    switch kind {
-    case .ignoreVersion(let ver): L10n.tr("rule.ignoreVersion", ver)
-    case .ignoreAll: L10n.tr("rule.ignoreAll")
-    }
-  }
-}
-
-/// Execution plan describing how OhMyMac performs an update for an application.
-public enum UpdateExecutionPlan: Equatable, Hashable, Sendable {
-  /// Already managed by Homebrew Formula or Cask (`brew upgrade [--cask] <token>`).
-  case brewUpgrade(token: String, isCask: Bool)
-  /// Route A: Independent app matched in Homebrew Cask catalog -> install/adopt via Homebrew Cask.
-  case brewCaskAdopt(token: String, requiresAdmin: Bool, forceOverwrite: Bool = true)
-  /// Mac App Store update executed via `mas upgrade <appID>`.
-  case masUpgrade(appID: UInt64)
-  /// Route B: Direct Sparkle Appcast download, signature & codesign verification, and atomic replacement.
-  case sparkleDirect(
-    downloadURL: URL,
-    edSignature: String?,
-    expectedLength: UInt64?,
-    minimumSystemVersion: String?,
-    releaseNotesURL: URL?
-  )
-  /// External fallback (App Store or browser download/homepage URL).
-  case openExternal
-
-  public var supportsInAppUpgrade: Bool {
-    switch self {
-    case .brewUpgrade, .brewCaskAdopt, .masUpgrade, .sparkleDirect: true
-    case .openExternal: false
-    }
-  }
-
-  public var isRouteABrewAdopt: Bool {
-    if case .brewCaskAdopt = self { return true }
-    return false
-  }
-
-  public var isRouteBSparkleDirect: Bool {
-    if case .sparkleDirect = self { return true }
-    return false
-  }
-
-  public var isMasUpgrade: Bool {
-    if case .masUpgrade = self { return true }
-    return false
-  }
-}
-
-/// Version freshness state for an application.
-public enum SoftwareUpdateStatus: Equatable, Hashable, Sendable {
-  case unchecked
-  case checking
-  case upToDate(
-    latestVersion: String?,
-    channel: UpdateCheckChannel,
-    note: String? = nil,
-    adoptableCaskToken: String? = nil
-  )
-  case updateAvailable(
-    latestVersion: String,
-    channel: UpdateCheckChannel,
-    releaseNotes: String? = nil,
-    releaseDate: String? = nil,
-    actionURL: URL? = nil,
-    execution: UpdateExecutionPlan = .openExternal
-  )
-  case pinned(
-    latestVersion: String?,
-    channel: UpdateCheckChannel,
-    token: String,
-    isCask: Bool
-  )
-  case ignored(
-    latestVersion: String?,
-    channel: UpdateCheckChannel,
-    rule: UserUpdateRule
-  )
-  case systemManaged
-  case unsupported(reason: String)
-
-  public var isUpdateAvailable: Bool {
-    if case .updateAvailable = self { return true }
-    return false
-  }
-
-  public var isMutedOrPinned: Bool {
-    switch self {
-    case .pinned, .ignored: true
-    default: false
-    }
-  }
-
-  public var latestVersion: String? {
-    switch self {
-    case .updateAvailable(let v, _, _, _, _, _): return v
-    case .upToDate(let v, _, _, _): return v
-    case .pinned(let v, _, _, _): return v
-    case .ignored(let v, _, _): return v
-    default: return nil
-    }
-  }
-
-  public var channel: UpdateCheckChannel {
-    switch self {
-    case .updateAvailable(_, let ch, _, _, _, _),
-      .upToDate(_, let ch, _, _),
-      .pinned(_, let ch, _, _),
-      .ignored(_, let ch, _):
-      return ch
-    case .systemManaged:
-      return .system
-    case .unsupported, .unchecked, .checking:
-      return .unsupported
-    }
-  }
-
-  public var adoptableCaskToken: String? {
-    if case .upToDate(_, _, _, let token) = self {
-      return token
-    }
-    return nil
-  }
-
-  public var executionPlan: UpdateExecutionPlan {
-    if case .updateAvailable(_, _, _, _, _, let plan) = self {
-      return plan
-    }
-    return .openExternal
-  }
-
-  public var supportsInAppUpgrade: Bool {
-    executionPlan.supportsInAppUpgrade
-  }
-
-  public var matchedBrewCaskToken: String? {
-    switch executionPlan {
-    case .brewUpgrade(let token, let isCask) where isCask:
-      return token
-    case .brewCaskAdopt(let token, _, _):
-      return token
-    default:
-      return adoptableCaskToken
-    }
-  }
-
-  public var requiresAdminExecution: Bool {
-    if case .brewCaskAdopt(_, let requiresAdmin, _) = executionPlan {
-      return requiresAdmin
-    }
-    return false
-  }
-}
-
-/// Result of moving one or more validated paths to macOS Trash.
-public struct TrashFailure: Identifiable, Equatable, Sendable {
-  public let id = UUID()
-  public let path: String
-  public let reason: String
-
-  public init(path: String, reason: String) {
-    self.path = path
-    self.reason = reason
-  }
-}
-
-public struct TrashExecutionReport: Equatable, Sendable {
-  public let movedCount: Int
-  public let freedBytes: UInt64
-  public let movedPaths: [String]
-  public let failures: [TrashFailure]
-
-  public init(movedCount: Int, freedBytes: UInt64, movedPaths: [String], failures: [TrashFailure]) {
-    self.movedCount = movedCount
-    self.freedBytes = freedBytes
-    self.movedPaths = movedPaths
-    self.failures = failures
-  }
-}
-
-/// Health snapshot reported by the Rust core engine.
+/// 核心引擎运行时健康状态快照
 public struct CoreHealthInfo: Equatable, Sendable {
   public let engineVersion: String
   public let rustTarget: String
@@ -856,6 +165,7 @@ public struct CoreHealthInfo: Equatable, Sendable {
   public let registeredProviders: [String]
   public let uptimeMs: UInt64
 
+  /// 创建引擎运行时健康状态快照
   public init(
     engineVersion: String,
     rustTarget: String,
@@ -871,7 +181,7 @@ public struct CoreHealthInfo: Equatable, Sendable {
   }
 }
 
-/// Real-time progress update pushed from Rust while scanning or executing tasks.
+/// 扫描或后台任务执行期间上报的实时进度事件
 public struct ScanProgressEvent: Equatable, Sendable {
   public let stage: String
   public let message: String
@@ -879,6 +189,7 @@ public struct ScanProgressEvent: Equatable, Sendable {
   public let totalSteps: UInt32
   public let discoveredCount: UInt32
 
+  /// 创建扫描进度事件实例
   public init(
     stage: String,
     message: String,
@@ -899,7 +210,51 @@ public struct ScanProgressEvent: Equatable, Sendable {
   }
 }
 
-/// Errors surfaced to Feature layers without leaking UniFFI internals.
+/// 升级、安装或后台操作期间流式推送的终端日志事件
+public struct OperationLogEvent: Identifiable, Equatable, Sendable {
+  public let id: UUID
+  public let operationID: String
+  public let stream: String
+  public let line: String
+  public let progress: Double?
+  public let isFinished: Bool
+  public let succeeded: Bool?
+
+  /// 创建操作终端日志事件实例
+  public init(
+    id: UUID = UUID(),
+    operationID: String,
+    stream: String,
+    line: String,
+    progress: Double? = nil,
+    isFinished: Bool = false,
+    succeeded: Bool? = nil
+  ) {
+    self.id = id
+    self.operationID = operationID
+    self.stream = stream
+    self.line = line
+    self.progress = progress
+    self.isFinished = isFinished
+    self.succeeded = succeeded
+  }
+}
+
+/// 执行提权命令时向宿主发起的管理员密码请求事件
+public struct SudoPromptRequest: Equatable, Sendable {
+  public let operationID: String
+  public let prompt: String
+  public let attempt: UInt32
+
+  /// 创建管理员密码请求实例
+  public init(operationID: String, prompt: String, attempt: UInt32) {
+    self.operationID = operationID
+    self.prompt = prompt
+    self.attempt = attempt
+  }
+}
+
+/// 核心引擎对外暴露的标准化错误类型
 public enum OhMyMacEngineError: LocalizedError, Sendable {
   case protectedPath(String)
   case invalidArgument(String)
@@ -915,13 +270,15 @@ public enum OhMyMacEngineError: LocalizedError, Sendable {
   }
 }
 
-/// Natural / semantic version comparator matching Rust `omm_domain::compare_versions`.
+/// 语义与自然版本号比较工具
 public enum VersionComparator {
+  /// 版本号分词后的数值或文本片段
   private enum Token: Equatable {
     case num(UInt64)
     case text(String)
   }
 
+  /// 比较两个版本号字符串的先后顺序
   public static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
     let a = splitStructured(lhs)
     let b = splitStructured(rhs)
@@ -944,10 +301,12 @@ public enum VersionComparator {
     return .orderedSame
   }
 
+  /// 判断候选版本是否严格高于已安装版本
   public static func isNewer(_ candidate: String, than installed: String) -> Bool {
     compare(candidate, installed) == .orderedDescending
   }
 
+  /// 将版本字符串拆分为主版本、修订段和构建段
   private static func splitStructured(_ raw: String) -> (main: String, rev: String?, build: String?)
   {
     var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -977,6 +336,7 @@ public enum VersionComparator {
     return (main, rev, build)
   }
 
+  /// 返回预发布标签对应的优先级序号
   private static func prereleaseRank(_ label: String) -> Int? {
     switch label {
     case "dev", "snapshot", "nightly", "canary": return 1
@@ -988,6 +348,21 @@ public enum VersionComparator {
     }
   }
 
+  /// 比较两个文本版本片段的先后顺序
+  private static func compareTextTokens(_ lhs: String, _ rhs: String) -> ComparisonResult {
+    switch (prereleaseRank(lhs), prereleaseRank(rhs)) {
+    case (let rx?, let ry?):
+      rx == ry ? .orderedSame : (rx < ry ? .orderedAscending : .orderedDescending)
+    case (_?, nil):
+      .orderedAscending
+    case (nil, _?):
+      .orderedDescending
+    case (nil, nil):
+      lhs == rhs ? .orderedSame : (lhs < rhs ? .orderedAscending : .orderedDescending)
+    }
+  }
+
+  /// 按分段词元顺序比较两个版本号片段
   private static func compareSegment(_ lhs: String, _ rhs: String) -> ComparisonResult {
     let a = tokenize(lhs)
     let b = tokenize(rhs)
@@ -1004,14 +379,7 @@ public enum VersionComparator {
         case (nil, .num(let y)?):
           y == 0 ? .orderedSame : .orderedAscending
         case (.text(let x)?, .text(let y)?):
-          switch (prereleaseRank(x), prereleaseRank(y)) {
-          case (let rx?, let ry?):
-            rx == ry ? .orderedSame : (rx < ry ? .orderedAscending : .orderedDescending)
-          case (_?, nil): .orderedAscending
-          case (nil, _?): .orderedDescending
-          case (nil, nil):
-            x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending)
-          }
+          compareTextTokens(x, y)
         case (.num?, .text(let y)?):
           prereleaseRank(y) != nil ? .orderedDescending : .orderedAscending
         case (.text(let x)?, .num?):
@@ -1028,245 +396,38 @@ public enum VersionComparator {
     return .orderedSame
   }
 
+  /// 将版本片段拆分为数字和文本词元序列
   private static func tokenize(_ raw: String) -> [Token] {
     var tokens: [Token] = []
     var buffer = ""
     var isNum: Bool?
-
-    func flush() {
-      guard !buffer.isEmpty else { return }
-      if isNum == true, let n = UInt64(buffer) {
-        tokens.append(.num(n))
-      } else {
-        tokens.append(.text(buffer.lowercased()))
-      }
-      buffer.removeAll(keepingCapacity: true)
-    }
 
     for scalar in raw.unicodeScalars {
       let isAlnum = CharacterSet.alphanumerics.contains(scalar)
       if isAlnum {
         let digit = CharacterSet.decimalDigits.contains(scalar)
         if isNum != nil && isNum != digit {
-          flush()
+          flushToken(buffer: &buffer, isNum: isNum, into: &tokens)
         }
         isNum = digit
         buffer.unicodeScalars.append(scalar)
       } else {
-        flush()
+        flushToken(buffer: &buffer, isNum: isNum, into: &tokens)
         isNum = nil
       }
     }
-    flush()
+    flushToken(buffer: &buffer, isNum: isNum, into: &tokens)
     return tokens
   }
-}
 
-/// Abstraction decoupling SwiftUI features from the UniFFI Rust backend.
-/// Enables instant Xcode Previews and deterministic UI tests via `MockOhMyMacEngine`.
-public protocol OhMyMacEngineProtocol: Sendable {
-  func health() -> CoreHealthInfo
-  func isHomebrewInstalled() -> Bool
-  func isMasInstalled() -> Bool
-  func cachedSoftware() -> [SoftwareItem]
-  func scanSoftware(
-    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
-  ) async throws -> [SoftwareItem]
-  func validateRemovablePath(_ path: String) throws -> Bool
-  func inspectAppStorage(appID: String) async throws -> AppStorageBreakdown
-  func inspectAppLaunchItems(appID: String) async throws -> [LaunchItemRecord]
-  func setLaunchItemEnabled(
-    operationID: String,
-    label: String,
-    plistPath: String,
-    scope: LaunchItemScope,
-    enabled: Bool,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool
-  func resetAppTccPermission(service: String, bundleID: String) async throws -> Bool
-  func clearAppDefaultsCache(bundleID: String) async throws -> Bool
-  func scanGlobalSpace() async throws -> GlobalSpaceReport
-  func checkBrewOutdated(greedy: Bool) async throws -> [BrewOutdatedEntry]
-  func checkMasOutdated() async throws -> [MasOutdatedEntry]
-  func runBrewUpgrade(
-    operationID: String,
-    tokens: [String],
-    isCask: Bool,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool
-  func runBrewAdoptCask(
-    operationID: String,
-    token: String,
-    appdir: String?,
-    forceOverwrite: Bool,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool
-  func runBrewInstall(
-    operationID: String,
-    token: String,
-    isCask: Bool,
-    appdir: String?,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool
-  func runBrewPin(token: String, isCask: Bool, pin: Bool) async throws -> Bool
-  func runBrewCleanupTokens(
-    operationID: String,
-    tokens: [String],
-    onLog: (@Sendable (OperationLogEvent) -> Void)?
-  ) async throws -> Bool
-  func runMasUpgrade(
-    operationID: String,
-    appIDs: [UInt64],
-    onLog: (@Sendable (OperationLogEvent) -> Void)?
-  ) async throws -> Bool
-  func runMasInstall(
-    operationID: String,
-    appID: UInt64,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?
-  ) async throws -> Bool
-  func runPkgInstaller(
-    operationID: String,
-    pkgPath: String,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool
-  func cancelOperation(operationID: String) -> Bool
-
-  // Deep Cleanup
-  func cleanupConfig() -> CleanupConfig
-  func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig
-  func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig
-  func cachedCleanupReport() -> CleanupScanReport?
-  func scanDeepCleanup(
-    config: CleanupConfig?,
-    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
-  ) async throws -> CleanupScanReport
-  func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome
-}
-
-extension OhMyMacEngineProtocol {
-  public func cleanupConfig() -> CleanupConfig { CleanupConfig() }
-  public func saveCleanupConfig(_ config: CleanupConfig) throws -> CleanupConfig { config }
-  public func addCleanupIgnoredPath(_ pathOrID: String) throws -> CleanupConfig {
-    var cfg = cleanupConfig()
-    if !cfg.ignoredPaths.contains(pathOrID) {
-      cfg.ignoredPaths.append(pathOrID)
+  /// 将缓冲区中的当前词元写入结果数组并重置缓冲
+  private static func flushToken(buffer: inout String, isNum: Bool?, into tokens: inout [Token]) {
+    guard !buffer.isEmpty else { return }
+    if isNum == true, let number = UInt64(buffer) {
+      tokens.append(.num(number))
+    } else {
+      tokens.append(.text(buffer.lowercased()))
     }
-    return cfg
-  }
-  public func cachedCleanupReport() -> CleanupScanReport? { nil }
-  public func scanDeepCleanup(
-    config: CleanupConfig?,
-    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
-  ) async throws -> CleanupScanReport {
-    CleanupScanReport(
-      items: [],
-      categorySummaries: [],
-      totalReclaimableBytes: 0,
-      safeReclaimableBytes: 0
-    )
-  }
-  public func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome {
-    CleanupActionOutcome(
-      itemID: request.itemID,
-      succeeded: false,
-      reclaimedBytes: 0,
-      message: L10n.tr("engine.error.cleanupUnsupported")
-    )
-  }
-
-  public func isHomebrewInstalled() -> Bool { true }
-  public func isMasInstalled() -> Bool { false }
-  public func inspectAppLaunchItems(appID: String) async throws -> [LaunchItemRecord] { [] }
-  public func setLaunchItemEnabled(
-    operationID: String,
-    label: String,
-    plistPath: String,
-    scope: LaunchItemScope,
-    enabled: Bool,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool { true }
-  public func resetAppTccPermission(service: String, bundleID: String) async throws -> Bool { true }
-  public func clearAppDefaultsCache(bundleID: String) async throws -> Bool { true }
-  public func checkMasOutdated() async throws -> [MasOutdatedEntry] { [] }
-
-  public func runBrewUpgrade(
-    operationID: String,
-    tokens: [String],
-    isCask: Bool,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?
-  ) async throws -> Bool {
-    try await runBrewUpgrade(
-      operationID: operationID,
-      tokens: tokens,
-      isCask: isCask,
-      onLog: onLog,
-      onSudoPrompt: nil
-    )
-  }
-
-  public func runBrewAdoptCask(
-    operationID: String,
-    token: String,
-    appdir: String?,
-    forceOverwrite: Bool,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool {
-    try await runBrewUpgrade(
-      operationID: operationID,
-      tokens: [token],
-      isCask: true,
-      onLog: onLog,
-      onSudoPrompt: onSudoPrompt
-    )
-  }
-
-  public func runBrewInstall(
-    operationID: String,
-    token: String,
-    isCask: Bool,
-    appdir: String?,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool {
-    try await runBrewUpgrade(
-      operationID: operationID,
-      tokens: [token],
-      isCask: isCask,
-      onLog: onLog,
-      onSudoPrompt: onSudoPrompt
-    )
-  }
-
-  public func runBrewPin(token: String, isCask: Bool, pin: Bool) async throws -> Bool { true }
-  public func runBrewCleanupTokens(
-    operationID: String,
-    tokens: [String],
-    onLog: (@Sendable (OperationLogEvent) -> Void)?
-  ) async throws -> Bool { true }
-  public func runMasUpgrade(
-    operationID: String,
-    appIDs: [UInt64],
-    onLog: (@Sendable (OperationLogEvent) -> Void)?
-  ) async throws -> Bool { true }
-  public func runMasInstall(
-    operationID: String,
-    appID: UInt64,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?
-  ) async throws -> Bool { true }
-
-  public func runPkgInstaller(
-    operationID: String,
-    pkgPath: String,
-    onLog: (@Sendable (OperationLogEvent) -> Void)?,
-    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
-  ) async throws -> Bool {
-    throw OhMyMacEngineError.operationFailed(L10n.tr("engine.error.pkgUnsupported"))
+    buffer.removeAll(keepingCapacity: true)
   }
 }

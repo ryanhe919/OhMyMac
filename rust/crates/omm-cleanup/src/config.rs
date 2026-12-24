@@ -1,11 +1,13 @@
+//! 深度清理配置的持久化读写与扫描目录路径解析。
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use omm_domain::{CleanupCategory, CleanupConfig, DomainError};
 
-/// Common top-level project folders auto-discovered under `$HOME` when `auto_detect_project_roots` is enabled.
 const COMMON_PROJECT_DIRS: &[&str] = &[
+    // 自动探测的常见项目根目录列表
     "Projects",
     "Project",
     "Workspace",
@@ -22,13 +24,13 @@ const COMMON_PROJECT_DIRS: &[&str] = &[
     "Documents/Code",
 ];
 
-/// Returns the default config file path under `~/Library/Application Support/OhMyMac/cleanup_config.json`.
+/// 返回默认的深度清理配置文件路径。
 pub fn default_config_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join("Library/Application Support/OhMyMac/cleanup_config.json"))
 }
 
-/// Loads persisted `CleanupConfig`, falling back to `CleanupConfig::default_macos()` if missing or unreadable.
+/// 从指定路径加载清理配置，缺失或不可解析时回退为默认配置。
 pub fn load_config_from(path: &Path) -> CleanupConfig {
     let Ok(raw) = fs::read_to_string(path) else {
         return CleanupConfig::default_macos();
@@ -41,13 +43,17 @@ pub fn load_config_from(path: &Path) -> CleanupConfig {
             cfg
         }
         Err(err) => {
-            tracing::warn!(path = %path.display(), error = %err, "failed to parse cleanup config; using defaults");
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to parse cleanup config; using defaults"
+            );
             CleanupConfig::default_macos()
         }
     }
 }
 
-/// Loads persisted `CleanupConfig` from the default macOS Application Support path.
+/// 从默认配置位置加载清理配置。
 pub fn load_default_config() -> CleanupConfig {
     match default_config_path() {
         Some(path) => load_config_from(&path),
@@ -55,7 +61,7 @@ pub fn load_default_config() -> CleanupConfig {
     }
 }
 
-/// Atomically persists `CleanupConfig` to disk.
+/// 将清理配置持久化保存至指定文件路径。
 pub fn save_config_to(path: &Path, config: &CleanupConfig) -> Result<(), DomainError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| DomainError::Io {
@@ -78,7 +84,7 @@ pub fn save_config_to(path: &Path, config: &CleanupConfig) -> Result<(), DomainE
     Ok(())
 }
 
-/// Saves `CleanupConfig` to the default macOS Application Support location.
+/// 将清理配置保存至默认配置文件路径。
 pub fn save_default_config(config: &CleanupConfig) -> Result<(), DomainError> {
     let path = default_config_path().ok_or_else(|| {
         DomainError::InvalidArgument("HOME environment variable is not set".into())
@@ -86,7 +92,7 @@ pub fn save_default_config(config: &CleanupConfig) -> Result<(), DomainError> {
     save_config_to(&path, config)
 }
 
-/// Resolves the deduplicated list of existing project roots to scan.
+/// 解析并去重所有存在且待扫描的项目根目录列表。
 pub fn resolve_project_roots(config: &CleanupConfig) -> Vec<PathBuf> {
     let mut seen = BTreeSet::new();
     let mut roots = Vec::new();
@@ -120,7 +126,7 @@ pub fn resolve_project_roots(config: &CleanupConfig) -> Vec<PathBuf> {
     roots
 }
 
-/// Resolves the deduplicated list of existing user directories for duplicates / installers / large-files scans.
+/// 解析并去重所有存在且用于常规文件扫描的用户目录列表。
 pub fn resolve_scan_directories(config: &CleanupConfig) -> Vec<PathBuf> {
     let mut seen = BTreeSet::new();
     let mut dirs = Vec::new();
@@ -139,7 +145,7 @@ pub fn resolve_scan_directories(config: &CleanupConfig) -> Vec<PathBuf> {
     dirs
 }
 
-/// Expands leading `~` or `~/` using `$HOME`.
+/// 展开路径开头的用户主目录波浪号缩写。
 pub fn expand_tilde(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -155,6 +161,7 @@ pub fn expand_tilde(raw: &str) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
+/// 返回规范化后的路径，失败时保留原始路径。
 fn canonical_or_original(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -163,6 +170,7 @@ fn canonical_or_original(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// 验证清理配置保存与读取的往返一致性。
     #[test]
     fn config_round_trip_persistence() {
         let tmp = tempfile::tempdir().unwrap();

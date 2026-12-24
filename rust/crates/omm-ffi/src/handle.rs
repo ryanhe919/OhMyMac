@@ -1,0 +1,385 @@
+//! 面向 Swift 宿主暴露的核心引擎句柄及其异步桥接方法实现。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use omm_domain::{CleanupActionRequest, OperationLogEvent, ScanProgressEvent};
+use omm_engine::{OhMyMacEngine, SudoAskpassCallback};
+
+use crate::models_cleanup::{
+    FfiCleanupActionOutcome, FfiCleanupActionRequest, FfiCleanupConfig, FfiCleanupScanReport,
+};
+use crate::models_software::{
+    FfiAppStorageBreakdown, FfiBrewAdoptCaskRequest, FfiBrewInstallRequest, FfiBrewOutdatedEntry,
+    FfiCoreHealthInfo, FfiError, FfiGlobalSpaceReport, FfiLaunchItemRecord,
+    FfiLaunchItemToggleRequest, FfiMasOutdatedEntry, FfiSoftwareItem, OperationLogListener,
+    ScanProgressListener, SudoAskpassProvider,
+};
+
+/// 供 Swift 宿主长期持有的核心引擎桥接句柄。
+#[derive(uniffi::Object)]
+pub struct OhMyMacCoreHandle {
+    engine: Arc<OhMyMacEngine>,
+}
+
+/// 构造转发给宿主日志监听器的事件回调。
+fn build_log_callback(
+    listener: Option<Box<dyn OperationLogListener>>,
+) -> impl Fn(OperationLogEvent) + Send + Sync + 'static {
+    let listener: Option<Arc<dyn OperationLogListener>> = listener.map(Arc::from);
+    move |event| {
+        if let Some(ref callback) = listener {
+            callback.on_log(event.into());
+        }
+    }
+}
+
+/// 构造转发给宿主进度监听器的扫描进度回调。
+fn build_progress_callback(
+    listener: Option<Box<dyn ScanProgressListener>>,
+) -> impl Fn(ScanProgressEvent) + Send + Sync {
+    move |event| {
+        if let Some(ref callback) = listener {
+            callback.on_progress(event.into());
+        }
+    }
+}
+
+/// 构造转发给宿主凭证提供者的提权回调。
+fn build_askpass_callback(
+    askpass: Option<Box<dyn SudoAskpassProvider>>,
+) -> Option<SudoAskpassCallback> {
+    askpass.map(|provider| {
+        let shared: Arc<dyn SudoAskpassProvider> = Arc::from(provider);
+        let callback: SudoAskpassCallback =
+            Arc::new(move |request| shared.request_password(request.into()));
+        callback
+    })
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl OhMyMacCoreHandle {
+    /// 创建默认配置的核心引擎桥接句柄实例。
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            engine: Arc::new(OhMyMacEngine::new_default()),
+        })
+    }
+
+    /// 获取核心引擎当前健康状态与运行时元信息。
+    pub fn health(&self) -> FfiCoreHealthInfo {
+        self.engine.health().into()
+    }
+
+    /// 检测本机是否已安装 Homebrew 环境。
+    pub fn is_homebrew_installed(&self) -> bool {
+        self.engine.is_homebrew_installed()
+    }
+
+    /// 检测本机是否已安装 Mac App Store 命令行工具。
+    pub fn is_mas_installed(&self) -> bool {
+        self.engine.is_mas_installed()
+    }
+
+    /// 返回当前缓存的已安装软件清单。
+    pub fn cached_software(&self) -> Vec<FfiSoftwareItem> {
+        self.engine
+            .cached_software()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// 扫描本机全部已安装软件并实时回调扫描进度。
+    pub async fn scan_software(
+        &self,
+        listener: Option<Box<dyn ScanProgressListener>>,
+    ) -> Result<Vec<FfiSoftwareItem>, FfiError> {
+        let items = self
+            .engine
+            .scan_all(build_progress_callback(listener))
+            .await?;
+        Ok(items.into_iter().map(Into::into).collect())
+    }
+
+    /// 校验目标路径是否允许被安全移除。
+    pub fn validate_removable_path(&self, path: String) -> Result<bool, FfiError> {
+        self.engine.validate_removable_path(Path::new(&path))?;
+        Ok(true)
+    }
+
+    /// 读取当前持久化的深度清理配置。
+    pub fn cleanup_config(&self) -> FfiCleanupConfig {
+        self.engine.cleanup_config().into()
+    }
+
+    /// 保存并校验更新后的深度清理配置。
+    pub fn save_cleanup_config(
+        &self,
+        config: FfiCleanupConfig,
+    ) -> Result<FfiCleanupConfig, FfiError> {
+        let saved = self.engine.save_cleanup_config(config.into())?;
+        Ok(saved.into())
+    }
+
+    /// 将路径或资源标识加入深度清理永久忽略列表。
+    pub fn add_cleanup_ignored_path(
+        &self,
+        path_or_id: String,
+    ) -> Result<FfiCleanupConfig, FfiError> {
+        let saved = self.engine.add_cleanup_ignored_path(path_or_id)?;
+        Ok(saved.into())
+    }
+
+    /// 返回最近一次缓存的深度清理扫描报告。
+    pub fn cached_cleanup_report(&self) -> Option<FfiCleanupScanReport> {
+        self.engine.cached_cleanup_report().map(Into::into)
+    }
+
+    /// 执行只读深度清理扫描并实时回调扫描进度。
+    pub async fn scan_deep_cleanup(
+        &self,
+        config: Option<FfiCleanupConfig>,
+        listener: Option<Box<dyn ScanProgressListener>>,
+    ) -> Result<FfiCleanupScanReport, FfiError> {
+        let report = self
+            .engine
+            .scan_deep_cleanup(config.map(Into::into), build_progress_callback(listener))
+            .await?;
+        Ok(report.into())
+    }
+
+    /// 执行单条深度清理操作并返回回收结果。
+    pub async fn execute_cleanup_action(
+        &self,
+        request: FfiCleanupActionRequest,
+    ) -> FfiCleanupActionOutcome {
+        let domain_request: CleanupActionRequest = request.into();
+        self.engine
+            .execute_cleanup_action(&domain_request)
+            .await
+            .into()
+    }
+
+    /// 检查指定应用的磁盘占用明细及关联产物。
+    pub async fn inspect_app_storage(
+        &self,
+        app_id: String,
+    ) -> Result<FfiAppStorageBreakdown, FfiError> {
+        let breakdown = self.engine.inspect_app_storage(&app_id).await?;
+        Ok(breakdown.into())
+    }
+
+    /// 检查指定应用关联的后台启动项记录。
+    pub async fn inspect_app_launch_items(
+        &self,
+        app_id: String,
+    ) -> Result<Vec<FfiLaunchItemRecord>, FfiError> {
+        let items = self.engine.inspect_app_launch_items(&app_id).await?;
+        Ok(items.into_iter().map(Into::into).collect())
+    }
+
+    /// 启用或停用指定后台启动项并回传执行日志。
+    pub async fn set_launch_item_enabled(
+        &self,
+        request: FfiLaunchItemToggleRequest,
+        listener: Option<Box<dyn OperationLogListener>>,
+        askpass: Option<Box<dyn SudoAskpassProvider>>,
+    ) -> Result<bool, FfiError> {
+        let ok = self
+            .engine
+            .set_launch_item_enabled_with_askpass(
+                request.into(),
+                build_log_callback(listener),
+                build_askpass_callback(askpass),
+            )
+            .await?;
+        Ok(ok)
+    }
+
+    /// 重置指定应用的隐私权限授权记录。
+    pub async fn reset_app_tcc_permission(
+        &self,
+        service: String,
+        bundle_id: String,
+    ) -> Result<bool, FfiError> {
+        self.engine
+            .reset_app_tcc_permission(&service, &bundle_id)
+            .await?;
+        Ok(true)
+    }
+
+    /// 清除指定应用的系统偏好设置缓存。
+    pub async fn clear_app_defaults_cache(&self, bundle_id: String) -> Result<bool, FfiError> {
+        self.engine.clear_app_defaults_cache(&bundle_id).await?;
+        Ok(true)
+    }
+
+    /// 扫描全局应用缓存、快捷清理项与孤立残留文件。
+    pub async fn scan_global_space(&self) -> Result<FfiGlobalSpaceReport, FfiError> {
+        let report = self.engine.scan_global_space().await?;
+        Ok(report.into())
+    }
+
+    /// 检查可更新的 Homebrew 软件包列表。
+    pub async fn check_brew_outdated(
+        &self,
+        greedy: bool,
+    ) -> Result<Vec<FfiBrewOutdatedEntry>, FfiError> {
+        let entries = self.engine.check_brew_outdated(greedy).await?;
+        Ok(entries.into_iter().map(Into::into).collect())
+    }
+
+    /// 检查可更新的 Mac App Store 应用列表。
+    pub async fn check_mas_outdated(&self) -> Result<Vec<FfiMasOutdatedEntry>, FfiError> {
+        let entries = self.engine.check_mas_outdated().await?;
+        Ok(entries.into_iter().map(Into::into).collect())
+    }
+
+    /// 锁定或解除指定 Homebrew 软件包的版本更新状态。
+    pub async fn run_brew_pin(
+        &self,
+        token: String,
+        is_cask: bool,
+        pin: bool,
+    ) -> Result<bool, FfiError> {
+        self.engine.run_brew_pin(&token, is_cask, pin).await?;
+        Ok(true)
+    }
+
+    /// 清理指定 Homebrew 软件包的历史版本与缓存。
+    pub async fn run_brew_cleanup_tokens(
+        &self,
+        operation_id: String,
+        tokens: Vec<String>,
+        listener: Option<Box<dyn OperationLogListener>>,
+    ) -> Result<bool, FfiError> {
+        let ok = self
+            .engine
+            .run_brew_cleanup_tokens(operation_id, tokens, build_log_callback(listener))
+            .await?;
+        Ok(ok)
+    }
+
+    /// 升级指定的 Mac App Store 应用并流式回传日志。
+    pub async fn run_mas_upgrade(
+        &self,
+        operation_id: String,
+        app_ids: Vec<u64>,
+        listener: Option<Box<dyn OperationLogListener>>,
+    ) -> Result<bool, FfiError> {
+        let ok = self
+            .engine
+            .run_mas_command(
+                operation_id,
+                "upgrade",
+                app_ids,
+                build_log_callback(listener),
+            )
+            .await?;
+        Ok(ok)
+    }
+
+    /// 安装指定的 Mac App Store 应用并流式回传日志。
+    pub async fn run_mas_install(
+        &self,
+        operation_id: String,
+        app_id: u64,
+        listener: Option<Box<dyn OperationLogListener>>,
+    ) -> Result<bool, FfiError> {
+        let ok = self
+            .engine
+            .run_mas_command(
+                operation_id,
+                "install",
+                vec![app_id],
+                build_log_callback(listener),
+            )
+            .await?;
+        Ok(ok)
+    }
+
+    /// 升级指定的 Homebrew 软件包并按需请求管理员提权。
+    pub async fn run_brew_upgrade(
+        &self,
+        operation_id: String,
+        tokens: Vec<String>,
+        is_cask: bool,
+        listener: Option<Box<dyn OperationLogListener>>,
+        askpass: Option<Box<dyn SudoAskpassProvider>>,
+    ) -> Result<bool, FfiError> {
+        let ok = self
+            .engine
+            .run_brew_upgrade_with_askpass(
+                operation_id,
+                tokens,
+                is_cask,
+                build_log_callback(listener),
+                build_askpass_callback(askpass),
+            )
+            .await?;
+        Ok(ok)
+    }
+
+    /// 接管或强制覆写指定独立应用的 Homebrew Cask 安装状态。
+    pub async fn run_brew_adopt_cask(
+        &self,
+        request: FfiBrewAdoptCaskRequest,
+        listener: Option<Box<dyn OperationLogListener>>,
+        askpass: Option<Box<dyn SudoAskpassProvider>>,
+    ) -> Result<bool, FfiError> {
+        let ok = self
+            .engine
+            .run_brew_adopt_cask_with_askpass(
+                request.into(),
+                build_log_callback(listener),
+                build_askpass_callback(askpass),
+            )
+            .await?;
+        Ok(ok)
+    }
+
+    /// 通过 Homebrew 安装指定软件包并按需请求管理员提权。
+    pub async fn run_brew_install(
+        &self,
+        request: FfiBrewInstallRequest,
+        listener: Option<Box<dyn OperationLogListener>>,
+        askpass: Option<Box<dyn SudoAskpassProvider>>,
+    ) -> Result<bool, FfiError> {
+        let ok = self
+            .engine
+            .run_brew_install_with_askpass(
+                request.into(),
+                build_log_callback(listener),
+                build_askpass_callback(askpass),
+            )
+            .await?;
+        Ok(ok)
+    }
+
+    /// 执行本地 PKG 安装包安装流程并回传实时日志。
+    pub async fn run_pkg_installer(
+        &self,
+        operation_id: String,
+        pkg_path: String,
+        listener: Option<Box<dyn OperationLogListener>>,
+        askpass: Option<Box<dyn SudoAskpassProvider>>,
+    ) -> Result<bool, FfiError> {
+        let ok = self
+            .engine
+            .run_pkg_installer_with_askpass(
+                operation_id,
+                PathBuf::from(pkg_path),
+                build_log_callback(listener),
+                build_askpass_callback(askpass),
+            )
+            .await?;
+        Ok(ok)
+    }
+
+    /// 取消正在执行中的指定任务。
+    pub fn cancel_operation(&self, operation_id: String) -> bool {
+        self.engine.cancel_operation(&operation_id)
+    }
+}

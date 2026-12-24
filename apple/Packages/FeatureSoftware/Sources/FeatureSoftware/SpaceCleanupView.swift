@@ -1,15 +1,16 @@
+// 全局空间清理主视图，汇总孤立残留、快捷缓存与高占用应用缓存。
+
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// Stitch Screen 15: Global Space Reclaim hub combining Orphan Leftovers,
-/// ShipIt / Homebrew Quick-Clean caches, and the Top App Caches leaderboard.
+/// 全局空间回收与缓存清理主工作区视图。
 struct SpaceCleanupView: View {
   @Bindable var store: SoftwareStore
-  @Environment(\.colorScheme) private var scheme
-  @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.colorScheme) var scheme
+  @Environment(\.fullDiskAccessActions) var fdaActions
 
   private var report: GlobalSpaceReport? { store.spaceReport }
 
@@ -46,7 +47,6 @@ struct SpaceCleanupView: View {
     }
   }
 
-  /// Audit P0 fix: when a search query is active, scope cleaning & selected totals strictly to currently visible filtered items!
   private var visibleArtifacts: [AssociatedArtifact] {
     var map: [String: AssociatedArtifact] = [:]
     for summary in filteredAppCaches {
@@ -123,8 +123,7 @@ struct SpaceCleanupView: View {
     }
   }
 
-  // MARK: - Hero Reclaimable Space Banner (Stitch Screen 15)
-
+  /// 渲染顶部可回收空间总览与一键清理横幅。
   private func heroBanner(_ report: GlobalSpaceReport) -> some View {
     let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
     return HStack(spacing: 20) {
@@ -200,309 +199,7 @@ struct SpaceCleanupView: View {
     .overlay(shape.strokeBorder(Theme.edge, lineWidth: 0.85))
   }
 
-  // MARK: - Section A: Orphan Leftovers
-
-  private func orphanSection(_ groups: [OrphanLeftoverGroup], totalBytes: UInt64) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        MacSectionTitle(L10n.tr("space.orphan.title"))
-        Text("\(L10n.tr("common.itemsCount", groups.count)) · \(formatBytes(totalBytes))")
-          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-          .foregroundStyle(Theme.detail)
-          .padding(.horizontal, 8)
-          .padding(.vertical, 2)
-          .background(Theme.field, in: Capsule())
-        Spacer()
-        Text(L10n.tr("space.orphan.subtitle"))
-          .font(.system(size: 11.5))
-          .foregroundStyle(Theme.detail)
-      }
-
-      MacGroup(cornerRadius: 16, horizontalPadding: 14) {
-        ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
-          if index > 0 { MacRule() }
-          orphanGroupRow(group)
-        }
-      }
-    }
-  }
-
-  private func orphanGroupRow(_ group: OrphanLeftoverGroup) -> some View {
-    let groupIDs = Set(group.artifacts.map(\.id))
-    let allSelected = !groupIDs.isEmpty && groupIDs.isSubset(of: store.selectedSpaceArtifactIDs)
-
-    return HStack(spacing: 11) {
-      Button {
-        if allSelected {
-          store.selectedSpaceArtifactIDs.subtract(groupIDs)
-        } else {
-          store.selectedSpaceArtifactIDs.formUnion(groupIDs)
-        }
-      } label: {
-        Image(systemName: allSelected ? "checkmark.square.fill" : "square")
-          .font(.system(size: 15))
-          .foregroundStyle(allSelected ? Theme.primaryButton : Theme.detail)
-      }
-      .buttonStyle(.plain)
-
-      Image(systemName: "folder.badge.questionmark")
-        .font(.system(size: 16))
-        .foregroundStyle(Theme.detail)
-        .frame(width: 28, height: 28)
-        .background(Theme.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text(group.inferredName)
-            .font(.system(size: 13.5, weight: .medium))
-          Text(
-            group.confidence == .exact
-              ? L10n.tr("space.orphan.badgeRemoved") : L10n.tr("space.orphan.badgeSuspected")
-          )
-          .font(.system(size: 10.5))
-          .foregroundStyle(Theme.detail)
-          .padding(.horizontal, 6)
-          .padding(.vertical, 1.5)
-          .background(Theme.field, in: Capsule())
-        }
-        if let first = group.artifacts.first {
-          Text(
-            group.artifacts.count > 1
-              ? L10n.tr("space.orphan.moreDirs", first.shortDisplayPath, group.artifacts.count)
-              : first.shortDisplayPath
-          )
-          .font(.system(size: 11, design: .monospaced))
-          .foregroundStyle(Theme.detail)
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .help(first.path)
-        }
-      }
-      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-      Text(
-        group.confidence == .exact
-          ? L10n.tr("confidence.exact") : L10n.tr("space.orphan.heuristicTag")
-      )
-      .font(.system(size: 10.5, weight: .semibold))
-      .foregroundStyle(group.confidence == .exact ? Theme.safeEmerald : Theme.brewAmber)
-      .padding(.horizontal, 8)
-      .padding(.vertical, 3)
-      .background(
-        (group.confidence == .exact ? Theme.safeEmerald : Theme.brewAmber).opacity(0.12),
-        in: Capsule()
-      )
-
-      Text(formatBytes(group.totalBytes))
-        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-        .frame(width: 76, alignment: .trailing)
-
-      if let first = group.artifacts.first {
-        MacIconButton(L10n.tr("common.showInFinder"), symbol: "folder", style: .quiet) {
-          MacOSHostServices.revealInFinder(path: first.path)
-        }
-      }
-    }
-    .padding(.vertical, 10)
-  }
-
-  // MARK: - Section B: Quick Clean (Electron ShipIt & Homebrew Download Cache)
-
-  private func quickCleanSection(_ items: [AssociatedArtifact], totalBytes: UInt64) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        MacSectionTitle(L10n.tr("space.quick.title"))
-        Text("\(L10n.tr("common.itemsCount", items.count)) · \(formatBytes(totalBytes))")
-          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-          .foregroundStyle(Theme.detail)
-          .padding(.horizontal, 8)
-          .padding(.vertical, 2)
-          .background(Theme.field, in: Capsule())
-        Spacer()
-        Text(L10n.tr("space.quick.subtitle"))
-          .font(.system(size: 11.5))
-          .foregroundStyle(Theme.detail)
-      }
-
-      MacGroup(cornerRadius: 16, horizontalPadding: 14) {
-        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-          if index > 0 { MacRule() }
-          let lockedByUpgrade = store.isHomebrewCacheProtected && item.category == .homebrewCache
-          let checked = !lockedByUpgrade && store.selectedSpaceArtifactIDs.contains(item.id)
-          HStack(spacing: 11) {
-            Button {
-              guard !lockedByUpgrade else { return }
-              if checked {
-                store.selectedSpaceArtifactIDs.remove(item.id)
-              } else {
-                store.selectedSpaceArtifactIDs.insert(item.id)
-              }
-            } label: {
-              Image(
-                systemName: lockedByUpgrade
-                  ? "lock.fill" : (checked ? "checkmark.square.fill" : "square")
-              )
-              .font(.system(size: lockedByUpgrade ? 13.5 : 15))
-              .foregroundStyle(
-                lockedByUpgrade ? Theme.brewAmber : (checked ? Theme.primaryButton : Theme.detail))
-            }
-            .buttonStyle(.plain)
-            .disabled(lockedByUpgrade)
-
-            Image(systemName: item.category == .homebrewCache ? "shippingbox" : "arrow.down.doc")
-              .font(.system(size: 15))
-              .foregroundStyle(Theme.accentBlue)
-              .frame(width: 28, height: 28)
-              .background(
-                Theme.accentBlue.opacity(0.11),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-              HStack(spacing: 6) {
-                Text(item.displayName)
-                  .font(.system(size: 13, weight: .medium))
-                if lockedByUpgrade {
-                  Text(L10n.tr("space.quick.lockedBadge"))
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.brewAmber)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 1.5)
-                    .background(Theme.brewAmber.opacity(0.14), in: Capsule())
-                }
-              }
-              Text(lockedByUpgrade ? L10n.tr("space.quick.lockedHint") : item.shortDisplayPath)
-                .font(.system(size: 11, design: lockedByUpgrade ? .default : .monospaced))
-                .foregroundStyle(lockedByUpgrade ? Theme.brewAmber : Theme.detail)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            Text(formatBytes(item.sizeBytes ?? 0))
-              .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-
-            MacIconButton(L10n.tr("common.showInFinder"), symbol: "folder", style: .quiet) {
-              MacOSHostServices.revealInFinder(path: item.path)
-            }
-          }
-          .padding(.vertical, 9)
-        }
-      }
-    }
-  }
-
-  // MARK: - Section C: Top App Caches Leaderboard
-
-  private func appCachesSection(_ summaries: [AppCacheSummary], totalBytes: UInt64) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        MacSectionTitle(L10n.tr("space.caches.title"))
-        Text(L10n.tr("space.caches.countAndSize", summaries.count, formatBytes(totalBytes)))
-          .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-          .foregroundStyle(Theme.detail)
-          .padding(.horizontal, 8)
-          .padding(.vertical, 2)
-          .background(Theme.field, in: Capsule())
-        Spacer()
-        Toggle(L10n.tr("space.caches.includeSystem"), isOn: $store.includeSystemAppCaches)
-          .toggleStyle(.checkbox)
-          .font(.system(size: 12))
-          .foregroundStyle(Theme.accentBlue)
-      }
-
-      if summaries.isEmpty {
-        MacGroup(cornerRadius: 16, horizontalPadding: 16) {
-          Text(L10n.tr("space.caches.empty"))
-            .font(.system(size: 12.5))
-            .foregroundStyle(Theme.detail)
-            .padding(.vertical, 18)
-        }
-      } else {
-        MacGroup(cornerRadius: 16, horizontalPadding: 14) {
-          ForEach(Array(summaries.enumerated()), id: \.element.id) { index, summary in
-            if index > 0 { MacRule() }
-            appCacheRow(summary)
-          }
-        }
-      }
-    }
-  }
-
-  private func appCacheRow(_ summary: AppCacheSummary) -> some View {
-    let ids = Set(summary.artifacts.map(\.id))
-    let allSelected = !ids.isEmpty && ids.isSubset(of: store.selectedSpaceArtifactIDs)
-    let matchingApp = store.items.first(where: { $0.id == summary.appID })
-
-    return HStack(spacing: 11) {
-      Button {
-        if allSelected {
-          store.selectedSpaceArtifactIDs.subtract(ids)
-        } else {
-          store.selectedSpaceArtifactIDs.formUnion(ids)
-        }
-      } label: {
-        Image(systemName: allSelected ? "checkmark.square.fill" : "square")
-          .font(.system(size: 15))
-          .foregroundStyle(allSelected ? Theme.primaryButton : Theme.detail)
-      }
-      .buttonStyle(.plain)
-
-      Image(nsImage: AppIconCache.shared.icon(forPath: summary.installPath))
-        .resizable()
-        .interpolation(.high)
-        .frame(width: 34, height: 34)
-
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text(summary.appName)
-            .font(.system(size: 13.5, weight: .semibold))
-            .lineLimit(1)
-          HStack(spacing: 3) {
-            Text(summary.source.displayName)
-            if summary.isProtected {
-              Image(systemName: "lock").font(.system(size: 9.5))
-            }
-          }
-          .font(.system(size: 10.5, weight: .medium))
-          .foregroundStyle(Theme.detail)
-          .padding(.horizontal, 6.5)
-          .padding(.vertical, 1.5)
-          .background(Theme.field, in: Capsule())
-        }
-        Text(
-          summary.isProtected
-            ? L10n.tr("space.caches.systemDetail", Int(summary.artifactCount))
-            : L10n.tr(
-              "space.caches.appDetail", summary.categoriesSummary, Int(summary.artifactCount))
-        )
-        .font(.system(size: 11.5))
-        .foregroundStyle(Theme.detail)
-        .lineLimit(1)
-      }
-      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-      Text(formatBytes(summary.cacheBytes))
-        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-
-      if let matchingApp {
-        Button {
-          store.openDeepFileCleaner(for: matchingApp)
-        } label: {
-          HStack(spacing: 2) {
-            Text(L10n.tr("space.caches.details"))
-            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
-          }
-          .font(.system(size: 12, weight: .medium))
-          .foregroundStyle(Theme.accentBlue)
-        }
-        .buttonStyle(.plain)
-      }
-    }
-    .padding(.vertical, 10)
-  }
-
-  // MARK: - Bottom Trust Strip
-
+  /// 渲染底部权限提示、安全说明与已选统计栏。
   private func bottomTrustStrip(_ report: GlobalSpaceReport) -> some View {
     HStack(spacing: 8) {
       Image(systemName: "checkmark.shield")
@@ -535,6 +232,7 @@ struct SpaceCleanupView: View {
     .padding(.top, 10)
   }
 
+  /// 整理当前已选清理目标并发起废纸篓确认流程。
   private func triggerCleanSelected() {
     let targets = selectedArtifacts
     guard !targets.isEmpty else { return }
@@ -569,7 +267,8 @@ struct SpaceCleanupView: View {
     )
   }
 
-  private func formatBytes(_ bytes: UInt64) -> String {
+  /// 将字节数格式化为可读的文件体积文本。
+  func formatBytes(_ bytes: UInt64) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 }

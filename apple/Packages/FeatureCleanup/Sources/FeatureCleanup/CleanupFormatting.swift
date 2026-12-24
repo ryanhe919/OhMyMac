@@ -1,0 +1,26 @@
+// 提供深度清理界面复用的容量格式化与分类主题色映射辅助函数。
+
+import OhMyMacCore
+import OhMyMacUI
+import SwiftUI
+
+/// 将无符号字节数格式化为面向用户的磁盘容量文本。
+func formatBytes(_ bytes: UInt64) -> String {
+  ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+}
+
+/// 返回指定清理分类对应的语义强调色。
+func cleanupCategoryTint(_ category: CleanupCategory) -> Color {
+  switch category {
+  case .staleProjectArtifacts: OhMyMacTheme.storeIndigo
+  case .duplicateFiles: OhMyMacTheme.brewAmber
+  case .oldInstallers: OhMyMacTheme.accentBlue
+  case .dockerSlimming: OhMyMacTheme.caskViolet
+  case .devToolCaches: OhMyMacTheme.safeEmerald
+  case .xcodeAppleDev: OhMyMacTheme.accentBlue
+  case .aiModelsAndCaches: OhMyMacTheme.caskViolet
+  case .orphanedAppLeftovers: OhMyMacTheme.brewAmber
+  case .largeOldFiles: OhMyMacTheme.dangerCoral
+  case .systemAndAppCaches: OhMyMacTheme.safeEmerald
+  }
+}

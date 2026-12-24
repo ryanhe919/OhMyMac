@@ -12,17 +12,23 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
     name: Pre-Release Style & Tests
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+
+      - name: Select Xcode 26 toolchain
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -44,31 +50,39 @@ jobs:
       - name: Run Google style & naming checks
         run: ./scripts/check-style.sh
 
-      - name: Run Rust workspace tests
+      - name: Run Rust workspace tests (unit, security, stress, CLI E2E)
         working-directory: rust
         run: cargo test --workspace --all-targets
 
       - name: Build Rust core (debug) for Swift tests
         run: ./scripts/build-rust-core.sh
 
-      - name: Run OhMyMacCore tests
-        working-directory: apple/Packages/OhMyMacCore
-        run: swift test
-
-      - name: Run OhMyMacShell visual tests
-        working-directory: apple/Packages/OhMyMacShell
-        run: swift test
+      - name: Run all Swift package tests (UI, Core, FeatureSoftware, FeatureCleanup, Visual)
+        run: |
+          (cd apple/Packages/OhMyMacUI && swift test)
+          (cd apple/Packages/OhMyMacCore && swift test)
+          (cd apple/Packages/FeatureSoftware && swift test)
+          (cd apple/Packages/FeatureCleanup && swift test)
+          (cd apple/Packages/OhMyMacShell && swift test)
 
   package-and-release:
     name: Build DMG & Publish GitHub Release
     needs: verify
-    runs-on: macos-26
+    permissions:
+      contents: write
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
+
+      - name: Select Xcode 26 toolchain
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
 
       - name: Resolve release tag and version metadata
         id: meta

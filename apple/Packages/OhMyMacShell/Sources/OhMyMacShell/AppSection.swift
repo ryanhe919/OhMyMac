@@ -1,8 +1,9 @@
+// 定义主界面侧边栏的一级功能分区及其展示元数据。
+
 import Foundation
 import OhMyMacCore
 
-/// Extensible sidebar registry: future modules (Startup, Snapshot, Monitor)
-/// plug in here without coupling to existing features.
+/// 主界面侧边栏支持的一级功能分区标识。
 public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
   case software
   case deepCleanup

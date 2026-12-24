@@ -16,6 +16,11 @@ let package = Package(
       name: "OhMyMacUI",
       path: "Sources/OhMyMacUI",
       resources: [.process("Resources")]
-    )
+    ),
+    .testTarget(
+      name: "OhMyMacUITests",
+      dependencies: ["OhMyMacUI"],
+      path: "Tests/OhMyMacUITests"
+    ),
   ]
 )

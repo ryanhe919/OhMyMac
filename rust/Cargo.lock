@@ -555,7 +555,6 @@ checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 name = "omm-cleanup"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "blake3",
  "omm-domain",
  "omm-scanner",
@@ -577,8 +576,8 @@ dependencies = [
  "omm-domain",
  "omm-engine",
  "serde_json",
+ "tempfile",
  "tokio",
- "tracing",
  "tracing-subscriber",
 ]
 
@@ -588,6 +587,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "serde",
+ "tempfile",
  "thiserror",
 ]
 
@@ -595,17 +595,16 @@ dependencies = [
 name = "omm-engine"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "libc",
  "omm-cleanup",
  "omm-domain",
  "omm-providers",
- "omm-scanner",
  "omm-storage",
  "omm-uninstaller",
- "serde",
  "serde_json",
+ "tempfile",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -627,10 +626,9 @@ dependencies = [
  "omm-domain",
  "omm-scanner",
  "rayon",
- "serde",
  "serde_json",
+ "tempfile",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -662,7 +660,7 @@ dependencies = [
  "plist",
  "rayon",
  "serde",
- "tracing",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,3 +1,5 @@
+// 主窗口分栏导航容器与侧边栏视图，协调核心工作区与全局模态面板。
+
 import AppKit
 import FeatureCleanup
 import FeatureSoftware
@@ -7,11 +9,12 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 应用主窗口根视图，承载侧边栏导航、工作区内容与全局模态弹窗。
 public struct RootSplitView: View {
-  public static let checkForUpdatesNotification = Notification.Name(
+  public static let checkForUpdatesNotification = Notification.Name(  // 触发检查应用更新的通知名称
     "dev.ohmymac.checkForUpdatesRequested"
   )
-  public static let openUpdateSheetNotification = Notification.Name(
+  public static let openUpdateSheetNotification = Notification.Name(  // 请求展示应用更新面板的通知名称
     "dev.ohmymac.openUpdateSheetRequested"
   )
 
@@ -29,6 +32,7 @@ public struct RootSplitView: View {
   @State private var titlebarInset: CGFloat = 0
   private let onActiveOperationsChange: (@MainActor (Bool) -> Void)?
 
+  /// 初始化主窗口分栏容器视图。
   public init(
     engine: any OhMyMacEngineProtocol,
     initialSection: AppSection = .software,
@@ -116,7 +120,6 @@ public struct RootSplitView: View {
     .foregroundStyle(Theme.ink)
     .background(UnifiedAppBackdrop())
     .ignoresSafeArea(.container, edges: .top)
-    // macOS adds the unified title bar to the scene's minimum content height.
     .frame(minWidth: 920, minHeight: 600 - titlebarInset)
     .onGeometryChange(for: CGFloat.self) {
       $0.safeAreaInsets.top
@@ -148,8 +151,6 @@ public struct RootSplitView: View {
         )
       }
     )
-    // Audit P0 fix: host blocking sudo, trash, high-risk confirmation, and Manifest sheets at window level
-    // so switching sidebar sections can never unmount or deadlock an in-flight prompt.
     .sheet(
       item: $softwareStore.pendingSudoPrompt,
       onDismiss: {
@@ -239,6 +240,7 @@ public struct RootSplitView: View {
     }
   }
 
+  /// 启动完全磁盘访问权限悬浮引导向导。
   private func startFDACoach() {
     FullDiskAccessCoachController.shared.start(
       canRelaunch: { !hasActiveOperations },
@@ -248,6 +250,7 @@ public struct RootSplitView: View {
     )
   }
 
+  /// 处理权限状态变更并在首次授权后刷新受影响的存储与治理视图数据。
   private func handleFDAStatusUpdate(_ latest: FullDiskAccessStatus) {
     let becameGranted = !fdaStatus.isGranted && latest.isGranted
     fdaStatus = latest
@@ -266,6 +269,7 @@ public struct RootSplitView: View {
     }
   }
 
+  /// 将可回收字节数格式化为紧凑的侧边栏徽章文本。
   private static func compactBytesBadge(_ bytes: UInt64) -> String {
     let b = Double(bytes)
     if b >= 1_000_000_000 {
@@ -279,6 +283,7 @@ public struct RootSplitView: View {
   }
 }
 
+/// 主窗口左侧导航栏视图，展示功能分区、更新提示、核心状态与设置入口。
 private struct MacSidebar: View {
   @Binding var selected: AppSection
   let updateBadgeCount: Int
@@ -297,7 +302,6 @@ private struct MacSidebar: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      // Keep the top band clear for the window's native traffic lights.
       HStack(spacing: 10) {
         MacArtwork.mark.view(36)
         Text("OhMyMac").font(.system(size: 17, weight: .semibold)).tracking(-0.5)
@@ -397,6 +401,7 @@ private struct MacSidebar: View {
     }
   }
 
+  /// 渲染侧边栏单行导航或操作条目。
   @ViewBuilder
   private func row(
     _ title: String,

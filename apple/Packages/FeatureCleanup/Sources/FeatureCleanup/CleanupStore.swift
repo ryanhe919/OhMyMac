@@ -1,74 +1,10 @@
+// 管理深度清理模块的扫描状态、筛选排序、勾选保护、配置持久化与清理执行流程。
+
 import Foundation
 import Observation
 import OhMyMacCore
 
-public enum CleanupFilter: Hashable, Identifiable, Sendable {
-  case all
-  case category(CleanupCategory)
-
-  public var id: String {
-    switch self {
-    case .all: "all"
-    case .category(let cat): cat.rawValue
-    }
-  }
-
-  public var title: String {
-    switch self {
-    case .all: L10n.tr("cleanup.filter.all")
-    case .category(let cat): cat.displayName
-    }
-  }
-
-  public var systemImage: String {
-    switch self {
-    case .all: "sparkles"
-    case .category(let cat): cat.systemImage
-    }
-  }
-
-  public static var allCases: [CleanupFilter] {
-    [.all] + CleanupCategory.allCases.map { .category($0) }
-  }
-}
-
-public enum CleanupSortOrder: String, CaseIterable, Identifiable, Sendable {
-  case sizeDescending
-  case inactiveDaysDescending
-  case riskThenSize
-  case nameAscending
-
-  public var id: String { rawValue }
-
-  public var displayName: String {
-    switch self {
-    case .sizeDescending: L10n.tr("cleanup.sort.size")
-    case .inactiveDaysDescending: L10n.tr("cleanup.sort.inactive")
-    case .riskThenSize: L10n.tr("cleanup.sort.risk")
-    case .nameAscending: L10n.tr("cleanup.sort.name")
-    }
-  }
-}
-
-public struct CleanupExecutionSummary: Equatable, Sendable {
-  public let succeededCount: Int
-  public let failedCount: Int
-  public let freedBytes: UInt64
-  public let outcomes: [CleanupActionOutcome]
-
-  public init(
-    succeededCount: Int,
-    failedCount: Int,
-    freedBytes: UInt64,
-    outcomes: [CleanupActionOutcome]
-  ) {
-    self.succeededCount = succeededCount
-    self.failedCount = failedCount
-    self.freedBytes = freedBytes
-    self.outcomes = outcomes
-  }
-}
-
+/// 协调深度清理页面的全部状态数据、用户选择与引擎交互。
 @MainActor
 @Observable
 public final class CleanupStore {
@@ -91,6 +27,7 @@ public final class CleanupStore {
 
   private let engine: any OhMyMacEngineProtocol
 
+  /// 使用引擎实例与可选初始状态构建深度清理状态管理器。
   public init(
     engine: any OhMyMacEngineProtocol,
     initialConfig: CleanupConfig? = nil,
@@ -203,28 +140,32 @@ public final class CleanupStore {
     report?.totalReclaimableBytes ?? 0
   }
 
+  /// 查询指定清理分类对应的汇总统计信息。
   public func summary(for category: CleanupCategory) -> CategorySummary? {
     report?.categorySummaries.first(where: { $0.category == category })
   }
 
+  /// 累计多个清理分类下的可释放空间总字节数。
   public func bytes(for categories: [CleanupCategory]) -> UInt64 {
     categories.reduce(0) { acc, cat in
       acc + (summary(for: cat)?.reclaimableBytes ?? 0)
     }
   }
 
+  /// 累计多个清理分类下的候选条目总数。
   public func itemCount(for categories: [CleanupCategory]) -> Int {
     categories.reduce(0) { acc, cat in
       acc + Int(summary(for: cat)?.itemCount ?? 0)
     }
   }
 
+  /// 返回与指定条目同属一个重复或版本分组的全部条目。
   public func siblings(for item: CleanupItem) -> [CleanupItem] {
     guard let groupID = item.groupID else { return [] }
     return allItems.filter { $0.groupID == groupID }
   }
 
-  /// Ensures duplicate file groups always keep at least 1 unselected copy.
+  /// 校验条目是否允许勾选并保障重复文件组至少保留一份未选副本。
   public func canSelect(_ item: CleanupItem) -> Bool {
     guard item.isSelectable else { return false }
     if selectedIDs.contains(item.id) { return true }
@@ -243,6 +184,7 @@ public final class CleanupStore {
     return true
   }
 
+  /// 切换指定清理条目的勾选状态并在触发保留规则时更新提示信息。
   public func toggleSelection(for item: CleanupItem) {
     selectionGuardNotice = nil
     guard item.isSelectable else { return }
@@ -256,6 +198,7 @@ public final class CleanupStore {
     }
   }
 
+  /// 勾选当前筛选结果中所有可安全清理且非主保留项的条目。
   public func selectAllSafeInCurrentFilter() {
     selectionGuardNotice = nil
     for item in filteredItems where item.risk == .safe && !item.isGroupPrimary && item.isSelectable
@@ -266,28 +209,31 @@ public final class CleanupStore {
     }
   }
 
+  /// 取消当前筛选结果中全部条目的勾选状态。
   public func clearSelectionInCurrentFilter() {
     selectionGuardNotice = nil
     let visibleIDs = Set(filteredItems.map(\.id))
     selectedIDs.subtract(visibleIDs)
   }
 
+  /// 重置搜索关键字、分类筛选与受保护条目显示开关。
   public func clearFilters() {
     searchText = ""
     selectedFilter = .all
     showProtectedAndAdvisory = true
   }
 
+  /// 关闭最近一次批量清理执行的完成横幅。
   public func dismissExecutionSummary() {
     lastExecutionSummary = nil
   }
 
+  /// 关闭重复文件保留保护提示横幅。
   public func dismissGuardNotice() {
     selectionGuardNotice = nil
   }
 
-  // MARK: - Scan & Config Persistence
-
+  /// 触发深度清理异步扫描并实时更新进度与结果报告。
   public func scan() async {
     guard !isScanning && !isExecutingCleanup else { return }
     isScanning = true
@@ -321,6 +267,7 @@ public final class CleanupStore {
     isScanning = false
   }
 
+  /// 持久化更新后的清理规则配置。
   public func saveConfig(_ next: CleanupConfig) {
     do {
       let saved = try engine.saveCleanupConfig(next)
@@ -331,10 +278,12 @@ public final class CleanupStore {
     }
   }
 
+  /// 将清理配置恢复为默认规则并持久化保存。
   public func resetDefaultConfig() {
     saveConfig(CleanupConfig())
   }
 
+  /// 将指定条目加入永久忽略名单并从当前报告中移除。
   public func ignoreItem(_ item: CleanupItem) {
     let key = item.isFilesystemPath ? item.targetPath : item.resourceID
     do {
@@ -349,8 +298,7 @@ public final class CleanupStore {
     }
   }
 
-  // MARK: - Cleanup Execution
-
+  /// 依次执行全部已勾选条目的清理操作并返回执行汇总结果。
   public func executeSelectedCleanup() async -> CleanupExecutionSummary {
     let targets = selectedItems
     guard !targets.isEmpty, !isExecutingCleanup else {
@@ -367,50 +315,19 @@ public final class CleanupStore {
       executionStatusText = L10n.tr("cleanup.exec.item", idx + 1, targets.count, item.title)
 
       if item.action == .moveToTrash {
-        do {
-          _ = try MacOSHostServices.moveToTrash(path: item.targetPath, validatedBy: engine)
-          succeededIDs.insert(item.id)
-          freedBytes += item.sizeBytes
-          outcomes.append(
-            CleanupActionOutcome(
-              itemID: item.id,
-              succeeded: true,
-              reclaimedBytes: item.sizeBytes,
-              message: L10n.tr("cleanup.exec.trashed", item.title)
-            )
-          )
-        } catch {
-          outcomes.append(
-            CleanupActionOutcome(
-              itemID: item.id,
-              succeeded: false,
-              reclaimedBytes: 0,
-              message: L10n.tr("cleanup.exec.trashFailed", item.title, error.localizedDescription)
-            )
-          )
-        }
-      } else if item.action.isIrreversibleCLI {
-        let req = CleanupActionRequest(
-          itemID: item.id,
-          action: item.action,
-          resourceID: item.resourceID,
-          targetPath: item.targetPath
-        )
-        let outcome = await engine.executeCleanupAction(req)
+        let outcome = executeTrashItem(item)
         if outcome.succeeded {
           succeededIDs.insert(item.id)
           freedBytes += item.sizeBytes
-          outcomes.append(
-            CleanupActionOutcome(
-              itemID: item.id,
-              succeeded: true,
-              reclaimedBytes: item.sizeBytes,
-              message: outcome.message
-            )
-          )
-        } else {
-          outcomes.append(outcome)
         }
+        outcomes.append(outcome)
+      } else if item.action.isIrreversibleCLI {
+        let outcome = await executeCLIItem(item)
+        if outcome.succeeded {
+          succeededIDs.insert(item.id)
+          freedBytes += item.sizeBytes
+        }
+        outcomes.append(outcome)
       }
     }
 
@@ -430,8 +347,45 @@ public final class CleanupStore {
     return summary
   }
 
-  // MARK: - Helpers
+  /// 将单个文件系统清理条目移入废纸篓并返回执行结果。
+  private func executeTrashItem(_ item: CleanupItem) -> CleanupActionOutcome {
+    do {
+      _ = try MacOSHostServices.moveToTrash(path: item.targetPath, validatedBy: engine)
+      return CleanupActionOutcome(
+        itemID: item.id,
+        succeeded: true,
+        reclaimedBytes: item.sizeBytes,
+        message: L10n.tr("cleanup.exec.trashed", item.title)
+      )
+    } catch {
+      return CleanupActionOutcome(
+        itemID: item.id,
+        succeeded: false,
+        reclaimedBytes: 0,
+        message: L10n.tr("cleanup.exec.trashFailed", item.title, error.localizedDescription)
+      )
+    }
+  }
 
+  /// 通过引擎执行单个命令行清理动作并返回归一化结果。
+  private func executeCLIItem(_ item: CleanupItem) async -> CleanupActionOutcome {
+    let req = CleanupActionRequest(
+      itemID: item.id,
+      action: item.action,
+      resourceID: item.resourceID,
+      targetPath: item.targetPath
+    )
+    let outcome = await engine.executeCleanupAction(req)
+    guard outcome.succeeded else { return outcome }
+    return CleanupActionOutcome(
+      itemID: item.id,
+      succeeded: true,
+      reclaimedBytes: item.sizeBytes,
+      message: outcome.message
+    )
+  }
+
+  /// 从本地报告中剔除已处理条目并重新聚合分类统计。
   private func removeItemsFromLocalReport(ids: Set<String>) {
     selectedIDs.subtract(ids)
     if let currentID = selectedItemID, ids.contains(currentID) {
@@ -439,32 +393,56 @@ public final class CleanupStore {
     }
     guard let current = report else { return }
 
-    var remaining = current.items.filter { !ids.contains($0.id) }
+    let filtered = current.items.filter { !ids.contains($0.id) }
+    let remaining = pruneSingletonGroupPrimaries(from: filtered)
+    let aggregated = rebuildCategorySummaries(
+      from: remaining,
+      previousSummaries: current.categorySummaries
+    )
 
-    // If a duplicate/installer group now has only 1 file left, drop the singleton primary entry
-    // because there is no longer a duplicate or multi-version redundancy.
+    self.report = CleanupScanReport(
+      items: remaining,
+      categorySummaries: aggregated.summaries,
+      totalReclaimableBytes: aggregated.totalReclaimable,
+      safeReclaimableBytes: aggregated.safeReclaimable,
+      scannedProjectRoots: current.scannedProjectRoots,
+      scannedDirectories: current.scannedDirectories,
+      dockerRuntime: current.dockerRuntime,
+      dockerAvailable: current.dockerAvailable,
+      warnings: current.warnings,
+      durationMs: current.durationMs
+    )
+  }
+
+  /// 移除仅剩单份主副本的重复文件或旧安装包分组条目。
+  private func pruneSingletonGroupPrimaries(from items: [CleanupItem]) -> [CleanupItem] {
     var groupCounts: [String: Int] = [:]
-    for item in remaining
-    where (item.category == .duplicateFiles || item.category == .oldInstallers) {
+    for item in items where (item.category == .duplicateFiles || item.category == .oldInstallers) {
       if let gid = item.groupID {
         groupCounts[gid, default: 0] += 1
       }
     }
-    remaining.removeAll { item in
+    return items.filter { item in
       guard item.category == .duplicateFiles || item.category == .oldInstallers,
         let gid = item.groupID
       else {
-        return false
+        return true
       }
-      return (groupCounts[gid] ?? 0) <= 1 && item.isGroupPrimary
+      return !((groupCounts[gid] ?? 0) <= 1 && item.isGroupPrimary)
     }
+  }
 
+  /// 根据剩余条目重新汇总各分类统计及全局可释放空间。
+  private func rebuildCategorySummaries(
+    from remaining: [CleanupItem],
+    previousSummaries: [CategorySummary]
+  ) -> (summaries: [CategorySummary], totalReclaimable: UInt64, safeReclaimable: UInt64) {
     var totalReclaimable: UInt64 = 0
     var safeReclaimable: UInt64 = 0
     var summaries: [CategorySummary] = []
 
     for cat in CleanupCategory.allCases {
-      let oldNote = current.categorySummaries.first(where: { $0.category == cat })?.statusNote
+      let oldNote = previousSummaries.first(where: { $0.category == cat })?.statusNote
       var count: UInt32 = 0
       var bytes: UInt64 = 0
       var protectedCount: UInt32 = 0
@@ -493,20 +471,10 @@ public final class CleanupStore {
       )
     }
 
-    self.report = CleanupScanReport(
-      items: remaining,
-      categorySummaries: summaries,
-      totalReclaimableBytes: totalReclaimable,
-      safeReclaimableBytes: safeReclaimable,
-      scannedProjectRoots: current.scannedProjectRoots,
-      scannedDirectories: current.scannedDirectories,
-      dockerRuntime: current.dockerRuntime,
-      dockerAvailable: current.dockerAvailable,
-      warnings: current.warnings,
-      durationMs: current.durationMs
-    )
+    return (summaries, totalReclaimable, safeReclaimable)
   }
 
+  /// 提取扫描结果中推荐默认勾选的安全清理条目集合。
   private static func defaultSelection(for items: [CleanupItem]) -> Set<String> {
     Set(
       items
@@ -515,6 +483,7 @@ public final class CleanupStore {
     )
   }
 
+  /// 将清理风险等级映射为排序优先级数值。
   private func riskRank(_ risk: CleanupRiskLevel) -> Int {
     switch risk {
     case .safe: 0

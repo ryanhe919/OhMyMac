@@ -1,0 +1,252 @@
+//! 命令行工具黑盒端到端集成测试，直接调用编译产物验证输出格式、退出码与清理扫描链路。
+
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use omm_domain::{CleanupCategory, CleanupConfig, CleanupScanReport};
+use serde_json::Value;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const OMM_BIN: &str = env!("CARGO_BIN_EXE_omm"); // 编译产物命令行二进制可执行文件路径
+const EXIT_CODE_REJECTED: i32 = 2; // 路径受保护或参数被拒绝时的预期退出码
+const E2E_DUPLICATE_FILE_BYTES: usize = 1_100_000; // 高于默认 1 MiB 阈值的合成重复文件大小
+
+/// 执行命令行二进制子进程并返回完整输出。
+fn run_omm(args: &[&str], custom_home: Option<&Path>) -> Result<Output, Box<dyn Error>> {
+    let mut cmd = Command::new(OMM_BIN);
+    cmd.args(args);
+    if let Some(home) = custom_home {
+        cmd.env("HOME", home);
+    }
+    Ok(cmd.output()?)
+}
+
+/// 将子进程标准输出解析为通用 JSON 对象。
+fn parse_stdout_json(output: &Output) -> Result<Value, Box<dyn Error>> {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: Value = serde_json::from_str(&stdout).map_err(|err| {
+        format!(
+            "stdout is not valid JSON ({err}): stdout={stdout:?}, stderr={:?}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    Ok(parsed)
+}
+
+/// 验证 ping 子命令输出合法的健康状态 JSON 元信息。
+#[test]
+fn e2e_ping_json_outputs_engine_health() -> TestResult {
+    let output = run_omm(&["ping", "--json"], None)?;
+    assert_eq!(output.status.code(), Some(0));
+
+    let json = parse_stdout_json(&output)?;
+    let version = json
+        .get("engine_version")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let target = json
+        .get("rust_target")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let arch = json.get("host_arch").and_then(Value::as_str).unwrap_or("");
+    let providers = json
+        .get("registered_providers")
+        .and_then(Value::as_array)
+        .ok_or("missing registered_providers array")?;
+
+    assert!(!version.is_empty());
+    assert!(!target.is_empty());
+    assert!(!arch.is_empty());
+    assert!(!providers.is_empty());
+    Ok(())
+}
+
+/// 验证 check-safety 子命令放行普通应用路径并以退出码 2 拦截系统与凭据路径。
+#[test]
+fn e2e_check_safety_allows_user_app_and_rejects_protected_paths() -> TestResult {
+    let safe_out = run_omm(
+        &["check-safety", "/Applications/Example.app", "--json"],
+        None,
+    )?;
+    assert_eq!(safe_out.status.code(), Some(0));
+    let safe_json = parse_stdout_json(&safe_out)?;
+    assert_eq!(
+        safe_json.get("removable").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let safari_out = run_omm(
+        &["check-safety", "/System/Applications/Safari.app", "--json"],
+        None,
+    )?;
+    assert_eq!(safari_out.status.code(), Some(EXIT_CODE_REJECTED));
+    let safari_json = parse_stdout_json(&safari_out)?;
+    assert_eq!(
+        safari_json.get("removable").and_then(Value::as_bool),
+        Some(false)
+    );
+    assert!(
+        safari_json
+            .get("reason")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    let tilde_ssh_out = run_omm(&["check-safety", "~/.ssh", "--json"], None)?;
+    assert_eq!(tilde_ssh_out.status.code(), Some(EXIT_CODE_REJECTED));
+    let tilde_ssh_json = parse_stdout_json(&tilde_ssh_out)?;
+    assert_eq!(
+        tilde_ssh_json.get("removable").and_then(Value::as_bool),
+        Some(false)
+    );
+
+    let isolated_home = tempfile::tempdir()?;
+    let expanded_ssh = isolated_home.path().join(".ssh");
+    let expanded_ssh_str = expanded_ssh.to_string_lossy().to_string();
+    let ssh_out = run_omm(
+        &["check-safety", &expanded_ssh_str, "--json"],
+        Some(isolated_home.path()),
+    )?;
+    assert_eq!(ssh_out.status.code(), Some(EXIT_CODE_REJECTED));
+    let ssh_json = parse_stdout_json(&ssh_out)?;
+    assert_eq!(
+        ssh_json.get("removable").and_then(Value::as_bool),
+        Some(false)
+    );
+    Ok(())
+}
+
+/// 验证 cleanup config 子命令返回可反序列化的有效深度清理配置 JSON。
+#[test]
+fn e2e_cleanup_config_json_returns_valid_config() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
+    let output = run_omm(&["cleanup", "config", "--json"], Some(isolated_home.path()))?;
+    assert_eq!(output.status.code(), Some(0));
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let config: CleanupConfig = serde_json::from_str(&stdout)?;
+    assert!(config.stale_project_days > 0);
+    assert!(config.duplicate_min_bytes > 0);
+    assert!(!config.enabled_categories.is_empty());
+    Ok(())
+}
+
+/// 验证 cleanup scan 子命令能准确检出合成目录中的重复文件与多版本旧安装包。
+#[test]
+fn e2e_cleanup_scan_detects_synthetic_duplicates_and_old_installers() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
+    let scan_tmp = tempfile::tempdir()?;
+    let scan_root = fs::canonicalize(scan_tmp.path())?;
+    let docs_dir = scan_root.join("Documents");
+    let downloads_dir = scan_root.join("Downloads");
+    fs::create_dir_all(&docs_dir)?;
+    fs::create_dir_all(&downloads_dir)?;
+
+    let dup_payload = vec![0x42u8; E2E_DUPLICATE_FILE_BYTES];
+    let unique_payload = vec![0x99u8; E2E_DUPLICATE_FILE_BYTES];
+    fs::write(docs_dir.join("architecture.pdf"), &dup_payload)?;
+    fs::write(downloads_dir.join("architecture (1).pdf"), &dup_payload)?;
+    fs::write(downloads_dir.join("unique_report.pdf"), &unique_payload)?;
+    fs::write(
+        downloads_dir.join("SynthCliTool-1.0.0.dmg"),
+        vec![1u8; 4096],
+    )?;
+    fs::write(
+        downloads_dir.join("SynthCliTool-2.1.0.dmg"),
+        vec![2u8; 4096],
+    )?;
+
+    let scan_root_str = scan_root.to_string_lossy().to_string();
+    let output = run_omm(
+        &[
+            "cleanup",
+            "scan",
+            "--category",
+            "duplicate_files",
+            "--category",
+            "old_installers",
+            "--dir",
+            &scan_root_str,
+            "--json",
+        ],
+        Some(isolated_home.path()),
+    )?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "cleanup scan failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: CleanupScanReport = serde_json::from_slice(&output.stdout)?;
+    let dup_items: Vec<_> = report
+        .items
+        .iter()
+        .filter(|item| item.category == CleanupCategory::DuplicateFiles)
+        .collect();
+    assert_eq!(dup_items.len(), 2);
+    assert!(
+        dup_items
+            .iter()
+            .any(|item| item.title == "architecture.pdf" && item.is_group_primary)
+    );
+    assert!(dup_items.iter().any(|item| {
+        item.title == "architecture (1).pdf" && !item.is_group_primary && item.recommended_selected
+    }));
+
+    let installer_items: Vec<_> = report
+        .items
+        .iter()
+        .filter(|item| item.category == CleanupCategory::OldInstallers)
+        .collect();
+    assert_eq!(installer_items.len(), 2);
+    assert!(
+        installer_items
+            .iter()
+            .any(|item| item.title == "SynthCliTool-2.1.0.dmg" && item.is_group_primary)
+    );
+    assert!(installer_items.iter().any(|item| {
+        item.title == "SynthCliTool-1.0.0.dmg"
+            && !item.is_group_primary
+            && item.recommended_selected
+    }));
+    assert!(report.total_reclaimable_bytes > 0);
+    assert!(report.safe_reclaimable_bytes > 0);
+    Ok(())
+}
+
+/// 验证非法子命令、未知分类与缺失必填参数均返回非零退出码且无崩溃堆栈。
+#[test]
+fn e2e_invalid_subcommands_and_missing_args_exit_nonzero_without_panic() -> TestResult {
+    let invalid_invocations: &[&[&str]] = &[
+        &["nonexistent-subcommand"],
+        &["check-safety"],
+        &["inspect"],
+        &["cleanup", "ignore"],
+        &["cleanup", "scan", "--category", "unknown_category_xyz"],
+    ];
+
+    for args in invalid_invocations {
+        let output = run_omm(args, None)?;
+        let code = output.status.code().unwrap_or(0);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_ne!(
+            code,
+            0,
+            "invocation {args:?} must exit non-zero, stdout={:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            !stderr.contains("panicked at"),
+            "invocation {args:?} must not panic: {stderr}"
+        );
+        assert!(
+            !stderr.contains("stack backtrace"),
+            "invocation {args:?} must not print backtrace: {stderr}"
+        );
+    }
+    Ok(())
+}

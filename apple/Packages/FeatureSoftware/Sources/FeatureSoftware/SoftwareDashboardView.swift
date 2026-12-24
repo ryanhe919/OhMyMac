@@ -1,9 +1,12 @@
+// 软件管理主工作台视图，统筹应用总览、更新中心与空间清理入口。
+
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 软件管理模块主工作台与顶部工具栏视图。
 public struct SoftwareDashboardView: View {
   @Bindable private var store: SoftwareStore
   @Environment(\.macLayout) private var layout
@@ -11,6 +14,7 @@ public struct SoftwareDashboardView: View {
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @FocusState private var listFocused: Bool
 
+  /// 创建软件管理主工作台视图实例。
   public init(store: SoftwareStore) {
     self.store = store
   }
@@ -82,8 +86,6 @@ public struct SoftwareDashboardView: View {
       }
     }
   }
-
-  // MARK: - Unified Borderless Toolbar (Screens 11–15)
 
   private var header: some View {
     MacToolbar(L10n.tr("software.title")) {
@@ -215,8 +217,6 @@ public struct SoftwareDashboardView: View {
     .fixedSize()
     .accessibilityElement(children: .combine)
   }
-
-  // MARK: - Mode 1: All Apps Workspace (Screens 11 & 12)
 
   private var allAppsWorkspace: some View {
     HStack(alignment: .top, spacing: layout.gap) {
@@ -368,8 +368,7 @@ public struct SoftwareDashboardView: View {
     }
   }
 
-  // MARK: - Banners & Empty States
-
+  /// 渲染清理或卸载完成后的废纸篓回执横幅。
   private func trashReceiptBanner(_ receipt: TrashExecutionReport) -> some View {
     HStack(spacing: 10) {
       Image(
@@ -408,6 +407,7 @@ public struct SoftwareDashboardView: View {
     .macGlassPanel(cornerRadius: 14)
   }
 
+  /// 渲染可恢复的扫描或操作错误提示条。
   private func errorNotice(_ error: String) -> some View {
     HStack(spacing: 10) {
       Label(L10n.tr("software.error.scanIncomplete"), systemImage: "exclamationmark.triangle")
@@ -478,11 +478,13 @@ public struct SoftwareDashboardView: View {
     .padding(24)
   }
 
+  /// 将字节数格式化为可读的文件体积文本。
   private func formatBytes(_ bytes: UInt64) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 }
 
+/// 空状态页面使用的应用方格装饰图形视图。
 private struct EmptySoftwareMark: View {
   var body: some View {
     Grid(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -500,6 +502,7 @@ private struct EmptySoftwareMark: View {
     .accessibilityHidden(true)
   }
 
+  /// 渲染空状态装饰图形中的单个渐变方块。
   private func tile(_ start: Color, _ end: Color) -> some View {
     let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
     return shape.fill(

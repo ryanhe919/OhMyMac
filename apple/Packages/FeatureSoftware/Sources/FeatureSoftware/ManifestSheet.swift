@@ -1,3 +1,5 @@
+// 软件环境快照清单弹窗视图，提供清单导出、差异比对与恢复选择。
+
 import AppKit
 import OhMyMacCore
 import OhMyMacUI
@@ -6,8 +8,9 @@ import UniformTypeIdentifiers
 
 private typealias Theme = OhMyMacTheme
 
-/// Top 3: OhMyMac Environment Snapshot (`OhMyMac Manifest` JSON + `Brewfile`) Export, Diff & Confirmed Restore Sheet.
+/// 软件环境快照导出与差异恢复弹窗视图。
 public struct ManifestSheet: View {
+  /// 快照清单弹窗的功能标签页选项。
   public enum Tab: String, CaseIterable, Identifiable {
     case export
     case restore
@@ -30,6 +33,7 @@ public struct ManifestSheet: View {
   @State private var localNotice: String?
   @State private var localError: String?
 
+  /// 创建软件环境快照清单弹窗视图实例。
   public init(store: SoftwareStore, initialTab: Tab = .export, onClose: @escaping () -> Void) {
     self.store = store
     self.onClose = onClose
@@ -151,8 +155,6 @@ public struct ManifestSheet: View {
     }
   }
 
-  // MARK: - Export Tab
-
   private var exportView: some View {
     let manifest = currentManifest
     let adoptableIndependent = manifest.independentApps.filter { $0.suggestedBrewCask != nil }.count
@@ -211,8 +213,6 @@ public struct ManifestSheet: View {
       Spacer(minLength: 0)
     }
   }
-
-  // MARK: - Restore Diff Tab
 
   private var restoreView: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -318,6 +318,7 @@ public struct ManifestSheet: View {
     }
   }
 
+  /// 渲染恢复计划中的单个软件条目及勾选控件。
   private func restoreRow(_ item: ManifestRestoreItem, selectable: Bool) -> some View {
     let checked = selectedRestoreIDs.contains(item.id)
     return HStack(spacing: 10) {
@@ -369,6 +370,7 @@ public struct ManifestSheet: View {
     .padding(.vertical, 8)
   }
 
+  /// 渲染环境快照分类计数卡片。
   private func statTile(_ title: String, value: String, symbol: String) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 5) {
@@ -386,6 +388,7 @@ public struct ManifestSheet: View {
         Theme.edge, lineWidth: 0.7))
   }
 
+  /// 渲染环境快照元数据键值对展示行。
   private func summaryRow(_ title: String, value: String) -> some View {
     HStack {
       Text(title).font(.system(size: 12.5)).foregroundStyle(Theme.detail)
@@ -395,8 +398,7 @@ public struct ManifestSheet: View {
     .padding(.vertical, 9)
   }
 
-  // MARK: - File Panels
-
+  /// 弹出保存面板并将环境快照导出为 JSON 文件。
   private func exportJSON(_ manifest: OhMyMacManifest) {
     localNotice = nil
     localError = nil
@@ -413,6 +415,7 @@ public struct ManifestSheet: View {
     }
   }
 
+  /// 弹出保存面板并将环境快照导出为 Brewfile 文件。
   private func exportBrewfile(_ manifest: OhMyMacManifest) {
     localNotice = nil
     localError = nil
@@ -428,6 +431,7 @@ public struct ManifestSheet: View {
     }
   }
 
+  /// 弹出文件选择面板并加载环境快照以生成恢复计划。
   private func importManifestFile() {
     localNotice = nil
     localError = nil

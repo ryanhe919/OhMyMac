@@ -1,0 +1,480 @@
+//! 已卸载应用孤立残留目录检测与分组汇总模块。
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use omm_domain::{
+    ArtifactCategory, AssociatedArtifact, ConfidenceLevel, OrphanLeftoverGroup, SafetyGuard,
+    SoftwareItem,
+};
+use rayon::prelude::*;
+
+use crate::path_matching::{build_heuristic_keys, is_generic_token, normalize_name};
+
+const MIN_ORPHAN_BYTES: u64 = 2 * 1024 * 1024; // 孤立残留目录纳入报告的最小字节阈值
+const MAX_ORPHAN_GROUPS: usize = 40; // 孤立残留分组报告返回的最大条目上限
+const ORPHAN_SCAN_ROOTS: &[(&str, ArtifactCategory, bool)] = &[
+    // 孤立残留扫描的用户资源库根目录、默认分类及反向域名限制
+    (
+        "Library/Application Support",
+        ArtifactCategory::UserData,
+        true,
+    ),
+    ("Library/Caches", ArtifactCategory::Cache, false),
+    ("Library/Containers", ArtifactCategory::Container, true),
+];
+const ORPHAN_SAFE_EXACT_OR_PREFIX: &[&str] = &[
+    // 孤立残留检测中受保护的系统服务与常用开发工具白名单
+    "addressbook",
+    "animoji",
+    "anthropic",
+    "appstore",
+    "audiomidisetup",
+    "avfoundation",
+    "bird",
+    "black",
+    "callhistorydb",
+    "callhistorytransactions",
+    "cargo",
+    "cef",
+    "claude",
+    "cloudkit",
+    "clouddocs",
+    "codesigning",
+    "coredata",
+    "coreduet",
+    "crashreporter",
+    "dtrace",
+    "differentialprivacy",
+    "dock",
+    "docker",
+    "electron-builder",
+    "familycircle",
+    "fileprovider",
+    "fontconfig",
+    "geoservices",
+    "go-build",
+    "google",
+    "googleupdater",
+    "homebrew",
+    "huggingface",
+    "icloud",
+    "jetbrains",
+    "knowledge",
+    "larkshell",
+    "mediaremote",
+    "metal",
+    "microsoft",
+    "mobilesync",
+    "mozilla",
+    "ms-playwright",
+    "node-gyp",
+    "npm",
+    "ohmymac",
+    "ollama",
+    "openai",
+    "orca",
+    "passkit",
+    "pip",
+    "playwright",
+    "pnpm",
+    "pylint",
+    "python",
+    "rustup",
+    "sentrycrash",
+    "sharedfilelist",
+    "siri",
+    "sirientitycache",
+    "spotlight",
+    "steam",
+    "swiftpm",
+    "syncservices",
+    "trivy",
+    "typescript",
+    "unity",
+    "uv",
+    "yarn",
+];
+const BUNDLE_ID_TLDS: &[&str] = &[
+    // 反向域名应用标识支持的顶级域前缀集合
+    "com", "org", "net", "io", "dev", "app", "cn", "eu", "me", "ru", "co", "ai", "tv", "us",
+];
+
+/// 用于快速排除现存已安装应用的标识与关键词索引。
+struct InstalledLookup {
+    bundles: HashSet<String>,
+    tokens: HashSet<String>,
+}
+
+/// 待计算空间占用的孤立残留目录候选信息。
+struct OrphanCandidate {
+    path: PathBuf,
+    category: ArtifactCategory,
+    group_key: String,
+    is_reverse_dns: bool,
+}
+
+/// 已完成空间统计的单条孤立残留目录记录。
+struct SizedOrphanEntry {
+    group_key: String,
+    is_reverse_dns: bool,
+    artifact: AssociatedArtifact,
+}
+
+/// 扫描并按应用标识分组汇总本机已卸载应用的孤立残留目录。
+pub(crate) fn scan_orphan_leftovers(
+    guard: &dyn SafetyGuard,
+    installed: &[SoftwareItem],
+    home: Option<&Path>,
+    claimed_cache_paths: &HashSet<String>,
+) -> (Vec<OrphanLeftoverGroup>, u32) {
+    let Some(home_path) = home else {
+        return (Vec::new(), 0);
+    };
+
+    let lookup = build_installed_lookup(installed);
+    let (raw_candidates, mut restricted) =
+        collect_orphan_candidates(home_path, &lookup, claimed_cache_paths);
+
+    let sized: Vec<(Option<SizedOrphanEntry>, u32)> = raw_candidates
+        .into_par_iter()
+        .map(|candidate| evaluate_orphan_candidate(guard, candidate))
+        .collect();
+
+    let (groups, eval_restricted) = build_orphan_groups(sized);
+    restricted = restricted.saturating_add(eval_restricted);
+    (groups, restricted)
+}
+
+/// 为所有已安装软件建立排除误判的 Bundle ID 与关键词索引。
+fn build_installed_lookup(installed: &[SoftwareItem]) -> InstalledLookup {
+    let mut lookup = InstalledLookup {
+        bundles: HashSet::new(),
+        tokens: HashSet::new(),
+    };
+    for item in installed {
+        index_installed_item(item, &mut lookup);
+    }
+    lookup
+}
+
+/// 提取单个已安装软件的标识与名称词元并写入索引。
+fn index_installed_item(item: &SoftwareItem, lookup: &mut InstalledLookup) {
+    if let Some(ref bid) = item.bundle_id {
+        let lower = bid.to_ascii_lowercase();
+        lookup.bundles.insert(lower.clone());
+        for part in lower.split('.') {
+            if part.len() >= 4 && !is_generic_token(part) {
+                lookup.tokens.insert(part.to_string());
+            }
+        }
+    }
+    for key in build_heuristic_keys(item) {
+        lookup.tokens.insert(key);
+    }
+    insert_word_tokens(&item.name, 4, &mut lookup.tokens);
+
+    if let Some(ref token) = item.brew_token {
+        lookup.tokens.insert(normalize_name(token));
+        insert_word_tokens(token, 0, &mut lookup.tokens);
+    }
+    if let Some(stem) = Path::new(&item.install_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+    {
+        let norm = normalize_name(stem);
+        if norm.len() >= 3 {
+            lookup.tokens.insert(norm);
+        }
+        insert_word_tokens(stem, 0, &mut lookup.tokens);
+    }
+}
+
+/// 拆分文本中的有效字母数字词元并补充到已安装应用关键词集合。
+fn insert_word_tokens(raw: &str, min_chars: usize, tokens: &mut HashSet<String>) {
+    for word in raw.split(|c: char| !c.is_alphanumeric()) {
+        if min_chars > 0 && word.chars().count() < min_chars {
+            continue;
+        }
+        let norm = normalize_name(word);
+        if norm.len() >= 4 && !is_generic_token(&norm) {
+            tokens.insert(norm);
+        }
+    }
+}
+
+/// 遍历用户资源库指定目录并收集所有未匹配现存应用的孤立残留候选。
+fn collect_orphan_candidates(
+    home_path: &Path,
+    lookup: &InstalledLookup,
+    claimed_cache_paths: &HashSet<String>,
+) -> (Vec<OrphanCandidate>, u32) {
+    let mut raw_candidates = Vec::new();
+    let mut restricted = 0u32;
+
+    for root_spec in ORPHAN_SCAN_ROOTS {
+        restricted += scan_orphan_root(
+            *root_spec,
+            home_path,
+            lookup,
+            claimed_cache_paths,
+            &mut raw_candidates,
+        );
+    }
+
+    (raw_candidates, restricted)
+}
+
+/// 扫描单个用户资源库目录以收集疑似孤立残留子目录并返回受限计数。
+fn scan_orphan_root(
+    root_spec: (&str, ArtifactCategory, bool),
+    home_path: &Path,
+    lookup: &InstalledLookup,
+    claimed_cache_paths: &HashSet<String>,
+    out: &mut Vec<OrphanCandidate>,
+) -> u32 {
+    let (rel, category, require_bundle_id) = root_spec;
+    let dir = home_path.join(rel);
+    let entries = match fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(err) => return u32::from(err.kind() == ErrorKind::PermissionDenied),
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let path_str = path.to_string_lossy().to_string();
+        if claimed_cache_paths.contains(&path_str) {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if is_orphan_safelisted(&lower) || lower.ends_with(".shipit") || lower.ends_with("-updater")
+        {
+            continue;
+        }
+
+        let is_reverse_dns = looks_like_bundle_id(&lower);
+        if require_bundle_id && !is_reverse_dns {
+            continue;
+        }
+        if matches_installed(&lower, is_reverse_dns, lookup) {
+            continue;
+        }
+
+        let group_key = if is_reverse_dns {
+            lower
+        } else {
+            normalize_name(&lower)
+        };
+        if group_key.len() < 4 {
+            continue;
+        }
+
+        out.push(OrphanCandidate {
+            path,
+            category,
+            group_key,
+            is_reverse_dns,
+        });
+    }
+    0
+}
+
+/// 评估单个孤立残留候选目录的安全性与空间占用并构造结果条目。
+fn evaluate_orphan_candidate(
+    guard: &dyn SafetyGuard,
+    candidate: OrphanCandidate,
+) -> (Option<SizedOrphanEntry>, u32) {
+    if guard.validate_removable(&candidate.path).is_err() {
+        return (None, 0);
+    }
+    let usage = omm_scanner::calculate_disk_usage(&candidate.path);
+    if usage.bytes < MIN_ORPHAN_BYTES {
+        return (None, usage.restricted_dirs);
+    }
+    let path_str = candidate.path.to_string_lossy().to_string();
+    let display_name = candidate
+        .path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("leftover")
+        .to_string();
+    let confidence = if candidate.is_reverse_dns {
+        ConfidenceLevel::Exact
+    } else {
+        ConfidenceLevel::Heuristic
+    };
+    let reason = if candidate.is_reverse_dns {
+        "未在本机已安装应用中找到对应 Bundle ID".to_string()
+    } else {
+        "疑似已卸载应用遗留目录，请人工确认后清理".to_string()
+    };
+
+    (
+        Some(SizedOrphanEntry {
+            group_key: candidate.group_key,
+            is_reverse_dns: candidate.is_reverse_dns,
+            artifact: AssociatedArtifact {
+                id: format!("orphan:{path_str}"),
+                path: path_str,
+                display_name,
+                size_bytes: Some(usage.bytes),
+                confidence,
+                category: candidate.category,
+                reason,
+                is_protected: false,
+                requires_admin: false,
+                safe_to_clean: candidate.category.is_safe_cache(),
+            },
+        }),
+        usage.restricted_dirs,
+    )
+}
+
+/// 按分组键聚合孤立残留条目、按空间大小排序并截断至展示上限。
+fn build_orphan_groups(
+    sized: Vec<(Option<SizedOrphanEntry>, u32)>,
+) -> (Vec<OrphanLeftoverGroup>, u32) {
+    let mut grouped: HashMap<String, (bool, Vec<AssociatedArtifact>)> = HashMap::new();
+    let mut restricted = 0u32;
+
+    for (entry_opt, r) in sized {
+        restricted = restricted.saturating_add(r);
+        if let Some(entry) = entry_opt {
+            let slot = grouped
+                .entry(entry.group_key)
+                .or_insert_with(|| (entry.is_reverse_dns, Vec::new()));
+            slot.0 = slot.0 || entry.is_reverse_dns;
+            slot.1.push(entry.artifact);
+        }
+    }
+
+    let mut groups: Vec<OrphanLeftoverGroup> = grouped
+        .into_iter()
+        .map(|(key, (is_rdns, mut artifacts))| {
+            artifacts.sort_by_key(|a| std::cmp::Reverse(a.size_bytes.unwrap_or(0)));
+            let total_bytes: u64 = artifacts.iter().map(|a| a.size_bytes.unwrap_or(0)).sum();
+            let inferred_name = if is_rdns {
+                humanize_bundle_id(&key)
+            } else {
+                artifacts
+                    .first()
+                    .map(|a| a.display_name.clone())
+                    .unwrap_or_else(|| key.clone())
+            };
+            OrphanLeftoverGroup {
+                id: format!("orphan-group:{key}"),
+                inferred_name,
+                bundle_id: is_rdns.then_some(key),
+                confidence: if is_rdns {
+                    ConfidenceLevel::Exact
+                } else {
+                    ConfidenceLevel::Heuristic
+                },
+                total_bytes,
+                artifacts,
+            }
+        })
+        .collect();
+
+    groups.sort_by_key(|g| std::cmp::Reverse(g.total_bytes));
+    groups.truncate(MAX_ORPHAN_GROUPS);
+    (groups, restricted)
+}
+
+/// 判断目录名称是否属于孤立残留扫描豁免的系统或工具白名单。
+fn is_orphan_safelisted(lower: &str) -> bool {
+    if lower.starts_with("com.apple.")
+        || lower.starts_with("group.com.apple.")
+        || lower.starts_with("org.swift.")
+        || lower.starts_with("com.google.googleupdater")
+        || lower.starts_with("apple")
+    {
+        return true;
+    }
+    let norm = normalize_name(lower);
+    ORPHAN_SAFE_EXACT_OR_PREFIX
+        .iter()
+        .any(|s| lower == *s || lower.starts_with(&format!("{s}.")) || norm == *s)
+}
+
+/// 判断目录名称是否符合标准反向域名风格的 Bundle ID 形态。
+fn looks_like_bundle_id(lower: &str) -> bool {
+    let parts: Vec<&str> = lower.split('.').collect();
+    if parts.len() < 3 {
+        return false;
+    }
+    BUNDLE_ID_TLDS.contains(&parts[0])
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+}
+
+/// 判断目录名称是否与任一当前已安装应用的标识或名称词元存在关联。
+fn matches_installed(lower: &str, is_rdns: bool, lookup: &InstalledLookup) -> bool {
+    if lookup.bundles.contains(lower) {
+        return true;
+    }
+    for bid in &lookup.bundles {
+        if lower.starts_with(&format!("{bid}.")) || bid.starts_with(&format!("{lower}.")) {
+            return true;
+        }
+    }
+    let norm = normalize_name(lower);
+    if lookup.tokens.contains(&norm) {
+        return true;
+    }
+    if is_rdns {
+        for seg in lower.split('.').skip(1) {
+            let sn = normalize_name(seg);
+            if sn.len() >= 4 && !is_generic_token(&sn) && lookup.tokens.contains(&sn) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 将反向域名风格的 Bundle ID 转换为更易读的展示名称。
+fn humanize_bundle_id(bid: &str) -> String {
+    let parts: Vec<&str> = bid.split('.').collect();
+    let candidate = parts
+        .iter()
+        .rev()
+        .find(|p| !is_generic_token(&p.to_ascii_lowercase()) && p.len() >= 2)
+        .copied()
+        .unwrap_or(bid);
+    let mut chars = candidate.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => bid.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 验证孤立残留白名单保护苹果组件与常用开发工具且正确识别反向域名标识。
+    #[test]
+    fn orphan_safelist_protects_apple_and_toolchains() {
+        assert!(is_orphan_safelisted("com.apple.safari"));
+        assert!(is_orphan_safelisted("homebrew"));
+        assert!(is_orphan_safelisted("jetbrains"));
+        assert!(!is_orphan_safelisted("com.figma.desktop"));
+        assert!(looks_like_bundle_id("com.figma.desktop"));
+        assert!(!looks_like_bundle_id("randomfolder"));
+    }
+}
