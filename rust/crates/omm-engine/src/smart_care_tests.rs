@@ -64,6 +64,8 @@ fn make_sandbox_cleanup_config(dirs: Vec<String>) -> CleanupConfig {
         xcode_derived_data_days: 14,
         enabled_categories: CleanupCategory::all(),
         ignored_paths: vec![],
+        enable_binary_slimming: false,
+        preserved_languages: vec![],
     }
 }
 
@@ -314,6 +316,8 @@ fn safe_one_click_filter_rejects_unsafe_paths_and_irreversible_items() {
         CleanupActionKind::TimeMachineThinSnapshots,
         CleanupActionKind::DockerImageRemove,
         CleanupActionKind::XcodeUnavailableSimulatorsPrune,
+        CleanupActionKind::RemoveAppLanguages,
+        CleanupActionKind::ThinUniversalBinary,
         CleanupActionKind::AdvisoryOnly,
     ] {
         let item = make_cleanup_item(
