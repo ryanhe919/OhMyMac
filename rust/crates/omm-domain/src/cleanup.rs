@@ -103,6 +103,8 @@ pub enum CleanupActionKind {
     DockerBuildCachePrune,
     /// 删除指定本地 Ollama 模型。
     OllamaModelRemove,
+    /// 通过 simctl 清理不可用的旧版模拟器设备。
+    XcodeUnavailableSimulatorsPrune,
     /// 仅作信息提示或受保护条目，不执行自动删除。
     AdvisoryOnly,
 }

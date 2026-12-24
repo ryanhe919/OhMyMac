@@ -57,6 +57,9 @@ impl From<CleanupActionKind> for FfiCleanupActionKind {
             CleanupActionKind::DockerContainerRemove => Self::DockerContainerRemove,
             CleanupActionKind::DockerBuildCachePrune => Self::DockerBuildCachePrune,
             CleanupActionKind::OllamaModelRemove => Self::OllamaModelRemove,
+            CleanupActionKind::XcodeUnavailableSimulatorsPrune => {
+                Self::XcodeUnavailableSimulatorsPrune
+            }
             CleanupActionKind::AdvisoryOnly => Self::AdvisoryOnly,
         }
     }
@@ -72,6 +75,9 @@ impl From<FfiCleanupActionKind> for CleanupActionKind {
             FfiCleanupActionKind::DockerContainerRemove => Self::DockerContainerRemove,
             FfiCleanupActionKind::DockerBuildCachePrune => Self::DockerBuildCachePrune,
             FfiCleanupActionKind::OllamaModelRemove => Self::OllamaModelRemove,
+            FfiCleanupActionKind::XcodeUnavailableSimulatorsPrune => {
+                Self::XcodeUnavailableSimulatorsPrune
+            }
             FfiCleanupActionKind::AdvisoryOnly => Self::AdvisoryOnly,
         }
     }

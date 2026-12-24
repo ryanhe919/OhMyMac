@@ -266,6 +266,10 @@ fn ffi_cleanup_config_and_action_requests_round_trip() {
             CleanupActionKind::OllamaModelRemove,
         ),
         (
+            FfiCleanupActionKind::XcodeUnavailableSimulatorsPrune,
+            CleanupActionKind::XcodeUnavailableSimulatorsPrune,
+        ),
+        (
             FfiCleanupActionKind::AdvisoryOnly,
             CleanupActionKind::AdvisoryOnly,
         ),

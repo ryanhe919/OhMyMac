@@ -16,6 +16,8 @@ struct CleanupInspectorCard: View {
   let onIgnore: () -> Void
   let onClose: () -> Void
 
+  @Environment(\.fullDiskAccessActions) private var fdaActions
+
   var body: some View {
     GlassSurfaceCard(padding: 16, cornerRadius: 18, elevatedBackdrop: isFloatingOverlay) {
       OhMyMacScrollView {
@@ -255,7 +257,10 @@ struct CleanupInspectorCard: View {
 
   /// 渲染受保护条目的锁定说明提示块。
   private func protectionSection(_ protection: String) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
+    let needsFDA =
+      protection.contains("完全磁盘访问")
+      || protection.localizedCaseInsensitiveContains("Full Disk Access")
+    return VStack(alignment: .leading, spacing: 6) {
       Label(L10n.tr("cleanup.inspector.protectedTitle"), systemImage: "lock.shield.fill")
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(OhMyMacTheme.accentBlue)
@@ -263,6 +268,19 @@ struct CleanupInspectorCard: View {
         .font(.system(size: 11.5))
         .foregroundStyle(.primary)
         .fixedSize(horizontal: false, vertical: true)
+      if needsFDA {
+        Button(L10n.tr("fda.openPermissionGuide")) {
+          if let fdaActions {
+            fdaActions.startCoach()
+          } else {
+            MacOSHostServices.openFullDiskAccessSettings()
+          }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11.5, weight: .semibold))
+        .foregroundStyle(OhMyMacTheme.accentBlue)
+        .help(L10n.tr("fda.openPermissionGuideTooltip"))
+      }
     }
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)

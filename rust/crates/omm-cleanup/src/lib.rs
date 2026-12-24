@@ -2,16 +2,22 @@
 
 pub mod active_guard;
 pub mod ai_caches;
+pub mod broken_launch_items;
+pub mod broken_prefs;
 pub mod config;
 pub mod dev_caches;
 pub mod docker;
 pub mod duplicates;
 pub mod installers;
+pub mod ios_backups;
 pub mod large_old_files;
+pub mod media_versions;
 pub mod orphaned_leftovers;
 pub mod stale_projects;
 pub mod system_app_caches;
+mod system_cache_scan;
 pub mod xcode_apple;
+mod xcode_simctl;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,6 +49,23 @@ struct CategoryScanContext<'a> {
     scan_dirs: &'a [PathBuf],
     active_guard: &'a ActiveUsageSnapshot,
     docker_items: &'a [CleanupItem],
+}
+
+/// 封装单个分类扫描任务返回的候选项与非致命告警集合。
+#[derive(Default)]
+struct CategoryScanOutput {
+    items: Vec<CleanupItem>,
+    warnings: Vec<String>,
+}
+
+impl CategoryScanOutput {
+    /// 构造仅包含清理候选项且无额外告警的分类扫描输出。
+    fn from_items(items: Vec<CleanupItem>) -> Self {
+        Self {
+            items,
+            warnings: Vec::new(),
+        }
+    }
 }
 
 /// 封装汇总生成深度清理报告所需的全部输入数据。
@@ -145,7 +168,7 @@ impl DeepCleanupService {
 
         let docker_discovery = probe_docker_context(&cfg).await;
         let active_guard = collect_active_guard(&cfg, docker_discovery.bind_mounts.clone()).await;
-        let (category_notes, warnings) =
+        let (mut category_notes, mut warnings) =
             build_initial_notes_and_warnings(&cfg, &project_roots, &docker_discovery);
 
         let scan_ctx = CategoryScanContext {
@@ -167,9 +190,15 @@ impl DeepCleanupService {
                 discovered_count: all_items.len() as u32,
             });
 
-            let mut discovered = run_category_scanner(*category, &scan_ctx).await;
-            self.filter_removable_items(&mut discovered);
-            all_items.append(&mut discovered);
+            let mut outcome = run_category_scanner(*category, &scan_ctx).await;
+            self.filter_removable_items(&mut outcome.items);
+            if !outcome.warnings.is_empty() {
+                category_notes
+                    .entry(*category)
+                    .or_insert_with(|| outcome.warnings[0].clone());
+                warnings.extend(outcome.warnings);
+            }
+            all_items.append(&mut outcome.items);
 
             on_progress(ScanProgressEvent {
                 stage: category.id().to_string(),
@@ -216,6 +245,9 @@ impl DeepCleanupService {
                 docker::execute_docker_action(request).await
             }
             CleanupActionKind::OllamaModelRemove => ai_caches::execute_ollama_remove(request).await,
+            CleanupActionKind::XcodeUnavailableSimulatorsPrune => {
+                xcode_apple::execute_unavailable_simulators_prune(request).await
+            }
             CleanupActionKind::MoveToTrash => CleanupActionOutcome {
                 item_id: request.item_id.clone(),
                 succeeded: false,
@@ -275,7 +307,8 @@ async fn collect_active_guard(
     bind_mounts: Vec<(String, PathBuf)>,
 ) -> ActiveUsageSnapshot {
     let need_active_guard = cfg.is_category_enabled(CleanupCategory::StaleProjectArtifacts)
-        || cfg.is_category_enabled(CleanupCategory::OrphanedAppLeftovers);
+        || cfg.is_category_enabled(CleanupCategory::OrphanedAppLeftovers)
+        || cfg.is_category_enabled(CleanupCategory::SystemAndAppCaches);
     if need_active_guard {
         tokio::task::spawn_blocking(move || ActiveUsageSnapshot::collect(bind_mounts))
             .await
@@ -313,66 +346,107 @@ fn build_initial_notes_and_warnings(
 async fn run_category_scanner(
     category: CleanupCategory,
     ctx: &CategoryScanContext<'_>,
-) -> Vec<CleanupItem> {
+) -> CategoryScanOutput {
     let cfg = ctx.config.clone();
     match category {
         CleanupCategory::StaleProjectArtifacts => {
             let roots = ctx.project_roots.to_vec();
             let guard_snap = ctx.active_guard.clone();
-            tokio::task::spawn_blocking(move || {
-                stale_projects::scan_stale_projects(&roots, &cfg, &guard_snap)
-            })
-            .await
-            .unwrap_or_default()
+            CategoryScanOutput::from_items(
+                tokio::task::spawn_blocking(move || {
+                    stale_projects::scan_stale_projects(&roots, &cfg, &guard_snap)
+                })
+                .await
+                .unwrap_or_default(),
+            )
         }
         CleanupCategory::DuplicateFiles => {
             let dirs = ctx.scan_dirs.to_vec();
-            tokio::task::spawn_blocking(move || duplicates::scan_duplicate_files(&dirs, &cfg))
-                .await
-                .unwrap_or_default()
+            CategoryScanOutput::from_items(
+                tokio::task::spawn_blocking(move || duplicates::scan_duplicate_files(&dirs, &cfg))
+                    .await
+                    .unwrap_or_default(),
+            )
         }
         CleanupCategory::OldInstallers => {
             let dirs = ctx.scan_dirs.to_vec();
-            tokio::task::spawn_blocking(move || installers::scan_old_installers(&dirs, &cfg))
-                .await
-                .unwrap_or_default()
+            CategoryScanOutput::from_items(
+                tokio::task::spawn_blocking(move || installers::scan_old_installers(&dirs, &cfg))
+                    .await
+                    .unwrap_or_default(),
+            )
         }
-        CleanupCategory::DockerSlimming => ctx.docker_items.to_vec(),
-        CleanupCategory::DevToolCaches => {
+        CleanupCategory::DockerSlimming => {
+            CategoryScanOutput::from_items(ctx.docker_items.to_vec())
+        }
+        CleanupCategory::DevToolCaches => CategoryScanOutput::from_items(
             tokio::task::spawn_blocking(move || dev_caches::scan_dev_tool_caches(&cfg))
                 .await
-                .unwrap_or_default()
-        }
-        CleanupCategory::XcodeAppleDev => {
+                .unwrap_or_default(),
+        ),
+        CleanupCategory::XcodeAppleDev => CategoryScanOutput::from_items(
             tokio::task::spawn_blocking(move || xcode_apple::scan_xcode_apple_dev(&cfg))
                 .await
-                .unwrap_or_default()
-        }
-        CleanupCategory::AiModelsAndCaches => {
+                .unwrap_or_default(),
+        ),
+        CleanupCategory::AiModelsAndCaches => CategoryScanOutput::from_items(
             tokio::task::spawn_blocking(move || ai_caches::scan_ai_models_and_caches(&cfg))
                 .await
-                .unwrap_or_default()
-        }
+                .unwrap_or_default(),
+        ),
         CleanupCategory::OrphanedAppLeftovers => {
             let guard_snap = ctx.active_guard.clone();
-            tokio::task::spawn_blocking(move || {
-                orphaned_leftovers::scan_orphaned_leftovers(&cfg, &guard_snap)
-            })
-            .await
-            .unwrap_or_default()
+            CategoryScanOutput::from_items(
+                tokio::task::spawn_blocking(move || {
+                    orphaned_leftovers::scan_orphaned_leftovers(&cfg, &guard_snap)
+                })
+                .await
+                .unwrap_or_default(),
+            )
         }
         CleanupCategory::LargeOldFiles => {
             let dirs = ctx.scan_dirs.to_vec();
-            tokio::task::spawn_blocking(move || large_old_files::scan_large_old_files(&dirs, &cfg))
+            CategoryScanOutput::from_items(
+                tokio::task::spawn_blocking(move || {
+                    large_old_files::scan_large_old_files(&dirs, &cfg)
+                })
                 .await
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            )
         }
         CleanupCategory::SystemAndAppCaches => {
-            tokio::task::spawn_blocking(move || system_app_caches::scan_system_and_app_caches(&cfg))
+            let guard_snap = ctx.active_guard.clone();
+            tokio::task::spawn_blocking(move || scan_all_system_junk(&cfg, &guard_snap))
                 .await
                 .unwrap_or_default()
         }
     }
+}
+
+/// 聚合系统与应用缓存、日志、损坏偏好、损坏启动项、iOS 备份与媒体缓存全量扫描。
+fn scan_all_system_junk(
+    cfg: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+) -> CategoryScanOutput {
+    let mut items = system_app_caches::scan_system_and_app_caches(cfg, active_guard);
+    items.extend(broken_prefs::scan_broken_preferences(cfg));
+    items.extend(broken_launch_items::scan_broken_launch_items(cfg));
+
+    let mut warnings = Vec::new();
+    let ios_out = ios_backups::scan_ios_backups_and_firmware(cfg);
+    items.extend(ios_out.items);
+    warnings.extend(ios_out.warnings);
+
+    let media_out = media_versions::scan_media_and_versions(cfg);
+    items.extend(media_out.items);
+    warnings.extend(media_out.warnings);
+
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    CategoryScanOutput { items, warnings }
 }
 
 /// 按分类汇总全部扫描结果并统计可回收与安全可回收空间总量。
@@ -437,130 +511,5 @@ fn build_report(input: ReportBuildInput) -> CleanupScanReport {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    /// 验证完整清理服务可扫描自定义目录并遵守主副本与安全守卫约束。
-    #[tokio::test]
-    async fn full_service_scans_custom_dirs_and_respects_safety_guard() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let docs = root.join("Documents");
-        let dl = root.join("Downloads");
-        fs::create_dir_all(&docs).unwrap();
-        fs::create_dir_all(&dl).unwrap();
-
-        let payload = vec![9u8; 4096];
-        fs::write(docs.join("spec.pdf"), &payload).unwrap();
-        fs::write(dl.join("spec (1).pdf"), &payload).unwrap();
-        fs::write(dl.join("MyApp-1.0.0.dmg"), vec![1u8; 4096]).unwrap();
-        fs::write(dl.join("MyApp-1.2.0.dmg"), vec![2u8; 4096]).unwrap();
-
-        let mut cfg = CleanupConfig::default_macos();
-        cfg.auto_detect_project_roots = false;
-        cfg.project_roots = vec![];
-        cfg.scan_directories = vec![
-            docs.to_string_lossy().to_string(),
-            dl.to_string_lossy().to_string(),
-        ];
-        cfg.duplicate_min_bytes = 1024;
-        cfg.enabled_categories = vec![
-            CleanupCategory::DuplicateFiles,
-            CleanupCategory::OldInstallers,
-        ];
-
-        let service = DeepCleanupService::new(Arc::new(MacOsSafetyGuard), cfg.clone());
-        let report = service.scan(Some(cfg), |_| {}).await.unwrap();
-
-        assert!(
-            report
-                .items
-                .iter()
-                .any(|i| i.category == CleanupCategory::DuplicateFiles)
-        );
-        assert!(
-            report
-                .items
-                .iter()
-                .any(|i| i.category == CleanupCategory::OldInstallers)
-        );
-        assert!(report.total_reclaimable_bytes > 0);
-        assert!(report.safe_reclaimable_bytes > 0);
-    }
-
-    /// 验证开发者缓存、模型缓存、Xcode、残留应用、大文件及应用缓存各扫描模块协同正常。
-    #[test]
-    fn scans_dev_caches_ai_caches_xcode_orphans_and_large_old_files() {
-        use std::time::{Duration, SystemTime};
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-
-        let uv_cache = home.join(".cache/uv");
-        fs::create_dir_all(&uv_cache).unwrap();
-        fs::write(uv_cache.join("wheel.bin"), vec![1u8; 8192]).unwrap();
-
-        let derived =
-            home.join("Library/Developer/Xcode/DerivedData/MyApp-aaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-        fs::create_dir_all(&derived).unwrap();
-        fs::write(derived.join("build.dat"), vec![2u8; 8192]).unwrap();
-
-        let hf_model = home.join(".cache/huggingface/hub/models--Qwen--Qwen2.5-7B");
-        fs::create_dir_all(&hf_model).unwrap();
-        fs::write(hf_model.join("model.safetensors"), vec![3u8; 8192]).unwrap();
-
-        let orphan = home.join("Library/Application Support/GhostOldApp");
-        fs::create_dir_all(&orphan).unwrap();
-        fs::write(orphan.join("data.db"), vec![4u8; 8192]).unwrap();
-
-        let dl = home.join("Downloads");
-        fs::create_dir_all(&dl).unwrap();
-        let old_iso = dl.join("ubuntu-old.iso");
-        fs::write(&old_iso, vec![5u8; 8192]).unwrap();
-        let old_time = SystemTime::now() - Duration::from_secs(120 * 86_400);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&old_iso)
-            .unwrap()
-            .set_modified(old_time)
-            .unwrap();
-
-        let chrome = home.join("Library/Caches/Google/Chrome");
-        fs::create_dir_all(&chrome).unwrap();
-        fs::write(chrome.join("cache.bin"), vec![6u8; 8192]).unwrap();
-
-        let mut cfg = CleanupConfig::default_macos();
-        cfg.large_file_min_bytes = 1024;
-        cfg.large_file_inactive_days = 90;
-
-        let dev_items = dev_caches::scan_dev_tool_caches_in(home, &cfg, 0);
-        assert!(dev_items.iter().any(|i| i.title.contains("uv")));
-
-        let xcode_items = xcode_apple::scan_xcode_apple_dev_in(home, &cfg, 0);
-        assert!(xcode_items.iter().any(|i| i.title.contains("MyApp")));
-
-        let ai_items = ai_caches::scan_ai_models_and_caches_in(home, &cfg, 0);
-        let hf_item = ai_items
-            .iter()
-            .find(|i| i.title == "Qwen/Qwen2.5-7B")
-            .expect("HF model formatted");
-        assert_eq!(hf_item.risk, CleanupRiskLevel::ReviewRequired);
-        assert!(!hf_item.recommended_selected);
-
-        let installed = orphaned_leftovers::InstalledSignatures::default();
-        let orphan_items = orphaned_leftovers::scan_orphaned_leftovers_in(
-            home,
-            &installed,
-            &cfg,
-            &ActiveUsageSnapshot::default(),
-            0,
-        );
-        assert!(orphan_items.iter().any(|i| i.title == "GhostOldApp"));
-
-        let large_items = large_old_files::scan_large_old_files(&[dl], &cfg);
-        assert!(large_items.iter().any(|i| i.title == "ubuntu-old.iso"));
-
-        let sys_items = system_app_caches::scan_system_and_app_caches_in(home, &cfg, 0);
-        assert!(sys_items.iter().any(|i| i.title.contains("Chrome")));
-    }
-}
+#[path = "lib_tests.rs"]
+mod tests;

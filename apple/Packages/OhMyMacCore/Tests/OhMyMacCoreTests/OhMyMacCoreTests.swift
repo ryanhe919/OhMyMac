@@ -283,4 +283,31 @@ struct OhMyMacCoreTests {
     #expect(try mock.removeIgnoreRule(id: addedRule.id))
     #expect(!(try mock.removeIgnoreRule(id: addedRule.id)))
   }
+
+  /// 验证不可用 Xcode 模拟器清理动作在模型属性、双语展示与 UniFFI 安全边界上的契约一致性。
+  @Test("Xcode unavailable simulator prune action exposes CLI metadata and rejects invalid FFI IDs")
+  func xcodeSimulatorPruneActionContractAcrossFFI() async {
+    #expect(CleanupActionKind.xcodeUnavailableSimulatorsPrune.isIrreversibleCLI)
+    let zhName = LocalizationStore.shared.withTemporaryLanguage(.chineseSimplified) {
+      CleanupActionKind.xcodeUnavailableSimulatorsPrune.displayName
+    }
+    let enName = LocalizationStore.shared.withTemporaryLanguage(.english) {
+      CleanupActionKind.xcodeUnavailableSimulatorsPrune.displayName
+    }
+    #expect(zhName.contains("Xcode"))
+    #expect(enName.contains("Xcode"))
+
+    let engine = RustOhMyMacEngine()
+    let outcome = await engine.executeCleanupAction(
+      CleanupActionRequest(
+        itemID: "xcode:simctl_unavailable",
+        action: .xcodeUnavailableSimulatorsPrune,
+        resourceID: "invalid; rm -rf /",
+        targetPath: "/private/tmp/sim"
+      )
+    )
+    #expect(!outcome.succeeded)
+    #expect(outcome.reclaimedBytes == 0)
+    #expect(!outcome.message.isEmpty)
+  }
 }
