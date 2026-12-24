@@ -446,7 +446,7 @@ mod tests {
         fs::write(caches.join("thumb.cache"), vec![4u8; 8_192])?;
         fs::write(analysis.join("model.tmp"), vec![5u8; 8_192])?;
 
-        let doc_rev = tmp.path().join("SyntheticDocRevisions");
+        let doc_rev = home.join("SyntheticDocRevisions");
         fs::create_dir_all(&doc_rev)?;
         fs::write(doc_rev.join("chunk.bin"), vec![6u8; 8_192])?;
 

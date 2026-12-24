@@ -62,7 +62,8 @@ async fn full_service_scans_custom_dirs_and_respects_safety_guard() -> TestResul
 #[test]
 fn scans_dev_caches_ai_caches_xcode_orphans_and_large_old_files() -> TestResult {
     let tmp = tempfile::tempdir()?;
-    let home = tmp.path();
+    let home_buf = fs::canonicalize(tmp.path())?;
+    let home = home_buf.as_path();
 
     let uv_cache = home.join(".cache/uv");
     fs::create_dir_all(&uv_cache)?;
