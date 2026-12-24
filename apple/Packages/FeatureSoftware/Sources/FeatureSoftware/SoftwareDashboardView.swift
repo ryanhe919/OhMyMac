@@ -45,6 +45,8 @@ public struct SoftwareDashboardView: View {
           SoftwareUpdaterView(store: store)
         case .spaceCleanup:
           SpaceCleanupView(store: store)
+        case .extensions:
+          ExtensionsManagerView(store: store)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -86,37 +88,44 @@ public struct SoftwareDashboardView: View {
       if newMode == .updates && store.lastUpdateCheckDate == nil && !store.items.isEmpty {
         Task { await store.checkUpdates() }
       }
+      if newMode == .extensions && store.extensionInventory == nil {
+        Task { await store.loadExtensions() }
+      }
     }
   }
 
   private var header: some View {
     MacToolbar(L10n.tr("software.title")) {
-      statusIndicator
+      if showsStatusIndicator {
+        statusIndicator
+      }
 
-      MacFloatingGlassBar(
-        selection: $store.mode,
-        options: AppManagementMode.allCases,
-        title: { $0.displayName },
-        badge: { mode in
-          if mode == .updates && store.outdatedCount > 0 {
-            return "\(store.outdatedCount)"
+      ScrollView(.horizontal, showsIndicators: false) {
+        MacFloatingGlassBar(
+          selection: $store.mode,
+          options: AppManagementMode.allCases,
+          title: { $0.displayName },
+          badge: { mode in
+            if mode == .updates && store.outdatedCount > 0 {
+              return "\(store.outdatedCount)"
+            }
+            return nil
           }
-          return nil
-        }
-      )
+        )
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(minWidth: 0)
 
       Spacer(minLength: 4)
 
       MacControlGroup(spacing: 8) {
         HStack(spacing: 8) {
-          if store.mode == .allApps || store.mode == .spaceCleanup {
+          if store.mode == .allApps || store.mode == .spaceCleanup || store.mode == .extensions {
             GlassSearchField(
               text: $store.searchText,
-              prompt: store.mode == .spaceCleanup
-                ? L10n.tr("software.search.spacePrompt")
-                : L10n.tr("software.search.appsPrompt")
+              prompt: searchFieldPrompt
             )
-            .frame(width: layout.narrow ? 172 : 212)
+            .frame(width: layout.narrow ? 136 : 212)
           }
 
           if store.mode == .allApps && store.inspectingFilesItem == nil {
@@ -180,11 +189,18 @@ public struct SoftwareDashboardView: View {
             .disabled(store.isCheckingUpdates)
           } else {
             Button {
-              Task { await store.refresh() }
+              if store.mode == .extensions {
+                Task { await store.loadExtensions(force: true) }
+              } else {
+                Task { await store.refresh() }
+              }
             } label: {
               Image(systemName: "arrow.clockwise")
                 .font(.system(size: 13, weight: .medium))
-                .symbolEffect(.rotate, isActive: store.isScanning && !reduceMotion)
+                .symbolEffect(
+                  .rotate,
+                  isActive: (store.isScanning || store.isScanningExtensions) && !reduceMotion
+                )
                 .frame(width: 20, height: 20)
                 .contentShape(Circle())
             }
@@ -192,17 +208,22 @@ public struct SoftwareDashboardView: View {
             .help(L10n.tr("software.toolbar.refreshTooltip"))
             .accessibilityLabel(L10n.tr("common.refresh"))
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(store.isScanning)
+            .disabled(store.isScanning || store.isScanningExtensions)
           }
         }
       }
     }
   }
 
+  private var showsStatusIndicator: Bool {
+    store.isScanning || store.isScanningExtensions || store.lastError != nil
+      || (!store.items.isEmpty && !layout.narrow)
+  }
+
   @ViewBuilder
   private var statusIndicator: some View {
     HStack(spacing: 5) {
-      if store.isScanning {
+      if store.isScanning || store.isScanningExtensions {
         ProgressView().controlSize(.small)
         Text(L10n.tr("software.status.scanning"))
       } else if store.lastError != nil {
@@ -423,8 +444,14 @@ public struct SoftwareDashboardView: View {
         .truncationMode(.middle)
         .help(error)
       Spacer(minLength: 0)
-      Button(L10n.tr("common.retry")) { Task { await store.refresh() } }
-        .buttonStyle(MacButtonStyle(.link))
+      Button(L10n.tr("common.retry")) {
+        if store.mode == .extensions {
+          Task { await store.loadExtensions(force: true) }
+        } else {
+          Task { await store.refresh() }
+        }
+      }
+      .buttonStyle(MacButtonStyle(.link))
       MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close) {
         store.dismissError()
       }
@@ -481,6 +508,15 @@ public struct SoftwareDashboardView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .padding(24)
+  }
+
+  /// 根据当前工作区模式返回搜索框占位提示文案。
+  private var searchFieldPrompt: String {
+    switch store.mode {
+    case .spaceCleanup: L10n.tr("software.search.spacePrompt")
+    case .extensions: L10n.tr("software.search.extensionsPrompt")
+    default: L10n.tr("software.search.appsPrompt")
+    }
   }
 
   /// 将字节数格式化为可读的文件体积文本。

@@ -153,6 +153,16 @@ public protocol OhMyMacEngineProtocol: Sendable {
     _ request: MaintenanceRunRequest,
     onLog: (@Sendable (MaintenanceLogEvent) -> Void)?
   ) async throws -> MaintenanceRunReport
+  /// 异步扫描本机系统扩展、传统插件、音频插件与浏览器扩展清单
+  func scanExtensions() async throws -> ExtensionInventory
+  /// 异步切换指定第三方 PlugInKit 扩展的启用或停用状态
+  func toggleExtension(
+    extensionID: String,
+    identifier: String,
+    enabled: Bool
+  ) async throws -> ExtensionToggleResult
+  /// 校验指定扩展条目是否允许通过废纸篓安全移除
+  func validateRemovableExtension(_ item: ExtensionItem) throws -> Bool
 }
 
 extension OhMyMacEngineProtocol {
@@ -421,5 +431,33 @@ extension OhMyMacEngineProtocol {
     onLog: (@Sendable (MaintenanceLogEvent) -> Void)?
   ) async throws -> MaintenanceRunReport {
     MaintenanceRunReport(results: [])
+  }
+
+  /// 默认返回空的系统扩展与插件盘点清单
+  public func scanExtensions() async throws -> ExtensionInventory {
+    ExtensionInventory()
+  }
+
+  /// 默认返回不支持切换扩展状态的失败回执
+  public func toggleExtension(
+    extensionID: String,
+    identifier: String,
+    enabled: Bool
+  ) async throws -> ExtensionToggleResult {
+    ExtensionToggleResult(
+      extensionID: extensionID,
+      identifier: identifier,
+      enabled: enabled,
+      succeeded: false,
+      message: L10n.tr("ext.error.toggleUnsupported")
+    )
+  }
+
+  /// 默认按路径安全校验兜底评估扩展可移除性
+  public func validateRemovableExtension(_ item: ExtensionItem) throws -> Bool {
+    guard !item.isProtected, item.canRemove, item.scope == .user else {
+      throw OhMyMacEngineError.protectedPath(item.path)
+    }
+    return try validateRemovablePath(item.path)
   }
 }

@@ -107,6 +107,18 @@ public final class SoftwareStore {
   public internal(set) var isMovingToTrash = false
   public internal(set) var lastTrashReceipt: TrashExecutionReport?
 
+  public internal(set) var extensionInventory: ExtensionInventory?
+  public internal(set) var isScanningExtensions = false
+  public internal(set) var togglingExtensionIDs: Set<String> = []
+  public internal(set) var isRemovingExtension = false
+  public var selectedExtensionFilter: ExtensionFilterGroup = .all
+  public var hideAppleBuiltInExtensions = false
+  public var pendingExtensionRemoval: ExtensionRemovalRequest?
+  public internal(set) var extensionStatusMessage: String?
+  @ObservationIgnored var extensionInventoryGeneration: UInt64 = 0
+  @ObservationIgnored public var extensionTrashMover:
+    @Sendable (String, any OhMyMacEngineProtocol) throws -> URL = MacOSHostServices.moveToTrash
+
   public let engine: any OhMyMacEngineProtocol
   public let updateRulesStore: UpdateRulesStore
   let updateChecker: UpdateCheckService
@@ -114,7 +126,7 @@ public final class SoftwareStore {
   public let autoRefreshOnAppear: Bool
 
   public var hasActiveOperations: Bool {
-    isUpgrading || isMovingToTrash || isExecutingGovernanceAction
+    isUpgrading || isMovingToTrash || isExecutingGovernanceAction || isRemovingExtension
   }
 
   public var isHomebrewInstalled: Bool {
@@ -156,7 +168,8 @@ public final class SoftwareStore {
     initialActiveUpgradeItemID: SoftwareItem.ID? = nil,
     initialActiveUpgradeStatusText: String? = nil,
     initialUpgradeTotalCount: Int = 0,
-    initialUpgradeCompletedCount: Int = 0
+    initialUpgradeCompletedCount: Int = 0,
+    initialExtensionInventory: ExtensionInventory? = nil
   ) {
     self.engine = engine
     let rules = updateRulesStore ?? UpdateRulesStore()
@@ -187,6 +200,7 @@ public final class SoftwareStore {
     self.activeUpgradeStatusText = initialActiveUpgradeStatusText
     self.upgradeTotalCount = initialUpgradeTotalCount
     self.upgradeCompletedCount = initialUpgradeCompletedCount
+    self.extensionInventory = initialExtensionInventory
     if let report = initialSpaceReport {
       self.selectedSpaceArtifactIDs = Self.defaultSafeSpaceSelection(
         from: report, includeSystem: true)

@@ -2,6 +2,7 @@
 
 mod cleanup;
 mod error;
+mod extensions;
 mod maintenance;
 mod safety;
 mod smart_care;
@@ -14,6 +15,9 @@ pub use cleanup::{
     CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel, CleanupScanReport,
 };
 pub use error::DomainError;
+pub use extensions::{
+    ExtensionCategory, ExtensionInventory, ExtensionItem, ExtensionScope, ExtensionToggleResult,
+};
 pub use maintenance::{
     MaintenanceLogEvent, MaintenanceOverview, MaintenanceRiskLevel, MaintenanceRunReport,
     MaintenanceRunRequest, MaintenanceTaskDescriptor, MaintenanceTaskId, MaintenanceTaskResult,

@@ -5,6 +5,7 @@ mod brew_outdated;
 mod brew_progress;
 mod brew_upgrade;
 mod cancellation;
+mod extensions;
 mod launchctl;
 mod maintenance;
 mod mas;
@@ -38,6 +39,7 @@ use omm_domain::{
     CleanupScanReport, CoreHealthInfo, DomainError, GlobalSpaceReport, InstallSource,
     LaunchItemRecord, ScanProgressEvent, SmartCareReport, SoftwareItem, SoftwareProvider,
 };
+use omm_extensions::ExtensionsService;
 use omm_maintenance::MaintenanceService;
 use omm_providers::{AppBundleProvider, HomebrewProvider, merge_software_items};
 use omm_storage::{InMemorySoftwareStore, SqliteStorage};
@@ -48,6 +50,7 @@ pub struct OhMyMacEngine {
     providers: Vec<Arc<dyn SoftwareProvider>>,
     uninstaller: UninstallerService,
     cleanup: DeepCleanupService,
+    extensions: ExtensionsService,
     maintenance: MaintenanceService,
     storage: InMemorySoftwareStore,
     persistent_store: Arc<SqliteStorage>,
@@ -71,6 +74,7 @@ impl OhMyMacEngine {
             providers,
             uninstaller: UninstallerService::default(),
             cleanup: DeepCleanupService::default(),
+            extensions: ExtensionsService,
             maintenance: MaintenanceService,
             storage: InMemorySoftwareStore::default(),
             persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
@@ -113,6 +117,7 @@ impl OhMyMacEngine {
             providers,
             uninstaller: UninstallerService::default(),
             cleanup: DeepCleanupService::default(),
+            extensions: ExtensionsService,
             maintenance: MaintenanceService,
             storage: InMemorySoftwareStore::default(),
             persistent_store,

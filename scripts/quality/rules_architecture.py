@@ -56,6 +56,7 @@ RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的�
     "omm-providers": {"omm-domain", "omm-scanner"},
     "omm-uninstaller": {"omm-domain", "omm-scanner"},
     "omm-cleanup": {"omm-domain", "omm-scanner"},
+    "omm-extensions": {"omm-domain", "omm-scanner"},
     "omm-maintenance": {"omm-domain", "omm-scanner"},
     "omm-engine": {
         "omm-domain",
@@ -64,6 +65,7 @@ RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的�
         "omm-providers",
         "omm-uninstaller",
         "omm-cleanup",
+        "omm-extensions",
         "omm-maintenance",
     },
     "omm-ffi": {"omm-domain", "omm-engine"},

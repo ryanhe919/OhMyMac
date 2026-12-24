@@ -28,7 +28,7 @@ use crate::models_storage::{
 /// 供 Swift 宿主长期持有的核心引擎桥接句柄。
 #[derive(uniffi::Object)]
 pub struct OhMyMacCoreHandle {
-    engine: Arc<OhMyMacEngine>,
+    pub(crate) engine: Arc<OhMyMacEngine>,
 }
 
 /// 构造转发给宿主日志监听器的事件回调。

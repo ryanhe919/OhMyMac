@@ -70,6 +70,11 @@ pub enum Command {
         #[command(subcommand)]
         action: PerfCommand,
     },
+    /// Inspect macOS app extensions, system/audio plugins, and browser extensions
+    Extensions {
+        #[command(subcommand)]
+        action: ExtensionsCommand,
+    },
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -202,4 +207,19 @@ pub struct PerfRunArgs {
     /// Optional target volume path for Spotlight reindexing (e.g. / or /Volumes/Data)
     #[arg(long)]
     pub volume: Option<String>,
+}
+
+/// 系统扩展与插件管理子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum ExtensionsCommand {
+    /// List installed macOS app extensions, system plugins, audio plugins, and browser extensions
+    List(ExtensionsListArgs),
+}
+
+/// 扩展清单查询子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct ExtensionsListArgs {
+    /// Filter results to a single extension category (e.g. app_extension_and_widget, browser_extension, audio_plugin)
+    #[arg(long)]
+    pub category: Option<String>,
 }
