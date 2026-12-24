@@ -56,6 +56,8 @@ pub enum Command {
         #[command(subcommand)]
         action: CleanupCommand,
     },
+    /// My Clutter scan (Downloads classification, 4-policy duplicates, Large&Old, AI clutter)
+    Clutter(ClutterArgs),
     /// View persisted activity history and cumulative space reclaimed statistics
     History(HistoryArgs),
     /// Manage cross-module global ignore list rules
@@ -244,5 +246,25 @@ pub struct SpaceLensArgs {
     pub depth: usize,
     /// Maximum top nodes returned per directory level
     #[arg(long, default_value_t = 20)]
+    pub limit: usize,
+}
+
+/// 个人杂乱文件整理扫描子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct ClutterArgs {
+    /// Optional target directory or mounted external volume to scan (repeatable)
+    #[arg(long = "path")]
+    pub paths: Vec<PathBuf>,
+    /// Duplicate primary-copy retention policy: newest, oldest, shortest, or documents
+    #[arg(long, default_value = "newest")]
+    pub policy: String,
+    /// Minimum size in MiB for Large & Old files (default: 100 MiB)
+    #[arg(long, default_value_t = 100)]
+    pub min_mb: u64,
+    /// Minimum inactivity days for Large & Old files (default: 30 days)
+    #[arg(long, default_value_t = 30)]
+    pub min_days: u32,
+    /// Maximum rows printed per section in table mode
+    #[arg(long, default_value_t = 40)]
     pub limit: usize,
 }

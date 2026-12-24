@@ -2,6 +2,7 @@
 
 import AppKit
 import FeatureCleanup
+import FeatureClutter
 import FeaturePerformance
 import FeatureSmartCare
 import FeatureSoftware
@@ -26,6 +27,7 @@ public struct RootSplitView: View {
   @State private var smartCareStore: SmartCareStore
   @State private var softwareStore: SoftwareStore
   @State private var cleanupStore: CleanupStore
+  @State private var clutterStore: ClutterStore
   @State private var spaceLensStore: SpaceLensStore
   @State private var performanceStore: PerformanceStore
   @State private var updateManager: AppUpdateManager
@@ -47,6 +49,7 @@ public struct RootSplitView: View {
     smartCareStore: SmartCareStore? = nil,
     softwareStore: SoftwareStore? = nil,
     cleanupStore: CleanupStore? = nil,
+    clutterStore: ClutterStore? = nil,
     spaceLensStore: SpaceLensStore? = nil,
     performanceStore: PerformanceStore? = nil,
     updateManager: AppUpdateManager? = nil,
@@ -58,6 +61,7 @@ public struct RootSplitView: View {
     _softwareStore = State(
       initialValue: softwareStore ?? SoftwareStore(engine: engine, initialSort: .sizeDescending))
     _cleanupStore = State(initialValue: cleanupStore ?? CleanupStore(engine: engine))
+    _clutterStore = State(initialValue: clutterStore ?? ClutterStore(engine: engine))
     _spaceLensStore = State(initialValue: spaceLensStore ?? SpaceLensStore(engine: engine))
     _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
@@ -71,6 +75,7 @@ public struct RootSplitView: View {
       || smartCareStore.isExecutingSafeCleanup
       || softwareStore.hasActiveOperations
       || cleanupStore.isExecutingCleanup
+      || clutterStore.hasActiveOperations
       || spaceLensStore.hasActiveOperations
       || performanceStore.isRunning
   }
@@ -95,6 +100,9 @@ public struct RootSplitView: View {
             updateBadgeCount: softwareStore.outdatedCount,
             cleanupBadgeText: cleanupStore.totalReclaimableBytes > 0
               ? Self.compactBytesBadge(cleanupStore.totalReclaimableBytes)
+              : nil,
+            clutterBadgeText: clutterStore.totalReclaimableBytes > 0
+              ? Self.compactBytesBadge(clutterStore.totalReclaimableBytes)
               : nil,
             spaceLensQueueCount: spaceLensStore.cleanQueue.count,
             performanceBadgeCount: performanceStore.recommendedSafeCount,
@@ -303,6 +311,8 @@ public struct RootSplitView: View {
       )
     case .deepCleanup:
       DeepCleanupDashboardView(store: cleanupStore)
+    case .clutter:
+      ClutterDashboardView(store: clutterStore)
     case .spaceLens:
       SpaceLensDashboardView(store: spaceLensStore)
     case .performance:

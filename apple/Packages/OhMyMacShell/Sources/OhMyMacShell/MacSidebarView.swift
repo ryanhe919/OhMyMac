@@ -13,6 +13,7 @@ struct MacSidebarView: View {
   @Bindable var smartCareStore: SmartCareStore
   let updateBadgeCount: Int
   let cleanupBadgeText: String?
+  let clutterBadgeText: String?
   let spaceLensQueueCount: Int
   let performanceBadgeCount: Int
   let availableAppUpdateTag: String?
@@ -221,6 +222,8 @@ struct MacSidebarView: View {
       return (nil, false)
     case .deepCleanup:
       return (cleanupBadgeText, false)
+    case .clutter:
+      return (clutterBadgeText, false)
     case .spaceLens:
       return (spaceLensQueueCount > 0 ? "\(spaceLensQueueCount)" : nil, true)
     case .performance:

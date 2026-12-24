@@ -2,20 +2,7 @@
 
 import AppKit
 import Foundation
-import QuickLookUI
-
-/// 承载单个预览 URL 的 Quick Look 预览项适配器。
-private final class SingleURLPreviewItem: NSObject, QLPreviewItem, @unchecked Sendable {
-  let url: URL
-
-  /// 使用本地文件 URL 初始化预览项。
-  init(url: URL) {
-    self.url = url
-  }
-
-  var previewItemURL: URL? { url }
-  var previewItemTitle: String? { url.lastPathComponent }
-}
+@preconcurrency import QuickLookUI
 
 /// 协调系统共享 Quick Look 预览面板数据源与窗口显示状态的主线程协调器。
 @MainActor
@@ -23,11 +10,11 @@ private final class QuickLookPanelCoordinator: NSObject, QLPreviewPanelDataSourc
   QLPreviewPanelDelegate
 {
   static let shared = QuickLookPanelCoordinator()  // 全局共享的 Quick Look 面板数据源协调器
-  private var currentItem: SingleURLPreviewItem?
+  private var currentURL: URL?
 
   /// 展示或刷新指定本地路径对应的原生 macOS Quick Look 预览浮窗。
   func showPreview(for url: URL) -> Bool {
-    currentItem = SingleURLPreviewItem(url: url)
+    currentURL = url
     guard let panel = QLPreviewPanel.shared() else {
       return false
     }
@@ -42,7 +29,7 @@ private final class QuickLookPanelCoordinator: NSObject, QLPreviewPanelDataSourc
 
   /// 返回当前预览面板包含的项目总数。
   nonisolated func numberOfPreviewItems(in panel: QLPreviewPanel?) -> Int {
-    MainActor.assumeIsolated { currentItem == nil ? 0 : 1 }
+    MainActor.assumeIsolated { currentURL == nil ? 0 : 1 }
   }
 
   /// 返回指定索引位置的 Quick Look 预览项。
@@ -50,10 +37,10 @@ private final class QuickLookPanelCoordinator: NSObject, QLPreviewPanelDataSourc
     _ panel: QLPreviewPanel?,
     previewItemAt index: Int
   ) -> (any QLPreviewItem)? {
-    let item: SingleURLPreviewItem? = MainActor.assumeIsolated {
-      index == 0 ? currentItem : nil
+    let url: URL? = MainActor.assumeIsolated {
+      index == 0 ? currentURL : nil
     }
-    return item
+    return url as NSURL?
   }
 }
 

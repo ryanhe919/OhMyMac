@@ -98,8 +98,8 @@ extension MockOhMyMacEngine {
       id: "rec:declutter_files",
       priority: .medium,
       title: "发现 4 项重复文件与旧安装包",
-      detail: "前往深度清理按分组复核重复副本与旧安装包，每组自动保留主副本。",
-      targetSection: "deep_cleanup"
+      detail: "前往杂乱整理按分组复核下载来源、重复副本与大旧文件，每组自动保留唯一主副本。",
+      targetSection: "clutter"
     ),
   ]
 
@@ -164,7 +164,7 @@ extension MockOhMyMacEngine {
         safeReclaimableBytes: declutterSafeBytes,
         issueCount: UInt32(declutterItems.count),
         safeItemCount: UInt32(declutterSafe.count),
-        targetSection: "deep_cleanup"
+        targetSection: "clutter"
       ),
     ]
     return SmartCareReport(
@@ -217,7 +217,7 @@ extension MockOhMyMacEngine {
           status: .clean,
           headline: "未发现重复与陈旧杂乱文件",
           detail: "重复文件、旧安装包、大文件与休眠项目均未发现冗余。",
-          targetSection: "deep_cleanup"
+          targetSection: "clutter"
         ),
       ],
       healthScore: Self.emptyHealthScore,

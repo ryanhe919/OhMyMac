@@ -1,12 +1,15 @@
-//! 基于多阶段摘要校验的完全重复文件扫描与主副本推荐。
+//! 基于多阶段摘要校验的完全重复文件扫描与可切换主副本保留策略。
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
+    DuplicateRetentionPolicy,
 };
 use omm_scanner::{
     days_since, file_disk_bytes, is_macos_package_bundle, mtime_epoch_secs, now_epoch_secs,
@@ -23,6 +26,19 @@ struct FileEntry {
     logical_size: u64,
     disk_size: u64,
     mtime_secs: Option<i64>,
+    ctime_secs: Option<i64>,
+}
+
+impl FileEntry {
+    /// 返回用于最早创建策略比较的有效创建时间戳，缺省回退至修改时间。
+    fn effective_created_secs(&self) -> i64 {
+        self.ctime_secs.or(self.mtime_secs).unwrap_or(i64::MAX)
+    }
+
+    /// 返回用于最新修改策略比较的有效修改时间戳。
+    fn effective_modified_secs(&self) -> i64 {
+        self.mtime_secs.unwrap_or(i64::MIN)
+    }
 }
 
 /// 封装候选文件采集过程中的目录栈与去重状态。
@@ -41,11 +57,25 @@ struct DuplicateGroupContext<'a> {
     group_title: &'a str,
     primary_name: &'a str,
     copy_count: usize,
+    policy: DuplicateRetentionPolicy,
     now: i64,
 }
 
-/// 扫描指定目录中字节完全一致的重复文件并标记建议保留的主副本。
+/// 按兼容默认策略扫描指定目录中字节完全一致的重复文件并标记建议保留的主副本。
 pub fn scan_duplicate_files(directories: &[PathBuf], config: &CleanupConfig) -> Vec<CleanupItem> {
+    scan_duplicate_files_with_policy(
+        directories,
+        config,
+        DuplicateRetentionPolicy::PreferDocuments,
+    )
+}
+
+/// 按指定主副本保留策略扫描指定目录中字节完全一致的重复文件并确保每组保留唯一受保护主副本。
+pub fn scan_duplicate_files_with_policy(
+    directories: &[PathBuf],
+    config: &CleanupConfig,
+    policy: DuplicateRetentionPolicy,
+) -> Vec<CleanupItem> {
     let now = now_epoch_secs();
     let files = collect_candidate_files(directories, config);
     let size_candidates = filter_by_duplicate_size(files);
@@ -71,6 +101,7 @@ pub fn scan_duplicate_files(directories: &[PathBuf], config: &CleanupConfig) -> 
             &hash_hex,
             group,
             home_docs.as_deref(),
+            policy,
             now,
         ));
     }
@@ -137,20 +168,16 @@ fn group_by_full_hash(quick_candidates: Vec<FileEntry>) -> HashMap<(u64, String)
     by_full
 }
 
-/// 为同一组完全一致的重复文件排序主副本并生成清理项列表。
+/// 为同一组完全一致的重复文件按指定保留策略排序主副本并生成清理项列表。
 fn build_duplicate_group_items(
     logical_size: u64,
     hash_hex: &str,
     mut group: Vec<FileEntry>,
     home_docs: Option<&Path>,
+    policy: DuplicateRetentionPolicy,
     now: i64,
 ) -> Vec<CleanupItem> {
-    group.sort_by(|a, b| {
-        primary_keep_rank(&a.path, home_docs)
-            .cmp(&primary_keep_rank(&b.path, home_docs))
-            .then_with(|| a.mtime_secs.cmp(&b.mtime_secs))
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    group.sort_by(|a, b| compare_entries_by_policy(a, b, home_docs, policy));
 
     let short_hash = &hash_hex[..12.min(hash_hex.len())];
     let group_id = format!("dup:{short_hash}:{logical_size}");
@@ -169,6 +196,7 @@ fn build_duplicate_group_items(
         group_title: &group_title,
         primary_name: &primary_name,
         copy_count,
+        policy,
         now,
     };
 
@@ -179,7 +207,46 @@ fn build_duplicate_group_items(
         .collect()
 }
 
-/// 将单个重复文件副本转换为对应的清理项结构。
+/// 根据指定保留策略对比两个重复文件副本的保留优先级（升序首位将被保留为主副本）。
+fn compare_entries_by_policy(
+    a: &FileEntry,
+    b: &FileEntry,
+    home_docs: Option<&Path>,
+    policy: DuplicateRetentionPolicy,
+) -> Ordering {
+    match policy {
+        DuplicateRetentionPolicy::NewestModified => b
+            .effective_modified_secs()
+            .cmp(&a.effective_modified_secs())
+            .then_with(|| {
+                primary_keep_rank(&a.path, home_docs).cmp(&primary_keep_rank(&b.path, home_docs))
+            })
+            .then_with(|| a.path.cmp(&b.path)),
+        DuplicateRetentionPolicy::OldestCreated => a
+            .effective_created_secs()
+            .cmp(&b.effective_created_secs())
+            .then_with(|| {
+                primary_keep_rank(&a.path, home_docs).cmp(&primary_keep_rank(&b.path, home_docs))
+            })
+            .then_with(|| a.path.cmp(&b.path)),
+        DuplicateRetentionPolicy::ShortestPath => a
+            .path
+            .components()
+            .count()
+            .cmp(&b.path.components().count())
+            .then_with(|| a.path.as_os_str().len().cmp(&b.path.as_os_str().len()))
+            .then_with(|| a.path.cmp(&b.path)),
+        DuplicateRetentionPolicy::PreferDocuments => primary_keep_rank(&a.path, home_docs)
+            .cmp(&primary_keep_rank(&b.path, home_docs))
+            .then_with(|| {
+                b.effective_modified_secs()
+                    .cmp(&a.effective_modified_secs())
+            })
+            .then_with(|| a.path.cmp(&b.path)),
+    }
+}
+
+/// 将单个重复文件副本转换为对应的清理项结构并保证主副本不可自动删除。
 fn build_duplicate_entry_item(
     entry: FileEntry,
     is_primary: bool,
@@ -196,8 +263,9 @@ fn build_duplicate_entry_item(
 
     let reason = if is_primary {
         format!(
-            "同组共 {} 份完全一致文件（BLAKE3 校验一致），建议保留此份为主副本",
-            ctx.copy_count
+            "同组共 {} 份完全一致文件（BLAKE3 校验一致），按「{}」策略保留为主副本",
+            ctx.copy_count,
+            ctx.policy.display_name()
         )
     } else {
         format!(
@@ -210,7 +278,7 @@ fn build_duplicate_entry_item(
         id: format!("dup:{}:{path_str}", ctx.short_hash),
         category: CleanupCategory::DuplicateFiles,
         subcategory: if is_primary {
-            "建议保留副本".to_string()
+            "受保护主副本".to_string()
         } else {
             "完全重复副本".to_string()
         },
@@ -220,20 +288,36 @@ fn build_duplicate_entry_item(
         size_bytes: entry.disk_size,
         last_modified_epoch_secs: entry.mtime_secs,
         inactive_days: inactive,
-        risk: CleanupRiskLevel::Safe,
-        action: CleanupActionKind::MoveToTrash,
+        risk: if is_primary {
+            CleanupRiskLevel::Protected
+        } else {
+            CleanupRiskLevel::Safe
+        },
+        action: if is_primary {
+            CleanupActionKind::AdvisoryOnly
+        } else {
+            CleanupActionKind::MoveToTrash
+        },
         recommended_selected: !is_primary,
         reason,
-        rebuild_hint: Some("移入废纸篓可随时还原，且同组至少保留 1 份主副本".to_string()),
+        rebuild_hint: Some("移入废纸篓可随时还原，且同组严格保留 1 份主副本".to_string()),
         group_id: Some(ctx.group_id.to_string()),
         group_title: Some(ctx.group_title.to_string()),
         is_group_primary: is_primary,
         project_root: None,
-        protection_reason: None,
+        protection_reason: if is_primary {
+            Some(format!(
+                "按「{}」策略保留的唯一主副本",
+                ctx.policy.display_name()
+            ))
+        } else {
+            None
+        },
         metadata_notes: vec![
             format!("BLAKE3：{}…", ctx.short_hash),
             format!("精确字节数：{} B", ctx.logical_size),
             format!("同组副本数：{}", ctx.copy_count),
+            format!("保留策略：{}", ctx.policy.display_name()),
         ],
     }
 }
@@ -320,12 +404,23 @@ fn record_candidate_file(
     if !state.visited_files.insert(canon_file) {
         return;
     }
+    let mtime_secs = mtime_epoch_secs(&path);
+    let ctime_secs = extract_created_epoch_secs(meta);
     state.entries.push(FileEntry {
-        mtime_secs: mtime_epoch_secs(&path),
+        mtime_secs,
+        ctime_secs,
         disk_size: file_disk_bytes(meta),
         logical_size,
         path,
     });
+}
+
+/// 从文件元数据中提取创建时间 Unix 秒级时间戳（macOS 对应 birthtime）。
+fn extract_created_epoch_secs(meta: &fs::Metadata) -> Option<i64> {
+    meta.created()
+        .ok()
+        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
 }
 
 /// 计算文件首中尾采样区间的快速摘要值。
@@ -375,7 +470,7 @@ fn compute_full_hash(path: &Path) -> Option<String> {
     Some(hasher.finalize().to_hex().to_string())
 }
 
-/// 计算单个重复副本的主副本保留优先级元组，数值越小越优先保留。
+/// 计算单个重复副本在优先文稿策略下的保留优先级元组，数值越小越优先保留。
 fn primary_keep_rank(path: &Path, home_docs: Option<&Path>) -> (u8, u8, usize, usize) {
     let file_name = path
         .file_name()
@@ -390,11 +485,17 @@ fn primary_keep_rank(path: &Path, home_docs: Option<&Path>) -> (u8, u8, usize, u
         || has_parenthesized_copy_number(&file_name);
     let copy_penalty = u8::from(looks_like_copy);
 
-    let location_rank = if let Some(docs) = home_docs
-        && path.starts_with(docs)
-    {
+    let in_documents = home_docs.is_some_and(|docs| path.starts_with(docs))
+        || path
+            .components()
+            .any(|comp| comp.as_os_str().eq_ignore_ascii_case("Documents"));
+
+    let location_rank = if in_documents {
         0
-    } else if path.to_string_lossy().contains("/Downloads/") {
+    } else if path
+        .components()
+        .any(|comp| comp.as_os_str().eq_ignore_ascii_case("Downloads"))
+    {
         2
     } else {
         1
@@ -403,7 +504,7 @@ fn primary_keep_rank(path: &Path, home_docs: Option<&Path>) -> (u8, u8, usize, u
     let depth = path.components().count();
     let name_len = file_name.len();
 
-    (copy_penalty, location_rank, depth, name_len)
+    (location_rank, copy_penalty, depth, name_len)
 }
 
 /// 检测文件名中是否包含括号数字形式的副本编号标记。
@@ -426,36 +527,5 @@ fn has_parenthesized_copy_number(stem: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 验证重复文件扫描可准确分组并保留主副本。
-    #[test]
-    fn finds_exact_duplicates_and_keeps_primary_copy() {
-        let tmp = tempfile::tempdir().unwrap();
-        let docs = tmp.path().join("Documents");
-        let downloads = tmp.path().join("Downloads");
-        fs::create_dir_all(&docs).unwrap();
-        fs::create_dir_all(&downloads).unwrap();
-
-        let payload = vec![0xABu8; 32_768];
-        fs::write(docs.join("report.pdf"), &payload).unwrap();
-        fs::write(downloads.join("report (1).pdf"), &payload).unwrap();
-        fs::write(downloads.join("different.pdf"), vec![0xCDu8; 32_768]).unwrap();
-
-        let mut cfg = CleanupConfig::default_macos();
-        cfg.duplicate_min_bytes = 1024;
-
-        let items = scan_duplicate_files(&[docs, downloads], &cfg);
-        assert_eq!(items.len(), 2);
-
-        let primary = items.iter().find(|i| i.is_group_primary).unwrap();
-        let dup = items.iter().find(|i| !i.is_group_primary).unwrap();
-
-        assert_eq!(primary.title, "report.pdf");
-        assert!(!primary.recommended_selected);
-        assert_eq!(dup.title, "report (1).pdf");
-        assert!(dup.recommended_selected);
-        assert_eq!(primary.group_id, dup.group_id);
-    }
-}
+#[path = "duplicates_tests.rs"]
+mod tests;

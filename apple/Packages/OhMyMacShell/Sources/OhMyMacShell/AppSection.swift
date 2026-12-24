@@ -21,7 +21,8 @@ public enum AppSectionGroup: String, CaseIterable, Identifiable, Hashable, Senda
   /// 返回当前分组包含的一级工作区有序列表。
   public var sections: [AppSection] {
     switch self {
-    case .coreCare: [.smartCare, .deepCleanup, .spaceLens, .performance, .software, .myActivity]
+    case .coreCare:
+      [.smartCare, .deepCleanup, .clutter, .spaceLens, .performance, .software, .myActivity]
     case .tools: [.diagnostics]
     }
   }
@@ -31,6 +32,7 @@ public enum AppSectionGroup: String, CaseIterable, Identifiable, Hashable, Senda
 public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
   case smartCare
   case deepCleanup
+  case clutter
   case spaceLens
   case performance
   case software
@@ -43,6 +45,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .smartCare: L10n.tr("sidebar.smartCare")
     case .deepCleanup: L10n.tr("sidebar.deepCleanup")
+    case .clutter: L10n.tr("sidebar.clutter")
     case .spaceLens: L10n.tr("sidebar.spaceLens")
     case .performance: L10n.tr("sidebar.performance")
     case .software: L10n.tr("sidebar.software")
@@ -55,6 +58,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .smartCare: "wand.and.stars"
     case .deepCleanup: "sparkles"
+    case .clutter: "tray.2.fill"
     case .spaceLens: "circle.hexagongrid.fill"
     case .performance: "gauge.with.dots.needle.67percent"
     case .software: "square.grid.2x2"
@@ -67,7 +71,8 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
   public static func fromTargetSectionID(_ raw: String) -> AppSection? {
     switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
     case "smart_care", "smartcare": .smartCare
-    case "deep_cleanup", "cleanup", "clutter": .deepCleanup
+    case "deep_cleanup", "cleanup": .deepCleanup
+    case "clutter", "declutter", "my_clutter": .clutter
     case "space_lens", "spacelens": .spaceLens
     case "performance", "speed_up", "speedup", "maintenance": .performance
     case "software", "applications", "updates": .software

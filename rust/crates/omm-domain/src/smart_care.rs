@@ -54,7 +54,7 @@ impl SmartCareDimension {
             Self::Protect => "smart_care",
             Self::SpeedUp => "performance",
             Self::Update => "software",
-            Self::Declutter => "deep_cleanup",
+            Self::Declutter => "clutter",
         }
     }
 }

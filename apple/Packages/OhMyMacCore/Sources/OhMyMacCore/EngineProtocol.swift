@@ -192,6 +192,13 @@ public protocol OhMyMacEngineProtocol: Sendable {
     removedPaths: [String],
     failedCount: UInt32
   ) throws -> SpaceLensSessionSummary
+  /// 异步枚举当前已挂载且可供个人杂乱整理扫描切换的外置磁盘卷列表
+  func listClutterVolumes() async -> [ClutterVolumeOption]
+  /// 异步执行个人杂乱文件四维扫描并通过进度回调推送阶段进度
+  func scanClutter(
+    _ request: ClutterScanRequest,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> ClutterScanReport
 }
 
 extension OhMyMacEngineProtocol {
@@ -526,5 +533,18 @@ extension OhMyMacEngineProtocol {
       expectedName: nil,
       expectedExecutablePath: nil
     )
+  }
+
+  /// 默认返回空的已挂载外置磁盘卷列表
+  public func listClutterVolumes() async -> [ClutterVolumeOption] {
+    []
+  }
+
+  /// 默认返回空的个人杂乱文件四维扫描报告
+  public func scanClutter(
+    _ request: ClutterScanRequest,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> ClutterScanReport {
+    ClutterScanReport()
   }
 }

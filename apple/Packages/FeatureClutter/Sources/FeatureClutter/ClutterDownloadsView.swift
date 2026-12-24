@@ -1,0 +1,184 @@
+// 展示下载目录来源归类与内容类型多维筛选列表的杂乱整理子视图。
+
+import OhMyMacCore
+import OhMyMacUI
+import SwiftUI
+
+private typealias Theme = OhMyMacTheme
+
+/// 呈现按下载来源（Safari/Chrome/Slack/微信/隔空投送等）与文件类型分组筛选的下载目录视图。
+struct ClutterDownloadsView: View {
+  @Bindable var store: ClutterStore
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      filterCard
+
+      let items = store.filteredDownloads
+      if items.isEmpty {
+        GlassEmptyStateCard(
+          title: L10n.tr("clutter.dl.empty.title"),
+          subtitle: L10n.tr("clutter.dl.empty.subtitle"),
+          systemImage: "arrow.down.circle",
+          tint: Theme.storeIndigo
+        )
+      } else {
+        ClutterSelectionBar(
+          countText: L10n.tr("clutter.metric.itemsUnit", items.count),
+          onSelectSafe: { store.selectSafeInCurrentTab() },
+          onClearSelection: { store.clearSelection() }
+        )
+
+        GlassSurfaceCard(padding: 0, cornerRadius: 16) {
+          LazyVStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+              downloadRow(item)
+              if index < items.count - 1 {
+                MacRule().padding(.horizontal, 14)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private var filterCard: some View {
+    GlassSurfaceCard(padding: 12, cornerRadius: 15) {
+      VStack(alignment: .leading, spacing: 9) {
+        HStack(spacing: 8) {
+          Text(L10n.tr("clutter.dl.header"))
+            .font(.system(size: 13, weight: .semibold))
+          Spacer()
+        }
+
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            Text(L10n.tr("clutter.dl.sourceFilter"))
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(Theme.detail)
+              .padding(.trailing, 2)
+
+            ClutterFilterChip(
+              L10n.tr("clutter.filter.all"),
+              isSelected: store.downloadSourceFilter == nil,
+              tint: Theme.storeIndigo
+            ) {
+              store.downloadSourceFilter = nil
+            }
+
+            ForEach(store.availableDownloadSources, id: \.kind) { entry in
+              ClutterFilterChip(
+                entry.kind.displayName,
+                systemImage: entry.kind.systemImage,
+                count: entry.count,
+                isSelected: store.downloadSourceFilter == entry.kind,
+                tint: Theme.storeIndigo
+              ) {
+                store.downloadSourceFilter =
+                  store.downloadSourceFilter == entry.kind ? nil : entry.kind
+              }
+            }
+          }
+        }
+
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            Text(L10n.tr("clutter.dl.kindFilter"))
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(Theme.detail)
+              .padding(.trailing, 2)
+
+            ClutterFilterChip(
+              L10n.tr("clutter.filter.all"),
+              isSelected: store.downloadKindFilter == nil,
+              tint: Theme.accentBlue
+            ) {
+              store.downloadKindFilter = nil
+            }
+
+            ForEach(DownloadItemKind.allCases) { kind in
+              ClutterFilterChip(
+                kind.displayName,
+                systemImage: kind.systemImage,
+                isSelected: store.downloadKindFilter == kind,
+                tint: Theme.accentBlue
+              ) {
+                store.downloadKindFilter = store.downloadKindFilter == kind ? nil : kind
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /// 渲染单条下载文件归类列表行。
+  private func downloadRow(_ item: DownloadClutterItem) -> some View {
+    let selected = store.selectedIDs.contains(item.id)
+    return HStack(spacing: 11) {
+      ClutterSelectionCheckbox(
+        isSelected: selected,
+        isEnabled: store.canSelectDownload(item),
+        lockedTooltip: L10n.tr("clutter.guard.primaryBlocked")
+      ) {
+        store.toggleDownloadSelection(item)
+      }
+
+      Image(nsImage: AppIconCache.shared.icon(forPath: item.path))
+        .resizable()
+        .frame(width: 28, height: 28)
+
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          TruncatedTooltipText(item.title, font: .system(size: 13, weight: .semibold))
+          StatusBadge(
+            item.sourceKind == .directOrUnknown ? item.sourceLabel : item.sourceKind.displayName,
+            systemImage: item.sourceKind.systemImage,
+            tint: Theme.storeIndigo
+          )
+          StatusBadge(
+            item.itemKind.displayName,
+            systemImage: item.itemKind.systemImage,
+            tint: Theme.accentBlue
+          )
+          if item.isProtected {
+            StatusBadge(
+              L10n.tr("clutter.dl.protectedBadge"),
+              systemImage: "lock.fill",
+              tint: Theme.safeEmerald
+            )
+          }
+        }
+
+        HStack(spacing: 8) {
+          TruncatedTooltipText(
+            item.whereFromURL ?? ClutterFormatting.compactPath(item.path),
+            font: .system(size: 11.5),
+            color: Theme.detail,
+            truncationMode: .middle
+          )
+          if let days = item.inactiveDays, days > 0 {
+            Text(L10n.tr("clutter.large.idleDays", Int(days)))
+              .font(.system(size: 11).monospacedDigit())
+              .foregroundStyle(Theme.detail)
+              .fixedSize()
+          }
+        }
+      }
+
+      Spacer(minLength: 8)
+
+      ClutterRowTrailingControls(
+        path: item.path,
+        sizeBytes: item.sizeBytes,
+        showQuickLook: true,
+        onQuickLook: { store.quickLookFile(at: item.path) },
+        onRevealFinder: { store.revealInFinder(path: item.path) }
+      )
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .background(selected ? Theme.selection.opacity(0.35) : Color.clear)
+  }
+}

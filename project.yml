@@ -14,6 +14,8 @@ packages:
     path: apple/Packages/FeatureSoftware
   FeatureCleanup:
     path: apple/Packages/FeatureCleanup
+  FeatureClutter:
+    path: apple/Packages/FeatureClutter
   FeatureSmartCare:
     path: apple/Packages/FeatureSmartCare
   FeaturePerformance:
@@ -37,6 +39,7 @@ targets:
       - package: OhMyMacUI
       - package: FeatureSoftware
       - package: FeatureCleanup
+      - package: FeatureClutter
       - package: FeatureSmartCare
       - package: FeaturePerformance
       - package: FeatureSpaceLens

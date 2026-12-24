@@ -13,6 +13,7 @@ use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs, now_e
 use rayon::prelude::*;
 use tokio::time::timeout;
 
+use crate::ai_agent_caches::scan_extended_ai_clutter_in;
 use crate::docker::parse_human_size;
 
 const MIN_AI_BYTES: u64 = 50 * 1_048_576; // 模型与相关缓存纳入扫描的最小体积阈值
@@ -89,6 +90,7 @@ pub fn scan_ai_models_and_caches_in(
     items.extend(scan_huggingface_cache(home, config, min_bytes, now));
     items.extend(scan_ollama_models(config));
     items.extend(scan_extra_ai_caches(home, config, min_bytes, now));
+    items.extend(scan_extended_ai_clutter_in(home, config, min_bytes, now));
 
     items.sort_by(|a, b| {
         b.size_bytes
