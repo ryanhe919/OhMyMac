@@ -779,6 +779,8 @@
 "cleanup.action.xcodeUnavailableSimulators" = "清理不可用 Xcode 模拟器（不可撤销）";
 "cleanup.action.emptyTrash" = "清倒废纸篓（不可撤销）";
 "cleanup.action.timemachineThin" = "瘦身 Time Machine 快照（不可撤销）";
+"cleanup.action.removeAppLanguages" = "清理应用语言包（不可撤销）";
+"cleanup.action.thinUniversalBinary" = "通用二进制架构瘦身（不可撤销）";
 "cleanup.action.advisory" = "仅提示";
 
 "cleanup.risk.safe" = "安全";
@@ -870,9 +872,11 @@
 "cleanup.badge.safe" = "安全";
 "cleanup.badge.review" = "需复核";
 "cleanup.badge.activeProtected" = "活跃保护";
+"cleanup.badge.signatureProtected" = "签名保护";
 "cleanup.badge.advisory" = "仅提示";
 
 "cleanup.inspector.protectedTitle" = "活跃服务保护";
+"cleanup.inspector.codeSignProtectedTitle" = "代码签名安全保护";
 "cleanup.inspector.size" = "大小";
 "cleanup.inspector.risk" = "风险";
 "cleanup.inspector.keepPrimary" = "建议保留主副本";
@@ -934,6 +938,13 @@
 "cleanup.settings.clearIgnored" = "清空";
 "cleanup.settings.noIgnored" = "暂无忽略项，可在扫描结果右键添加。";
 "cleanup.settings.removePath" = "移除";
+"cleanup.settings.advancedTitle" = "高级选项（应用语言包与通用二进制瘦身）";
+"cleanup.settings.advancedSubtitle" = "扫描可重签第三方应用的冗余语言包与非本机架构切片（默认关闭）";
+"cleanup.settings.enableBinarySlimming" = "启用应用语言包与通用二进制瘦身扫描";
+"cleanup.settings.binarySlimmingSafetyNote" = "安全分级保护：系统内置应用、App Store 应用、Apple 签名、Hardened Runtime / 公证应用及运行中应用一律锁定为受保护（仅展示估算体积，禁止修改）；仅允许对未签名或普通 ad-hoc 签名的可写第三方应用执行裁剪，并强制二次确认与重签校验。";
+"cleanup.settings.preservedLanguages" = "额外保留语言代码（逗号分隔）";
+"cleanup.settings.preservedLanguagesPlaceholder" = "例如：ja, zh-Hant, ko, fr";
+"cleanup.settings.preservedLanguagesHint" = "系统首选语言、Base、en 与 zh-Hans 将始终保留，不会被裁剪。";
 
 "cleanup.confirm.title" = "确认清理";
 "cleanup.confirm.doneTitle" = "清理完成";
@@ -945,10 +956,12 @@
 "cleanup.confirm.cliHeader" = "不可撤销清理";
 "cleanup.confirm.cliHint" = "以下资源将通过 CLI 直接移除，无法从废纸篓恢复，请核对数据卷。";
 "cleanup.confirm.destructiveDetail" = "包含永久清倒废纸篓或删除 Time Machine 本地快照操作，数据一旦清除将无法恢复，请再次核对清单。";
+"cleanup.confirm.binarySlimmingDetail" = "包含应用语言包裁剪或通用二进制架构瘦身：将直接修改第三方应用包内容并执行 ad-hoc 重签名与完整性校验，无法从废纸篓恢复；若重签校验失败将自动从临时备份回滚。";
 "cleanup.confirm.cliAck" = "我已核对以上内容，确认清理";
 "cleanup.activity.emptyTrash" = "全卷废纸篓清倒";
 "cleanup.activity.timemachine" = "Time Machine 快照瘦身";
 "cleanup.activity.mailAttachments" = "Apple Mail 附件清理";
+"cleanup.activity.binarySlimming" = "应用语言包与二进制瘦身";
 "cleanup.confirm.resultFreed" = "已释放约 %@";
 "cleanup.confirm.resultCounts" = "成功 %lld 项 · 失败 %lld 项";
 "cleanup.confirm.executing" = "清理中…";

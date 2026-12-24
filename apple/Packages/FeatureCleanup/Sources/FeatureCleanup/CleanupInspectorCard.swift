@@ -259,8 +259,12 @@ struct CleanupInspectorCard: View {
     let needsFDA =
       protection.contains("完全磁盘访问")
       || protection.localizedCaseInsensitiveContains("Full Disk Access")
+    let titleKey =
+      item.id.hasPrefix("slimming:")
+      ? "cleanup.inspector.codeSignProtectedTitle"
+      : "cleanup.inspector.protectedTitle"
     return VStack(alignment: .leading, spacing: 6) {
-      Label(L10n.tr("cleanup.inspector.protectedTitle"), systemImage: "lock.shield.fill")
+      Label(L10n.tr(titleKey), systemImage: "lock.shield.fill")
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(OhMyMacTheme.accentBlue)
       Text(protection)

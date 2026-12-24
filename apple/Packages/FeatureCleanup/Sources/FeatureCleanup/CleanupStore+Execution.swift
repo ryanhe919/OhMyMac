@@ -136,6 +136,11 @@ extension CleanupStore {
     if targets.allSatisfy({ $0.action == .timeMachineThinSnapshots }) {
       return ("timemachine_thin", L10n.tr("cleanup.activity.timemachine"))
     }
+    if targets.allSatisfy({
+      $0.action == .removeAppLanguages || $0.action == .thinUniversalBinary
+    }) {
+      return ("app_binary_slimming", L10n.tr("cleanup.activity.binarySlimming"))
+    }
     if targets.allSatisfy({ $0.id.hasPrefix("mail:") }) {
       return ("mail_attachments_cleanup", L10n.tr("cleanup.activity.mailAttachments"))
     }
@@ -173,9 +178,10 @@ extension CleanupStore {
     let outcome = await engine.executeCleanupAction(req)
     guard outcome.succeeded else { return outcome }
     let reclaimed: UInt64 =
-      if item.action == .emptyTrashVolume {
+      switch item.action {
+      case .emptyTrashVolume, .removeAppLanguages, .thinUniversalBinary:
         outcome.reclaimedBytes
-      } else {
+      default:
         max(outcome.reclaimedBytes, item.sizeBytes)
       }
     return CleanupActionOutcome(

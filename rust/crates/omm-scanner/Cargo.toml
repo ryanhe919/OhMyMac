@@ -6,9 +6,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
+libc.workspace = true
 omm-domain.workspace = true
 plist.workspace = true
 rayon.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

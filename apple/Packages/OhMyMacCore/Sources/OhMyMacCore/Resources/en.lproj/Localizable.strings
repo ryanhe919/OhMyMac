@@ -779,6 +779,8 @@
 "cleanup.action.xcodeUnavailableSimulators" = "Prune Unavailable Xcode Simulators (Irreversible)";
 "cleanup.action.emptyTrash" = "Empty Trash (Irreversible)";
 "cleanup.action.timemachineThin" = "Thin Time Machine Snapshots (Irreversible)";
+"cleanup.action.removeAppLanguages" = "Remove App Languages (Irreversible)";
+"cleanup.action.thinUniversalBinary" = "Thin Universal Binary (Irreversible)";
 "cleanup.action.advisory" = "Advisory Only";
 
 "cleanup.risk.safe" = "Safe";
@@ -870,9 +872,11 @@
 "cleanup.badge.safe" = "Safe";
 "cleanup.badge.review" = "Review";
 "cleanup.badge.activeProtected" = "Active";
+"cleanup.badge.signatureProtected" = "Signed";
 "cleanup.badge.advisory" = "Info";
 
 "cleanup.inspector.protectedTitle" = "Active Service Protected";
+"cleanup.inspector.codeSignProtectedTitle" = "Code-Signing Protection";
 "cleanup.inspector.size" = "Size";
 "cleanup.inspector.risk" = "Risk";
 "cleanup.inspector.keepPrimary" = "Recommended to keep";
@@ -934,6 +938,13 @@
 "cleanup.settings.clearIgnored" = "Clear";
 "cleanup.settings.noIgnored" = "No ignored items. Right-click any scan result to add.";
 "cleanup.settings.removePath" = "Remove";
+"cleanup.settings.advancedTitle" = "Advanced (App Languages & Universal Binary Slimming)";
+"cleanup.settings.advancedSubtitle" = "Scan re-signable third-party apps for unused language packs and foreign architecture slices (off by default)";
+"cleanup.settings.enableBinarySlimming" = "Enable app language pack & universal binary slimming scan";
+"cleanup.settings.binarySlimmingSafetyNote" = "Safety grading: System apps, App Store apps, Apple-signed apps, Hardened Runtime / notarized apps, and running apps are strictly locked as Protected (read-only estimate only). Only writable unsigned or plain ad-hoc third-party apps may be slimmed, with mandatory double confirmation and signature verification.";
+"cleanup.settings.preservedLanguages" = "Additional Preserved Languages (comma-separated)";
+"cleanup.settings.preservedLanguagesPlaceholder" = "e.g. ja, zh-Hant, ko, fr";
+"cleanup.settings.preservedLanguagesHint" = "System preferred languages, Base, en, and zh-Hans are always preserved and never removed.";
 
 "cleanup.confirm.title" = "Confirm Cleanup";
 "cleanup.confirm.doneTitle" = "Cleanup Complete";
@@ -945,10 +956,12 @@
 "cleanup.confirm.cliHeader" = "Irreversible Cleanup";
 "cleanup.confirm.cliHint" = "Removed directly via CLI and cannot be restored from Trash. Check volumes carefully.";
 "cleanup.confirm.destructiveDetail" = "Includes permanently emptying Trash or removing Time Machine local snapshots. Cleared data cannot be recovered.";
+"cleanup.confirm.binarySlimmingDetail" = "Includes app language removal or universal binary thinning: modifies third-party app bundles in place with ad-hoc re-signing and strict verification (cannot restore from Trash; rolls back automatically if verification fails).";
 "cleanup.confirm.cliAck" = "I have reviewed these items and confirm cleanup";
 "cleanup.activity.emptyTrash" = "Empty Trash Volumes";
 "cleanup.activity.timemachine" = "Time Machine Snapshot Thinning";
 "cleanup.activity.mailAttachments" = "Apple Mail Attachments Cleanup";
+"cleanup.activity.binarySlimming" = "App Language & Binary Slimming";
 "cleanup.confirm.resultFreed" = "Freed about %@";
 "cleanup.confirm.resultCounts" = "%lld succeeded · %lld failed";
 "cleanup.confirm.executing" = "Cleaning…";

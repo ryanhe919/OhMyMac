@@ -137,6 +137,16 @@ public final class CleanupStore {
     selectedItems.contains { $0.action.isDestructiveSystemAction }
   }
 
+  public var hasSelectedBinarySlimmingActions: Bool {
+    selectedItems.contains { $0.action.isBinarySlimmingAction }
+  }
+
+  public var hasSelectedNonSlimmingDestructiveSystemActions: Bool {
+    selectedItems.contains {
+      $0.action == .emptyTrashVolume || $0.action == .timeMachineThinSnapshots
+    }
+  }
+
   public var selectedCount: Int {
     selectedItems.count
   }

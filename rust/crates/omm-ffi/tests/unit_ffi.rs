@@ -51,6 +51,8 @@ fn handle_initial_cache_and_cleanup_config_are_valid() {
     assert!(cfg.duplicate_min_bytes > 0);
     assert!(cfg.large_file_min_bytes > 0);
     assert!(!cfg.enabled_categories.is_empty());
+    assert!(!cfg.enable_binary_slimming);
+    assert!(cfg.preserved_languages.is_empty());
 
     let _brew_installed = handle.is_homebrew_installed();
     let _mas_installed = handle.is_mas_installed();
@@ -230,6 +232,8 @@ fn ffi_cleanup_config_and_action_requests_round_trip() {
         xcode_derived_data_days: 14,
         enabled_categories: all_categories,
         ignored_paths: vec!["~/Projects/keep".to_string()],
+        enable_binary_slimming: true,
+        preserved_languages: vec!["ja".to_string(), "zh-Hant".to_string()],
     };
 
     let domain_config: CleanupConfig = config.clone().into();
@@ -276,6 +280,14 @@ fn ffi_cleanup_config_and_action_requests_round_trip() {
         (
             FfiCleanupActionKind::TimeMachineThinSnapshots,
             CleanupActionKind::TimeMachineThinSnapshots,
+        ),
+        (
+            FfiCleanupActionKind::RemoveAppLanguages,
+            CleanupActionKind::RemoveAppLanguages,
+        ),
+        (
+            FfiCleanupActionKind::ThinUniversalBinary,
+            CleanupActionKind::ThinUniversalBinary,
         ),
         (
             FfiCleanupActionKind::AdvisoryOnly,

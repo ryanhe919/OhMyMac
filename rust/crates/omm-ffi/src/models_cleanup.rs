@@ -27,6 +27,8 @@ pub enum FfiCleanupActionKind {
     XcodeUnavailableSimulatorsPrune,
     EmptyTrashVolume,
     TimeMachineThinSnapshots,
+    RemoveAppLanguages,
+    ThinUniversalBinary,
     AdvisoryOnly,
 }
 
@@ -77,6 +79,8 @@ pub struct FfiCleanupConfig {
     pub xcode_derived_data_days: u32,
     pub enabled_categories: Vec<FfiCleanupCategory>,
     pub ignored_paths: Vec<String>,
+    pub enable_binary_slimming: bool,
+    pub preserved_languages: Vec<String>,
 }
 
 /// 跨 FFI 传输的单个深度清理分类统计汇总。
