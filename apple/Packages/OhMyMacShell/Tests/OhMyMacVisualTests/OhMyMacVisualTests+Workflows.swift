@@ -227,18 +227,22 @@ extension OhMyMacVisualTests {
     #expect(!store.selectedIDs.contains(aiModel.id))
   }
 
-  /// 验证侧边栏分组架构暴露包含性能维护的核心养护与系统工具一级工作区并支持路由映射。
+  /// 验证侧边栏分组架构暴露包含空间透镜与性能维护的核心养护和系统工具一级工作区并支持路由映射。
   @Test("Sidebar sections expose grouped Core Care and Tools workspaces with target routing")
   func sidebarSectionsExcludeRemovedUninstaller() {
     #expect(
       AppSection.allCases
-        == [.smartCare, .deepCleanup, .performance, .software, .myActivity, .diagnostics])
+        == [
+          .smartCare, .deepCleanup, .spaceLens, .performance, .software, .myActivity, .diagnostics,
+        ])
     #expect(
       AppSectionGroup.coreCare.sections
-        == [.smartCare, .deepCleanup, .performance, .software, .myActivity])
+        == [.smartCare, .deepCleanup, .spaceLens, .performance, .software, .myActivity])
     #expect(AppSectionGroup.tools.sections == [.diagnostics])
     #expect(AppSection.fromTargetSectionID("smart_care") == .smartCare)
     #expect(AppSection.fromTargetSectionID("deep_cleanup") == .deepCleanup)
+    #expect(AppSection.fromTargetSectionID("space_lens") == .spaceLens)
+    #expect(AppSection.fromTargetSectionID("spacelens") == .spaceLens)
     #expect(AppSection.fromTargetSectionID("performance") == .performance)
     #expect(AppSection.fromTargetSectionID("speed_up") == .performance)
     #expect(AppSection.fromTargetSectionID("software") == .software)

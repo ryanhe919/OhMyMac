@@ -1,0 +1,16 @@
+[package]
+name = "omm-space"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libc.workspace = true
+omm-domain.workspace = true
+omm-scanner.workspace = true
+rayon.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -174,6 +174,23 @@ public protocol OhMyMacEngineProtocol: Sendable {
     expectedName: String?,
     expectedExecutablePath: String?
   ) async throws -> ProcessActionResult
+  /// 异步执行空间透镜并行目录树扫描并流式上报扫描进度事件
+  func scanSpaceLens(
+    rootPath: String,
+    operationID: String?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> SpaceLensSessionSummary
+  /// 按会话标识与目标目录路径懒加载单层 Top-N 空间透镜节点与面包屑视图
+  func querySpaceLensLevel(
+    sessionID: String,
+    path: String,
+    limit: UInt32
+  ) throws -> SpaceLensLevelView
+  /// 将已移入废纸篓的路径从活跃空间透镜目录树中剪枝并同步记录操作历史
+  func pruneSpaceLensPaths(
+    sessionID: String,
+    removedPaths: [String]
+  ) throws -> SpaceLensSessionSummary
 }
 
 extension OhMyMacEngineProtocol {
@@ -507,6 +524,53 @@ extension OhMyMacEngineProtocol {
       signal: signal,
       expectedName: nil,
       expectedExecutablePath: nil
+    )
+  }
+
+  /// 默认返回空的空间透镜扫描会话占位摘要
+  public func scanSpaceLens(
+    rootPath: String,
+    operationID: String?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> SpaceLensSessionSummary {
+    SpaceLensSessionSummary(
+      sessionID: "space-default",
+      rootPath: rootPath,
+      totalScannedBytes: 0,
+      totalFiles: 0,
+      totalDirectories: 0
+    )
+  }
+
+  /// 默认返回空的空间透镜单层节点占位视图
+  public func querySpaceLensLevel(
+    sessionID: String,
+    path: String,
+    limit: UInt32
+  ) throws -> SpaceLensLevelView {
+    SpaceLensLevelView(
+      sessionID: sessionID,
+      currentPath: path,
+      parentPath: nil,
+      breadcrumbs: [
+        SpaceLensBreadcrumb(name: URL(fileURLWithPath: path).lastPathComponent, path: path)
+      ],
+      totalBytes: 0,
+      nodes: []
+    )
+  }
+
+  /// 默认返回未剪枝的空间透镜会话占位摘要
+  public func pruneSpaceLensPaths(
+    sessionID: String,
+    removedPaths: [String]
+  ) throws -> SpaceLensSessionSummary {
+    SpaceLensSessionSummary(
+      sessionID: sessionID,
+      rootPath: "/",
+      totalScannedBytes: 0,
+      totalFiles: 0,
+      totalDirectories: 0
     )
   }
 }

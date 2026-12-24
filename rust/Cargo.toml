@@ -8,6 +8,7 @@ members = [
     "crates/omm-cleanup",
     "crates/omm-extensions",
     "crates/omm-maintenance",
+    "crates/omm-space",
     "crates/omm-storage",
     "crates/omm-engine",
     "crates/omm-ffi",
@@ -46,5 +47,6 @@ omm-uninstaller = { path = "crates/omm-uninstaller" }
 omm-cleanup = { path = "crates/omm-cleanup" }
 omm-extensions = { path = "crates/omm-extensions" }
 omm-maintenance = { path = "crates/omm-maintenance" }
+omm-space = { path = "crates/omm-space" }
 omm-storage = { path = "crates/omm-storage" }
 omm-engine = { path = "crates/omm-engine" }

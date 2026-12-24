@@ -18,6 +18,8 @@ packages:
     path: apple/Packages/FeatureSmartCare
   FeaturePerformance:
     path: apple/Packages/FeaturePerformance
+  FeatureSpaceLens:
+    path: apple/Packages/FeatureSpaceLens
   OhMyMacShell:
     path: apple/Packages/OhMyMacShell
 
@@ -37,6 +39,7 @@ targets:
       - package: FeatureCleanup
       - package: FeatureSmartCare
       - package: FeaturePerformance
+      - package: FeatureSpaceLens
       - package: OhMyMacShell
     settings:
       base:

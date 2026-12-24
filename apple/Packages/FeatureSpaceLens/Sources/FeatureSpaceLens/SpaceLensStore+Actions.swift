@@ -1,0 +1,215 @@
+// 扩展空间透镜状态容器的层级下钻、跨层级待清理队列管理、Quick Look 预览与废纸篓执行能力。
+
+import Foundation
+import OhMyMacCore
+
+extension SpaceLensStore {
+  /// 点击节点时执行下钻浏览（目录）或切换待清理队列（可移除文件与应用包）。
+  public func handlePrimaryNodeActivation(_ node: SpaceLensNode) {
+    selectedNodeID = node.id
+    noticeMessage = nil
+    if node.kind == .directory && node.hasChildren {
+      loadLevel(at: node.path)
+      return
+    }
+    if node.canQueueForTrash {
+      toggleQueueItem(for: node)
+    } else {
+      noticeMessage = L10n.tr("spaceLens.queue.protectedRefused", node.displayTitle)
+    }
+  }
+
+  /// 显式下钻进入支持展开的目录或应用包节点。
+  public func drillDown(into node: SpaceLensNode) {
+    guard node.canDrillDown else { return }
+    noticeMessage = nil
+    loadLevel(at: node.path)
+  }
+
+  /// 通过面包屑直接跳转到任意祖先目录层级。
+  public func navigate(to path: String) {
+    noticeMessage = nil
+    loadLevel(at: path)
+  }
+
+  /// 返回当前目录的上一级父目录。
+  public func navigateUp() {
+    guard let parent = currentLevel?.parentPath else { return }
+    noticeMessage = nil
+    loadLevel(at: parent)
+  }
+
+  /// 切换指定节点在右侧待清理清单中的勾选状态，严禁受保护与聚合节点入队。
+  public func toggleQueueItem(for node: SpaceLensNode) {
+    guard node.canQueueForTrash else {
+      noticeMessage = L10n.tr("spaceLens.queue.protectedRefused", node.displayTitle)
+      return
+    }
+    let target = Self.normalizePath(node.path)
+    if let existingIdx = cleanQueue.firstIndex(where: { Self.normalizePath($0.path) == target }) {
+      cleanQueue.remove(at: existingIdx)
+      noticeMessage = nil
+      return
+    }
+    addToQueue(node)
+  }
+
+  /// 将可移除节点加入跨层级待清理清单，自动去重并折叠已被祖先目录覆盖的子项。
+  public func addToQueue(_ node: SpaceLensNode) {
+    guard node.canQueueForTrash else {
+      noticeMessage = L10n.tr("spaceLens.queue.protectedRefused", node.displayTitle)
+      return
+    }
+    let target = Self.normalizePath(node.path)
+    if cleanQueue.contains(where: { existing in
+      let queued = Self.normalizePath(existing.path)
+      return queued == target || Self.isAncestor(queued, of: target)
+    }) {
+      return
+    }
+    cleanQueue.removeAll { existing in
+      Self.isAncestor(target, of: Self.normalizePath(existing.path))
+    }
+    cleanQueue.append(SpaceLensQueueItem(node: node))
+    cleanQueue.sort { lhs, rhs in
+      lhs.sizeBytes != rhs.sizeBytes ? lhs.sizeBytes > rhs.sizeBytes : lhs.path < rhs.path
+    }
+    noticeMessage = nil
+  }
+
+  /// 从右侧待清理清单中移除指定路径条目。
+  public func removeFromQueue(path: String) {
+    let target = Self.normalizePath(path)
+    cleanQueue.removeAll { Self.normalizePath($0.path) == target }
+  }
+
+  /// 清空右侧待清理清单中所有已暂存条目。
+  public func clearQueue() {
+    cleanQueue.removeAll()
+  }
+
+  /// 为当前悬停或选中的真实磁盘节点触发原生 Quick Look 预览。
+  @discardableResult
+  public func previewFocusedNodeInQuickLook() -> Bool {
+    guard let node = focusedNode, node.kind != .otherAggregated else {
+      return false
+    }
+    return quickLookHandler(node.path)
+  }
+
+  /// 为指定绝对路径触发原生 Quick Look 预览面板。
+  @discardableResult
+  public func previewInQuickLook(path: String) -> Bool {
+    quickLookHandler(path)
+  }
+
+  /// 在 macOS Finder 中定位并高亮选中目标路径。
+  public func revealInFinder(path: String) {
+    revealInFinderHandler(path)
+  }
+
+  /// 弹出原生目录选择器并在用户确认后立即启动该文件夹的空间透镜扫描。
+  public func chooseCustomFolderAndScan() {
+    let picked = folderPickerHandler(L10n.tr("spaceLens.folder.pickerTitle"), selectedRootPath)
+    guard let picked, !picked.isEmpty else { return }
+    startScan(rootPath: picked)
+  }
+
+  /// 请求弹出废纸篓安全移除确认提示框。
+  public func requestTrashConfirmation() {
+    guard !cleanQueue.isEmpty, !isMovingToTrash else { return }
+    isConfirmingTrash = true
+  }
+
+  /// 在后台线程经由引擎安全护栏校验并可逆移入废纸篓，随后剪枝目录树并记录活动历史。
+  public func executeMoveQueueToTrash() async {
+    guard !cleanQueue.isEmpty, !isMovingToTrash else { return }
+    isConfirmingTrash = false
+    isMovingToTrash = true
+    errorMessage = nil
+    noticeMessage = nil
+    defer { isMovingToTrash = false }
+
+    let items = cleanQueue
+    let coreEngine = engine
+    let mover = trashMover
+
+    let outcome = await Task.detached(priority: .userInitiated) {
+      var movedPaths: [String] = []
+      var freedBytes: UInt64 = 0
+      var failures: [TrashFailure] = []
+      for item in items {
+        do {
+          _ = try mover(item.path, coreEngine)
+          movedPaths.append(item.path)
+          freedBytes = freedBytes &+ item.sizeBytes
+        } catch {
+          failures.append(TrashFailure(path: item.path, reason: error.localizedDescription))
+        }
+      }
+      return TrashExecutionReport(
+        movedCount: movedPaths.count,
+        freedBytes: freedBytes,
+        movedPaths: movedPaths,
+        failures: failures
+      )
+    }.value
+
+    applyTrashOutcome(outcome)
+  }
+
+  /// 将后台废纸篓执行报告同步到内存目录树剪枝、当前层级视图与顶部反馈提示。
+  private func applyTrashOutcome(_ report: TrashExecutionReport) {
+    let movedSet = Set(report.movedPaths.map(Self.normalizePath))
+    cleanQueue.removeAll { movedSet.contains(Self.normalizePath($0.path)) }
+
+    if !report.movedPaths.isEmpty, let sessionID = summary?.sessionID {
+      do {
+        let updated = try engine.pruneSpaceLensPaths(
+          sessionID: sessionID,
+          removedPaths: report.movedPaths
+        )
+        summary = updated
+        reloadSurvivingLevel(afterRemoving: movedSet, fallbackRoot: updated.rootPath)
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+
+    if report.failures.isEmpty && report.movedCount > 0 {
+      noticeMessage = L10n.tr(
+        "spaceLens.trash.completed",
+        Int64(report.movedCount),
+        SpaceLensFormatting.formatBytes(report.freedBytes)
+      )
+    } else if report.movedCount > 0 {
+      let firstReason = report.failures.first?.reason ?? ""
+      noticeMessage = L10n.tr(
+        "spaceLens.trash.partial",
+        Int64(report.movedCount),
+        SpaceLensFormatting.formatBytes(report.freedBytes),
+        Int64(report.failures.count),
+        firstReason
+      )
+    } else if let firstFailure = report.failures.first {
+      errorMessage = L10n.tr("spaceLens.trash.failed", firstFailure.reason)
+    }
+  }
+
+  /// 在路径被移入废纸篓后刷新当前目录视图，若当前目录自身已被移除则自动回退至最近存活祖先。
+  private func reloadSurvivingLevel(afterRemoving movedSet: Set<String>, fallbackRoot: String) {
+    let breadcrumbs = currentLevel?.breadcrumbs ?? []
+    let candidatePaths = breadcrumbs.reversed().map(\.path) + [fallbackRoot]
+    for path in candidatePaths {
+      let norm = Self.normalizePath(path)
+      let removed = movedSet.contains { removedPath in
+        removedPath == norm || Self.isAncestor(removedPath, of: norm)
+      }
+      if !removed {
+        loadLevel(at: norm)
+        return
+      }
+    }
+    loadLevel(at: fallbackRoot)
+  }
+}

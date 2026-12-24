@@ -17,6 +17,7 @@ mod smart_care_cards;
 mod smart_care_prune;
 mod smart_care_score;
 mod software_security;
+mod space_lens;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,7 @@ use omm_domain::{
 use omm_extensions::ExtensionsService;
 use omm_maintenance::MaintenanceService;
 use omm_providers::{AppBundleProvider, HomebrewProvider, merge_software_items};
+use omm_space::SpaceTreeIndex;
 use omm_storage::{InMemorySoftwareStore, SqliteStorage};
 use omm_uninstaller::UninstallerService;
 
@@ -56,6 +58,7 @@ pub struct OhMyMacEngine {
     storage: InMemorySoftwareStore,
     persistent_store: Arc<SqliteStorage>,
     last_smart_care: RwLock<Option<SmartCareReport>>,
+    space_lens_session: RwLock<Option<SpaceTreeIndex>>,
     started_at: Instant,
     cancellations: Mutex<HashMap<String, Arc<CancellationSignal>>>,
     early_cancellations: Mutex<VecDeque<String>>,
@@ -80,6 +83,7 @@ impl OhMyMacEngine {
             storage: InMemorySoftwareStore::default(),
             persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
             last_smart_care: RwLock::new(None),
+            space_lens_session: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
             early_cancellations: Mutex::new(VecDeque::new()),
@@ -123,6 +127,7 @@ impl OhMyMacEngine {
             storage: InMemorySoftwareStore::default(),
             persistent_store,
             last_smart_care: RwLock::new(None),
+            space_lens_session: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
             early_cancellations: Mutex::new(VecDeque::new()),

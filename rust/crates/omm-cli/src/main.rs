@@ -7,6 +7,7 @@ mod commands_launch_items;
 mod commands_perf;
 mod commands_smart_care;
 mod commands_software;
+mod commands_space_lens;
 mod commands_storage;
 mod output;
 
@@ -24,6 +25,7 @@ use crate::commands_smart_care::run_smart_care;
 use crate::commands_software::{
     run_adopt_cask, run_brew_outdated, run_check_safety, run_inspect, run_ping, run_scan, run_space,
 };
+use crate::commands_space_lens::run_space_lens;
 use crate::commands_storage::{run_history, run_ignore};
 
 /// 初始化命令行工具的日志输出环境。
@@ -52,6 +54,7 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::Extensions { action } => run_extensions(engine, action, cli.json).await,
         Command::LaunchItems => run_launch_items(engine, cli.json).await,
         Command::Processes { limit } => run_processes(engine, limit, cli.json).await,
+        Command::SpaceLens(args) => run_space_lens(engine, args, cli.json).await,
     }
 }
 

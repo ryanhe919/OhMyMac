@@ -83,6 +83,8 @@ pub enum Command {
         #[arg(long, default_value_t = 30)]
         limit: usize,
     },
+    /// Analyze directory disk usage with hardlink deduplication and Top-N level breakdown
+    SpaceLens(SpaceLensArgs),
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -230,4 +232,17 @@ pub struct ExtensionsListArgs {
     /// Filter results to a single extension category (e.g. app_extension_and_widget, browser_extension, audio_plugin)
     #[arg(long)]
     pub category: Option<String>,
+}
+
+/// 空间透镜目录占用分析子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct SpaceLensArgs {
+    /// Absolute directory path to analyze (defaults to current user HOME directory)
+    pub path: Option<PathBuf>,
+    /// Maximum directory tree depth to expand in output
+    #[arg(long, default_value_t = 1)]
+    pub depth: usize,
+    /// Maximum top nodes returned per directory level
+    #[arg(long, default_value_t = 20)]
+    pub limit: usize,
 }

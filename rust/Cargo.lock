@@ -599,6 +599,7 @@ dependencies = [
  "clap",
  "omm-domain",
  "omm-engine",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -627,6 +628,7 @@ dependencies = [
  "omm-maintenance",
  "omm-providers",
  "omm-scanner",
+ "omm-space",
  "omm-storage",
  "omm-uninstaller",
  "serde",
@@ -655,6 +657,7 @@ version = "0.1.0"
 dependencies = [
  "omm-domain",
  "omm-engine",
+ "tempfile",
  "thiserror",
  "tokio",
  "uniffi",
@@ -698,6 +701,18 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "omm-space"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "omm-domain",
+ "omm-scanner",
+ "rayon",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

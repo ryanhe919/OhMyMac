@@ -6,16 +6,19 @@ mod conversions_maintenance;
 mod conversions_processes;
 mod conversions_smart_care;
 mod conversions_software;
+mod conversions_space_lens;
 mod conversions_storage;
 mod handle;
 mod handle_extensions;
 mod handle_processes;
+mod handle_space_lens;
 mod models_cleanup;
 mod models_extensions;
 mod models_maintenance;
 mod models_processes;
 mod models_smart_care;
 mod models_software;
+mod models_space_lens;
 mod models_storage;
 
 uniffi::setup_scaffolding!();
@@ -53,6 +56,10 @@ pub use models_software::{
     FfiMasOutdatedEntry, FfiNotarizationStatus, FfiOperationLogEvent, FfiOrphanLeftoverGroup,
     FfiScanProgressEvent, FfiSoftwareItem, FfiSudoPromptRequest, OperationLogListener,
     ScanProgressListener, SudoAskpassProvider,
+};
+pub use models_space_lens::{
+    FfiSpaceLensBreadcrumb, FfiSpaceLensLevelView, FfiSpaceLensNode, FfiSpaceLensSessionSummary,
+    FfiSpaceNodeKind, FfiSpaceVolumeBreakdown,
 };
 pub use models_storage::{
     FfiActivityEvent, FfiActivityModule, FfiActivityStatus, FfiActivitySummary, FfiIgnoreMatchKind,
