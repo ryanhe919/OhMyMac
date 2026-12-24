@@ -4,6 +4,7 @@ mod cleanup;
 mod error;
 mod extensions;
 mod maintenance;
+mod processes;
 mod safety;
 mod smart_care;
 mod software;
@@ -22,6 +23,10 @@ pub use maintenance::{
     MaintenanceLogEvent, MaintenanceOverview, MaintenanceRiskLevel, MaintenanceRunReport,
     MaintenanceRunRequest, MaintenanceTaskDescriptor, MaintenanceTaskId, MaintenanceTaskResult,
     MaintenanceTaskStatus, MaintenanceVolumeOption,
+};
+pub use processes::{
+    BackgroundItemKind, GlobalStartupInventory, GlobalStartupItem, ProcessActionResult,
+    ProcessSample, ProcessSignalKind, ProcessSnapshot,
 };
 pub use safety::{MacOsSafetyGuard, SafetyGuard};
 pub use smart_care::{

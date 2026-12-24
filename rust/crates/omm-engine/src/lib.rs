@@ -6,6 +6,7 @@ mod brew_progress;
 mod brew_upgrade;
 mod cancellation;
 mod extensions;
+mod launch_processes;
 mod launchctl;
 mod maintenance;
 mod mas;

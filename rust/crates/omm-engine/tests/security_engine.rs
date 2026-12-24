@@ -302,20 +302,17 @@ async fn launch_item_toggle_rejects_malicious_parameters() -> TestResult {
         );
     }
 
-    let daemon_no_auth = LaunchItemToggleRequest {
-        operation_id: "op-daemon-no-auth".to_string(),
+    let daemon_out_of_scope = LaunchItemToggleRequest {
+        operation_id: "op-daemon-out-of-scope".to_string(),
         label: "com.example.daemon".to_string(),
         plist_path: valid_plist,
         scope: LaunchItemScope::GlobalDaemon,
         enabled: false,
     };
     let daemon_res = engine
-        .set_launch_item_enabled_with_askpass(daemon_no_auth, |_| {}, None)
+        .set_launch_item_enabled_with_askpass(daemon_out_of_scope, |_| {}, None)
         .await;
-    assert!(matches!(
-        daemon_res,
-        Err(DomainError::ProviderFailure { .. })
-    ));
+    assert!(matches!(daemon_res, Err(DomainError::ProtectedPath { .. })));
     Ok(())
 }
 

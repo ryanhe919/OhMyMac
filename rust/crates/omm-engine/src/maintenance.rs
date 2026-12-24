@@ -91,18 +91,19 @@ impl OhMyMacEngine {
         Ok(report)
     }
 
-    /// 查询持久化活动历史中最近一次成功或部分成功的性能维护时间戳。
+    /// 查询持久化活动历史中最近一次成功或部分成功的系统维护例程时间戳（排除进程/启动项治理记录）。
     fn last_performance_run_epoch_secs(&self) -> Option<i64> {
         let events = self
-            .list_activities(20, Some(ActivityModule::Performance))
+            .list_activities(500, Some(ActivityModule::Performance))
             .ok()?;
         events
             .into_iter()
             .filter(|evt| {
-                matches!(
-                    evt.status,
-                    ActivityStatus::Succeeded | ActivityStatus::Partial
-                )
+                evt.action == "maintenance_run"
+                    && matches!(
+                        evt.status,
+                        ActivityStatus::Succeeded | ActivityStatus::Partial
+                    )
             })
             .map(|evt| evt.created_at_epoch_secs)
             .max()
@@ -227,4 +228,53 @@ pub(crate) fn build_live_speed_up_card(overview: &MaintenanceOverview) -> SmartC
 fn next_maintenance_operation_id() -> String {
     let seq = MAINTENANCE_OP_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("maintenance:{}:{seq}", now_epoch_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 验证进程终止与启动项启停等性能治理事件不会污染系统维护最近运行时间及智能养护加速卡片。
+    #[tokio::test]
+    async fn process_and_startup_activities_do_not_corrupt_maintenance_last_run()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let engine = OhMyMacEngine::new_in_memory()?;
+        assert_eq!(engine.last_performance_run_epoch_secs(), None);
+
+        for action in [
+            "terminate_process",
+            "toggle_launch_item",
+            "remove_startup_item",
+        ] {
+            let _ = engine.record_activity(NewActivityEvent {
+                module: ActivityModule::Performance,
+                action: action.to_string(),
+                title: format!("governance {action}"),
+                detail: None,
+                reclaimed_bytes: 0,
+                item_count: 1,
+                status: ActivityStatus::Succeeded,
+            })?;
+        }
+
+        let overview_before = engine.maintenance_overview().await;
+        assert_eq!(overview_before.last_run_epoch_secs, None);
+        let speed_up_card = build_live_speed_up_card(&overview_before);
+        assert_eq!(speed_up_card.status, SmartCareDimensionStatus::Actionable);
+
+        let saved_maint = engine.record_activity(NewActivityEvent {
+            module: ActivityModule::Performance,
+            action: "maintenance_run".to_string(),
+            title: "系统性能维护（4 项任务）".to_string(),
+            detail: None,
+            reclaimed_bytes: 0,
+            item_count: 4,
+            status: ActivityStatus::Succeeded,
+        })?;
+        assert_eq!(
+            engine.last_performance_run_epoch_secs(),
+            Some(saved_maint.created_at_epoch_secs)
+        );
+        Ok(())
+    }
 }

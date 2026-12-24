@@ -667,6 +667,8 @@ dependencies = [
  "libc",
  "omm-domain",
  "omm-scanner",
+ "plist",
+ "rayon",
  "rusqlite",
  "tempfile",
  "tokio",

@@ -84,4 +84,48 @@ public enum PerformanceFormatting {
     default: return OhMyMacTheme.ink
     }
   }
+
+  /// 将十分之一百分点 CPU 占用值格式化为一位小数百分比文本。
+  public static func formatCPUTenths(_ tenths: UInt32) -> String {
+    let whole = tenths / 10
+    let frac = tenths % 10
+    return "\(whole).\(frac)%"
+  }
+
+  /// 将累计 CPU 秒数格式化为简洁的时分秒或分秒文本。
+  public static func formatCPUTime(_ secs: UInt64) -> String {
+    let hours = secs / 3_600
+    let mins = (secs % 3_600) / 60
+    let rem = secs % 60
+    if hours > 0 {
+      return String(format: "%lluh %02llum", hours, mins)
+    }
+    return String(format: "%llum %02llus", mins, rem)
+  }
+
+  /// 返回登录与后台启动项分类对应的语义强调色。
+  public static func startupKindTint(_ kind: BackgroundItemKind) -> Color {
+    switch kind {
+    case .loginItem: return OhMyMacTheme.accentBlue
+    case .userLaunchAgent: return OhMyMacTheme.safeEmerald
+    case .globalLaunchAgent: return OhMyMacTheme.brewAmber
+    case .globalLaunchDaemon: return OhMyMacTheme.caskViolet
+    case .embeddedHelper: return OhMyMacTheme.accentBlue
+    case .btmBackgroundTask: return OhMyMacTheme.detail
+    }
+  }
+
+  /// 根据十分之一百分点 CPU 占用值返回负载语义强调色。
+  public static func cpuLoadTint(_ tenths: UInt32) -> Color {
+    if tenths >= 250 { return OhMyMacTheme.dangerCoral }
+    if tenths >= 100 { return OhMyMacTheme.brewAmber }
+    return OhMyMacTheme.ink
+  }
+
+  /// 根据常驻物理内存占用字节数返回内存负载语义强调色。
+  public static func memoryLoadTint(_ bytes: UInt64) -> Color {
+    if bytes >= 1_073_741_824 { return OhMyMacTheme.dangerCoral }
+    if bytes >= 536_870_912 { return OhMyMacTheme.brewAmber }
+    return OhMyMacTheme.ink
+  }
 }

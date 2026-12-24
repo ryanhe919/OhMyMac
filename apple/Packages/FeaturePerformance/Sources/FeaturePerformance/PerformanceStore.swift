@@ -4,7 +4,105 @@ import Foundation
 import Observation
 import OhMyMacCore
 
-/// 统筹系统性能维护 8 大例程勾选、流式执行日志、取消中止与前后对比回执的可观测状态容器。
+/// 标识性能维护工作区顶部分段栏的三个治理子模式。
+public enum PerformanceMode: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case maintenance
+  case startupItems
+  case processes
+
+  public var id: String { rawValue }
+
+  /// 返回性能治理子模式面向界面展示的本地化标题。
+  public var displayName: String {
+    switch self {
+    case .maintenance: return L10n.tr("perf.mode.maintenance")
+    case .startupItems: return L10n.tr("perf.mode.startupItems")
+    case .processes: return L10n.tr("perf.mode.processes")
+    }
+  }
+}
+
+/// 标识全局登录与后台项列表的快捷筛选条件。
+public enum StartupItemFilter: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case all
+  case loginItems
+  case backgroundItems
+  case orphaned
+  case running
+
+  public var id: String { rawValue }
+
+  /// 返回启动项筛选条件面向界面展示的本地化短标题。
+  public var displayName: String {
+    switch self {
+    case .all: return L10n.tr("perf.startup.filter.all")
+    case .loginItems: return L10n.tr("perf.startup.filter.loginItems")
+    case .backgroundItems: return L10n.tr("perf.startup.filter.backgroundItems")
+    case .orphaned: return L10n.tr("perf.startup.filter.orphaned")
+    case .running: return L10n.tr("perf.startup.filter.running")
+    }
+  }
+}
+
+/// 标识实时资源大户进程列表的排序维度。
+public enum ProcessSortOrder: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case cpu
+  case memory
+  case hungFirst
+
+  public var id: String { rawValue }
+
+  /// 返回进程排序维度面向界面展示的本地化短标题。
+  public var displayName: String {
+    switch self {
+    case .cpu: return L10n.tr("perf.process.sort.cpu")
+    case .memory: return L10n.tr("perf.process.sort.memory")
+    case .hungFirst: return L10n.tr("perf.process.sort.hungFirst")
+    }
+  }
+}
+
+/// 描述全机后台启动项启停期间待用户授权的管理员密码请求上下文。
+public struct PerformancePendingSudoPrompt: Identifiable, Sendable, Equatable {
+  public let id: UUID
+  public let operationID: String
+  public let label: String
+  public let commandPreview: String
+  public let prompt: String
+  public let attempt: UInt32
+
+  /// 初始化待确认的管理员密码授权请求对象。
+  public init(
+    id: UUID = UUID(),
+    operationID: String,
+    label: String,
+    commandPreview: String,
+    prompt: String,
+    attempt: UInt32
+  ) {
+    self.id = id
+    self.operationID = operationID
+    self.label = label
+    self.commandPreview = commandPreview
+    self.prompt = prompt
+    self.attempt = attempt
+  }
+}
+
+/// 描述待用户二次确认的进程优雅退出或强制终止请求载荷。
+public struct PendingProcessQuitRequest: Identifiable, Sendable, Equatable {
+  public var id: String { "\(process.pid):\(signal.rawValue)" }
+  public let process: ProcessSample
+  public let signal: ProcessSignalKind
+
+  /// 初始化待确认的进程终止请求。
+  public init(process: ProcessSample, signal: ProcessSignalKind) {
+    self.process = process
+    self.signal = signal
+  }
+}
+
+/// 统筹系统性能维护 8 大例程勾选、全局登录与后台项治理及实时高负载进程监控的可观测状态容器。
 @MainActor
 @Observable
 public final class PerformanceStore {
@@ -15,6 +113,7 @@ public final class PerformanceStore {
   private var hasCustomizedSelection: Bool
   private var runningTask: Task<Void, Never>?
 
+  public var mode: PerformanceMode
   public var overview: MaintenanceOverview
   public var selectedTaskIDs: Set<MaintenanceTaskID>
   public var selectedVolumePath: String
@@ -29,15 +128,51 @@ public final class PerformanceStore {
   public var isLogDrawerExpanded: Bool
   public var lastError: String?
 
-  /// 初始化性能维护状态容器；未注入初始概览时保持轻量零阻塞，待视图挂载后异步加载。
+  public var startupInventory: GlobalStartupInventory
+  public internal(set) var hasLoadedStartupItems: Bool
+  public var isLoadingStartupItems = false
+  public var startupFilter: StartupItemFilter = .all
+  public var startupSearchText = ""
+  public var togglingStartupItemIDs: Set<String> = []
+  public var pendingTrashStartupItem: GlobalStartupItem?
+  public var startupNotice: String?
+  public var startupError: String?
+  public var pendingSudoPrompt: PerformancePendingSudoPrompt?
+  internal var pendingSudoContinuation: ((String?) -> Void)?
+  internal var activeLaunchToggleOperationID: String?
+  internal var sudoPasswordValidator:
+    @Sendable (String) async -> MacOSHostServices.AdminPasswordValidationResult
+
+  public var processSnapshot: ProcessSnapshot
+  public internal(set) var hasLoadedProcesses: Bool
+  public var isSamplingProcesses = false
+  public var processSortOrder: ProcessSortOrder = .cpu
+  public var processSearchText = ""
+  public var showProtectedProcesses = true
+  public var autoRefreshProcesses = false
+  public var pendingQuitRequest: PendingProcessQuitRequest?
+  public var processNotice: String?
+  public var processError: String?
+  internal var processRefreshTask: Task<Void, Never>?
+  internal var runningAppOverlayProvider: @MainActor () -> [UInt32: RunningAppProcessOverlay]
+
+  /// 初始化性能维护状态容器；未注入初始数据时保持轻量零阻塞，待视图挂载后异步加载。
   public init(
     engine: any OhMyMacEngineProtocol,
     initialOverview: MaintenanceOverview? = nil,
     initialReport: MaintenanceRunReport? = nil,
     initialLogEvents: [MaintenanceLogEvent] = [],
-    initialLogDrawerExpanded: Bool = false
+    initialLogDrawerExpanded: Bool = false,
+    initialMode: PerformanceMode = .maintenance,
+    initialStartupInventory: GlobalStartupInventory? = nil,
+    initialProcessSnapshot: ProcessSnapshot? = nil,
+    runningAppOverlayProvider: (@MainActor () -> [UInt32: RunningAppProcessOverlay])? = nil,
+    sudoPasswordValidator: (
+      @Sendable (String) async -> MacOSHostServices.AdminPasswordValidationResult
+    )? = nil
   ) {
     self.engine = engine
+    self.mode = initialMode
     let resolvedOverview = initialOverview ?? MaintenanceOverview()
     self.overview = resolvedOverview
     self.hasLoadedOverview = initialOverview != nil
@@ -54,6 +189,16 @@ public final class PerformanceStore {
     self.logEvents = Self.trimLogsToLimit(initialLogEvents)
     self.totalReceivedLogCount = initialLogEvents.count
     self.isLogDrawerExpanded = initialLogDrawerExpanded
+    self.startupInventory = initialStartupInventory ?? GlobalStartupInventory()
+    self.hasLoadedStartupItems = initialStartupInventory != nil
+    self.processSnapshot = initialProcessSnapshot ?? ProcessSnapshot()
+    self.hasLoadedProcesses = initialProcessSnapshot != nil
+    self.runningAppOverlayProvider =
+      runningAppOverlayProvider
+      ?? { MacOSHostServices.runningApplicationProcessOverlays() }
+    self.sudoPasswordValidator =
+      sudoPasswordValidator
+      ?? { password in await MacOSHostServices.validateAdminPassword(password) }
   }
 
   /// 按目录展示顺序返回当前已勾选的维护任务标识列表。
