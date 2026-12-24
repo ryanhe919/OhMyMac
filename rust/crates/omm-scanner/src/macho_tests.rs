@@ -232,3 +232,136 @@ fn inspect_fat_binary_reads_disk_file_and_skips_symlinks() -> TestResult {
     assert!(inspect_fat_binary(&link_path, "arm64").is_none());
     Ok(())
 }
+
+/// 构造指定魔数与处理器类型的单架构 Mach-O 测试文件头字节流。
+fn build_single_macho_header(magic: u32, cpu_type: u32, big_endian: bool) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(32);
+    push_u32(&mut buf, magic, big_endian);
+    push_u32(&mut buf, cpu_type, big_endian);
+    buf.resize(32, 0);
+    buf
+}
+
+/// 验证单架构与通用二进制的 32 位遗留 Mach-O 识别能精准区分不可运行与现代 64 位架构。
+#[test]
+fn legacy_32bit_macho_detector_classifies_all_arch_combinations() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+
+    let x86_32_path = root.join("legacy_i386");
+    fs::write(
+        &x86_32_path,
+        build_single_macho_header(MH_MAGIC, CPU_TYPE_X86, false),
+    )?;
+    assert!(is_legacy_32bit_macho(&x86_32_path));
+    assert_eq!(
+        detect_macho_architecture(&x86_32_path),
+        BinaryArchitecture::Intel
+    );
+
+    let ppc_32_path = root.join("legacy_ppc");
+    fs::write(
+        &ppc_32_path,
+        build_single_macho_header(MH_MAGIC, CPU_TYPE_POWERPC, true),
+    )?;
+    assert!(is_legacy_32bit_macho(&ppc_32_path));
+    assert_eq!(
+        detect_macho_architecture(&ppc_32_path),
+        BinaryArchitecture::Unknown
+    );
+
+    let fat_32_only_path = root.join("fat_32_only");
+    let mut fat_32_only = build_fat32_header(
+        true,
+        &[
+            (CPU_TYPE_X86, 3, 4096, 8192, 12),
+            (CPU_TYPE_POWERPC, 0, 12_288, 8192, 12),
+        ],
+    );
+    fat_32_only.resize(20_480, 0);
+    fs::write(&fat_32_only_path, &fat_32_only)?;
+    assert!(is_legacy_32bit_macho(&fat_32_only_path));
+    assert_eq!(
+        detect_macho_architecture(&fat_32_only_path),
+        BinaryArchitecture::Intel
+    );
+
+    let fat_32_64_path = root.join("fat_32_and_64");
+    let mut fat_32_64 = build_fat32_header(
+        true,
+        &[
+            (CPU_TYPE_X86, 3, 4096, 8192, 12),
+            (CPU_TYPE_X86_64, 3, 12_288, 8192, 12),
+        ],
+    );
+    fat_32_64.resize(20_480, 0);
+    fs::write(&fat_32_64_path, &fat_32_64)?;
+    assert!(!is_legacy_32bit_macho(&fat_32_64_path));
+
+    let arm64_path = root.join("modern_arm64");
+    fs::write(
+        &arm64_path,
+        build_single_macho_header(MH_MAGIC_64, CPU_TYPE_ARM64, false),
+    )?;
+    assert!(!is_legacy_32bit_macho(&arm64_path));
+    assert_eq!(
+        detect_macho_architecture(&arm64_path),
+        BinaryArchitecture::AppleSilicon
+    );
+
+    let x64_path = root.join("modern_x86_64");
+    fs::write(
+        &x64_path,
+        build_single_macho_header(MH_MAGIC_64, CPU_TYPE_X86_64, false),
+    )?;
+    assert!(!is_legacy_32bit_macho(&x64_path));
+    assert_eq!(
+        detect_macho_architecture(&x64_path),
+        BinaryArchitecture::Intel
+    );
+
+    let script_path = root.join("launcher.sh");
+    fs::write(&script_path, "#!/bin/sh\nexit 0\n")?;
+    assert!(!is_legacy_32bit_macho(&script_path));
+    assert_eq!(
+        detect_macho_architecture(&script_path),
+        BinaryArchitecture::ArchIndependent
+    );
+
+    assert!(!is_legacy_32bit_macho(&root.join("missing_binary")));
+    Ok(())
+}
+
+/// 验证应用包级 32 位遗留检测支持指定主程序名与目录回退查找。
+#[test]
+fn legacy_32bit_app_detector_checks_executable_and_fallback_entries() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+
+    let legacy_app = root.join("OldPPC.app");
+    fs::create_dir_all(legacy_app.join("Contents/MacOS"))?;
+    fs::write(
+        legacy_app.join("Contents/MacOS/OldPPC"),
+        build_single_macho_header(MH_MAGIC, CPU_TYPE_POWERPC, true),
+    )?;
+    assert!(is_legacy_32bit_app(&legacy_app, Some("OldPPC")));
+    assert!(is_legacy_32bit_app(&legacy_app, None));
+
+    let modern_app = root.join("Universal64.app");
+    fs::create_dir_all(modern_app.join("Contents/MacOS"))?;
+    let mut universal = build_fat32_header(
+        true,
+        &[
+            (CPU_TYPE_X86_64, 3, 4096, 8192, 12),
+            (CPU_TYPE_ARM64, 0, 12_288, 8192, 12),
+        ],
+    );
+    universal.resize(20_480, 0);
+    fs::write(modern_app.join("Contents/MacOS/Universal64"), &universal)?;
+    assert!(!is_legacy_32bit_app(&modern_app, Some("Universal64")));
+    assert_eq!(
+        detect_app_macho_profile(&modern_app, Some("Universal64")),
+        (BinaryArchitecture::Universal, false)
+    );
+    Ok(())
+}

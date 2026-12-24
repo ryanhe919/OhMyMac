@@ -126,44 +126,12 @@ pub fn is_macho_file_header(path: &Path) -> bool {
 
 /// 识别单个可执行文件或脚本的处理器架构类型。
 pub fn detect_macho_architecture(binary_path: &Path) -> BinaryArchitecture {
-    let Ok(mut file) = File::open(binary_path) else {
-        return BinaryArchitecture::Unknown;
-    };
-    let mut buf = [0u8; MACHO_HEADER_BUFFER_BYTES];
-    let Ok(n) = file.read(&mut buf) else {
-        return BinaryArchitecture::Unknown;
-    };
-    if n < MIN_MACHO_HEADER_BYTES {
-        return BinaryArchitecture::Unknown;
-    }
+    inspect_macho_profile(binary_path).0
+}
 
-    if &buf[0..2] == b"#!" {
-        return BinaryArchitecture::ArchIndependent;
-    }
-
-    let magic_be = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
-    let magic_le = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-
-    if magic_le == MH_MAGIC_64 || magic_le == MH_MAGIC {
-        let cpu = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-        return classify_cpu_flags(
-            cpu == CPU_TYPE_ARM64,
-            cpu == CPU_TYPE_X86_64 || cpu == CPU_TYPE_X86,
-        );
-    }
-    if magic_be == MH_CIGAM_64 || magic_be == MH_CIGAM {
-        let cpu = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
-        return classify_cpu_flags(
-            cpu == CPU_TYPE_ARM64,
-            cpu == CPU_TYPE_X86_64 || cpu == CPU_TYPE_X86,
-        );
-    }
-
-    if let Some((is_fat64, big_endian)) = detect_fat_format(magic_be) {
-        return parse_fat_architecture(&buf[..n], is_fat64, big_endian);
-    }
-
-    BinaryArchitecture::Unknown
+/// 静态读取单个二进制头部并判断其是否为仅含 32 位架构切片的遗留可执行文件。
+pub fn is_legacy_32bit_macho(binary_path: &Path) -> bool {
+    inspect_macho_profile(binary_path).1
 }
 
 /// 识别应用程序包主可执行文件的处理器架构类型。
@@ -171,26 +139,100 @@ pub fn detect_app_architecture(
     app_path: &Path,
     executable_name: Option<&str>,
 ) -> BinaryArchitecture {
+    detect_app_macho_profile(app_path, executable_name).0
+}
+
+/// 静态检测应用程序包主可执行文件是否为仅含 32 位 Mach-O 切片的遗留应用。
+pub fn is_legacy_32bit_app(app_path: &Path, executable_name: Option<&str>) -> bool {
+    detect_app_macho_profile(app_path, executable_name).1
+}
+
+/// 单次读取应用程序包主可执行文件头并同时返回处理器架构与 32 位遗留标记。
+pub fn detect_app_macho_profile(
+    app_path: &Path,
+    executable_name: Option<&str>,
+) -> (BinaryArchitecture, bool) {
     let macos_dir = app_path.join("Contents/MacOS");
     if let Some(exec) = executable_name {
         let candidate = macos_dir.join(exec);
         if candidate.is_file() {
-            return detect_macho_architecture(&candidate);
+            return inspect_macho_profile(&candidate);
         }
     }
     let Ok(entries) = fs::read_dir(&macos_dir) else {
-        return BinaryArchitecture::Unknown;
+        return (BinaryArchitecture::Unknown, false);
     };
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_file() {
-            let arch = detect_macho_architecture(&p);
-            if arch != BinaryArchitecture::Unknown {
-                return arch;
+            let (arch, is_legacy) = inspect_macho_profile(&p);
+            if arch != BinaryArchitecture::Unknown || is_legacy {
+                return (arch, is_legacy);
             }
         }
     }
-    BinaryArchitecture::Unknown
+    (BinaryArchitecture::Unknown, false)
+}
+
+/// 单次读取可执行文件前部字节并解析其架构分类与 32 位遗留标记。
+fn inspect_macho_profile(binary_path: &Path) -> (BinaryArchitecture, bool) {
+    let Ok(mut file) = File::open(binary_path) else {
+        return (BinaryArchitecture::Unknown, false);
+    };
+    let mut buf = [0u8; MACHO_HEADER_BUFFER_BYTES];
+    let Ok(n) = file.read(&mut buf) else {
+        return (BinaryArchitecture::Unknown, false);
+    };
+    parse_macho_profile_bytes(&buf[..n])
+}
+
+/// 解析内存头部字节缓冲区中的单架构或通用二进制架构分类及 32 位遗留状态。
+fn parse_macho_profile_bytes(buf: &[u8]) -> (BinaryArchitecture, bool) {
+    if buf.len() < MIN_MACHO_HEADER_BYTES {
+        return (BinaryArchitecture::Unknown, false);
+    }
+    if &buf[0..2] == b"#!" {
+        return (BinaryArchitecture::ArchIndependent, false);
+    }
+
+    let magic_be = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    let magic_le = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+
+    if magic_le == MH_MAGIC_64 {
+        let cpu = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        return (classify_single_cpu(cpu), false);
+    }
+    if magic_be == MH_MAGIC_64 {
+        let cpu = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        return (classify_single_cpu(cpu), false);
+    }
+    if magic_le == MH_MAGIC {
+        let cpu = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        return (classify_single_cpu(cpu), is_legacy_32bit_cpu(cpu));
+    }
+    if magic_be == MH_MAGIC {
+        let cpu = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        return (classify_single_cpu(cpu), is_legacy_32bit_cpu(cpu));
+    }
+
+    if let Some((is_fat64, big_endian)) = detect_fat_format(magic_be) {
+        return parse_fat_profile(buf, is_fat64, big_endian);
+    }
+
+    (BinaryArchitecture::Unknown, false)
+}
+
+/// 判断给定 Mach-O 处理器类型是否属于 macOS 不可运行的 32 位遗留架构。
+fn is_legacy_32bit_cpu(cpu_type: u32) -> bool {
+    matches!(cpu_type, CPU_TYPE_X86 | CPU_TYPE_POWERPC)
+}
+
+/// 将单个 Mach-O 处理器类型编号映射为高层二进制架构分类。
+fn classify_single_cpu(cpu_type: u32) -> BinaryArchitecture {
+    classify_cpu_flags(
+        cpu_type == CPU_TYPE_ARM64,
+        cpu_type == CPU_TYPE_X86_64 || cpu_type == CPU_TYPE_X86,
+    )
 }
 
 /// 仅通过读取头部字节解析磁盘上的通用二进制切片尺寸，不触发外部子进程。
@@ -415,19 +457,24 @@ fn read_u64(bytes: &[u8], big_endian: bool) -> u64 {
     }
 }
 
-/// 解析通用二进制文件头中包含的全部处理器架构切片。
-fn parse_fat_architecture(buf: &[u8], is_fat64: bool, big_endian: bool) -> BinaryArchitecture {
+/// 解析通用二进制文件头中的全部处理器架构切片并返回架构类型与 32 位遗留标记。
+fn parse_fat_profile(buf: &[u8], is_fat64: bool, big_endian: bool) -> (BinaryArchitecture, bool) {
     let stride = if is_fat64 {
         FAT64_ARCH_STRIDE
     } else {
         FAT32_ARCH_STRIDE
     };
     let count = read_u32(&buf[4..8], big_endian) as usize;
-    let max_count = count.min(MAX_FAT_ARCH_ENTRIES);
+    if !(1..=MAX_FAT_ARCH_ENTRIES).contains(&count) {
+        return (BinaryArchitecture::Unknown, false);
+    }
 
     let mut has_arm64 = false;
     let mut has_intel = false;
-    for i in 0..max_count {
+    let mut has_legacy_32bit = false;
+    let mut has_non_32bit = false;
+
+    for i in 0..count {
         let offset = FAT_ARCH_TABLE_OFFSET + i * stride;
         if offset + 4 > buf.len() {
             break;
@@ -435,11 +482,23 @@ fn parse_fat_architecture(buf: &[u8], is_fat64: bool, big_endian: bool) -> Binar
         let cpu = read_u32(&buf[offset..offset + 4], big_endian);
         if cpu == CPU_TYPE_ARM64 {
             has_arm64 = true;
-        } else if cpu == CPU_TYPE_X86_64 || cpu == CPU_TYPE_X86 {
+            has_non_32bit = true;
+        } else if cpu == CPU_TYPE_X86_64 {
             has_intel = true;
+            has_non_32bit = true;
+        } else if is_legacy_32bit_cpu(cpu) {
+            if cpu == CPU_TYPE_X86 {
+                has_intel = true;
+            }
+            has_legacy_32bit = true;
+        } else {
+            has_non_32bit = true;
         }
     }
-    classify_cpu_flags(has_arm64, has_intel)
+    (
+        classify_cpu_flags(has_arm64, has_intel),
+        has_legacy_32bit && !has_non_32bit,
+    )
 }
 
 /// 根据是否包含 Apple Silicon 与 Intel 架构标记归类架构结果。

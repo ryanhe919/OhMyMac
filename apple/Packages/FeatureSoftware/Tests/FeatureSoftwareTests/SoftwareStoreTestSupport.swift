@@ -236,7 +236,11 @@ final class UnitTestEngine: OhMyMacEngineProtocol, @unchecked Sendable {
           brewToken: item.brewToken,
           installedOnRequest: item.installedOnRequest,
           isPinned: pin,
-          masAppID: item.masAppID
+          masAppID: item.masAppID,
+          codeSignStatus: item.codeSignStatus,
+          signingTeamID: item.signingTeamID,
+          notarizationStatus: item.notarizationStatus,
+          isLegacy32Bit: item.isLegacy32Bit
         )
       }
       outdatedStorage = outdatedStorage.map { entry in

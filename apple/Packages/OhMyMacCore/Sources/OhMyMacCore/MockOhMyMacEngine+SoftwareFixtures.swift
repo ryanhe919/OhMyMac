@@ -39,7 +39,10 @@ extension MockOhMyMacEngine {
       diskBytes: 68_400_000,
       isProtected: false,
       sparkleFeedURL: "https://sgupd.com/latest/appcast-signed.xml",
-      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 3600 * 12)
+      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 3600 * 12),
+      codeSignStatus: .signedValid,
+      signingTeamID: "3377234567",
+      notarizationStatus: .notarized
     ),
     SoftwareItem(
       id: "app:/Applications/Xcode.app",
@@ -51,7 +54,9 @@ extension MockOhMyMacEngine {
       architecture: .universal,
       diskBytes: 12_800_000_000,
       isProtected: false,
-      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 3600 * 48)
+      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 3600 * 48),
+      codeSignStatus: .signedValid,
+      notarizationStatus: .notarized
     ),
     SoftwareItem(
       id: "app:/Applications/Raycast.app",
@@ -65,7 +70,10 @@ extension MockOhMyMacEngine {
       isProtected: false,
       brewToken: "raycast",
       installedOnRequest: true,
-      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 3600 * 6)
+      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 3600 * 6),
+      codeSignStatus: .signedValid,
+      signingTeamID: "SY64MV22J9",
+      notarizationStatus: .notarized
     ),
     SoftwareItem(
       id: "brew:formula:ripgrep",
@@ -100,7 +108,68 @@ extension MockOhMyMacEngine {
       installPath: "/System/Applications/Safari.app",
       architecture: .appleSilicon,
       diskBytes: 42_000_000,
-      isProtected: true
+      isProtected: true,
+      codeSignStatus: .signedValid,
+      notarizationStatus: .systemBuiltIn
+    ),
+  ]
+
+  public static let securityAndLegacyFixtureItems: [SoftwareItem] = [  // 安全风险与遗留应用夹具
+    SoftwareItem(
+      id: "app:/Applications/UnsignedTool.app",
+      name: "UnsignedTool",
+      bundleID: "com.example.unsignedtool",
+      version: "0.9.1",
+      source: .appBundle,
+      installPath: "/Applications/UnsignedTool.app",
+      architecture: .appleSilicon,
+      diskBytes: 24_000_000,
+      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 35 * 24 * 3_600),
+      codeSignStatus: .unsigned,
+      notarizationStatus: .notNotarized
+    ),
+    SoftwareItem(
+      id: "app:/Applications/TamperedSuite.app",
+      name: "TamperedSuite",
+      bundleID: "com.example.tamperedsuite",
+      version: "2.4.0",
+      source: .appBundle,
+      installPath: "/Applications/TamperedSuite.app",
+      architecture: .universal,
+      diskBytes: 156_000_000,
+      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 10 * 24 * 3_600),
+      codeSignStatus: .brokenSignature,
+      signingTeamID: "BROKEN1234",
+      notarizationStatus: .notNotarized
+    ),
+    SoftwareItem(
+      id: "app:/Applications/UnnotarizedHelper.app",
+      name: "UnnotarizedHelper",
+      bundleID: "com.example.unnotarized",
+      version: "1.3.0",
+      source: .homebrewCask,
+      installPath: "/Applications/UnnotarizedHelper.app",
+      architecture: .intel,
+      diskBytes: 92_000_000,
+      brewToken: "unnotarized-helper",
+      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 100 * 24 * 3_600),
+      codeSignStatus: .signedValid,
+      signingTeamID: "DEV9988776",
+      notarizationStatus: .notNotarized
+    ),
+    SoftwareItem(
+      id: "app:/Applications/Classic32Bit.app",
+      name: "Classic32Bit",
+      bundleID: "com.example.classic32",
+      version: "3.0.2",
+      source: .appBundle,
+      installPath: "/Applications/Classic32Bit.app",
+      architecture: .intel,
+      diskBytes: 64_000_000,
+      lastUsedEpoch: UInt64(Date().timeIntervalSince1970 - 200 * 24 * 3_600),
+      codeSignStatus: .adHoc,
+      notarizationStatus: .notNotarized,
+      isLegacy32Bit: true
     ),
   ]
 

@@ -21,9 +21,10 @@ pub use smart_care::{
 };
 pub use software::{
     AppCacheSummary, AppStorageBreakdown, ArtifactCategory, AssociatedArtifact, BinaryArchitecture,
-    BrewOutdatedEntry, ConfidenceLevel, CoreHealthInfo, GlobalSpaceReport, InstallSource,
-    LaunchItemRecord, LaunchItemScope, MasOutdatedEntry, OperationLogEvent, OrphanLeftoverGroup,
-    ScanProgressEvent, SoftwareItem, SoftwareProvider, SudoPromptRequest,
+    BrewOutdatedEntry, CodeSignStatus, ConfidenceLevel, CoreHealthInfo, GlobalSpaceReport,
+    InstallSource, LaunchItemRecord, LaunchItemScope, MasOutdatedEntry, NotarizationStatus,
+    OperationLogEvent, OrphanLeftoverGroup, ScanProgressEvent, SoftwareItem, SoftwareProvider,
+    SudoPromptRequest,
 };
 pub use storage::{
     ActivityEvent, ActivityModule, ActivityStatus, ActivitySummary, IgnoreMatchKind, IgnoreRule,

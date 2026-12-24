@@ -4,11 +4,13 @@ use std::error::Error;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use omm_domain::{DomainError, LaunchItemScope};
+use omm_domain::{CodeSignStatus, DomainError, LaunchItemScope, NotarizationStatus};
 use omm_engine::{
     BrewAdoptCaskRequest, BrewInstallRequest, LaunchItemToggleRequest, OhMyMacEngine,
 };
+use omm_providers::AppBundleProvider;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -441,5 +443,101 @@ async fn pkg_installer_rejects_malicious_and_invalid_paths() -> TestResult {
         engine.validate_removable_path(Path::new("/Applications/../tmp/escape.pkg")),
         Err(DomainError::ProtectedPath { .. })
     ));
+    Ok(())
+}
+
+/// 验证引擎代码签名安全采集抵御含 Shell 元字符的恶意应用名并准确识别被篡改的签名破坏包。
+#[tokio::test]
+async fn software_security_enrichment_blocks_shell_injection_and_detects_tampering() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let canary = root.join("engine_sig_canary.txt");
+
+    let crafted_name = format!(
+        "Evil$(touch {});`touch {}`.app",
+        canary.display(),
+        canary.display()
+    );
+    let crafted_app = root.join(&crafted_name);
+    fs::create_dir_all(crafted_app.join("Contents/MacOS"))?;
+    fs::write(
+        crafted_app.join("Contents/Info.plist"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+         <key>CFBundleExecutable</key><string>Evil</string>\
+         <key>CFBundleIdentifier</key><string>com.example.evil</string>\
+         <key>CFBundlePackageType</key><string>APPL</string>\
+         </dict></plist>",
+    )?;
+    let evil_bin = crafted_app.join("Contents/MacOS/Evil");
+    fs::write(&evil_bin, "#!/bin/sh\nexit 0\n")?;
+    let mut evil_perms = fs::metadata(&evil_bin)?.permissions();
+    evil_perms.set_mode(0o755);
+    fs::set_permissions(&evil_bin, evil_perms)?;
+
+    let tampered_app = root.join("TamperedGuard.app");
+    fs::create_dir_all(tampered_app.join("Contents/MacOS"))?;
+    fs::create_dir_all(tampered_app.join("Contents/Resources"))?;
+    fs::write(
+        tampered_app.join("Contents/Info.plist"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+         <key>CFBundleExecutable</key><string>TamperedGuard</string>\
+         <key>CFBundleIdentifier</key><string>com.example.tampered</string>\
+         <key>CFBundlePackageType</key><string>APPL</string>\
+         </dict></plist>",
+    )?;
+    let bin = tampered_app.join("Contents/MacOS/TamperedGuard");
+    fs::write(&bin, "#!/bin/sh\nexit 0\n")?;
+    let mut perms = fs::metadata(&bin)?.permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&bin, perms)?;
+    fs::write(
+        tampered_app.join("Contents/Resources/payload.txt"),
+        b"clean",
+    )?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--"])
+            .arg(&tampered_app)
+            .output()?;
+        assert!(signed.status.success());
+        fs::write(
+            tampered_app.join("Contents/Resources/payload.txt"),
+            b"tampered-after-sign",
+        )?;
+    }
+
+    let engine =
+        OhMyMacEngine::with_providers(vec![Arc::new(AppBundleProvider::with_roots(vec![root]))]);
+    let _ = engine.scan_all(|_| {}).await?;
+    let enriched = engine
+        .enrich_software_security_metadata(None, Some("op-sec-tamper".to_string()))
+        .await?;
+
+    assert!(!canary.exists(), "shell metacharacters must never execute");
+
+    #[cfg(target_os = "macos")]
+    {
+        let tampered = enriched
+            .iter()
+            .find(|item| item.bundle_id.as_deref() == Some("com.example.tampered"))
+            .ok_or("expected tampered app in enriched results")?;
+        assert_eq!(tampered.code_sign_status, CodeSignStatus::BrokenSignature);
+        assert_eq!(
+            tampered.notarization_status,
+            NotarizationStatus::NotNotarized
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (
+            enriched,
+            CodeSignStatus::Unknown,
+            NotarizationStatus::Unknown,
+        );
+    }
     Ok(())
 }

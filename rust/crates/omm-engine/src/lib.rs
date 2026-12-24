@@ -13,6 +13,7 @@ mod smart_care;
 mod smart_care_cards;
 mod smart_care_prune;
 mod smart_care_score;
+mod software_security;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,7 @@ pub use smart_care::SmartCareOrchestrator;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -47,6 +49,8 @@ pub struct OhMyMacEngine {
     last_smart_care: RwLock<Option<SmartCareReport>>,
     started_at: Instant,
     cancellations: Mutex<HashMap<String, Arc<CancellationSignal>>>,
+    inventory_write_lock: Mutex<()>,
+    inventory_generation: AtomicU64,
 }
 
 impl OhMyMacEngine {
@@ -66,6 +70,8 @@ impl OhMyMacEngine {
             last_smart_care: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
+            inventory_write_lock: Mutex::new(()),
+            inventory_generation: AtomicU64::new(0),
         };
         engine.migrate_legacy_cleanup_ignores();
         engine
@@ -104,6 +110,8 @@ impl OhMyMacEngine {
             last_smart_care: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
+            inventory_write_lock: Mutex::new(()),
+            inventory_generation: AtomicU64::new(0),
         }
     }
 
@@ -186,8 +194,17 @@ impl OhMyMacEngine {
         let mut merged = merge_software_items(all_items);
         enrich_mas_app_ids(&mut merged).await;
         merged.sort_by_key(|a| a.name.to_lowercase());
-        self.storage.replace_all(merged.clone());
-        self.persist_software_snapshot(&merged);
+        let fingerprints = software_security::compute_inventory_fingerprints_async(&merged).await;
+        {
+            let _guard = self
+                .inventory_write_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.preserve_cached_security_metadata(&mut merged, &fingerprints);
+            self.inventory_generation.fetch_add(1, Ordering::SeqCst);
+            self.storage.replace_all(merged.clone());
+            self.persist_software_snapshot(&merged);
+        }
 
         on_progress(ScanProgressEvent {
             stage: "completed".to_string(),

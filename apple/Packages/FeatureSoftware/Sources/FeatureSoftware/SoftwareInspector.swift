@@ -104,8 +104,8 @@ struct SoftwareInspector: View {
           VStack(spacing: 0) {
             pair(
               L10n.tr("inspector.arch"),
-              item.architecture == .unknown
-                ? L10n.tr("common.unknown") : item.architecture.displayName
+              architectureDisplayText,
+              highlight: architectureHighlightColor
             )
             if let identifier = item.bundleID {
               pair("Bundle ID", identifier, technical: true)
@@ -127,6 +127,10 @@ struct SoftwareInspector: View {
             )
           }
           .padding(.vertical, 8)
+          if item.isAppBundleCandidate {
+            MacRule()
+            securityMetadataSection
+          }
           MacRule()
           if item.source != .homebrewFormula {
             governanceSection

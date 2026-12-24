@@ -4,6 +4,104 @@ import Foundation
 import OhMyMacCore
 
 extension SoftwareStore {
+  private static let resettableCategories: Set<ArtifactCategory> = [  // 重置应用允许清理分类
+    .preferences,
+    .cache,
+    .logs,
+    .userData,
+    .container,
+    .groupContainer,
+    .shipItUpdater,
+  ]
+
+  /// 发起显式一键应用重置流程：严禁移除应用本体，仅将偏好、缓存与用户数据提交废纸篓确认。
+  public func requestResetApp(_ item: SoftwareItem) async {
+    guard !isUpgrading, !isMovingToTrash else {
+      lastError = L10n.tr("store.error.upgradeRunningBeforeTrash")
+      return
+    }
+    guard !item.isProtected, item.source != .system, item.source != .homebrewFormula else {
+      lastError = L10n.tr("store.error.resetProtectedApp", item.name)
+      return
+    }
+
+    await loadBreakdown(for: item, force: true)
+    guard let breakdown = breakdowns[item.id] else {
+      lastError = L10n.tr("store.error.noResettableFiles", item.name)
+      return
+    }
+
+    let resetArtifacts = Self.filterResettableArtifacts(for: item, from: breakdown.artifacts)
+    guard !resetArtifacts.isEmpty else {
+      lastError = L10n.tr("store.error.noResettableFiles", item.name)
+      return
+    }
+
+    await prepareTrashConfirmation(
+      artifacts: resetArtifacts,
+      title: L10n.tr("cleaner.confirm.resetTitle", item.name),
+      subtitle: L10n.tr("cleaner.confirm.resetSubtitle"),
+      isDestructiveUninstall: false,
+      isDestructiveReset: true,
+      relatedApps: [item]
+    )
+  }
+
+  /// 过滤出可安全用于应用重置的精确关联数据，严格排除 .app 本体、包内路径及包含应用的父目录。
+  public static func filterResettableArtifacts(
+    for item: SoftwareItem,
+    from artifacts: [AssociatedArtifact]
+  ) -> [AssociatedArtifact] {
+    guard !item.isProtected, item.source != .system, item.source != .homebrewFormula else {
+      return []
+    }
+    return artifacts.filter { artifact in
+      guard artifact.category != .appBinary,
+        Self.resettableCategories.contains(artifact.category),
+        artifact.confidence == .exact,
+        artifact.isSelectableForRemoval
+      else {
+        return false
+      }
+      return !Self.pathOverlapsAppBundle(artifact.path, item: item)
+    }
+  }
+
+  /// 按 APFS 大小写不敏感与符号链接规范路径检测候选路径是否与应用包重合、为其子路径或为其父目录。
+  public static func pathOverlapsAppBundle(_ artifactPath: String, item: SoftwareItem) -> Bool {
+    let bundleVariants = [item.installPath, item.resolvedPath]
+      .compactMap { $0 }
+      .filter { !$0.isEmpty }
+      .flatMap(Self.normalizedCaseFoldedPathVariants)
+    let artifactVariants = Self.normalizedCaseFoldedPathVariants(artifactPath)
+    for art in artifactVariants {
+      let artPrefix = art == "/" ? "/" : art + "/"
+      for bundle in bundleVariants {
+        let bundlePrefix = bundle == "/" ? "/" : bundle + "/"
+        if art == bundle || art.hasPrefix(bundlePrefix) || bundle.hasPrefix(artPrefix) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  /// 生成路径的标准化与解析符号链接后的小写无尾斜杠变体集合。
+  private static func normalizedCaseFoldedPathVariants(_ rawPath: String) -> [String] {
+    let std = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+    let canon = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL.path
+    let clean: (String) -> String = { path in
+      var trimmed = path
+      while trimmed.count > 1 && trimmed.hasSuffix("/") {
+        trimmed.removeLast()
+      }
+      return trimmed.lowercased()
+    }
+    let first = clean(std)
+    let second = clean(canon)
+    return first == second ? [first] : [first, second]
+  }
+
   /// 检查安全前置条件并发起文件移入废纸篓的确认弹窗请求。
   public func requestTrash(
     artifacts: [AssociatedArtifact],
@@ -18,37 +116,56 @@ extension SoftwareStore {
       return
     }
     guard !artifacts.isEmpty else { return }
-    refreshRunningApplications()
 
     Task { @MainActor in
-      let externalBrew = await MacOSHostServices.isHomebrewProcessRunningAsync()
-      let brewActive = isUpgrading || externalBrew
-      let filteredArtifacts =
-        brewActive
-        ? artifacts.filter { $0.category != .homebrewCache }
-        : artifacts
-      let skippedBrewCache = filteredArtifacts.count < artifacts.count
-
-      if filteredArtifacts.isEmpty, skippedBrewCache {
-        lastError = L10n.tr("store.error.brewCacheSkipped")
-        return
-      }
-
-      let effectiveSubtitle =
-        skippedBrewCache
-        ? L10n.tr("store.status.skippedBrewCacheNote", subtitle)
-        : subtitle
-      let running = relatedApps.filter { isRunning($0) }
-      pendingTrashRequest = TrashConfirmationRequest(
+      await prepareTrashConfirmation(
+        artifacts: artifacts,
         title: title,
-        subtitle: effectiveSubtitle,
+        subtitle: subtitle,
         isDestructiveUninstall: isDestructiveUninstall,
         isDestructiveReset: isDestructiveReset,
-        artifacts: filteredArtifacts,
-        relatedApps: relatedApps,
-        runningApps: running
+        relatedApps: relatedApps
       )
     }
+  }
+
+  /// 异步检查外部 Homebrew 冲突与运行中应用并生成待确认的废纸篓弹窗请求。
+  private func prepareTrashConfirmation(
+    artifacts: [AssociatedArtifact],
+    title: String,
+    subtitle: String,
+    isDestructiveUninstall: Bool,
+    isDestructiveReset: Bool,
+    relatedApps: [SoftwareItem]
+  ) async {
+    refreshRunningApplications()
+    let externalBrew = await MacOSHostServices.isHomebrewProcessRunningAsync()
+    let brewActive = isUpgrading || externalBrew
+    let filteredArtifacts =
+      brewActive
+      ? artifacts.filter { $0.category != .homebrewCache }
+      : artifacts
+    let skippedBrewCache = filteredArtifacts.count < artifacts.count
+
+    if filteredArtifacts.isEmpty, skippedBrewCache {
+      lastError = L10n.tr("store.error.brewCacheSkipped")
+      return
+    }
+
+    let effectiveSubtitle =
+      skippedBrewCache
+      ? L10n.tr("store.status.skippedBrewCacheNote", subtitle)
+      : subtitle
+    let running = relatedApps.filter { isRunning($0) }
+    pendingTrashRequest = TrashConfirmationRequest(
+      title: title,
+      subtitle: effectiveSubtitle,
+      isDestructiveUninstall: isDestructiveUninstall,
+      isDestructiveReset: isDestructiveReset,
+      artifacts: filteredArtifacts,
+      relatedApps: relatedApps,
+      runningApps: running
+    )
   }
 
   /// 收集批量勾选应用的精确关联文件并发起批量卸载确认。
@@ -92,27 +209,36 @@ extension SoftwareStore {
     isMovingToTrash = true
     defer { isMovingToTrash = false }
 
+    let activeRequest = pendingTrashRequest
+    let effectiveRelatedApps = activeRequest?.relatedApps ?? quitRunningApps
+    let effectiveIsAppReset = activeRequest?.isAppReset ?? isDestructiveReset
+
     let (refusedApps, quitFailures) = await terminateRunningAppsForTrash(quitRunningApps)
     let blockedArtifactIDs = collectBlockedArtifactIDs(for: refusedApps, in: artifacts)
     let afterQuitArtifacts = artifacts.filter { !blockedArtifactIDs.contains($0.id) }
+    let (afterResetGuard, resetGuardFailures) = filterArtifactsForResetGuard(
+      afterQuitArtifacts,
+      relatedApps: effectiveRelatedApps,
+      isAppReset: effectiveIsAppReset
+    )
     let (allowedArtifacts, blockedBrewFailures) = await filterArtifactsForActiveBrew(
-      afterQuitArtifacts)
+      afterResetGuard)
 
     let rawReport = await MacOSHostServices.moveArtifactsToTrash(
       allowedArtifacts, validatedBy: engine)
 
     await flushDefaultsCacheIfNeeded(
       artifacts: allowedArtifacts,
-      quitRunningApps: quitRunningApps,
-      refusedApps: refusedApps,
-      isDestructiveReset: isDestructiveReset
+      movedPaths: Set(rawReport.movedPaths),
+      relatedApps: effectiveRelatedApps,
+      refusedApps: refusedApps
     )
 
     let report = TrashExecutionReport(
       movedCount: rawReport.movedCount,
       freedBytes: rawReport.freedBytes,
       movedPaths: rawReport.movedPaths,
-      failures: rawReport.failures + quitFailures + blockedBrewFailures
+      failures: rawReport.failures + quitFailures + resetGuardFailures + blockedBrewFailures
     )
     self.pendingTrashRequest = nil
     self.lastTrashReceipt = report
@@ -120,24 +246,25 @@ extension SoftwareStore {
     self.isBatchSelectionMode = false
 
     let removedBinaries = allowedArtifacts.contains { $0.category == .appBinary }
-    recordTrashActivity(
-      report: report,
-      removedBinaries: removedBinaries,
-      isDestructiveReset: isDestructiveReset
-    )
-    await refreshAfterTrash(removedBinaries: removedBinaries)
+    let actionKind: TrashActionKind =
+      removedBinaries
+      ? .appUninstall
+      : (effectiveIsAppReset ? .appReset : .spaceCleanup)
+    recordTrashActivity(report: report, actionKind: actionKind)
+    await refreshAfterTrash(removedBinaries: removedBinaries, relatedApps: effectiveRelatedApps)
   }
 
   /// 将本次软件卸载、重置或空间清理结果写入持久化活动历史。
   private func recordTrashActivity(
     report: TrashExecutionReport,
-    removedBinaries: Bool,
-    isDestructiveReset: Bool
+    actionKind: TrashActionKind
   ) {
-    let action =
-      removedBinaries
-      ? "app_uninstall"
-      : (isDestructiveReset ? "app_reset" : "space_cleanup")
+    let action: String =
+      switch actionKind {
+      case .appUninstall: "app_uninstall"
+      case .appReset: "reset_app"
+      case .spaceCleanup: "space_cleanup"
+      }
     let status: ActivityStatus
     if report.failures.isEmpty {
       status = .succeeded
@@ -291,31 +418,63 @@ extension SoftwareStore {
     return (allowed, failures)
   }
 
-  /// 在应用重置或清理偏好文件后刷新对应应用的系统偏好缓存。
+  /// 在重置应用执行路径上作为纵深防线拦截图谋移除应用本体、包内文件或包含应用的父目录。
+  private func filterArtifactsForResetGuard(
+    _ artifacts: [AssociatedArtifact],
+    relatedApps: [SoftwareItem],
+    isAppReset: Bool
+  ) -> (allowed: [AssociatedArtifact], failures: [TrashFailure]) {
+    guard isAppReset else { return (artifacts, []) }
+    var allowed: [AssociatedArtifact] = []
+    var failures: [TrashFailure] = []
+    for artifact in artifacts {
+      let overlapsApp = relatedApps.contains { Self.pathOverlapsAppBundle(artifact.path, item: $0) }
+      if artifact.category == .appBinary || overlapsApp {
+        failures.append(
+          TrashFailure(
+            path: artifact.path,
+            reason: L10n.tr("store.error.resetProtectedApp", artifact.displayName)
+          )
+        )
+      } else {
+        allowed.append(artifact)
+      }
+    }
+    return (allowed, failures)
+  }
+
+  /// 仅在应用偏好设置文件确实已移入废纸篓后才刷新对应应用的 cfprefsd 缓存。
   private func flushDefaultsCacheIfNeeded(
     artifacts: [AssociatedArtifact],
-    quitRunningApps: [SoftwareItem],
-    refusedApps: [SoftwareItem],
-    isDestructiveReset: Bool
+    movedPaths: Set<String>,
+    relatedApps: [SoftwareItem],
+    refusedApps: [SoftwareItem]
   ) async {
-    let removedPrefs = artifacts.contains { $0.category == .preferences }
-    guard isDestructiveReset || removedPrefs else { return }
-    let related = pendingTrashRequest?.relatedApps ?? quitRunningApps
+    let movedPrefs = artifacts.filter {
+      $0.category == .preferences && movedPaths.contains($0.path)
+    }
+    guard !movedPrefs.isEmpty else { return }
     let refusedIDs = Set(refusedApps.map(\.id))
-    for app in related where !refusedIDs.contains(app.id) {
-      if let bid = app.bundleID, !bid.isEmpty {
-        _ = try? await engine.clearAppDefaultsCache(bundleID: bid)
-      }
+    for app in relatedApps where !refusedIDs.contains(app.id) {
+      guard let bid = app.bundleID, !bid.isEmpty else { continue }
+      let matchesMovedPref =
+        relatedApps.count == 1
+        || movedPrefs.contains { $0.path.localizedCaseInsensitiveContains(bid) }
+      guard matchesMovedPref else { continue }
+      _ = try? await engine.clearAppDefaultsCache(bundleID: bid)
     }
   }
 
-  /// 在废纸篓操作结束后按是否卸载应用本体刷新对应视图缓存与空间报告。
-  private func refreshAfterTrash(removedBinaries: Bool) async {
+  /// 在废纸篓操作结束后失效全部关联应用明细缓存并按需刷新当前选中应用与空间报告。
+  private func refreshAfterTrash(removedBinaries: Bool, relatedApps: [SoftwareItem]) async {
     if removedBinaries {
       breakdowns.removeAll()
       inspectingFilesForAppID = nil
       await refresh(triggerBackgroundEnrichment: true)
       return
+    }
+    for app in relatedApps {
+      breakdowns.removeValue(forKey: app.id)
     }
     if let focused = inspectingFilesItem ?? selectedItem {
       await loadBreakdown(for: focused, force: true)

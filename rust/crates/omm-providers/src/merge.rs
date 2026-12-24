@@ -87,7 +87,7 @@ fn select_newer_version(app_ver: Option<&str>, cask_ver: Option<&str>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omm_domain::BinaryArchitecture;
+    use omm_domain::{BinaryArchitecture, CodeSignStatus, NotarizationStatus};
 
     /// 验证匹配的应用包与 Cask 合并时保留更晚的自更新版本。
     #[test]
@@ -115,6 +115,10 @@ mod tests {
             last_used_epoch: None,
             app_group_ids: vec![],
             requires_admin_upgrade: false,
+            code_sign_status: CodeSignStatus::Unknown,
+            signing_team_id: None,
+            notarization_status: NotarizationStatus::Unknown,
+            is_legacy_32bit: false,
         };
         let cask = SoftwareItem {
             id: "brew:cask:iterm2".into(),
@@ -139,6 +143,10 @@ mod tests {
             last_used_epoch: None,
             app_group_ids: vec![],
             requires_admin_upgrade: false,
+            code_sign_status: CodeSignStatus::Unknown,
+            signing_team_id: None,
+            notarization_status: NotarizationStatus::Unknown,
+            is_legacy_32bit: false,
         };
 
         let merged = merge_software_items(vec![app, cask]);
@@ -177,6 +185,10 @@ mod tests {
             last_used_epoch: None,
             app_group_ids: vec![],
             requires_admin_upgrade: true,
+            code_sign_status: CodeSignStatus::Unknown,
+            signing_team_id: None,
+            notarization_status: NotarizationStatus::Unknown,
+            is_legacy_32bit: false,
         };
 
         let merged = merge_software_items(vec![pkg_cask]);

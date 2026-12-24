@@ -27,7 +27,11 @@ extension RustOhMyMacEngine {
       caskZapPaths: raw.caskZapPaths,
       lastUsedEpoch: raw.lastUsedEpoch,
       appGroupIDs: raw.appGroupIds,
-      requiresAdminUpgrade: raw.requiresAdminUpgrade
+      requiresAdminUpgrade: raw.requiresAdminUpgrade,
+      codeSignStatus: mapCodeSignStatus(raw.codeSignStatus),
+      signingTeamID: raw.signingTeamId,
+      notarizationStatus: mapNotarizationStatus(raw.notarizationStatus),
+      isLegacy32Bit: raw.isLegacy32bit
     )
   }
 
@@ -219,6 +223,27 @@ extension RustOhMyMacEngine {
     case .intel: .intel
     case .universal: .universal
     case .archIndependent: .archIndependent
+    case .unknown: .unknown
+    }
+  }
+
+  /// 将 FFI 代码签名校验状态枚举映射为领域签名状态枚举
+  private static func mapCodeSignStatus(_ raw: FfiCodeSignStatus) -> CodeSignStatus {
+    switch raw {
+    case .signedValid: .signedValid
+    case .adHoc: .adHoc
+    case .unsigned: .unsigned
+    case .brokenSignature: .brokenSignature
+    case .unknown: .unknown
+    }
+  }
+
+  /// 将 FFI 公证与系统内置状态枚举映射为领域公证状态枚举
+  private static func mapNotarizationStatus(_ raw: FfiNotarizationStatus) -> NotarizationStatus {
+    switch raw {
+    case .notarized: .notarized
+    case .notNotarized: .notNotarized
+    case .systemBuiltIn: .systemBuiltIn
     case .unknown: .unknown
     }
   }

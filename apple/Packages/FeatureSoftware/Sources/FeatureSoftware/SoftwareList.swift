@@ -133,6 +133,9 @@ struct SoftwareList: View {
                   onInspectFiles: { preset in
                     store.openDeepFileCleaner(for: item, preset: preset)
                   },
+                  onResetApp: {
+                    Task { await store.requestResetApp(item) }
+                  },
                   select: {
                     store.selectedItemID = store.selectedItemID == item.id ? nil : item.id
                     if !layout.floatingInspector { focused.wrappedValue = true }
@@ -259,6 +262,7 @@ private struct SoftwareRow: View {
   let inset: CGFloat
   let onToggleBatch: () -> Void
   let onInspectFiles: (CleanerInitialPreset) -> Void
+  let onResetApp: () -> Void
   let select: () -> Void
 
   @State private var hovered = false
@@ -282,6 +286,23 @@ private struct SoftwareRow: View {
   private var sizeLabel: String {
     guard let bytes = totalBytes else { return L10n.tr("common.unknown") }
     return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+  }
+
+  private var rowRiskBadge: (text: String, symbol: String, tint: Color)? {
+    if item.codeSignStatus == .brokenSignature {
+      return (
+        L10n.tr("software.row.badge.brokenSignature"),
+        "exclamationmark.shield.fill",
+        Theme.dangerCoral
+      )
+    }
+    if item.codeSignStatus == .unsigned {
+      return (L10n.tr("software.row.badge.unsigned"), "shield.slash", Theme.brewAmber)
+    }
+    if item.isLegacy32Bit {
+      return (L10n.tr("software.row.badge.legacy32Bit"), "cpu", Theme.dangerCoral)
+    }
+    return nil
   }
 
   var body: some View {
@@ -310,8 +331,23 @@ private struct SoftwareRow: View {
           }
 
           VStack(alignment: .leading, spacing: 2.5) {
-            TruncatedTooltipText(
-              item.name, font: .system(size: 13.5, weight: .medium), color: Theme.ink)
+            HStack(spacing: 6) {
+              TruncatedTooltipText(
+                item.name, font: .system(size: 13.5, weight: .medium), color: Theme.ink)
+              if let risk = rowRiskBadge {
+                HStack(spacing: 3) {
+                  Image(systemName: risk.symbol)
+                    .font(.system(size: 8.5, weight: .semibold))
+                  Text(risk.text)
+                    .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(risk.tint)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(risk.tint.opacity(0.13), in: Capsule())
+                .fixedSize()
+              }
+            }
             TruncatedTooltipText(subtitleText, font: .system(size: 11.5), color: Theme.detail)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -360,9 +396,11 @@ private struct SoftwareRow: View {
       Button(L10n.tr("software.row.context.files"), systemImage: "folder.badge.minus") {
         onInspectFiles(.cachesOnly)
       }
-      if !item.isProtected {
-        Button(L10n.tr("software.row.context.reset"), systemImage: "arrow.counterclockwise") {
-          onInspectFiles(.resetApp)
+      if !item.isProtected && item.source != .system {
+        if item.source != .homebrewFormula {
+          Button(L10n.tr("software.row.context.reset"), systemImage: "arrow.counterclockwise") {
+            onResetApp()
+          }
         }
         Button(L10n.tr("software.row.context.uninstall"), systemImage: "trash", role: .destructive)
         {

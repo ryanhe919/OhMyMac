@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use omm_domain::{BinaryArchitecture, InstallSource, SoftwareItem, SoftwareProvider};
+use omm_domain::{
+    BinaryArchitecture, CodeSignStatus, InstallSource, NotarizationStatus, SoftwareItem,
+    SoftwareProvider,
+};
 use omm_providers::{
     AppBundleProvider, HomebrewProvider, merge_software_items, parse_cask_receipt,
     parse_mas_list_output,
@@ -75,6 +78,10 @@ fn make_software_item(
         last_used_epoch: None,
         app_group_ids: Vec::new(),
         requires_admin_upgrade: false,
+        code_sign_status: CodeSignStatus::Unknown,
+        signing_team_id: None,
+        notarization_status: NotarizationStatus::Unknown,
+        is_legacy_32bit: false,
     }
 }
 

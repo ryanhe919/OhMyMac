@@ -315,10 +315,13 @@ extension AssociatedFilesCleanerView {
           .map(\.id)
       )
     case .resetApp:
+      guard canResetTarget else {
+        selectedArtifactIDs.removeAll()
+        activePreset = nil
+        return
+      }
       selectedArtifactIDs = Set(
-        selectable
-          .filter { $0.category != .appBinary && $0.confidence == .exact }
-          .map(\.id)
+        SoftwareStore.filterResettableArtifacts(for: target, from: artifacts).map(\.id)
       )
     case .fullUninstall:
       selectedArtifactIDs = Set(

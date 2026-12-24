@@ -54,6 +54,42 @@ public enum BinaryArchitecture: String, Sendable, CaseIterable {
   }
 }
 
+/// 应用程序静态代码签名的客观技术校验状态
+public enum CodeSignStatus: String, Sendable, CaseIterable, Hashable {
+  case signedValid = "signed_valid"
+  case adHoc = "ad_hoc"
+  case unsigned = "unsigned"
+  case brokenSignature = "broken_signature"
+  case unknown = "unknown"
+
+  public var displayName: String {
+    switch self {
+    case .signedValid: L10n.tr("security.codesign.signedValid")
+    case .adHoc: L10n.tr("security.codesign.adHoc")
+    case .unsigned: L10n.tr("security.codesign.unsigned")
+    case .brokenSignature: L10n.tr("security.codesign.brokenSignature")
+    case .unknown: L10n.tr("security.codesign.unknown")
+    }
+  }
+}
+
+/// 应用程序的 Apple 公证与系统内置信任状态
+public enum NotarizationStatus: String, Sendable, CaseIterable, Hashable {
+  case notarized = "notarized"
+  case notNotarized = "not_notarized"
+  case systemBuiltIn = "system_built_in"
+  case unknown = "unknown"
+
+  public var displayName: String {
+    switch self {
+    case .notarized: L10n.tr("security.notarization.notarized")
+    case .notNotarized: L10n.tr("security.notarization.notNotarized")
+    case .systemBuiltIn: L10n.tr("security.notarization.systemBuiltIn")
+    case .unknown: L10n.tr("security.notarization.unknown")
+    }
+  }
+}
+
 /// 跨功能模块共享的已安装软件领域模型
 public struct SoftwareItem: Identifiable, Hashable, Sendable {
   public let id: String
@@ -78,6 +114,10 @@ public struct SoftwareItem: Identifiable, Hashable, Sendable {
   public let lastUsedEpoch: UInt64?
   public let appGroupIDs: [String]
   public let requiresAdminUpgrade: Bool
+  public let codeSignStatus: CodeSignStatus
+  public let signingTeamID: String?
+  public let notarizationStatus: NotarizationStatus
+  public let isLegacy32Bit: Bool
 
   /// 创建已安装软件领域模型实例
   public init(
@@ -102,7 +142,11 @@ public struct SoftwareItem: Identifiable, Hashable, Sendable {
     caskZapPaths: [String] = [],
     lastUsedEpoch: UInt64? = nil,
     appGroupIDs: [String] = [],
-    requiresAdminUpgrade: Bool = false
+    requiresAdminUpgrade: Bool = false,
+    codeSignStatus: CodeSignStatus = .unknown,
+    signingTeamID: String? = nil,
+    notarizationStatus: NotarizationStatus = .unknown,
+    isLegacy32Bit: Bool = false
   ) {
     self.id = id
     self.name = name
@@ -126,6 +170,10 @@ public struct SoftwareItem: Identifiable, Hashable, Sendable {
     self.lastUsedEpoch = lastUsedEpoch
     self.appGroupIDs = appGroupIDs
     self.requiresAdminUpgrade = requiresAdminUpgrade
+    self.codeSignStatus = codeSignStatus
+    self.signingTeamID = signingTeamID
+    self.notarizationStatus = notarizationStatus
+    self.isLegacy32Bit = isLegacy32Bit
   }
 
   public var stableRuleKey: String {
@@ -154,6 +202,69 @@ public struct SoftwareItem: Identifiable, Hashable, Sendable {
       return Date().timeIntervalSince(used) >= 90 * 24 * 3600
     }
     return false
+  }
+
+  /// 判断当前非系统应用是否已达到或超过指定闲置天数阈值
+  public func isUnused(forAtLeastDays days: Int, referenceDate: Date = Date()) -> Bool {
+    guard source != .system, source != .homebrewFormula, days > 0, let used = lastUsedDate else {
+      return false
+    }
+    return referenceDate.timeIntervalSince(used) >= TimeInterval(days) * 24 * 3_600
+  }
+
+  public var isLegacyArchitecture: Bool {
+    if isLegacy32Bit { return true }
+    #if arch(arm64)
+      return architecture == .intel
+    #else
+      return false
+    #endif
+  }
+
+  public var hasObjectiveSignatureRisk: Bool {
+    codeSignStatus == .unsigned
+      || codeSignStatus == .brokenSignature
+      || (notarizationStatus == .notNotarized && source != .system)
+  }
+
+  public var isAppBundleCandidate: Bool {
+    source != .homebrewFormula && installPath.hasSuffix(".app")
+  }
+
+  /// 返回替换安全元数据字段后的软件条目副本
+  public func withSecurityMetadata(
+    codeSignStatus: CodeSignStatus,
+    signingTeamID: String?,
+    notarizationStatus: NotarizationStatus
+  ) -> SoftwareItem {
+    SoftwareItem(
+      id: id,
+      name: name,
+      bundleID: bundleID,
+      version: version,
+      bundleVersion: bundleVersion,
+      source: source,
+      installPath: installPath,
+      resolvedPath: resolvedPath,
+      architecture: architecture,
+      diskBytes: diskBytes,
+      isProtected: isProtected,
+      brewToken: brewToken,
+      brewTap: brewTap,
+      installedOnRequest: installedOnRequest,
+      isPinned: isPinned,
+      masAppID: masAppID,
+      sparkleFeedURL: sparkleFeedURL,
+      sparklePublicEDKey: sparklePublicEDKey,
+      caskZapPaths: caskZapPaths,
+      lastUsedEpoch: lastUsedEpoch,
+      appGroupIDs: appGroupIDs,
+      requiresAdminUpgrade: requiresAdminUpgrade,
+      codeSignStatus: codeSignStatus,
+      signingTeamID: signingTeamID,
+      notarizationStatus: notarizationStatus,
+      isLegacy32Bit: isLegacy32Bit
+    )
   }
 }
 

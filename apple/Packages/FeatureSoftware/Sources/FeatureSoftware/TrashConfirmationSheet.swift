@@ -29,7 +29,9 @@ public struct TrashConfirmationSheet: View {
     self.onCancel = onCancel
     _selectedIDs = State(
       initialValue: Set(request.artifacts.filter(\.isSelectableForRemoval).map(\.id)))
-    _quitRunningBeforeClean = State(initialValue: request.isDestructiveAction)
+    _quitRunningBeforeClean = State(
+      initialValue: request.isDestructiveAction
+        || request.artifacts.contains { !$0.category.isSafeCache })
   }
 
   private var exactItems: [AssociatedArtifact] {
@@ -96,7 +98,7 @@ public struct TrashConfirmationSheet: View {
     {
       return L10n.tr("trash.confirm.uninstall")
     }
-    if request.isDestructiveReset {
+    if request.isAppReset {
       return L10n.tr("trash.confirm.reset")
     }
     return L10n.tr("trash.confirm.move")
@@ -125,25 +127,31 @@ public struct TrashConfirmationSheet: View {
       }
       .padding(.bottom, 14)
 
-      if request.isDestructiveReset {
-        HStack(alignment: .top, spacing: 8) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(Theme.dangerCoral)
-            .padding(.top, 1.5)
-          Text(L10n.tr("trash.resetWarning"))
-            .font(.system(size: 12))
-            .foregroundStyle(Theme.ink)
-            .fixedSize(horizontal: false, vertical: true)
+      if request.isAppReset {
+        HStack(alignment: .top, spacing: 9) {
+          Image(systemName: "arrow.counterclockwise.circle.fill")
+            .font(.system(size: 15))
+            .foregroundStyle(Theme.brewAmber)
+            .padding(.top, 1)
+          VStack(alignment: .leading, spacing: 3) {
+            Text(L10n.tr("trash.resetBannerTitle"))
+              .font(.system(size: 12.5, weight: .semibold))
+              .foregroundStyle(Theme.ink)
+            Text(L10n.tr("trash.resetWarning"))
+              .font(.system(size: 12))
+              .foregroundStyle(Theme.detail)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-          Theme.dangerCoral.opacity(0.10),
+          Theme.brewAmber.opacity(0.11),
           in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
           RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(
-            Theme.dangerCoral.opacity(0.24), lineWidth: 0.8)
+            Theme.brewAmber.opacity(0.28), lineWidth: 0.8)
         )
         .padding(.bottom, 12)
       }

@@ -15,6 +15,11 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func scanSoftware(
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> [SoftwareItem]
+  /// 异步采集应用包的静态代码签名、Team ID 与公证状态并更新缓存
+  func enrichSoftwareSecurityMetadata(
+    appIDs: [String]?,
+    operationID: String?
+  ) async throws -> [SoftwareItem]
   /// 校验指定路径是否允许执行移除或移入废纸篓操作
   func validateRemovablePath(_ path: String) throws -> Bool
   /// 分析指定应用程序的本体、缓存、用户数据及关联产物占用
@@ -144,6 +149,14 @@ public protocol OhMyMacEngineProtocol: Sendable {
 }
 
 extension OhMyMacEngineProtocol {
+  /// 默认直接返回当前缓存软件清单而不触发外部代码签名校验
+  public func enrichSoftwareSecurityMetadata(
+    appIDs: [String]?,
+    operationID: String?
+  ) async throws -> [SoftwareItem] {
+    cachedSoftware()
+  }
+
   /// 返回默认的深度清理配置
   public func cleanupConfig() -> CleanupConfig { CleanupConfig() }
 

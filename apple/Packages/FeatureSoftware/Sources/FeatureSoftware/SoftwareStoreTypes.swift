@@ -20,11 +20,27 @@ public enum AppManagementMode: String, CaseIterable, Identifiable, Sendable {
   }
 }
 
-/// 全部应用视图顶部快捷洞察卡片对应的筛选维度。
+/// 全部应用视图顶部快捷洞察卡片与风险筛选芯片对应的筛选维度。
 public enum QuickInsightFilter: Equatable, Sendable {
   case none
   case updatable
   case largeOrUnused
+  case unused
+  case legacy
+  case signatureRisk
+}
+
+/// 长期未用快捷筛选支持的可自定义闲置天数阈值。
+public enum UnusedDaysThreshold: Int, CaseIterable, Identifiable, Sendable {
+  case days30 = 30
+  case days90 = 90
+  case days180 = 180
+
+  public var id: Int { rawValue }
+
+  public var displayName: String {
+    L10n.tr("software.filter.unusedDays", rawValue)
+  }
 }
 
 /// 进入单应用深层关联文件清理页时的默认勾选预设。
@@ -161,11 +177,19 @@ public struct PendingSudoPrompt: Identifiable, Sendable {
   }
 }
 
+/// 标识废纸篓移入确认弹窗对应的业务动作语义。
+public enum TrashActionKind: String, Sendable {
+  case spaceCleanup
+  case appReset
+  case appUninstall
+}
+
 /// 移入废纸篓前用于安全确认的文件清单与风险上下文。
 public struct TrashConfirmationRequest: Identifiable, Sendable {
   public let id = UUID()
   public let title: String
   public let subtitle: String
+  public let actionKind: TrashActionKind
   public let isDestructiveUninstall: Bool
   public let isDestructiveReset: Bool
   public let artifacts: [AssociatedArtifact]
@@ -178,17 +202,27 @@ public struct TrashConfirmationRequest: Identifiable, Sendable {
     subtitle: String,
     isDestructiveUninstall: Bool,
     isDestructiveReset: Bool = false,
+    actionKind: TrashActionKind? = nil,
     artifacts: [AssociatedArtifact],
     relatedApps: [SoftwareItem],
     runningApps: [SoftwareItem]
   ) {
     self.title = title
     self.subtitle = subtitle
+    self.actionKind =
+      actionKind
+      ?? (isDestructiveUninstall
+        ? .appUninstall
+        : (isDestructiveReset ? .appReset : .spaceCleanup))
     self.isDestructiveUninstall = isDestructiveUninstall
     self.isDestructiveReset = isDestructiveReset
     self.artifacts = artifacts
     self.relatedApps = relatedApps
     self.runningApps = runningApps
+  }
+
+  public var isAppReset: Bool {
+    actionKind == .appReset
   }
 
   public var isDestructiveAction: Bool {

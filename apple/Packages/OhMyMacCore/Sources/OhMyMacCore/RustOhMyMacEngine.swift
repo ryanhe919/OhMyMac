@@ -3,10 +3,16 @@ import Foundation
 internal import OhMyMacCoreBindings
 import Synchronization
 
+/// 保存带扫描代际号的内存展示快照，防止过期异步安全采集回写覆盖最新清单。
+private struct DisplaySnapshotState: Sendable {
+  var generation: UInt64 = 0
+  var items: [SoftwareItem]?
+}
+
 /// 基于 Rust 核心库实现的生产级引擎实例
 public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
   let handle: OhMyMacCoreHandle
-  private let displaySnapshot = Mutex<[SoftwareItem]?>(nil)
+  private let displaySnapshot = Mutex<DisplaySnapshotState>(DisplaySnapshotState())
 
   /// 初始化底层 Rust 核心引擎句柄
   public init() {
@@ -50,7 +56,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
 
   /// 获取最近一次扫描缓存的已安装软件清单
   public func cachedSoftware() -> [SoftwareItem] {
-    displaySnapshot.withLock { $0 } ?? handle.cachedSoftware().map(Self.mapItem)
+    displaySnapshot.withLock { $0.items } ?? handle.cachedSoftware().map(Self.mapItem)
   }
 
   /// 扫描本机已安装软件并补全应用展示信息
@@ -61,8 +67,57 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     do {
       let rawItems = try await handle.scanSoftware(listener: listener)
       let items = rawItems.map { Self.mapItem($0).withIndexedApplicationInfo() }
-      displaySnapshot.withLock { $0 = items }
+      displaySnapshot.withLock { state in
+        state.generation &+= 1
+        state.items = items
+      }
       return items
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
+  /// 异步采集应用包的静态代码签名、Team ID 与公证状态并按代际安全合并展示缓存
+  public func enrichSoftwareSecurityMetadata(
+    appIDs: [String]?,
+    operationID: String?
+  ) async throws -> [SoftwareItem] {
+    let snapshotBefore = displaySnapshot.withLock { $0 }
+    do {
+      let rawItems = try await handle.enrichSoftwareSecurityMetadata(
+        appIds: appIDs,
+        operationId: operationID
+      )
+      let mappedByID = Dictionary(
+        rawItems.map { ($0.id, Self.mapItem($0)) },
+        uniquingKeysWith: { _, latest in latest }
+      )
+      let merged: [SoftwareItem]
+      if let existing = snapshotBefore.items {
+        var seen = Set<String>()
+        var updated = existing.map { item -> SoftwareItem in
+          seen.insert(item.id)
+          guard let fresh = mappedByID[item.id] else { return item }
+          return item.withSecurityMetadata(
+            codeSignStatus: fresh.codeSignStatus,
+            signingTeamID: fresh.signingTeamID,
+            notarizationStatus: fresh.notarizationStatus
+          )
+        }
+        for raw in rawItems where !seen.contains(raw.id) {
+          updated.append(Self.mapItem(raw).withIndexedApplicationInfo())
+        }
+        merged = updated
+      } else {
+        merged = rawItems.map { Self.mapItem($0).withIndexedApplicationInfo() }
+      }
+      return displaySnapshot.withLock { state in
+        guard state.generation == snapshotBefore.generation else {
+          return state.items ?? merged
+        }
+        state.items = merged
+        return merged
+      }
     } catch let error as FfiError {
       throw Self.mapError(error)
     }

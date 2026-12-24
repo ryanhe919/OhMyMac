@@ -157,6 +157,17 @@
 "arch.archIndependent" = "Script / Any";
 "arch.unknown" = "Unknown";
 
+"security.codesign.signedValid" = "Valid Signature";
+"security.codesign.adHoc" = "Ad-Hoc Signed";
+"security.codesign.unsigned" = "Unsigned";
+"security.codesign.brokenSignature" = "Broken Signature";
+"security.codesign.unknown" = "Unknown";
+
+"security.notarization.notarized" = "Notarized";
+"security.notarization.notNotarized" = "Not Notarized";
+"security.notarization.systemBuiltIn" = "System Built-In";
+"security.notarization.unknown" = "Unknown";
+
 "confidence.exact" = "Exact";
 "confidence.heuristic" = "Possible";
 
@@ -255,6 +266,14 @@
 "software.filter.compact.brew" = "Brew";
 "software.filter.compact.independent" = "Direct";
 "software.filter.compact.system" = "System";
+"software.filter.unused" = "Unused";
+"software.filter.unusedDays" = "%lld+ days";
+"software.filter.unusedTooltip" = "Show apps unused for %lld+ days";
+"software.filter.unusedThresholdMenu" = "Unused days threshold";
+"software.filter.legacy" = "Legacy";
+"software.filter.legacyTooltip" = "Show 32-bit unrunnable or Intel Rosetta apps";
+"software.filter.signatureRisk" = "Signature Risk";
+"software.filter.signatureRiskTooltip" = "Show unsigned, broken-signature, or unnotarized third-party apps";
 
 "software.channelFilter.allOutdated" = "Outdated";
 "software.channelFilter.upToDate" = "Up to Date";
@@ -329,6 +348,9 @@
 "software.row.context.reset" = "Reset App…";
 "software.row.context.uninstall" = "Uninstall…";
 "software.row.context.copyPath" = "Copy Install Path";
+"software.row.badge.brokenSignature" = "Broken Sig";
+"software.row.badge.unsigned" = "Unsigned";
+"software.row.badge.legacy32Bit" = "32-bit";
 
 "software.pill.update" = "Update %@";
 "software.pill.updateTooltip" = "Version %@ available";
@@ -346,6 +368,13 @@
 /* MARK: - Software Inspector */
 "inspector.closeTooltip" = "Close Inspector";
 "inspector.arch" = "Architecture";
+"inspector.arch.legacy32Bit" = "32-bit Legacy (Unrunnable)";
+"inspector.arch.intelRosetta" = "Intel (Rosetta)";
+"inspector.security.section" = "Signature & Notarization";
+"inspector.security.checking" = "Checking…";
+"inspector.security.codeSign" = "Code Signature";
+"inspector.security.teamId" = "Team ID";
+"inspector.security.notarization" = "Notarization";
 "inspector.brewToken" = "Brew Token";
 "inspector.lastUsed" = "Last Opened";
 "inspector.runState" = "Status";
@@ -577,7 +606,8 @@
 "trash.confirm.uninstall" = "Uninstall";
 "trash.confirm.reset" = "Reset App";
 "trash.confirm.move" = "Move to Trash";
-"trash.resetWarning" = "Clears app settings and sign-in state into Trash. The application itself is kept.";
+"trash.resetBannerTitle" = "App Bundle Stays Installed";
+"trash.resetWarning" = "The .app bundle remains intact; preferences, caches, and user data move reversibly to Trash and defaults cache is flushed.";
 "trash.runningHeader" = "%lld related apps are running (%@)";
 "trash.quitBeforeClean" = "Quit running apps before cleaning";
 "trash.section.binary" = "Application";
@@ -614,6 +644,8 @@
 "store.error.upgradeRunningBeforeTrash" = "Wait for active upgrades to finish before cleaning.";
 "store.error.brewCacheSkipped" = "Homebrew is running; skipped Homebrew cache.";
 "store.error.noRemovableFiles" = "No removable files in the selected apps.";
+"store.error.resetProtectedApp" = "\"%@\" is system-protected and cannot be reset.";
+"store.error.noResettableFiles" = "No resettable preferences, caches, or user data found for \"%@\".";
 "store.sudo.expired" = "Authorization request expired";
 "store.sudo.cancelled" = "Task cancelled";
 

@@ -319,19 +319,25 @@ extension SoftwareInspector {
         .buttonStyle(MacButtonStyle(.secondary, wide: true))
       }
 
-      if !item.isProtected, let store {
+      if !item.isProtected && item.source != .system, let store {
         HStack(spacing: 14) {
-          Button {
-            store.openDeepFileCleaner(for: item, preset: .resetApp)
-          } label: {
-            Text(L10n.tr("inspector.action.reset"))
+          if item.source != .homebrewFormula {
+            Button {
+              Task { await store.requestResetApp(item) }
+            } label: {
+              HStack(spacing: 4) {
+                Image(systemName: "arrow.counterclockwise")
+                  .font(.system(size: 11, weight: .semibold))
+                Text(L10n.tr("inspector.action.reset"))
+              }
               .font(.system(size: 12, weight: .medium))
               .foregroundStyle(Theme.brewAmber)
-          }
-          .buttonStyle(.plain)
-          .help(L10n.tr("inspector.action.resetTooltip"))
+            }
+            .buttonStyle(.plain)
+            .help(L10n.tr("inspector.action.resetTooltip"))
 
-          Text("·").foregroundStyle(Theme.detail)
+            Text("·").foregroundStyle(Theme.detail)
+          }
 
           Button {
             store.openDeepFileCleaner(for: item, preset: .fullUninstall)

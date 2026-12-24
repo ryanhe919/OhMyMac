@@ -136,7 +136,7 @@ impl UninstallerService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omm_domain::{BinaryArchitecture, InstallSource};
+    use omm_domain::{BinaryArchitecture, CodeSignStatus, InstallSource, NotarizationStatus};
 
     /// 验证系统受保护应用在生成卸载计划时会被拒绝。
     #[test]
@@ -165,6 +165,10 @@ mod tests {
             last_used_epoch: None,
             app_group_ids: vec![],
             requires_admin_upgrade: false,
+            code_sign_status: CodeSignStatus::Unknown,
+            signing_team_id: None,
+            notarization_status: NotarizationStatus::Unknown,
+            is_legacy_32bit: false,
         };
 
         assert!(service.build_plan(safari).is_err());

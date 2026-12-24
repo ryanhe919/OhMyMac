@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use omm_domain::{
-    ArtifactCategory, BinaryArchitecture, ConfidenceLevel, DomainError, InstallSource, SafetyGuard,
-    SoftwareItem,
+    ArtifactCategory, BinaryArchitecture, CodeSignStatus, ConfidenceLevel, DomainError,
+    InstallSource, NotarizationStatus, SafetyGuard, SoftwareItem,
 };
 use omm_uninstaller::UninstallerService;
 use tempfile::TempDir;
@@ -125,6 +125,10 @@ fn make_test_app(
         last_used_epoch: None,
         app_group_ids: Vec::new(),
         requires_admin_upgrade: false,
+        code_sign_status: CodeSignStatus::Unknown,
+        signing_team_id: None,
+        notarization_status: NotarizationStatus::Unknown,
+        is_legacy_32bit: false,
     }
 }
 

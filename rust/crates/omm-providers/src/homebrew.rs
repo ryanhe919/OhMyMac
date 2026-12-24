@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use omm_domain::{
-    BinaryArchitecture, DomainError, InstallSource, SoftwareItem, SoftwareProvider,
-    compare_versions,
+    BinaryArchitecture, CodeSignStatus, DomainError, InstallSource, NotarizationStatus,
+    SoftwareItem, SoftwareProvider, compare_versions,
 };
 use rayon::prelude::*;
 use serde_json::Value;
@@ -268,6 +268,10 @@ fn parse_formula_item(
         last_used_epoch: last_used,
         app_group_ids: Vec::new(),
         requires_admin_upgrade: false,
+        code_sign_status: CodeSignStatus::Unknown,
+        signing_team_id: None,
+        notarization_status: NotarizationStatus::Unknown,
+        is_legacy_32bit: false,
     }
 }
 
@@ -309,6 +313,10 @@ fn parse_cask_item(
         last_used_epoch: last_used,
         app_group_ids: Vec::new(),
         requires_admin_upgrade: receipt.requires_admin_upgrade,
+        code_sign_status: CodeSignStatus::Unknown,
+        signing_team_id: None,
+        notarization_status: NotarizationStatus::Unknown,
+        is_legacy_32bit: false,
     }
 }
 
