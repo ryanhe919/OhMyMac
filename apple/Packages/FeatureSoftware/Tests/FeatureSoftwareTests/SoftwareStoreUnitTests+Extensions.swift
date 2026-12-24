@@ -13,14 +13,16 @@ private final class RecordingExtensionsEngine: OhMyMacEngineProtocol, @unchecked
   private var toggleCallsStorage: [(extensionID: String, identifier: String, enabled: Bool)] = []
   private var recordedActivitiesStorage: [NewActivityEvent] = []
 
-  /// 使用内置模拟引擎与可选自定义扩展清单初始化记录型测试引擎。
-  init(inventory: ExtensionInventory? = nil) {
+  /// 使用内置模拟引擎与可选自定义扩展清单及扫描延迟初始化记录型测试引擎。
+  init(inventory: ExtensionInventory? = nil, scanDelayMs: UInt64 = 0) {
     let mock = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     self.base = mock
     self.customInventory = inventory
+    self.scanDelayMs = scanDelayMs
   }
 
   private let customInventory: ExtensionInventory?
+  private let scanDelayMs: UInt64
 
   var toggleCalls: [(extensionID: String, identifier: String, enabled: Bool)] {
     lock.withLock { toggleCallsStorage }
@@ -79,8 +81,11 @@ private final class RecordingExtensionsEngine: OhMyMacEngineProtocol, @unchecked
     base.cancelOperation(operationID: operationID)
   }
 
-  /// 返回自定义或默认预置扩展清单。
+  /// 返回自定义或默认预置扩展清单并按配置模拟异步扫描延迟。
   func scanExtensions() async throws -> ExtensionInventory {
+    if scanDelayMs > 0 {
+      try await Task.sleep(for: .milliseconds(scanDelayMs))
+    }
     if let customInventory {
       return customInventory
     }
@@ -295,5 +300,39 @@ extension SoftwareStoreUnitTests {
     #expect(activity.status == .succeeded)
     #expect(activity.reclaimedBytes == 4096)
     #expect(activity.itemCount == 1)
+  }
+
+  /// 验证在途扩展扫描在落盘前若发生较新的启停变更则不会用过期快照覆盖最新状态。
+  @Test("In-flight extension scan does not overwrite fresher toggle mutation")
+  func inFlightExtensionScanDoesNotClobberToggleMutation() async throws {
+    let staleItem = ExtensionItem(
+      id: "pluginkit:com.demo.share",
+      name: "Demo Share",
+      identifier: "com.demo.share",
+      category: .appExtensionAndWidget,
+      scope: .system,
+      path: "/Applications/Demo.app/Contents/PlugIns/DemoShare.appex",
+      isEnabled: true,
+      canToggle: true,
+      canRemove: false,
+      isProtected: false
+    )
+    let staleInventory = ExtensionInventory.rebuilt(items: [staleItem])
+    let engine = RecordingExtensionsEngine(inventory: staleInventory, scanDelayMs: 120)
+    let store = SoftwareStore(
+      engine: engine,
+      autoRefreshOnAppear: false,
+      initialExtensionInventory: staleInventory
+    )
+
+    let scanTask = Task { await store.loadExtensions(force: true) }
+    try await Task.sleep(for: .milliseconds(25))
+    await store.toggleExtension(staleItem, enabled: false)
+    await scanTask.value
+
+    let current = try #require(
+      store.extensionInventory?.items.first { $0.id == staleItem.id }
+    )
+    #expect(!current.isEnabled)
   }
 }

@@ -82,8 +82,8 @@ pub async fn scan_pluginkit_extensions(home_dir: Option<&Path>) -> PluginkitScan
     .unwrap_or_default();
 
     let mut warnings = Vec::new();
-    if !status_ok && items.is_empty() && !stderr.is_empty() {
-        warnings.push(format!("PlugInKit 返回非零状态：{stderr}"));
+    if !stderr.is_empty() && (items.is_empty() || !status_ok) {
+        warnings.push(format!("PlugInKit 诊断告警：{stderr}"));
     }
     PluginkitScanOutput { items, warnings }
 }
@@ -133,7 +133,6 @@ fn parse_pluginkit_line(line: &str) -> Option<RawPluginkitRow> {
         return None;
     }
 
-    let election = line.chars().next().unwrap_or(' ');
     let columns: Vec<&str> = line.split('\t').collect();
     if columns.len() < 2 {
         return None;
@@ -144,8 +143,7 @@ fn parse_pluginkit_line(line: &str) -> Option<RawPluginkitRow> {
         return None;
     }
 
-    let first_col = columns[0].trim();
-    let id_ver = strip_election_prefix(first_col);
+    let (election, id_ver) = parse_pluginkit_col0(columns[0])?;
     let (identifier, version) = split_identifier_and_version(id_ver)?;
     if identifier.is_empty() {
         return None;
@@ -157,6 +155,29 @@ fn parse_pluginkit_line(line: &str) -> Option<RawPluginkitRow> {
         version,
         path: path.to_string(),
     })
+}
+
+/// 在裁剪空白前按 Apple PlugInKit 固定 5 字节标志位格式拆解首列状态与标识版本段。
+fn parse_pluginkit_col0(raw_col0: &str) -> Option<(char, &str)> {
+    let bytes = raw_col0.as_bytes();
+    if bytes.len() > 5
+        && matches!(bytes[0], b' ' | b'+' | b'-' | b'!' | b'?' | b'=')
+        && matches!(bytes[1], b' ' | b'M' | b'D' | b'H')
+        && matches!(bytes[2], b' ' | b'D' | b'H')
+        && matches!(bytes[3], b' ' | b'.' | b'F')
+        && bytes[4] == b' '
+    {
+        let rest = raw_col0[5..].trim();
+        return (!rest.is_empty()).then_some((bytes[0] as char, rest));
+    }
+
+    let election = raw_col0
+        .chars()
+        .next()
+        .filter(|ch| matches!(ch, '+' | '-' | '!' | '?' | '='))
+        .unwrap_or(' ');
+    let rest = strip_election_prefix(raw_col0.trim());
+    (!rest.is_empty()).then_some((election, rest))
 }
 
 /// 去除首列开头的 PlugInKit 启用状态符号前缀并修剪空白。

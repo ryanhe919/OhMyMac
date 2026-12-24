@@ -30,6 +30,8 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
 
   var smartCareScanError: String? { scanError }
   var smartCareSimulatedDelayMs: UInt64 { simulatedDelayMs }
+  var extensionsScanError: String? { scanError }
+  var extensionsSimulatedDelayMs: UInt64 { simulatedDelayMs }
   private let mockOutdated: [BrewOutdatedEntry]
   private let mockMasOutdated: [MasOutdatedEntry]
   private let homebrewAvailable: Bool

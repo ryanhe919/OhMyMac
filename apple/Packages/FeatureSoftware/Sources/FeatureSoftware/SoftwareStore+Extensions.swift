@@ -8,11 +8,15 @@ extension SoftwareStore {
   public func loadExtensions(force: Bool = false) async {
     guard !isScanningExtensions else { return }
     if extensionInventory != nil && !force { return }
+    let startGeneration = extensionInventoryGeneration
     isScanningExtensions = true
     defer { isScanningExtensions = false }
 
     do {
-      extensionInventory = try await engine.scanExtensions()
+      let scanned = try await engine.scanExtensions()
+      guard extensionInventoryGeneration == startGeneration else { return }
+      extensionInventoryGeneration &+= 1
+      extensionInventory = scanned
     } catch {
       lastError = error.localizedDescription
     }
@@ -134,11 +138,11 @@ extension SoftwareStore {
     }
 
     do {
-      _ = try engine.validateRemovableExtension(item)
       let mover = extensionTrashMover
       let currentEngine = engine
       _ = try await Task.detached(priority: .userInitiated) {
-        try mover(item.path, currentEngine)
+        _ = try currentEngine.validateRemovableExtension(item)
+        return try mover(item.path, currentEngine)
       }.value
 
       removeExtensionFromInventory(extensionID: item.id)
@@ -160,8 +164,9 @@ extension SoftwareStore {
     }
   }
 
-  /// 在本地内存清单中同步指定扩展的启用状态并重算汇总计数。
+  /// 在本地内存清单中同步指定扩展的启用状态并递增代数以防止过期扫描回写。
   private func applyExtensionToggleResult(extensionID: String, enabled: Bool) {
+    extensionInventoryGeneration &+= 1
     guard let inventory = extensionInventory else { return }
     let updated = inventory.items.map { item in
       item.id == extensionID ? item.withEnabled(enabled) : item
@@ -173,8 +178,9 @@ extension SoftwareStore {
     )
   }
 
-  /// 从本地内存清单中移除已移入废纸篓的插件条目并重算汇总统计。
+  /// 从本地内存清单中移除已移入废纸篓的插件条目并递增代数以防止过期扫描回写。
   private func removeExtensionFromInventory(extensionID: String) {
+    extensionInventoryGeneration &+= 1
     guard let inventory = extensionInventory else { return }
     let remaining = inventory.items.filter { $0.id != extensionID }
     extensionInventory = ExtensionInventory.rebuilt(

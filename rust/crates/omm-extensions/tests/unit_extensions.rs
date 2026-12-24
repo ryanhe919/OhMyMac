@@ -474,3 +474,85 @@ async fn unit_extensions_service_aggregates_inventory_counts() -> TestResult {
     assert!(inventory.scanned_at_epoch_secs > 0);
     Ok(())
 }
+
+/// 验证真实 macOS PlugInKit 四字符标志位前缀（`+  F`/`   F`/`+M F`/`+  .`/`- H `/`+ D `）解析无前缀残留。
+#[test]
+fn unit_pluginkit_parses_all_four_char_flag_prefixes() -> TestResult {
+    let raw = concat!(
+        "+  F ru.keepcoder.Telegram.TelegramShare(13.3.0)\tU1\t2026-12-20 00:00:00 +0000\t/Applications/Telegram.app/Contents/PlugIns/TelegramShare.appex\n",
+        "   F com.thirdparty.DataVol.Widget(2.0)\tU2\t2026-12-20 00:00:00 +0000\t/Applications/Widget.app/Contents/PlugIns/Widget.appex\n",
+        "+M F com.thirdparty.Multi(1.0)\tU3\t2026-12-20 00:00:00 +0000\t/Applications/Multi.app/Contents/PlugIns/Multi.appex\n",
+        "+  . com.thirdparty.Dedicated(1.1)\tU4\t2026-12-20 00:00:00 +0000\t/Applications/Ded.app/Contents/PlugIns/Ded.appex\n",
+        "- H  com.thirdparty.Hybrid(3.0)\tU5\t2026-12-20 00:00:00 +0000\t/Applications/Hyb.app/Contents/PlugIns/Hyb.appex\n",
+        "+ D  com.thirdparty.DataOnly(4.0)\tU6\t2026-12-20 00:00:00 +0000\t/Applications/Data.app/Contents/PlugIns/Data.appex\n",
+        "+D   com.thirdparty.CompactData(4.1)\tU7\t2026-12-20 00:00:00 +0000\t/Applications/CData.app/Contents/PlugIns/CData.appex\n",
+    );
+
+    let parsed = parse_pluginkit_output_with_home(raw, None);
+    assert_eq!(parsed.len(), 7);
+
+    let expected = [
+        ("ru.keepcoder.Telegram.TelegramShare", true),
+        ("com.thirdparty.DataVol.Widget", true),
+        ("com.thirdparty.Multi", true),
+        ("com.thirdparty.Dedicated", true),
+        ("com.thirdparty.Hybrid", false),
+        ("com.thirdparty.DataOnly", true),
+        ("com.thirdparty.CompactData", true),
+    ];
+    for (expected_id, expected_enabled) in expected {
+        let item = parsed
+            .iter()
+            .find(|entry| entry.identifier.as_deref() == Some(expected_id))
+            .ok_or_else(|| format!("missing parsed id {expected_id}"))?;
+        assert_eq!(item.is_enabled, expected_enabled);
+        assert!(item.can_toggle && !item.is_protected);
+    }
+    Ok(())
+}
+
+/// 验证 Chromium UTF-8 BOM、非法 `default_locale` 防穿越及 Firefox 130+ 内置与隐藏附加组件过滤。
+#[test]
+fn unit_browser_extensions_handles_bom_unsafe_locale_and_firefox_130_builtins() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+
+    let bom_ext =
+        home.join("Library/Application Support/Google/Chrome/Default/Extensions/bomext123/1.0.0");
+    fs::create_dir_all(bom_ext.join("_locales/en"))?;
+    let mut manifest_bytes = vec![0xEF, 0xBB, 0xBF];
+    manifest_bytes.extend_from_slice(
+        br#"{"name": "__MSG_appTitle__", "version": "1.0.0", "default_locale": "../../etc"}"#,
+    );
+    fs::write(bom_ext.join("manifest.json"), manifest_bytes)?;
+    let mut locale_bytes = vec![0xEF, 0xBB, 0xBF];
+    locale_bytes.extend_from_slice(br#"{"appTitle": {"message": "BOM Clean Extension"}}"#);
+    fs::write(bom_ext.join("_locales/en/messages.json"), locale_bytes)?;
+
+    let ff_profile =
+        home.join("Library/Application Support/Firefox/Profiles/fx130.default-release");
+    fs::create_dir_all(&ff_profile)?;
+    fs::write(
+        ff_profile.join("extensions.json"),
+        r#"{"addons":[
+            {"id":"keep@user.org","type":"extension","location":"app-profile","hidden":false,"active":true,"defaultLocale":{"name":"Visible User Ext"}},
+            {"id":"hidden@user.org","type":"extension","location":"app-profile","hidden":true,"active":true,"defaultLocale":{"name":"Hidden Ext"}},
+            {"id":"b130@mozilla.org","type":"extension","location":"app-builtin-addons","active":true,"defaultLocale":{"name":"Builtin 130"}},
+            {"id":"s130@mozilla.org","type":"extension","location":"app-system-addons","active":true,"defaultLocale":{"name":"System Addon 130"}}
+        ]}"#,
+    )?;
+
+    let output = scan_browser_extensions_in_home(&home);
+    assert_eq!(output.items.len(), 2);
+    assert!(
+        output.items.iter().any(|i| i.name == "BOM Clean Extension"
+            && i.browser_name.as_deref() == Some("Google Chrome"))
+    );
+    assert!(
+        output
+            .items
+            .iter()
+            .any(|i| i.name == "Visible User Ext" && i.browser_name.as_deref() == Some("Firefox"))
+    );
+    Ok(())
+}

@@ -1,7 +1,9 @@
 //! 扫描用户级与系统级传统插件目录，涵盖 Spotlight、QuickLook、偏好面板、输入法与屏保。
 
+use std::ffi::CString;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +23,7 @@ pub(crate) struct PluginDirSpec {
     pub extension_point: Option<&'static str>,
 }
 
-const SYSTEM_PLUGIN_SPECS: &[PluginDirSpec] = &[
+pub(crate) const SYSTEM_PLUGIN_SPECS: &[PluginDirSpec] = &[
     // 五类传统系统插件对应的资源库相对路径与包后缀配置
     PluginDirSpec {
         relative_subdir: "Spotlight",
@@ -111,17 +113,47 @@ pub(crate) fn scan_specs_in_roots(
     let mut output = PluginScanOutput::default();
     for spec in specs {
         let user_dir = roots.user_library.join(spec.relative_subdir);
-        scan_single_plugin_dir(&user_dir, ExtensionScope::User, spec, &mut output);
+        scan_single_plugin_dir(
+            &user_dir,
+            &roots.user_library,
+            ExtensionScope::User,
+            spec,
+            &mut output,
+        );
 
         let system_dir = roots.system_library.join(spec.relative_subdir);
-        scan_single_plugin_dir(&system_dir, ExtensionScope::System, spec, &mut output);
+        scan_single_plugin_dir(
+            &system_dir,
+            &roots.system_library,
+            ExtensionScope::System,
+            spec,
+            &mut output,
+        );
     }
     output
+}
+
+/// 检查目录项扩展名是否命中允许的插件包后缀集合。
+pub(crate) fn matches_plugin_extension(path: &Path, allowed: &[&str]) -> bool {
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let lower = ext.to_ascii_lowercase();
+    allowed.iter().any(|candidate| *candidate == lower)
+}
+
+/// 通过 POSIX `access(..., W_OK)` 校验当前有效用户是否真实拥有对目标路径的写权限。
+pub(crate) fn is_path_writable(path: &Path) -> bool {
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    unsafe { libc::access(c_path.as_ptr(), libc::W_OK) == 0 }
 }
 
 /// 扫描单个插件目录并将符合后缀条件的插件包转换为领域模型。
 fn scan_single_plugin_dir(
     dir: &Path,
+    library_root: &Path,
     default_scope: ExtensionScope,
     spec: &PluginDirSpec,
     output: &mut PluginScanOutput,
@@ -144,25 +176,21 @@ fn scan_single_plugin_dir(
         if !matches_plugin_extension(&path, spec.extensions) {
             continue;
         }
-        output
-            .items
-            .push(build_bundle_plugin_item(&path, dir, default_scope, spec));
+        output.items.push(build_bundle_plugin_item(
+            &path,
+            dir,
+            library_root,
+            default_scope,
+            spec,
+        ));
     }
-}
-
-/// 检查目录项扩展名是否命中允许的插件包后缀集合。
-fn matches_plugin_extension(path: &Path, allowed: &[&str]) -> bool {
-    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    let lower = ext.to_ascii_lowercase();
-    allowed.iter().any(|candidate| *candidate == lower)
 }
 
 /// 构造单个传统或音频插件包的完整领域记录与安全保护属性。
 fn build_bundle_plugin_item(
     path: &Path,
     parent_dir: &Path,
+    library_root: &Path,
     default_scope: ExtensionScope,
     spec: &PluginDirSpec,
 ) -> ExtensionItem {
@@ -177,8 +205,14 @@ fn build_bundle_plugin_item(
         })
         .unwrap_or_else(|| path_str.clone());
     let size_bytes = calculate_path_size_bytes(path);
-    let (scope, is_protected, can_remove, protection_reason) =
-        evaluate_bundle_protection(path, parent_dir, default_scope, meta.bundle_id.as_deref());
+    let (scope, is_protected, can_remove, protection_reason) = evaluate_bundle_protection(
+        path,
+        parent_dir,
+        library_root,
+        spec.relative_subdir,
+        default_scope,
+        meta.bundle_id.as_deref(),
+    );
 
     ExtensionItem {
         id: format!("{}:{path_str}", spec.category.id()),
@@ -201,10 +235,12 @@ fn build_bundle_plugin_item(
     }
 }
 
-/// 综合路径前缀、包标识、属主权限与系统安全护栏评估插件保护状态与可移除性。
+/// 综合路径前缀、包标识、属主可写性与系统安全护栏评估插件保护状态与可移除性。
 fn evaluate_bundle_protection(
     path: &Path,
     parent_dir: &Path,
+    library_root: &Path,
+    expected_subdir: &str,
     default_scope: ExtensionScope,
     bundle_id: Option<&str>,
 ) -> (ExtensionScope, bool, bool, Option<String>) {
@@ -238,39 +274,56 @@ fn evaluate_bundle_protection(
         );
     }
 
-    if !is_user_owned_and_contained(path, parent_dir) {
+    if !is_user_owned_and_contained(path, parent_dir, library_root, expected_subdir) {
         return (
-            ExtensionScope::System,
+            ExtensionScope::User,
             true,
             false,
-            Some(SYSTEM_PLUGIN_PROTECTED_REASON.to_string()),
+            Some(SAFETY_GUARD_BLOCKED_REASON.to_string()),
         );
     }
 
     (ExtensionScope::User, false, true, None)
 }
 
-/// 校验用户目录插件不由 root 拥有且符号链接未逃逸出所在插件根目录。
-fn is_user_owned_and_contained(path: &Path, parent_dir: &Path) -> bool {
+/// 严格校验用户目录插件及其父目录均为非符号链接、非 root 属主、当前用户可写且未逃逸出预期目录。
+fn is_user_owned_and_contained(
+    path: &Path,
+    parent_dir: &Path,
+    user_library: &Path,
+    expected_subdir: &str,
+) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.uid() == 0 {
+    if meta.file_type().is_symlink() || meta.uid() == 0 {
         return false;
     }
-    let Ok(parent_meta) = fs::metadata(parent_dir) else {
+
+    let Ok(parent_meta) = fs::symlink_metadata(parent_dir) else {
         return false;
     };
-    if parent_meta.permissions().readonly() {
-        return false;
-    }
-    if let (Ok(canon_parent), Ok(canon_target)) =
-        (fs::canonicalize(parent_dir), fs::canonicalize(path))
-        && !canon_target.starts_with(&canon_parent)
+    if parent_meta.file_type().is_symlink()
+        || !parent_meta.file_type().is_dir()
+        || parent_meta.uid() == 0
     {
         return false;
     }
-    true
+
+    if !is_path_writable(path) || !is_path_writable(parent_dir) {
+        return false;
+    }
+
+    let (Ok(canon_lib), Ok(canon_parent), Ok(canon_target)) = (
+        fs::canonicalize(user_library),
+        fs::canonicalize(parent_dir),
+        fs::canonicalize(path),
+    ) else {
+        return false;
+    };
+
+    canon_parent == canon_lib.join(expected_subdir)
+        && canon_target.parent() == Some(canon_parent.as_path())
 }
 
 /// 从插件包的 `Contents/Info.plist` 或顶层 `Info.plist` 提取基础元数据。

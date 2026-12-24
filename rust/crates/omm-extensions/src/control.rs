@@ -1,11 +1,17 @@
 //! 提供 PlugInKit 扩展安全启停控制与用户级插件移除前安全校验护栏。
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use omm_domain::{
     DomainError, ExtensionCategory, ExtensionItem, ExtensionScope, ExtensionToggleResult,
     MacOsSafetyGuard, SafetyGuard,
+};
+
+use crate::audio_plugins::AUDIO_PLUGIN_SPECS;
+use crate::system_plugins::{
+    PluginDirSpec, SYSTEM_PLUGIN_SPECS, is_path_writable, matches_plugin_extension,
 };
 
 #[cfg(target_os = "macos")]
@@ -20,17 +26,6 @@ const PLUGINKIT_BIN: &str = "/usr/bin/pluginkit"; // macOS 系统 PlugInKit 可�
 const PLUGINKIT_TOGGLE_TIMEOUT_SECS: u64 = 15; // 切换单个扩展启用状态的命令超时秒数
 
 const MAX_IDENTIFIER_LEN: usize = 255; // 允许传递给 PlugInKit 的扩展包标识最大字符长度
-const ALLOWED_USER_PLUGIN_SUBDIRS: &[&str] = &[
-    // 允许移入废纸篓的用户级独立插件资源库子目录白名单
-    "Spotlight",
-    "QuickLook",
-    "PreferencePanes",
-    "Input Methods",
-    "Screen Savers",
-    "Audio/Plug-Ins/Components",
-    "Audio/Plug-Ins/VST",
-    "Audio/Plug-Ins/VST3",
-];
 
 /// 校验拟传递给 PlugInKit 的扩展包标识，拒绝空串、空白、Shell 元字符及 Apple 内置扩展。
 pub fn validate_pluginkit_identifier(identifier: &str) -> Result<String, DomainError> {
@@ -151,7 +146,7 @@ pub fn validate_removable_extension(item: &ExtensionItem) -> Result<(), DomainEr
     validate_removable_extension_with_home(item, &home)
 }
 
-/// 使用可注入用户主目录校验扩展条目是否属于非受保护且位于用户插件白名单目录内的插件包。
+/// 使用可注入用户主目录严格校验扩展条目：绑定分类目录与后缀、阻断符号链接逃逸与不可写路径并失败封闭。
 pub fn validate_removable_extension_with_home(
     item: &ExtensionItem,
     home_dir: &Path,
@@ -170,7 +165,8 @@ pub fn validate_removable_extension_with_home(
         });
     }
 
-    if !is_removable_category(item.category) {
+    let specs = removable_specs_for_category(item.category);
+    if specs.is_empty() {
         return Err(DomainError::ProtectedPath {
             path: path.to_path_buf(),
             reason: "app extensions and browser-managed extensions cannot be deleted directly"
@@ -199,20 +195,16 @@ pub fn validate_removable_extension_with_home(
     let guard = MacOsSafetyGuard;
     guard.validate_removable(path)?;
 
-    ensure_strictly_inside_user_plugin_roots(path, home_dir)
+    verify_strict_category_plugin_containment(path, home_dir, &specs)
 }
 
-/// 判断扩展分类是否属于允许通过废纸篓移除的独立插件包类别。
-fn is_removable_category(category: ExtensionCategory) -> bool {
-    matches!(
-        category,
-        ExtensionCategory::SpotlightImporter
-            | ExtensionCategory::QuickLookPlugin
-            | ExtensionCategory::PreferencePane
-            | ExtensionCategory::InputMethod
-            | ExtensionCategory::ScreenSaver
-            | ExtensionCategory::AudioPlugin
-    )
+/// 返回给定扩展分类对应的允许移除插件目录与后缀规格列表。
+fn removable_specs_for_category(category: ExtensionCategory) -> Vec<&'static PluginDirSpec> {
+    SYSTEM_PLUGIN_SPECS
+        .iter()
+        .chain(AUDIO_PLUGIN_SPECS.iter())
+        .filter(|spec| spec.category == category)
+        .collect()
 }
 
 /// 检测目标路径是否包含相对遍历段或命中系统只读目录前缀。
@@ -236,63 +228,142 @@ fn has_traversal_or_system_prefix(path: &Path) -> bool {
         || crate::pluginkit::is_system_protected_path(path)
 }
 
-/// 校验目标路径及其规范化目标均严格位于用户资源库允许的插件子目录之内且非根目录本身。
-fn ensure_strictly_inside_user_plugin_roots(
+/// 失败封闭地校验目标为所属分类用户插件目录的直接子项、非符号链接、非 root 且具备写权限。
+fn verify_strict_category_plugin_containment(
     path: &Path,
     home_dir: &Path,
+    specs: &[&PluginDirSpec],
 ) -> Result<(), DomainError> {
     let user_library = home_dir.join("Library");
-    let canonical_home_lib = fs::canonicalize(&user_library).ok();
+    let canon_home_lib =
+        fs::canonicalize(&user_library).map_err(|_| DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "cannot canonicalize ~/Library for containment verification".to_string(),
+        })?;
 
-    for subdir in ALLOWED_USER_PLUGIN_SUBDIRS {
-        let allowed_root = user_library.join(subdir);
-        if is_strict_descendant(path, &allowed_root) {
-            return verify_canonical_containment(path, &allowed_root);
+    let (matched_spec, allowed_root) =
+        find_matching_direct_root(path, &user_library, &canon_home_lib, specs)?;
+    if !matches_plugin_extension(path, matched_spec.extensions) {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "plugin bundle suffix does not match declared extension category".to_string(),
+        });
+    }
+
+    let canon_root = verify_plugin_root_dir(
+        &allowed_root,
+        &canon_home_lib,
+        matched_spec.relative_subdir,
+        path,
+    )?;
+    verify_direct_target_bundle(path, &canon_root)
+}
+
+/// 定位与目标路径父目录严格一致且符合当前分类的插件根目录。
+fn find_matching_direct_root<'a>(
+    path: &Path,
+    user_library: &Path,
+    canon_home_lib: &Path,
+    specs: &[&'a PluginDirSpec],
+) -> Result<(&'a PluginDirSpec, PathBuf), DomainError> {
+    let Some(parent) = path.parent() else {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "plugin path has no parent directory".to_string(),
+        });
+    };
+
+    for spec in specs {
+        let raw_root = user_library.join(spec.relative_subdir);
+        if parent == raw_root {
+            return Ok((*spec, raw_root));
         }
-        if let Some(ref canon_lib) = canonical_home_lib {
-            let canon_root = canon_lib.join(subdir);
-            if is_strict_descendant(path, &canon_root) {
-                return verify_canonical_containment(path, &canon_root);
-            }
+        let canon_root = canon_home_lib.join(spec.relative_subdir);
+        if parent == canon_root {
+            return Ok((*spec, canon_root));
         }
     }
 
     Err(DomainError::ProtectedPath {
         path: path.to_path_buf(),
-        reason: "plugin path must reside strictly inside ~/Library user plugin directories"
-            .to_string(),
+        reason:
+            "plugin path must be a direct child of its category ~/Library user plugin directory"
+                .to_string(),
     })
+}
+
+/// 校验插件根目录自身为非符号链接、非 root、可写目录且规范路径与预期子目录严格一致。
+fn verify_plugin_root_dir(
+    allowed_root: &Path,
+    canon_home_lib: &Path,
+    expected_subdir: &str,
+    original_path: &Path,
+) -> Result<PathBuf, DomainError> {
+    let root_meta = fs::symlink_metadata(allowed_root).map_err(|_| DomainError::ProtectedPath {
+        path: original_path.to_path_buf(),
+        reason: "plugin parent directory does not exist or is unreadable".to_string(),
+    })?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err(DomainError::ProtectedPath {
+            path: original_path.to_path_buf(),
+            reason: "plugin root directory must be a real non-symlink directory".to_string(),
+        });
+    }
+    if root_meta.uid() == 0 || !is_path_writable(allowed_root) {
+        return Err(DomainError::ProtectedPath {
+            path: original_path.to_path_buf(),
+            reason: "plugin parent directory is root-owned or not writable".to_string(),
+        });
+    }
+
+    let canon_root = fs::canonicalize(allowed_root).map_err(|_| DomainError::ProtectedPath {
+        path: original_path.to_path_buf(),
+        reason: "cannot canonicalize plugin parent directory".to_string(),
+    })?;
+    let expected_canon_root = canon_home_lib.join(expected_subdir);
+    if !is_strict_descendant(&canon_root, canon_home_lib) || canon_root != expected_canon_root {
+        return Err(DomainError::ProtectedPath {
+            path: original_path.to_path_buf(),
+            reason: "plugin parent directory escapes expected ~/Library plugin root".to_string(),
+        });
+    }
+    Ok(canon_root)
+}
+
+/// 失败封闭地校验待移除插件实体为非符号链接、非 root、可写且规范路径是根目录直接子项。
+fn verify_direct_target_bundle(path: &Path, canon_root: &Path) -> Result<(), DomainError> {
+    let meta = fs::symlink_metadata(path).map_err(|_| DomainError::ProtectedPath {
+        path: path.to_path_buf(),
+        reason: "plugin target does not exist or cannot be inspected".to_string(),
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "symlink plugin targets cannot be removed".to_string(),
+        });
+    }
+    if meta.uid() == 0 || !is_path_writable(path) {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "plugin target is root-owned or not writable".to_string(),
+        });
+    }
+
+    let canon_target = fs::canonicalize(path).map_err(|_| DomainError::ProtectedPath {
+        path: path.to_path_buf(),
+        reason: "cannot canonicalize plugin target path".to_string(),
+    })?;
+    if !is_strict_descendant(&canon_target, canon_root) || canon_target.parent() != Some(canon_root)
+    {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "canonical plugin path escapes allowed ~/Library plugin root".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// 判断候选路径是否为基准目录的严格后代路径。
 fn is_strict_descendant(candidate: &Path, root: &Path) -> bool {
     candidate != root && candidate.starts_with(root)
-}
-
-/// 若路径或父目录存在于磁盘，进一步核查符号链接解析后的规范路径仍留在白名单根目录内。
-fn verify_canonical_containment(path: &Path, allowed_root: &Path) -> Result<(), DomainError> {
-    let Ok(canon_root) = fs::canonicalize(allowed_root) else {
-        return Ok(());
-    };
-    if let Ok(canon_target) = fs::canonicalize(path) {
-        if !is_strict_descendant(&canon_target, &canon_root) {
-            return Err(DomainError::ProtectedPath {
-                path: path.to_path_buf(),
-                reason: "plugin symlink escapes allowed ~/Library plugin directory".to_string(),
-            });
-        }
-        return Ok(());
-    }
-    if let Some(parent) = path.parent()
-        && let Ok(canon_parent) = fs::canonicalize(parent)
-        && canon_parent != canon_root
-        && !canon_parent.starts_with(&canon_root)
-    {
-        return Err(DomainError::ProtectedPath {
-            path: path.to_path_buf(),
-            reason: "plugin parent directory escapes allowed ~/Library plugin directory"
-                .to_string(),
-        });
-    }
-    Ok(())
 }

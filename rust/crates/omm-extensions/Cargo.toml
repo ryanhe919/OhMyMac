@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+libc.workspace = true
 omm-domain.workspace = true
 omm-scanner.workspace = true
 plist.workspace = true

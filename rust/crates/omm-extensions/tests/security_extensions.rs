@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use omm_domain::{DomainError, ExtensionCategory, ExtensionItem, ExtensionScope};
@@ -227,5 +228,116 @@ fn security_removable_validator_blocks_protected_traversal_and_symlink_escape() 
         assert!(validate_removable_extension_with_home(&symlink_item, &home).is_err());
     }
 
+    Ok(())
+}
+
+/// 验证数据卷上的非 `/System/` Apple 扩展（带 `F` 标志位）同样被识别为只读受保护且不可切换。
+#[test]
+fn security_pluginkit_f_flag_protects_non_system_apple_extensions() -> TestResult {
+    let raw = concat!(
+        "   F com.apple.dt.Xcode.SourceEditor(16.2)\tU1\t2026-12-20 00:00:00 +0000\t/Applications/Xcode.app/Contents/PlugIns/SourceEditor.appex\n",
+        "+  F com.apple.dt.Instruments.Share(16.2)\tU2\t2026-12-20 00:00:00 +0000\t/Applications/Xcode.app/Contents/Applications/Instruments.app/Contents/PlugIns/Share.appex\n",
+    );
+    let parsed = parse_pluginkit_output_with_home(raw, None);
+    assert_eq!(parsed.len(), 2);
+
+    for item in parsed {
+        let id = item.identifier.as_deref().ok_or("missing identifier")?;
+        assert!(
+            id.starts_with("com.apple.dt."),
+            "flag prefix leaked into identifier: {id:?}"
+        );
+        assert_eq!(item.scope, ExtensionScope::AppleBuiltIn);
+        assert!(item.is_protected);
+        assert!(!item.can_toggle);
+        assert!(!item.can_remove);
+    }
+    Ok(())
+}
+
+/// 验证移除护栏对符号链接根目录、悬空符号链接、嵌套子路径、跨分类及不可写插件均失败封闭拦截。
+#[test]
+fn security_removable_validator_blocks_symlink_root_dangling_nested_and_cross_category()
+-> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let home = root.join("home");
+    let ql_dir = home.join("Library/QuickLook");
+    let docs_dir = home.join("Documents");
+    fs::create_dir_all(&ql_dir)?;
+    fs::create_dir_all(&docs_dir)?;
+
+    let valid_plugin = ql_dir.join("Safe.qlgenerator");
+    let nested_plist = valid_plugin.join("Contents/Info.plist");
+    fs::create_dir_all(valid_plugin.join("Contents"))?;
+    fs::write(&nested_plist, b"<plist/>")?;
+
+    let nested_item = make_user_plugin_item(
+        ExtensionCategory::QuickLookPlugin,
+        &nested_plist,
+        Some("com.demo.nested"),
+    );
+    assert!(validate_removable_extension_with_home(&nested_item, &home).is_err());
+
+    let cross_category = make_user_plugin_item(
+        ExtensionCategory::SpotlightImporter,
+        &valid_plugin,
+        Some("com.demo.cross"),
+    );
+    assert!(validate_removable_extension_with_home(&cross_category, &home).is_err());
+
+    let wrong_suffix = ql_dir.join("Notes.txt");
+    fs::write(&wrong_suffix, b"not a plugin")?;
+    let wrong_suffix_item = make_user_plugin_item(
+        ExtensionCategory::QuickLookPlugin,
+        &wrong_suffix,
+        Some("com.demo.txt"),
+    );
+    assert!(validate_removable_extension_with_home(&wrong_suffix_item, &home).is_err());
+
+    let dangling_link = ql_dir.join("Dangling.qlgenerator");
+    std::os::unix::fs::symlink(root.join("does-not-exist"), &dangling_link)?;
+    let dangling_item = make_user_plugin_item(
+        ExtensionCategory::QuickLookPlugin,
+        &dangling_link,
+        Some("com.demo.dangling"),
+    );
+    assert!(validate_removable_extension_with_home(&dangling_item, &home).is_err());
+
+    let spotlight_root_link = home.join("Library/Spotlight");
+    let docs_target = docs_dir.join("Important.mdimporter");
+    fs::create_dir_all(&docs_target)?;
+    std::os::unix::fs::symlink(&docs_dir, &spotlight_root_link)?;
+    let escaped_root_item = make_user_plugin_item(
+        ExtensionCategory::SpotlightImporter,
+        &spotlight_root_link.join("Important.mdimporter"),
+        Some("com.demo.rootescape"),
+    );
+    assert!(validate_removable_extension_with_home(&escaped_root_item, &home).is_err());
+
+    let ro_plugin = ql_dir.join("ReadOnly.qlgenerator");
+    fs::create_dir_all(&ro_plugin)?;
+    fs::set_permissions(&ro_plugin, fs::Permissions::from_mode(0o555))?;
+    let ro_item = make_user_plugin_item(
+        ExtensionCategory::QuickLookPlugin,
+        &ro_plugin,
+        Some("com.demo.ro"),
+    );
+    let ro_validation = validate_removable_extension_with_home(&ro_item, &home);
+    let roots = ExtensionScanRoots {
+        home_dir: home.clone(),
+        user_library: home.join("Library"),
+        system_library: root.join("Library"),
+    };
+    let scanned = scan_system_plugins_in_roots(&roots);
+    fs::set_permissions(&ro_plugin, fs::Permissions::from_mode(0o755))?;
+
+    assert!(ro_validation.is_err());
+    let scanned_ro = scanned
+        .items
+        .iter()
+        .find(|item| item.path == ro_plugin.to_string_lossy())
+        .ok_or("missing read-only plugin in scan")?;
+    assert!(scanned_ro.is_protected && !scanned_ro.can_remove);
     Ok(())
 }

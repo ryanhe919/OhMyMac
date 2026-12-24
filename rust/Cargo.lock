@@ -640,6 +640,7 @@ dependencies = [
 name = "omm-extensions"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "omm-domain",
  "omm-scanner",
  "plist",

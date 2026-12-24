@@ -96,19 +96,25 @@ public struct SoftwareDashboardView: View {
 
   private var header: some View {
     MacToolbar(L10n.tr("software.title")) {
-      statusIndicator
+      if showsStatusIndicator {
+        statusIndicator
+      }
 
-      MacFloatingGlassBar(
-        selection: $store.mode,
-        options: AppManagementMode.allCases,
-        title: { $0.displayName },
-        badge: { mode in
-          if mode == .updates && store.outdatedCount > 0 {
-            return "\(store.outdatedCount)"
+      ScrollView(.horizontal, showsIndicators: false) {
+        MacFloatingGlassBar(
+          selection: $store.mode,
+          options: AppManagementMode.allCases,
+          title: { $0.displayName },
+          badge: { mode in
+            if mode == .updates && store.outdatedCount > 0 {
+              return "\(store.outdatedCount)"
+            }
+            return nil
           }
-          return nil
-        }
-      )
+        )
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(minWidth: 0)
 
       Spacer(minLength: 4)
 
@@ -119,7 +125,7 @@ public struct SoftwareDashboardView: View {
               text: $store.searchText,
               prompt: searchFieldPrompt
             )
-            .frame(width: layout.narrow ? 172 : 212)
+            .frame(width: layout.narrow ? 136 : 212)
           }
 
           if store.mode == .allApps && store.inspectingFilesItem == nil {
@@ -209,10 +215,15 @@ public struct SoftwareDashboardView: View {
     }
   }
 
+  private var showsStatusIndicator: Bool {
+    store.isScanning || store.isScanningExtensions || store.lastError != nil
+      || (!store.items.isEmpty && !layout.narrow)
+  }
+
   @ViewBuilder
   private var statusIndicator: some View {
     HStack(spacing: 5) {
-      if store.isScanning {
+      if store.isScanning || store.isScanningExtensions {
         ProgressView().controlSize(.small)
         Text(L10n.tr("software.status.scanning"))
       } else if store.lastError != nil {
@@ -433,8 +444,14 @@ public struct SoftwareDashboardView: View {
         .truncationMode(.middle)
         .help(error)
       Spacer(minLength: 0)
-      Button(L10n.tr("common.retry")) { Task { await store.refresh() } }
-        .buttonStyle(MacButtonStyle(.link))
+      Button(L10n.tr("common.retry")) {
+        if store.mode == .extensions {
+          Task { await store.loadExtensions(force: true) }
+        } else {
+          Task { await store.refresh() }
+        }
+      }
+      .buttonStyle(MacButtonStyle(.link))
       MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close) {
         store.dismissError()
       }

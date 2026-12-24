@@ -115,6 +115,7 @@ public final class SoftwareStore {
   public var hideAppleBuiltInExtensions = false
   public var pendingExtensionRemoval: ExtensionRemovalRequest?
   public internal(set) var extensionStatusMessage: String?
+  @ObservationIgnored var extensionInventoryGeneration: UInt64 = 0
   @ObservationIgnored public var extensionTrashMover:
     @Sendable (String, any OhMyMacEngineProtocol) throws -> URL = MacOSHostServices.moveToTrash
 

@@ -11,6 +11,14 @@ use serde_json::Value;
 const BROWSER_MANAGED_REASON: &str =
     "浏览器扩展由浏览器配置托管，请在对应浏览器扩展页卸载或在访达中定位"; // 浏览器托管扩展禁止直接文件删除的提示语
 const PREFERRED_LOCALES: &[&str] = &["zh_CN", "zh_Hans", "en", "en_US"]; // 解析 Chromium 多语言扩展名时的优先语言目录顺序
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF]; // 部分扩展 JSON 清单头部可能携带的 UTF-8 字节序标记
+const FIREFOX_BUILTIN_LOCATIONS: &[&str] = &[
+    // Firefox 内置与系统级预装附加组件来源位置列表
+    "app-builtin",
+    "app-builtin-addons",
+    "app-system-defaults",
+    "app-system-addons",
+];
 
 /// 描述单个 Chromium 系浏览器的展示名称、唯一前缀与配置目录相对路径。
 struct ChromiumBrowserSpec {
@@ -147,7 +155,7 @@ fn parse_chromium_extension_dir(
     let version_dir = pick_latest_version_dir(ext_dir)?;
     let manifest_path = version_dir.join("manifest.json");
     let raw_bytes = fs::read(&manifest_path).ok()?;
-    let json: Value = serde_json::from_slice(&raw_bytes).ok()?;
+    let json: Value = serde_json::from_slice(strip_utf8_bom(&raw_bytes)).ok()?;
 
     let raw_name = json
         .get("name")
@@ -241,7 +249,7 @@ fn resolve_chromium_i18n_name(
         candidates.push(locale);
     }
     if let Some(def) = default_locale
-        && !def.is_empty()
+        && is_safe_locale_name(def)
         && !candidates.contains(&def)
     {
         candidates.push(def);
@@ -262,7 +270,7 @@ fn resolve_chromium_i18n_name(
 /// 从单个 `_locales/<lang>/messages.json` 中忽略大小写查找指定消息键文本。
 fn read_locale_message(messages_path: &Path, target_key: &str) -> Option<String> {
     let bytes = fs::read(messages_path).ok()?;
-    let json: Value = serde_json::from_slice(&bytes).ok()?;
+    let json: Value = serde_json::from_slice(strip_utf8_bom(&bytes)).ok()?;
     let map = json.as_object()?;
     for (key, value) in map {
         if !key.eq_ignore_ascii_case(target_key) {
@@ -276,6 +284,21 @@ fn read_locale_message(messages_path: &Path, target_key: &str) -> Option<String>
         return Some(text.to_string());
     }
     None
+}
+
+/// 剥离扩展 JSON 清单头部可能存在的 UTF-8 BOM 字节前缀。
+fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes)
+}
+
+/// 校验 Chromium `default_locale` 名称不含路径分隔符、遍历段或空字节。
+fn is_safe_locale_name(locale: &str) -> bool {
+    !locale.is_empty()
+        && locale != "."
+        && !locale.contains("..")
+        && !locale.contains('/')
+        && !locale.contains('\\')
+        && !locale.contains('\0')
 }
 
 /// 扫描 Firefox 各配置文件目录下的 `extensions.json` 并提取用户安装的附加组件。
@@ -358,7 +381,11 @@ fn parse_firefox_addon(
         .get("location")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if location == "app-builtin" || location == "app-system-defaults" {
+    let hidden = addon
+        .get("hidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if hidden || FIREFOX_BUILTIN_LOCATIONS.contains(&location) {
         return None;
     }
     let addon_id = addon

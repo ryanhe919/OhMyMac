@@ -6,7 +6,7 @@ use crate::system_plugins::{
     ExtensionScanRoots, PluginDirSpec, PluginScanOutput, scan_specs_in_roots,
 };
 
-const AUDIO_PLUGIN_SPECS: &[PluginDirSpec] = &[
+pub(crate) const AUDIO_PLUGIN_SPECS: &[PluginDirSpec] = &[
     // Audio Units、VST 与 VST3 音频插件目录扫描规格表
     PluginDirSpec {
         relative_subdir: "Audio/Plug-Ins/Components",

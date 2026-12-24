@@ -224,6 +224,7 @@ struct ExtensionRemovalConfirmationSheet: View {
         Spacer()
         Button(L10n.tr("common.cancel"), action: onCancel)
           .buttonStyle(MacButtonStyle(.secondary))
+          .keyboardShortcut(.cancelAction)
           .disabled(isRemoving)
 
         Button(
@@ -236,6 +237,8 @@ struct ExtensionRemovalConfirmationSheet: View {
     }
     .padding(22)
     .frame(width: 460)
+    .macSheetSurface()
+    .interactiveDismissDisabled(isRemoving)
   }
 
   /// 渲染确认弹窗内单行属性标签与值。

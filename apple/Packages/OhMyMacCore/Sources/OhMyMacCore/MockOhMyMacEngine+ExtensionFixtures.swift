@@ -273,10 +273,10 @@ extension MockOhMyMacEngine {
 
   /// 模拟异步扫描全机扩展与插件并返回内存中的样本清单。
   public func scanExtensions() async throws -> ExtensionInventory {
-    if smartCareSimulatedDelayMs > 0 {
-      try await Task.sleep(for: .milliseconds(min(smartCareSimulatedDelayMs, 60)))
+    if extensionsSimulatedDelayMs > 0 {
+      try await Task.sleep(for: .milliseconds(min(extensionsSimulatedDelayMs, 60)))
     }
-    if let err = smartCareScanError {
+    if let err = extensionsScanError {
       throw OhMyMacEngineError.operationFailed(err)
     }
     return stateLock.withLock { mockExtensionInventory }
