@@ -9,10 +9,17 @@ private typealias Theme = OhMyMacTheme
 /// Top 3: OhMyMac Environment Snapshot (`OhMyMac Manifest` JSON + `Brewfile`) Export, Diff & Confirmed Restore Sheet.
 public struct ManifestSheet: View {
   public enum Tab: String, CaseIterable, Identifiable {
-    case export = "导出本机清单"
-    case restore = "导入与换机恢复"
+    case export
+    case restore
 
     public var id: String { rawValue }
+
+    public var displayName: String {
+      switch self {
+      case .export: L10n.tr("manifest.tab.export")
+      case .restore: L10n.tr("manifest.tab.restore")
+      }
+    }
   }
 
   @Bindable var store: SoftwareStore
@@ -49,9 +56,9 @@ public struct ManifestSheet: View {
         }
 
         VStack(alignment: .leading, spacing: 3) {
-          Text("换机清单与环境备份（OhMyMac Manifest）")
+          Text(L10n.tr("manifest.title"))
             .font(.system(size: 17.5, weight: .semibold))
-          Text("仅包含软件清单与更新偏好，绝不导出个人数据、密码或密钥。")
+          Text(L10n.tr("manifest.subtitle"))
             .font(.system(size: 12))
             .foregroundStyle(Theme.detail)
         }
@@ -62,7 +69,7 @@ public struct ManifestSheet: View {
       MacFloatingGlassBar(
         selection: $selectedTab,
         options: Tab.allCases,
-        title: { $0.rawValue }
+        title: { $0.displayName }
       )
       .padding(.bottom, 14)
 
@@ -106,25 +113,27 @@ public struct ManifestSheet: View {
       HStack {
         if selectedTab == .restore, let plan = store.importedManifestPlan {
           let chosen = plan.installableMissing.filter { selectedRestoreIDs.contains($0.id) }
-          Text("已选 \(chosen.count) / \(plan.installableMissing.count) 项缺失软件待恢复")
-            .font(.system(size: 12, weight: .medium).monospacedDigit())
-            .foregroundStyle(Theme.detail)
+          Text(
+            L10n.tr("manifest.footer.restoreSelected", chosen.count, plan.installableMissing.count)
+          )
+          .font(.system(size: 12, weight: .medium).monospacedDigit())
+          .foregroundStyle(Theme.detail)
           Spacer()
-          Button("关闭", action: onClose)
+          Button(L10n.tr("common.close"), action: onClose)
             .buttonStyle(MacButtonStyle(.secondary))
             .keyboardShortcut(.cancelAction)
-          Button("恢复所选 (\(chosen.count))") {
+          Button(L10n.tr("manifest.footer.restoreButton", chosen.count)) {
             onClose()
             store.requestManifestRestore(items: chosen)
           }
           .buttonStyle(MacButtonStyle(.primary))
           .disabled(chosen.isEmpty || store.isUpgrading)
         } else {
-          Text("支持标准 JSON 快照与 Homebrew Brewfile 双格式")
+          Text(L10n.tr("manifest.footer.formatHint"))
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.detail)
           Spacer()
-          Button("完成", action: onClose)
+          Button(L10n.tr("common.done"), action: onClose)
             .buttonStyle(MacButtonStyle(.secondary))
             .keyboardShortcut(.cancelAction)
         }
@@ -137,7 +146,7 @@ public struct ManifestSheet: View {
     .frame(width: 650, height: 560)
     .macSheetSurface()
     .overlay(alignment: .topTrailing) {
-      MacIconButton("关闭", symbol: "xmark", style: .close, action: onClose)
+      MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close, action: onClose)
         .padding(14)
     }
   }
@@ -152,33 +161,47 @@ public struct ManifestSheet: View {
         columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10
       ) {
         statTile("Brew Cask", value: "\(manifest.casks.count)", symbol: "shippingbox")
-        statTile("显式 Formula", value: "\(manifest.formulae.count)", symbol: "terminal")
+        statTile(
+          L10n.tr("manifest.stat.formulae"), value: "\(manifest.formulae.count)",
+          symbol: "terminal")
         statTile("App Store", value: "\(manifest.masApps.count)", symbol: "bag")
-        statTile("独立应用", value: "\(manifest.independentApps.count)", symbol: "arrow.down.app")
+        statTile(
+          L10n.tr("manifest.stat.independent"), value: "\(manifest.independentApps.count)",
+          symbol: "arrow.down.app")
       }
 
       MacGroup(cornerRadius: 14, horizontalPadding: 14) {
-        summaryRow("第三方 Tap 仓库", value: "\(manifest.taps.count) 个")
+        summaryRow(
+          L10n.tr("manifest.row.taps"),
+          value: L10n.tr("manifest.row.tapsValue", manifest.taps.count))
         MacRule()
-        summaryRow("可自动转 Cask 恢复的独立应用", value: "\(adoptableIndependent) 款")
+        summaryRow(
+          L10n.tr("manifest.row.adoptable"),
+          value: adoptableIndependent == 1
+            ? L10n.tr("common.appCountSingular")
+            : L10n.tr("common.appsCount", adoptableIndependent))
         MacRule()
-        summaryRow("已保存的忽略 / 锁定规则", value: "\(manifest.updateRules.count) 条")
+        summaryRow(
+          L10n.tr("manifest.row.rules"),
+          value: L10n.tr("manifest.row.rulesValue", manifest.updateRules.count))
         MacRule()
-        summaryRow("系统环境", value: "macOS \(manifest.host.macOSVersion) · \(manifest.host.arch)")
+        summaryRow(
+          L10n.tr("manifest.row.host"),
+          value: "macOS \(manifest.host.macOSVersion) · \(manifest.host.arch)")
       }
 
       HStack(spacing: 10) {
         Button {
           exportJSON(manifest)
         } label: {
-          Label("导出 OhMyMac 清单 (.json)…", systemImage: "square.and.arrow.up")
+          Label(L10n.tr("manifest.export.json"), systemImage: "square.and.arrow.up")
         }
         .buttonStyle(MacButtonStyle(.primary))
 
         Button {
           exportBrewfile(manifest)
         } label: {
-          Label("导出标准 Brewfile…", systemImage: "doc.text")
+          Label(L10n.tr("manifest.export.brewfile"), systemImage: "doc.text")
         }
         .buttonStyle(MacButtonStyle(.secondary))
 
@@ -198,21 +221,30 @@ public struct ManifestSheet: View {
           importManifestFile()
         } label: {
           Label(
-            store.importedManifestPlan == nil ? "选择 Manifest JSON 文件…" : "重新选择清单文件…",
+            store.importedManifestPlan == nil
+              ? L10n.tr("manifest.restore.chooseFile")
+              : L10n.tr("manifest.restore.rechooseFile"),
             systemImage: "folder")
         }
         .buttonStyle(MacButtonStyle(.secondary))
 
         if let plan = store.importedManifestPlan {
           Text(
-            "来自 macOS \(plan.manifest.host.macOSVersion) · \(plan.manifest.host.exportedAt.formatted(date: .abbreviated, time: .shortened))"
+            L10n.tr(
+              "manifest.restore.fromHost",
+              plan.manifest.host.macOSVersion,
+              plan.manifest.host.exportedAt.formatted(date: .abbreviated, time: .shortened)
+            )
           )
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
         }
         Spacer()
         if let plan = store.importedManifestPlan, !plan.installableMissing.isEmpty {
-          Button(selectedRestoreIDs.count == plan.installableMissing.count ? "取消全选" : "全选缺失项") {
+          Button(
+            selectedRestoreIDs.count == plan.installableMissing.count
+              ? L10n.tr("common.deselectAll") : L10n.tr("manifest.restore.selectMissing")
+          ) {
             if selectedRestoreIDs.count == plan.installableMissing.count {
               selectedRestoreIDs.removeAll()
             } else {
@@ -229,7 +261,8 @@ public struct ManifestSheet: View {
           VStack(alignment: .leading, spacing: 14) {
             if !plan.installableMissing.isEmpty {
               VStack(alignment: .leading, spacing: 6) {
-                MacSectionTitle("缺失可一键安装（\(plan.installableMissing.count)）")
+                MacSectionTitle(
+                  L10n.tr("manifest.restore.sectionMissing", plan.installableMissing.count))
                 MacGroup(cornerRadius: 14, horizontalPadding: 12) {
                   ForEach(Array(plan.installableMissing.enumerated()), id: \.element.id) {
                     idx, item in
@@ -242,7 +275,7 @@ public struct ManifestSheet: View {
 
             if !plan.manualOnly.isEmpty {
               VStack(alignment: .leading, spacing: 6) {
-                MacSectionTitle("需手动下载或安装依赖（\(plan.manualOnly.count)）")
+                MacSectionTitle(L10n.tr("manifest.restore.sectionManual", plan.manualOnly.count))
                 MacGroup(cornerRadius: 14, horizontalPadding: 12) {
                   ForEach(Array(plan.manualOnly.enumerated()), id: \.element.id) { idx, item in
                     if idx > 0 { MacRule() }
@@ -254,7 +287,8 @@ public struct ManifestSheet: View {
 
             if !plan.alreadyInstalled.isEmpty {
               VStack(alignment: .leading, spacing: 6) {
-                MacSectionTitle("本机已存在（\(plan.alreadyInstalled.count)）")
+                MacSectionTitle(
+                  L10n.tr("manifest.restore.sectionInstalled", plan.alreadyInstalled.count))
                 MacGroup(cornerRadius: 14, horizontalPadding: 12) {
                   ForEach(Array(plan.alreadyInstalled.enumerated()), id: \.element.id) {
                     idx, item in
@@ -271,9 +305,9 @@ public struct ManifestSheet: View {
           Image(systemName: "arrow.down.doc")
             .font(.system(size: 28))
             .foregroundStyle(Theme.detail)
-          Text("尚未导入 Manifest 清单")
+          Text(L10n.tr("manifest.restore.emptyTitle"))
             .font(.system(size: 14.5, weight: .semibold))
-          Text("导入其他 Mac 导出的 OhMyMac JSON 清单后，将自动比对本机差异并列出缺失软件（执行前需二次确认）。")
+          Text(L10n.tr("manifest.restore.emptySubtitle"))
             .font(.system(size: 12))
             .foregroundStyle(Theme.detail)
             .multilineTextAlignment(.center)
@@ -300,8 +334,8 @@ public struct ManifestSheet: View {
             .foregroundStyle(checked ? Theme.primaryButton : Theme.detail)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("选择恢复 \(item.name)")
-        .accessibilityValue(checked ? "已选中" : "未选中")
+        .accessibilityLabel(L10n.tr("manifest.restore.selectLabel", item.name))
+        .accessibilityValue(checked ? L10n.tr("common.selected") : L10n.tr("common.unselected"))
       } else {
         Image(
           systemName: item.status == .alreadyInstalled
@@ -325,7 +359,7 @@ public struct ManifestSheet: View {
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
       if case .manualLink(let url) = item.action, let url {
-        Button("前往 ↗") {
+        Button(L10n.tr("manifest.restore.openLink")) {
           MacOSHostServices.openExternalURL(url)
         }
         .buttonStyle(MacButtonStyle(.link))
@@ -373,9 +407,9 @@ public struct ManifestSheet: View {
     do {
       let data = try ManifestService.encodeJSON(manifest)
       try data.write(to: url, options: .atomic)
-      localNotice = "已成功导出 Manifest 至 \(url.lastPathComponent)"
+      localNotice = L10n.tr("manifest.notice.exported", url.lastPathComponent)
     } catch {
-      localError = "导出 JSON 失败：\(error.localizedDescription)"
+      localError = L10n.tr("manifest.error.exportJson", error.localizedDescription)
     }
   }
 
@@ -388,9 +422,9 @@ public struct ManifestSheet: View {
     do {
       let text = ManifestService.renderBrewfile(manifest)
       try Data(text.utf8).write(to: url, options: .atomic)
-      localNotice = "已成功导出 Brewfile 至 \(url.lastPathComponent)"
+      localNotice = L10n.tr("manifest.notice.exported", url.lastPathComponent)
     } catch {
-      localError = "导出 Brewfile 失败：\(error.localizedDescription)"
+      localError = L10n.tr("manifest.error.exportBrewfile", error.localizedDescription)
     }
   }
 
@@ -406,11 +440,11 @@ public struct ManifestSheet: View {
       try store.loadManifestForRestore(from: data)
       if let plan = store.importedManifestPlan {
         selectedRestoreIDs = Set(plan.installableMissing.map(\.id))
-        localNotice =
-          "已加载清单：发现 \(plan.installableMissing.count) 项缺失可恢复，\(plan.alreadyInstalled.count) 项本机已有"
+        localNotice = L10n.tr(
+          "manifest.notice.loaded", plan.installableMissing.count, plan.alreadyInstalled.count)
       }
     } catch {
-      localError = "无法解析 Manifest 文件：\(error.localizedDescription)"
+      localError = L10n.tr("manifest.error.parse", error.localizedDescription)
     }
   }
 }

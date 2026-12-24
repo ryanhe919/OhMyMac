@@ -140,7 +140,7 @@ public struct DeepCleanupDashboardView: View {
   private var unifiedHeader: some View {
     HStack(spacing: 10) {
       HStack(spacing: 10) {
-        Text("深度清理")
+        Text(L10n.tr("cleanup.title"))
           .font(.system(size: 19, weight: .semibold, design: .rounded))
           .lineLimit(1)
           .fixedSize()
@@ -150,28 +150,30 @@ public struct DeepCleanupDashboardView: View {
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
       HStack(spacing: 8) {
-        GlassSearchField(text: $store.searchText, prompt: "搜索项目、路径、镜像")
+        GlassSearchField(text: $store.searchText, prompt: L10n.tr("cleanup.search.prompt"))
           .frame(minWidth: 140, idealWidth: 195, maxWidth: 215)
 
         GlassBubbleMenu(
-          store.sortOrder.rawValue, systemImage: "arrow.up.arrow.down", tooltip: "排序与显示选项"
+          store.sortOrder.displayName,
+          systemImage: "arrow.up.arrow.down",
+          tooltip: L10n.tr("software.menu.sortTooltip")
         ) {
-          Section("排序方式") {
+          Section(L10n.tr("software.menu.sortTitle")) {
             ForEach(CleanupSortOrder.allCases) { order in
               Button {
                 store.sortOrder = order
               } label: {
                 if store.sortOrder == order {
-                  Label(order.rawValue, systemImage: "checkmark")
+                  Label(order.displayName, systemImage: "checkmark")
                 } else {
-                  Text(order.rawValue)
+                  Text(order.displayName)
                 }
               }
             }
           }
           Divider()
-          Toggle("显示运行中保护与只读提示", isOn: $store.showProtectedAndAdvisory)
-          Button("重置筛选条件") {
+          Toggle(L10n.tr("cleanup.menu.showProtected"), isOn: $store.showProtectedAndAdvisory)
+          Button(L10n.tr("common.resetFilters")) {
             store.clearFilters()
           }
           .disabled(
@@ -181,35 +183,39 @@ public struct DeepCleanupDashboardView: View {
 
         GlassBubbleButton(
           systemImage: "slider.horizontal.3",
-          tooltip: "配置扫描目录、休眠天数与忽略名单",
+          tooltip: L10n.tr("cleanup.toolbar.settingsTooltip"),
           fixedWidth: 32
         ) {
           isShowingSettings = true
         }
 
         GlassBubbleButton(
-          store.isScanning ? "扫描中" : "扫描",
+          store.isScanning ? L10n.tr("cleanup.toolbar.scanning") : L10n.tr("cleanup.toolbar.scan"),
           systemImage: "arrow.clockwise",
-          tooltip: store.isScanning ? "Rust 引擎正在并行深度扫描" : "运行深度清理扫描（只读，不自动删除）",
+          tooltip: store.isScanning
+            ? L10n.tr("cleanup.toolbar.scanningTooltip") : L10n.tr("cleanup.toolbar.scanTooltip"),
           tint: OhMyMacTheme.accentBlue,
           isProminent: store.report == nil || store.isScanning,
           isSpinning: store.isScanning,
           isDisabled: store.isScanning || store.isExecutingCleanup,
-          fixedWidth: 88
+          fixedWidth: 92
         ) {
           Task { await store.scan() }
         }
 
         GlassBubbleButton(
-          store.selectedCount > 0 ? "清理 \(store.selectedCount)" : "清理",
+          store.selectedCount > 0
+            ? L10n.tr("cleanup.toolbar.cleanCount", store.selectedCount)
+            : L10n.tr("cleanup.toolbar.clean"),
           systemImage: "trash",
           tooltip: store.selectedCount > 0
-            ? "确认清理已选 \(store.selectedCount) 项（预计释放 \(formatBytes(store.selectedBytes))）"
-            : "请先勾选需要清理的条目",
+            ? L10n.tr(
+              "cleanup.toolbar.cleanTooltip", store.selectedCount, formatBytes(store.selectedBytes))
+            : L10n.tr("cleanup.toolbar.cleanDisabledTooltip"),
           tint: OhMyMacTheme.dangerCoral,
           isProminent: store.selectedCount > 0,
           isDisabled: store.selectedCount == 0 || store.isScanning || store.isExecutingCleanup,
-          fixedWidth: 86
+          fixedWidth: 92
         ) {
           isShowingConfirmSheet = true
         }
@@ -221,23 +227,29 @@ public struct DeepCleanupDashboardView: View {
   private var headerStatusMode: FixedStatusPill.Mode {
     if store.isScanning {
       let fraction = store.progress?.fractionCompleted ?? 0.12
-      let message = store.progress?.message ?? "正在深度扫描..."
+      let message = store.progress?.message ?? L10n.tr("cleanup.status.scanning")
       return .busy(message: message, fraction: fraction)
     }
     if store.isExecutingCleanup {
-      return .busy(message: store.executionStatusText ?? "正在执行清理...", fraction: 0.65)
+      return .busy(
+        message: store.executionStatusText ?? L10n.tr("cleanup.status.executing"), fraction: 0.65)
     }
     if let error = store.lastError {
       return .error(message: error)
     }
     guard let report = store.report else {
-      return .idle(text: "就绪 · 10 项策略待扫描", tint: OhMyMacTheme.accentBlue)
+      return .idle(
+        text: L10n.tr("cleanup.status.ready", CleanupCategory.allCases.count),
+        tint: OhMyMacTheme.accentBlue
+      )
     }
     if report.items.isEmpty {
-      return .idle(text: "扫描完成 · 未发现冗余", tint: OhMyMacTheme.safeEmerald)
+      return .idle(text: L10n.tr("cleanup.status.clean"), tint: OhMyMacTheme.safeEmerald)
     }
     return .idle(
-      text: "可释放 \(formatBytes(report.totalReclaimableBytes)) · \(report.items.count) 项",
+      text: L10n.tr(
+        "cleanup.status.reclaimable", formatBytes(report.totalReclaimableBytes), report.items.count
+      ),
       tint: OhMyMacTheme.safeEmerald
     )
   }
@@ -263,9 +275,14 @@ public struct DeepCleanupDashboardView: View {
         }
 
         if let execSummary = store.lastExecutionSummary {
+          let bannerText =
+            L10n.tr(
+              "cleanup.banner.completed", execSummary.succeededCount,
+              formatBytes(execSummary.freedBytes))
+            + (execSummary.failedCount > 0
+              ? L10n.tr("cleanup.banner.completedFailedSuffix", execSummary.failedCount) : "")
           inlineBanner(
-            text:
-              "清理完成：成功 \(execSummary.succeededCount) 项（释放约 \(formatBytes(execSummary.freedBytes))）\(execSummary.failedCount > 0 ? "，失败 \(execSummary.failedCount) 项" : "")",
+            text: bannerText,
             systemImage: execSummary.failedCount == 0
               ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
             tint: execSummary.failedCount == 0 ? OhMyMacTheme.safeEmerald : OhMyMacTheme.brewAmber
@@ -303,11 +320,11 @@ public struct DeepCleanupDashboardView: View {
     ]
     let infraBytes = store.bytes(for: infraCategories)
     let dockerLabel: String = {
-      guard let report = store.report else { return "7 类专项策略" }
+      guard let report = store.report else { return L10n.tr("cleanup.card.otherRules") }
       if let rt = report.dockerRuntime, report.dockerAvailable {
         return "Docker: \(rt)"
       }
-      return "缓存/AI/Xcode"
+      return L10n.tr("cleanup.card.cachesFallback")
     }()
 
     return LazyVGrid(
@@ -315,11 +332,12 @@ public struct DeepCleanupDashboardView: View {
       spacing: 10
     ) {
       SceneMetricCard(
-        title: "总可释放空间",
-        value: store.report == nil ? "待扫描" : formatBytes(store.totalReclaimableBytes),
+        title: L10n.tr("cleanup.card.total"),
+        value: store.report == nil
+          ? L10n.tr("cleanup.card.pendingScan") : formatBytes(store.totalReclaimableBytes),
         subtitle: store.selectedCount > 0
-          ? "已选 \(formatBytes(store.selectedBytes))"
-          : "共 \(store.allItems.count) 条记录",
+          ? L10n.tr("cleanup.card.selectedBytes", formatBytes(store.selectedBytes))
+          : L10n.tr("cleanup.card.totalItems", store.allItems.count),
         systemImage: "sparkles",
         tint: OhMyMacTheme.accentBlue,
         isSelected: store.selectedFilter == .all,
@@ -331,13 +349,15 @@ public struct DeepCleanupDashboardView: View {
       }
 
       SceneMetricCard(
-        title: "休眠项目依赖",
+        title: L10n.tr("cleanup.card.staleProjects"),
         value: store.report == nil ? "—" : formatBytes(staleSummary?.reclaimableBytes ?? 0),
         subtitle: {
-          let count = staleSummary?.itemCount ?? 0
-          let prot = staleSummary?.protectedCount ?? 0
-          if prot > 0 { return "\(count) 项 · \(prot) 活跃保护" }
-          return count == 0 ? "阈值 \(store.config.staleProjectDays) 天" : "\(count) 个休眠产物"
+          let count = Int(staleSummary?.itemCount ?? 0)
+          let prot = Int(staleSummary?.protectedCount ?? 0)
+          if prot > 0 { return L10n.tr("cleanup.card.staleProtected", count, prot) }
+          return count == 0
+            ? L10n.tr("cleanup.card.staleThreshold", Int(store.config.staleProjectDays))
+            : L10n.tr("cleanup.card.staleCount", count)
         }(),
         systemImage: "folder.badge.gearshape",
         tint: OhMyMacTheme.storeIndigo,
@@ -350,10 +370,11 @@ public struct DeepCleanupDashboardView: View {
       }
 
       SceneMetricCard(
-        title: "重复与旧安装包",
+        title: L10n.tr("cleanup.card.duplicatesInstallers"),
         value: store.report == nil ? "—" : formatBytes(dupBytes),
         subtitle: store.report == nil
-          ? "Documents / Downloads" : "重复 \(dupCount) · 安装包 \(instCount)",
+          ? "Documents / Downloads"
+          : L10n.tr("cleanup.card.dupInstSummary", dupCount, instCount),
         systemImage: "doc.on.doc.fill",
         tint: OhMyMacTheme.brewAmber,
         isSelected: store.selectedFilter == .category(.duplicateFiles)
@@ -370,7 +391,7 @@ public struct DeepCleanupDashboardView: View {
       }
 
       SceneMetricCard(
-        title: "Docker 与系统缓存",
+        title: L10n.tr("cleanup.card.dockerAndCaches"),
         value: store.report == nil ? "—" : formatBytes(infraBytes),
         subtitle: dockerLabel,
         systemImage: "cube.transparent.fill",
@@ -413,7 +434,7 @@ public struct DeepCleanupDashboardView: View {
             note, systemImage: "info.circle", tint: OhMyMacTheme.accentBlue, maxWidth: 260)
         }
 
-        Text("显示 \(store.filteredItems.count) / \(store.allItems.count) 项")
+        Text(L10n.tr("cleanup.list.showing", store.filteredItems.count, store.allItems.count))
           .font(.system(size: 11.5, weight: .medium))
           .monospacedDigit()
           .foregroundStyle(.secondary)
@@ -421,18 +442,18 @@ public struct DeepCleanupDashboardView: View {
 
         Spacer(minLength: 6)
 
-        Button("全选当前安全项") {
+        Button(L10n.tr("cleanup.list.selectSafe")) {
           store.selectAllSafeInCurrentFilter()
         }
         .buttonStyle(.plain)
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(OhMyMacTheme.accentBlue)
-        .help("仅勾选当前分类中标记为「安全推荐」且非主副本的条目，绝不自动勾选需人工复核项")
+        .help(L10n.tr("cleanup.list.selectSafeTooltip"))
 
         Text("·")
           .foregroundStyle(.tertiary)
 
-        Button("取消当前已选") {
+        Button(L10n.tr("cleanup.list.clearSelection")) {
           store.clearSelectionInCurrentFilter()
         }
         .buttonStyle(.plain)
@@ -450,24 +471,24 @@ public struct DeepCleanupDashboardView: View {
       preScanOverviewCard
     } else if store.allItems.isEmpty && !store.isScanning {
       GlassEmptyStateCard(
-        title: "磁盘很干净，未发现符合条件的冗余项",
-        subtitle: "可在右上角「设置」中添加更多项目目录、扩展深度检测目录，或调低闲置天数阈值后重新扫描。",
+        title: L10n.tr("cleanup.empty.cleanTitle"),
+        subtitle: L10n.tr("cleanup.empty.cleanSubtitle"),
         systemImage: "checkmark.seal.fill",
         tint: OhMyMacTheme.safeEmerald,
-        actionTitle: "调整扫描设置",
+        actionTitle: L10n.tr("cleanup.empty.adjustSettings"),
         actionIcon: "slider.horizontal.3"
       ) {
         isShowingSettings = true
       }
     } else if store.filteredItems.isEmpty && !store.isScanning {
       GlassEmptyStateCard(
-        title: "当前筛选下暂无匹配条目",
+        title: L10n.tr("cleanup.empty.noMatchTitle"),
         subtitle: store.searchText.isEmpty
-          ? (categoryEmptyHint ?? "该分类下未发现可清理冗余，可切换回「全部」查看其余策略结果。")
-          : "未找到包含“\(store.searchText)”的项目、路径或镜像。",
+          ? (categoryEmptyHint ?? L10n.tr("cleanup.empty.noMatchCategory"))
+          : L10n.tr("cleanup.empty.noMatchSearch", store.searchText),
         systemImage: "magnifyingglass",
         tint: OhMyMacTheme.storeIndigo,
-        actionTitle: "查看全部结果",
+        actionTitle: L10n.tr("cleanup.empty.viewAll"),
         actionIcon: "line.3.horizontal.decrease.circle"
       ) {
         withAnimation(.snappy(duration: 0.2)) {
@@ -522,9 +543,9 @@ public struct DeepCleanupDashboardView: View {
               in: RoundedRectangle(cornerRadius: 13, style: .continuous))
 
           VStack(alignment: .leading, spacing: 3) {
-            Text("一站式 macOS 开发者深度清理引擎")
+            Text(L10n.tr("cleanup.prescan.title"))
               .font(.system(size: 15.5, weight: .semibold))
-            Text("只读并行扫描，绝不静默删文件：自动避开运行中服务与常驻守护进程，文件类统一走废纸篓可撤销删除，Docker/Ollama 不可撤销项单独二次确认。")
+            Text(L10n.tr("cleanup.prescan.subtitle"))
               .font(.system(size: 12))
               .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
@@ -538,33 +559,33 @@ public struct DeepCleanupDashboardView: View {
         ) {
           strategyPreviewPill(
             icon: "folder.badge.gearshape",
-            title: "休眠项目依赖与构建",
-            detail: "Python / Node / Rust / Swift / Java / Flutter 等 · 自动识别运行中进程与 Launchd 服务防误删",
+            title: L10n.tr("cleanup.prescan.pill1Title"),
+            detail: L10n.tr("cleanup.prescan.pill1Detail"),
             tint: OhMyMacTheme.storeIndigo
           )
           strategyPreviewPill(
             icon: "doc.on.doc.fill",
-            title: "BLAKE3 重复文件 & 多版本安装包",
-            detail: "默认扫描 Documents / Downloads（可自定义），同组强制至少保留 1 份主副本 / 最新版本",
+            title: L10n.tr("cleanup.prescan.pill2Title"),
+            detail: L10n.tr("cleanup.prescan.pill2Detail"),
             tint: OhMyMacTheme.brewAmber
           )
           strategyPreviewPill(
             icon: "cube.transparent.fill",
-            title: "Docker 瘦身（OrbStack / Desktop / Colima）",
-            detail: "清理悬空镜像、超期无依赖镜像、BuildKit 缓存；孤立数据卷标注高风险人工复核",
+            title: L10n.tr("cleanup.prescan.pill3Title"),
+            detail: L10n.tr("cleanup.prescan.pill3Detail"),
             tint: OhMyMacTheme.caskViolet
           )
           strategyPreviewPill(
             icon: "brain.head.profile",
-            title: "工具链 · Xcode · AI 模型 · 残留 · 大文件",
-            detail: "覆盖 Homebrew / uv / Cargo / DerivedData / Hugging Face / Ollama / 无主残留与陈旧大文件",
+            title: L10n.tr("cleanup.prescan.pill4Title"),
+            detail: L10n.tr("cleanup.prescan.pill4Detail"),
             tint: OhMyMacTheme.safeEmerald
           )
         }
 
         HStack(spacing: 10) {
           GlassBubbleButton(
-            "开始深度扫描",
+            L10n.tr("cleanup.prescan.start"),
             systemImage: "sparkles",
             tint: OhMyMacTheme.accentBlue,
             isProminent: true
@@ -573,7 +594,7 @@ public struct DeepCleanupDashboardView: View {
           }
 
           GlassBubbleButton(
-            "配置目录与阈值",
+            L10n.tr("cleanup.prescan.configure"),
             systemImage: "slider.horizontal.3"
           ) {
             isShowingSettings = true
@@ -582,7 +603,12 @@ public struct DeepCleanupDashboardView: View {
           Spacer()
 
           Text(
-            "当前已启用 \(store.config.enabledCategories.count) / \(CleanupCategory.allCases.count) 项策略 · 休眠阈值 \(store.config.staleProjectDays) 天"
+            L10n.tr(
+              "cleanup.prescan.summary",
+              store.config.enabledCategories.count,
+              CleanupCategory.allCases.count,
+              Int(store.config.staleProjectDays)
+            )
           )
           .font(.system(size: 11.5))
           .foregroundStyle(.secondary)
@@ -710,7 +736,8 @@ private struct CleanupItemRowView: View {
 
           if item.isGroupPrimary {
             StatusBadge(
-              "建议保留", systemImage: "pin.fill", tint: OhMyMacTheme.safeEmerald, maxWidth: 84)
+              L10n.tr("cleanup.row.keepPrimary"), systemImage: "pin.fill",
+              tint: OhMyMacTheme.safeEmerald, maxWidth: 84)
           } else {
             StatusBadge(
               riskBadgeTitle,
@@ -721,11 +748,12 @@ private struct CleanupItemRowView: View {
           }
 
           if item.action.isIrreversibleCLI {
-            StatusBadge("CLI 不可撤销", tint: OhMyMacTheme.dangerCoral, maxWidth: 94)
+            StatusBadge(
+              L10n.tr("cleanup.row.cliIrreversible"), tint: OhMyMacTheme.dangerCoral, maxWidth: 94)
           }
 
           if let days = item.inactiveDays, days > 0 {
-            Text("\(days)天未动")
+            Text(L10n.tr("cleanup.row.inactiveDays", Int(days)))
               .font(.system(size: 10.5, weight: .medium))
               .monospacedDigit()
               .foregroundStyle(.secondary)
@@ -766,7 +794,7 @@ private struct CleanupItemRowView: View {
             .lineLimit(1)
             .fixedSize()
         } else {
-          Text("提示")
+          Text(L10n.tr("cleanup.row.advisory"))
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.secondary)
             .fixedSize()
@@ -786,7 +814,7 @@ private struct CleanupItemRowView: View {
               )
           }
           .buttonStyle(.plain)
-          .help("在 Finder 中显示")
+          .help(L10n.tr("common.showInFinder"))
           .opacity(isHovered || isFocused ? 1.0 : 0.48)
         }
       }
@@ -815,21 +843,21 @@ private struct CleanupItemRowView: View {
     }
     .contextMenu {
       if item.isSelectable {
-        Button(isChecked ? "取消勾选" : "勾选待清理") {
+        Button(isChecked ? L10n.tr("cleanup.row.uncheck") : L10n.tr("cleanup.row.check")) {
           onToggleCheck()
         }
       }
       if item.isFilesystemPath {
-        Button("在 Finder 中显示") {
+        Button(L10n.tr("common.showInFinder")) {
           MacOSHostServices.revealInFinder(path: item.targetPath)
         }
       }
-      Button("复制路径/标识") {
+      Button(L10n.tr("cleanup.row.copyId")) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(item.targetPath, forType: .string)
       }
       Divider()
-      Button("加入永久忽略名单") {
+      Button(L10n.tr("cleanup.row.ignore")) {
         onIgnore()
       }
     }
@@ -837,22 +865,24 @@ private struct CleanupItemRowView: View {
 
   private var selectionTooltip: String {
     if let prot = item.protectionReason {
-      return "受保护不可删除：\(prot)"
+      return L10n.tr("cleanup.row.tooltipProtected", prot)
     }
     if !item.isSelectable {
-      return "只读提示项，不可勾选删除"
+      return L10n.tr("cleanup.row.tooltipAdvisory")
     }
     if !canToggleOn && !isChecked {
-      return "重复文件组必须至少保留 1 份副本"
+      return L10n.tr("cleanup.row.tooltipKeepOne")
     }
-    return isChecked ? "取消勾选" : "勾选加入待清理清单"
+    return isChecked ? L10n.tr("cleanup.row.uncheck") : L10n.tr("cleanup.row.check")
   }
 
   private var riskBadgeTitle: String {
     switch item.risk {
-    case .safe: "安全推荐"
-    case .reviewRequired: "需复核"
-    case .protected: item.protectionReason != nil ? "活跃保护" : "只读提示"
+    case .safe: L10n.tr("cleanup.badge.safe")
+    case .reviewRequired: L10n.tr("cleanup.badge.review")
+    case .protected:
+      item.protectionReason != nil
+        ? L10n.tr("cleanup.badge.activeProtected") : L10n.tr("cleanup.badge.advisory")
     }
   }
 
@@ -921,7 +951,7 @@ private struct CleanupInspectorCard: View {
 
             GlassBubbleButton(
               systemImage: "xmark",
-              tooltip: "关闭详情面板",
+              tooltip: L10n.tr("inspector.closeTooltip"),
               fixedWidth: 28,
               action: onClose
             )
@@ -929,7 +959,7 @@ private struct CleanupInspectorCard: View {
 
           if let protection = item.protectionReason {
             VStack(alignment: .leading, spacing: 4) {
-              Label("活跃服务保护已生效", systemImage: "lock.shield.fill")
+              Label(L10n.tr("cleanup.inspector.protectedTitle"), systemImage: "lock.shield.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(OhMyMacTheme.accentBlue)
               Text(protection)
@@ -946,14 +976,23 @@ private struct CleanupInspectorCard: View {
 
           VStack(spacing: 7) {
             inspectorRow(
-              label: "占用空间", value: item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : "只读提醒")
+              label: L10n.tr("cleanup.inspector.size"),
+              value: item.sizeBytes > 0
+                ? formatBytes(item.sizeBytes) : L10n.tr("cleanup.badge.advisory")
+            )
             inspectorRow(
-              label: "风险分级", value: item.isGroupPrimary ? "建议保留主副本" : item.risk.displayName)
-            inspectorRow(label: "清理方式", value: item.action.displayName)
+              label: L10n.tr("cleanup.inspector.risk"),
+              value: item.isGroupPrimary
+                ? L10n.tr("cleanup.inspector.keepPrimary") : item.risk.displayName
+            )
+            inspectorRow(label: L10n.tr("cleanup.inspector.action"), value: item.action.displayName)
             if let days = item.inactiveDays {
-              inspectorRow(label: "闲置时长", value: "\(days) 天未修改")
+              inspectorRow(
+                label: L10n.tr("cleanup.inspector.inactive"),
+                value: L10n.tr("cleanup.inspector.inactiveValue", Int(days))
+              )
             }
-            inspectorRow(label: "细分类型", value: item.subcategory)
+            inspectorRow(label: L10n.tr("cleanup.inspector.type"), value: item.subcategory)
           }
           .padding(11)
           .background(
@@ -961,7 +1000,7 @@ private struct CleanupInspectorCard: View {
           )
 
           VStack(alignment: .leading, spacing: 5) {
-            Text("检测原因")
+            Text(L10n.tr("cleanup.inspector.reason"))
               .font(.system(size: 11, weight: .semibold))
               .foregroundStyle(.secondary)
             Text(item.reason)
@@ -973,7 +1012,9 @@ private struct CleanupInspectorCard: View {
           if let hint = item.rebuildHint {
             VStack(alignment: .leading, spacing: 4) {
               Label(
-                item.action.isIrreversibleCLI ? "风险与恢复提示" : "重建 / 恢复说明",
+                item.action.isIrreversibleCLI
+                  ? L10n.tr("cleanup.inspector.riskHint")
+                  : L10n.tr("cleanup.inspector.rebuildHint"),
                 systemImage: item.action.isIrreversibleCLI
                   ? "exclamationmark.triangle.fill" : "arrow.uturn.backward.circle.fill"
               )
@@ -995,9 +1036,12 @@ private struct CleanupInspectorCard: View {
           }
 
           VStack(alignment: .leading, spacing: 5) {
-            Text(item.isFilesystemPath ? "目标路径" : "资源标识")
-              .font(.system(size: 11, weight: .semibold))
-              .foregroundStyle(.secondary)
+            Text(
+              item.isFilesystemPath
+                ? L10n.tr("cleanup.inspector.targetPath") : L10n.tr("cleanup.inspector.resourceId")
+            )
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
             Text(item.targetPath)
               .font(.system(size: 11, design: .monospaced))
               .foregroundStyle(.primary)
@@ -1014,7 +1058,7 @@ private struct CleanupInspectorCard: View {
 
           if !item.metadataNotes.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-              Text("附加信息")
+              Text(L10n.tr("cleanup.inspector.notes"))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
               ForEach(item.metadataNotes, id: \.self) { note in
@@ -1028,7 +1072,7 @@ private struct CleanupInspectorCard: View {
 
           if siblings.count > 1 {
             VStack(alignment: .leading, spacing: 6) {
-              Text(item.groupTitle ?? "同组条目对比（\(siblings.count) 项）")
+              Text(item.groupTitle ?? L10n.tr("cleanup.inspector.siblings", siblings.count))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
 
@@ -1060,7 +1104,10 @@ private struct CleanupInspectorCard: View {
                       Spacer(minLength: 4)
                       Text(
                         sibling.isGroupPrimary
-                          ? "保留" : (selectedIDs.contains(sibling.id) ? "待清理" : "未选")
+                          ? L10n.tr("cleanup.row.keepPrimary")
+                          : (selectedIDs.contains(sibling.id)
+                            ? L10n.tr("cleanup.inspector.siblingPending")
+                            : L10n.tr("cleanup.inspector.siblingUnselected"))
                       )
                       .font(.system(size: 10, weight: .medium))
                       .foregroundStyle(.secondary)
@@ -1084,7 +1131,7 @@ private struct CleanupInspectorCard: View {
             HStack(spacing: 8) {
               if item.isFilesystemPath {
                 GlassBubbleButton(
-                  "Finder 显示",
+                  L10n.tr("cleanup.inspector.finderButton"),
                   systemImage: "folder",
                   tint: OhMyMacTheme.accentBlue,
                   isProminent: true
@@ -1094,7 +1141,7 @@ private struct CleanupInspectorCard: View {
               }
 
               GlassBubbleButton(
-                "复制路径",
+                L10n.tr("common.copyPath"),
                 systemImage: "doc.on.doc"
               ) {
                 NSPasteboard.general.clearContents()
@@ -1105,7 +1152,8 @@ private struct CleanupInspectorCard: View {
             HStack(spacing: 8) {
               if item.isSelectable {
                 GlassBubbleButton(
-                  selectedIDs.contains(item.id) ? "取消勾选" : "勾选待清理",
+                  selectedIDs.contains(item.id)
+                    ? L10n.tr("cleanup.row.uncheck") : L10n.tr("cleanup.row.check"),
                   systemImage: selectedIDs.contains(item.id) ? "minus.circle" : "checkmark.circle",
                   tint: OhMyMacTheme.accentBlue,
                   action: onToggleCheck
@@ -1113,9 +1161,9 @@ private struct CleanupInspectorCard: View {
               }
 
               GlassBubbleButton(
-                "永久忽略",
+                L10n.tr("cleanup.row.ignore"),
                 systemImage: "eye.slash",
-                tooltip: "加入忽略名单，后续扫描不再提示该条目",
+                tooltip: L10n.tr("cleanup.inspector.ignoreTooltip"),
                 action: onIgnore
               )
             }

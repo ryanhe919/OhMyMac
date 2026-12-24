@@ -8,7 +8,7 @@ public enum TccPermissionInspector {
   private struct ServiceDescriptor {
     let tccKey: String
     let tccutilName: String?
-    let displayName: String
+    let nameKey: String
     let symbol: String
     let paneAnchor: String
   }
@@ -17,62 +17,74 @@ public enum TccPermissionInspector {
     let list: [ServiceDescriptor] = [
       .init(
         tccKey: "kTCCServiceSystemPolicyAllFiles", tccutilName: "SystemPolicyAllFiles",
-        displayName: "完全磁盘访问", symbol: "externaldrive.badge.checkmark",
+        nameKey: "tcc.service.allFiles", symbol: "externaldrive.badge.checkmark",
         paneAnchor: "Privacy_AllFiles"),
       .init(
-        tccKey: "kTCCServiceScreenCapture", tccutilName: "ScreenCapture", displayName: "屏幕录制",
+        tccKey: "kTCCServiceScreenCapture", tccutilName: "ScreenCapture",
+        nameKey: "tcc.service.screenCapture",
         symbol: "rectangle.dashed.badge.record", paneAnchor: "Privacy_ScreenCapture"),
       .init(
-        tccKey: "kTCCServiceAccessibility", tccutilName: "Accessibility", displayName: "辅助功能",
+        tccKey: "kTCCServiceAccessibility", tccutilName: "Accessibility",
+        nameKey: "tcc.service.accessibility",
         symbol: "accessibility", paneAnchor: "Privacy_Accessibility"),
       .init(
-        tccKey: "kTCCServiceListenEvent", tccutilName: "ListenEvent", displayName: "输入监控",
+        tccKey: "kTCCServiceListenEvent", tccutilName: "ListenEvent",
+        nameKey: "tcc.service.listenEvent",
         symbol: "keyboard", paneAnchor: "Privacy_ListenEvent"),
       .init(
-        tccKey: "kTCCServicePostEvent", tccutilName: "PostEvent", displayName: "模拟键鼠输入",
+        tccKey: "kTCCServicePostEvent", tccutilName: "PostEvent",
+        nameKey: "tcc.service.postEvent",
         symbol: "cursorarrow.click.2", paneAnchor: "Privacy_Accessibility"),
       .init(
-        tccKey: "kTCCServiceMicrophone", tccutilName: "Microphone", displayName: "麦克风",
+        tccKey: "kTCCServiceMicrophone", tccutilName: "Microphone",
+        nameKey: "tcc.service.microphone",
         symbol: "mic.fill", paneAnchor: "Privacy_Microphone"),
       .init(
-        tccKey: "kTCCServiceCamera", tccutilName: "Camera", displayName: "摄像头",
+        tccKey: "kTCCServiceCamera", tccutilName: "Camera", nameKey: "tcc.service.camera",
         symbol: "camera.fill", paneAnchor: "Privacy_Camera"),
       .init(
-        tccKey: "kTCCServiceAppleEvents", tccutilName: "AppleEvents", displayName: "自动化控制",
+        tccKey: "kTCCServiceAppleEvents", tccutilName: "AppleEvents",
+        nameKey: "tcc.service.appleEvents",
         symbol: "gearshape.2", paneAnchor: "Privacy_Automation"),
       .init(
         tccKey: "kTCCServiceSystemPolicyDesktopFolder", tccutilName: "SystemPolicyDesktopFolder",
-        displayName: "桌面文件夹", symbol: "menubar.dock.rectangle",
+        nameKey: "tcc.service.desktop", symbol: "menubar.dock.rectangle",
         paneAnchor: "Privacy_FilesAndFolders"),
       .init(
         tccKey: "kTCCServiceSystemPolicyDocumentsFolder",
-        tccutilName: "SystemPolicyDocumentsFolder", displayName: "文稿文件夹", symbol: "doc.text",
+        tccutilName: "SystemPolicyDocumentsFolder", nameKey: "tcc.service.documents",
+        symbol: "doc.text",
         paneAnchor: "Privacy_FilesAndFolders"),
       .init(
         tccKey: "kTCCServiceSystemPolicyDownloadsFolder",
-        tccutilName: "SystemPolicyDownloadsFolder", displayName: "下载文件夹",
+        tccutilName: "SystemPolicyDownloadsFolder", nameKey: "tcc.service.downloads",
         symbol: "arrow.down.circle", paneAnchor: "Privacy_FilesAndFolders"),
       .init(
         tccKey: "kTCCServiceSystemPolicyRemovableVolumes",
-        tccutilName: "SystemPolicyRemovableVolumes", displayName: "可移除宗卷", symbol: "externaldrive",
+        tccutilName: "SystemPolicyRemovableVolumes", nameKey: "tcc.service.removableVolumes",
+        symbol: "externaldrive",
         paneAnchor: "Privacy_FilesAndFolders"),
       .init(
         tccKey: "kTCCServiceSystemPolicyNetworkVolumes", tccutilName: "SystemPolicyNetworkVolumes",
-        displayName: "网络宗卷", symbol: "network", paneAnchor: "Privacy_FilesAndFolders"),
+        nameKey: "tcc.service.networkVolumes", symbol: "network",
+        paneAnchor: "Privacy_FilesAndFolders"),
       .init(
-        tccKey: "kTCCServiceAddressBook", tccutilName: "AddressBook", displayName: "通讯录",
+        tccKey: "kTCCServiceAddressBook", tccutilName: "AddressBook",
+        nameKey: "tcc.service.contacts",
         symbol: "person.crop.rectangle", paneAnchor: "Privacy_Contacts"),
       .init(
-        tccKey: "kTCCServiceCalendar", tccutilName: "Calendar", displayName: "日历",
+        tccKey: "kTCCServiceCalendar", tccutilName: "Calendar", nameKey: "tcc.service.calendar",
         symbol: "calendar", paneAnchor: "Privacy_Calendars"),
       .init(
-        tccKey: "kTCCServiceReminders", tccutilName: "Reminders", displayName: "提醒事项",
+        tccKey: "kTCCServiceReminders", tccutilName: "Reminders",
+        nameKey: "tcc.service.reminders",
         symbol: "checklist", paneAnchor: "Privacy_Reminders"),
       .init(
-        tccKey: "kTCCServicePhotos", tccutilName: "Photos", displayName: "照片", symbol: "photo",
+        tccKey: "kTCCServicePhotos", tccutilName: "Photos", nameKey: "tcc.service.photos",
+        symbol: "photo",
         paneAnchor: "Privacy_Photos"),
       .init(
-        tccKey: "kTCCServiceLocation", tccutilName: "Location", displayName: "定位服务",
+        tccKey: "kTCCServiceLocation", tccutilName: "Location", nameKey: "tcc.service.location",
         symbol: "location.fill", paneAnchor: "Privacy_LocationServices"),
     ]
     return Dictionary(uniqueKeysWithValues: list.map { ($0.tccKey, $0) })
@@ -161,7 +173,8 @@ public enum TccPermissionInspector {
 
       let desc = descriptors[service]
       let displayName =
-        desc?.displayName ?? service.replacingOccurrences(of: "kTCCService", with: "")
+        desc.map { L10n.tr($0.nameKey) }
+        ?? service.replacingOccurrences(of: "kTCCService", with: "")
       let symbol = desc?.symbol ?? "hand.raised.fill"
       let settingsURL: URL? = desc.flatMap {
         URL(

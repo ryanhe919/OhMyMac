@@ -97,16 +97,29 @@ struct SoftwareInspector: View {
             .padding(.bottom, 10)
           MacRule()
           VStack(spacing: 0) {
-            pair("架构", item.architecture == .unknown ? "未知" : item.architecture.displayName)
+            pair(
+              L10n.tr("inspector.arch"),
+              item.architecture == .unknown
+                ? L10n.tr("common.unknown") : item.architecture.displayName
+            )
             if let identifier = item.bundleID {
               pair("Bundle ID", identifier, technical: true)
             }
             if let token = item.brewToken {
-              pair("Brew 标识", token, technical: true)
+              pair(L10n.tr("inspector.brewToken"), token, technical: true)
             }
-            pair("最近打开", item.relativeLastUsedTitle)
-            pair("运行状态", isRunning ? "运行中" : "未运行", highlight: isRunning ? Theme.safeEmerald : nil)
-            pair("安全策略", item.isProtected ? "受系统保护" : "废纸篓优先", locked: item.isProtected)
+            pair(L10n.tr("inspector.lastUsed"), item.relativeLastUsedTitle)
+            pair(
+              L10n.tr("inspector.runState"),
+              isRunning ? L10n.tr("inspector.running") : L10n.tr("inspector.notRunning"),
+              highlight: isRunning ? Theme.safeEmerald : nil
+            )
+            pair(
+              L10n.tr("inspector.safetyPolicy"),
+              item.isProtected
+                ? L10n.tr("inspector.policyProtected") : L10n.tr("inspector.policyTrashFirst"),
+              locked: item.isProtected
+            )
           }
           .padding(.vertical, 8)
           MacRule()
@@ -162,10 +175,12 @@ struct SoftwareInspector: View {
     }
     .modifier(InspectorBorderAndClip(floating: layout.floatingInspector, dockedShape: dockedShape))
     .overlay(alignment: .topTrailing) {
-      MacIconButton("关闭详情", symbol: "xmark", style: .close, action: onClose)
-        .keyboardShortcut(.cancelAction)
-        .focused($closeFocused)
-        .padding(13)
+      MacIconButton(
+        L10n.tr("inspector.closeTooltip"), symbol: "xmark", style: .close, action: onClose
+      )
+      .keyboardShortcut(.cancelAction)
+      .focused($closeFocused)
+      .padding(13)
     }
     .onAppear { if layout.floatingInspector { closeFocused = true } }
     .onChange(of: item.id) { copied = false }
@@ -199,7 +214,7 @@ struct SoftwareInspector: View {
         .frame(maxWidth: 224)
         .help(item.name)
 
-      Text("v\(item.version ?? "未知") · \(item.sourceTitle)")
+      Text("v\(item.version ?? L10n.tr("common.unknown")) · \(item.sourceTitle)")
         .font(.system(size: 12))
         .foregroundStyle(Theme.detail)
         .lineLimit(1).truncationMode(.middle)
@@ -209,7 +224,7 @@ struct SoftwareInspector: View {
         HStack(spacing: 4) {
           Image(systemName: "arrow.down.circle.fill")
             .font(.system(size: 11))
-          Text("发现新版本 \(latest)")
+          Text(L10n.tr("inspector.newVersion", latest))
             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
         }
         .foregroundStyle(Theme.accentBlue)
@@ -220,7 +235,7 @@ struct SoftwareInspector: View {
       } else if case .pinned = updateStatus {
         HStack(spacing: 4) {
           Image(systemName: "pin.fill").font(.system(size: 10))
-          Text("已锁定当前版本")
+          Text(L10n.tr("inspector.pinnedBadge"))
             .font(.system(size: 11, weight: .semibold))
         }
         .foregroundStyle(Theme.brewAmber)
@@ -243,7 +258,7 @@ struct SoftwareInspector: View {
   private var inspectorModePills: some View {
     let count = breakdown?.artifacts.count ?? 0
     return HStack(spacing: 3) {
-      Text("概览")
+      Text(L10n.tr("inspector.tab.overview"))
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(Theme.ink)
         .frame(maxWidth: .infinity, minHeight: 26)
@@ -253,7 +268,7 @@ struct SoftwareInspector: View {
         store?.openDeepFileCleaner(for: item, preset: .cachesOnly)
       } label: {
         HStack(spacing: 4) {
-          Text("关联文件与缓存")
+          Text(L10n.tr("inspector.tab.files"))
           if count > 0 {
             Text("(\(count))")
               .monospacedDigit()
@@ -265,7 +280,7 @@ struct SoftwareInspector: View {
         .contentShape(Capsule())
       }
       .buttonStyle(.plain)
-      .help("展开所有关联用户目录、容器、日志与缓存")
+      .help(L10n.tr("inspector.tab.filesTooltip"))
     }
     .padding(3)
     .background(Theme.field.opacity(0.7), in: Capsule())
@@ -281,25 +296,31 @@ struct SoftwareInspector: View {
 
     return VStack(alignment: .leading, spacing: 6) {
       HStack {
-        Text("存储构成")
+        Text(L10n.tr("inspector.storage"))
           .font(.system(size: 11.5, weight: .medium))
           .foregroundStyle(Theme.detail)
         Spacer()
         if isLoadingBreakdown {
           ProgressView().controlSize(.mini)
         } else {
-          Text(
-            "总占用 \(ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file))"
-          )
-          .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+          let totalText = ByteCountFormatter.string(
+            fromByteCount: Int64(clamping: total), countStyle: .file)
+          Text(L10n.tr("inspector.totalSize", totalText))
+            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
         }
       }
 
       StorageCompositionBar(
         segments: [
-          .init(id: "bin", label: "本体", bytes: binary, color: Theme.primaryButton),
-          .init(id: "data", label: "数据", bytes: data, color: Theme.storeIndigo),
-          .init(id: "cache", label: "缓存", bytes: cache, color: Theme.safeEmerald),
+          .init(
+            id: "bin", label: L10n.tr("inspector.segment.binary"), bytes: binary,
+            color: Theme.primaryButton),
+          .init(
+            id: "data", label: L10n.tr("inspector.segment.data"), bytes: data,
+            color: Theme.storeIndigo),
+          .init(
+            id: "cache", label: L10n.tr("inspector.segment.cache"), bytes: cache,
+            color: Theme.safeEmerald),
         ],
         showLegend: true
       )
@@ -310,24 +331,23 @@ struct SoftwareInspector: View {
 
   private var governanceSection: some View {
     VStack(alignment: .leading, spacing: 10) {
-      // 1. Background LaunchAgents / Daemons / LoginItems
       VStack(alignment: .leading, spacing: 6) {
         HStack {
-          Label("后台启动项", systemImage: "bolt.circle")
+          Label(L10n.tr("inspector.backgroundItems"), systemImage: "bolt.circle")
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(Theme.ink)
           Spacer()
           if isLoadingLaunchItems {
             ProgressView().controlSize(.mini)
           } else {
-            Text("\(launchItems.count) 项")
+            Text(L10n.tr("common.itemsCount", launchItems.count))
               .font(.system(size: 11).monospacedDigit())
               .foregroundStyle(Theme.detail)
           }
         }
 
         if launchItems.isEmpty && !isLoadingLaunchItems {
-          Text("未检测到关联的 LaunchAgent / Daemon 或内嵌登录项")
+          Text(L10n.tr("inspector.backgroundEmpty"))
             .font(.system(size: 11))
             .foregroundStyle(Theme.detail)
         } else {
@@ -339,17 +359,16 @@ struct SoftwareInspector: View {
         }
       }
 
-      // 2. TCC Privacy Permissions (Read-Only Inspector + Deep Links + Confirmed Reset)
       VStack(alignment: .leading, spacing: 6) {
         HStack {
-          Label("隐私权限 (TCC)", systemImage: "hand.raised")
+          Label(L10n.tr("inspector.privacy"), systemImage: "hand.raised")
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(Theme.ink)
           Spacer()
           if isLoadingTcc {
             ProgressView().controlSize(.mini)
           } else if let perms = tccResult?.permissions {
-            Text("\(perms.count) 项")
+            Text(L10n.tr("common.itemsCount", perms.count))
               .font(.system(size: 11).monospacedDigit())
               .foregroundStyle(Theme.detail)
           }
@@ -363,18 +382,18 @@ struct SoftwareInspector: View {
               }
             }
           } else if tccResult.isPartiallyRestricted {
-            Text("部分系统级隐私记录需授予 OhMyMac「完全磁盘访问权限」后方可读取。")
+            Text(L10n.tr("inspector.privacyRestricted"))
               .font(.system(size: 11))
               .foregroundStyle(Theme.brewAmber)
               .fixedSize(horizontal: false, vertical: true)
           } else {
-            Text("未在系统 TCC 隐私数据库中发现该应用的已授权记录")
+            Text(L10n.tr("inspector.privacyEmpty"))
               .font(.system(size: 11))
               .foregroundStyle(Theme.detail)
           }
 
           if !tccResult.permissions.isEmpty && tccResult.isPartiallyRestricted {
-            Text("注：系统级 TCC.db 受限，当前仅展示可读取权限。")
+            Text(L10n.tr("inspector.privacyPartialNote"))
               .font(.system(size: 10.5))
               .foregroundStyle(Theme.detail)
           }
@@ -385,7 +404,7 @@ struct SoftwareInspector: View {
                 Button {
                   fdaActions.startCoach()
                 } label: {
-                  Label("分步引导", systemImage: "checkmark.shield")
+                  Label(L10n.tr("fda.coachButton"), systemImage: "checkmark.shield")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.accentBlue)
                     .padding(.horizontal, 8)
@@ -393,17 +412,17 @@ struct SoftwareInspector: View {
                     .background(Theme.accentBlue.opacity(0.11), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("打开系统设置并在旁边显示完全磁盘访问分步引导")
+                .help(L10n.tr("fda.coachTooltip"))
 
-                Button("图文说明") {
+                Button(L10n.tr("fda.illustratedGuide")) {
                   fdaActions.openGuide()
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.detail)
-                .help("查看完全磁盘访问权限图文说明")
+                .help(L10n.tr("fda.illustratedGuideTooltip"))
               } else {
-                Button("前往系统设置") {
+                Button(L10n.tr("fda.openSettings")) {
                   MacOSHostServices.openFullDiskAccessSettings()
                 }
                 .buttonStyle(.plain)
@@ -422,6 +441,11 @@ struct SoftwareInspector: View {
 
   private func launchItemRow(_ record: LaunchItemRecord) -> some View {
     let isEnabled = !record.isDisabled
+    let stateText =
+      record.isLoaded
+      ? L10n.tr("inspector.launch.running")
+      : (record.isDisabled
+        ? L10n.tr("inspector.launch.disabled") : L10n.tr("inspector.launch.unloaded"))
     return HStack(spacing: 7) {
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 4) {
@@ -438,16 +462,16 @@ struct SoftwareInspector: View {
             .truncationMode(.middle)
             .help("\(record.label)\n\(record.plistPath)")
         }
-        Text(
-          "\(record.scope.displayName)\(record.isLoaded ? " · 运行中" : (record.isDisabled ? " · 已停用" : " · 未加载"))"
-        )
-        .font(.system(size: 10))
-        .foregroundStyle(Theme.detail)
+        Text("\(record.scope.displayName) · \(stateText)")
+          .font(.system(size: 10))
+          .foregroundStyle(Theme.detail)
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
       if record.scope != .loginItem, let store {
-        Button(isEnabled ? "停用" : "启用") {
+        Button(
+          isEnabled ? L10n.tr("inspector.launch.disable") : L10n.tr("inspector.launch.enable")
+        ) {
           store.requestToggleLaunchItem(app: item, record: record, enabled: !isEnabled)
         }
         .buttonStyle(.plain)
@@ -457,9 +481,9 @@ struct SoftwareInspector: View {
         .padding(.vertical, 3)
         .background((isEnabled ? Theme.dangerCoral : Theme.accentBlue).opacity(0.11), in: Capsule())
         .disabled(store.isExecutingGovernanceAction)
-        .help("需二次确认后调用 launchctl \(isEnabled ? "停用" : "启用")该后台服务")
+        .help(L10n.tr("inspector.launch.toggleTooltip"))
       } else {
-        Button("定位") {
+        Button(L10n.tr("inspector.launch.locate")) {
           MacOSHostServices.revealInFinder(path: record.plistPath)
         }
         .buttonStyle(.plain)
@@ -484,9 +508,11 @@ struct SoftwareInspector: View {
         Text(perm.displayName)
           .font(.system(size: 11.5, weight: .medium))
           .lineLimit(1)
-        Text("\(perm.allowed ? "已允许" : "已拒绝") · \(perm.scope.displayName)")
-          .font(.system(size: 10))
-          .foregroundStyle(perm.allowed ? Theme.safeEmerald : Theme.detail)
+        Text(
+          "\(perm.allowed ? L10n.tr("inspector.privacyAllowed") : L10n.tr("inspector.privacyDenied")) · \(perm.scope.displayName)"
+        )
+        .font(.system(size: 10))
+        .foregroundStyle(perm.allowed ? Theme.safeEmerald : Theme.detail)
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
@@ -499,11 +525,11 @@ struct SoftwareInspector: View {
             .foregroundStyle(Theme.detail)
         }
         .buttonStyle(.plain)
-        .help("在系统设置中打开「\(perm.displayName)」权限面板")
+        .help(L10n.tr("inspector.privacySettingsTooltip", perm.displayName))
       }
 
       if perm.tccutilServiceName != nil, let store {
-        Button("重置") {
+        Button(L10n.tr("common.reset")) {
           store.requestResetTccPermission(app: item, permission: perm)
         }
         .buttonStyle(.plain)
@@ -513,7 +539,7 @@ struct SoftwareInspector: View {
         .padding(.vertical, 2.5)
         .background(Theme.dangerCoral.opacity(0.10), in: Capsule())
         .disabled(store.isExecutingGovernanceAction)
-        .help("二次确认后调用 tccutil reset 重置此隐私权限")
+        .help(L10n.tr("inspector.privacyResetTooltip"))
       }
     }
     .padding(.horizontal, 8)
@@ -557,10 +583,12 @@ struct SoftwareInspector: View {
   private var installationPath: some View {
     VStack(alignment: .leading, spacing: 5) {
       HStack {
-        Text("安装路径").font(.system(size: 12)).foregroundStyle(Theme.detail)
+        Text(L10n.tr("inspector.installPath")).font(.system(size: 12)).foregroundStyle(Theme.detail)
         Spacer()
         MacIconButton(
-          copied ? "已复制" : "复制路径", symbol: copied ? "checkmark" : "doc.on.doc", style: .accessory
+          copied ? L10n.tr("common.copied") : L10n.tr("common.copyPath"),
+          symbol: copied ? "checkmark" : "doc.on.doc",
+          style: .accessory
         ) {
           item.copyPath()
           copied = true
@@ -591,15 +619,15 @@ struct SoftwareInspector: View {
         Button {
           store.requestTrash(
             artifacts: safeCacheArtifacts,
-            title: "清理 \(item.name) 缓存",
-            subtitle: "仅移除安全缓存与运行日志，完整保留应用本体与个人配置",
+            title: L10n.tr("inspector.cleanCacheTitle", item.name),
+            subtitle: L10n.tr("inspector.cleanCacheSubtitle"),
             isDestructiveUninstall: false,
             relatedApps: [item]
           )
         } label: {
           HStack(spacing: 6) {
             Image(systemName: "sparkles")
-            Text("清理缓存 · 释放 \(formatted)")
+            Text(L10n.tr("inspector.cleanCacheButton", formatted))
           }
         }
         .buttonStyle(MacButtonStyle(.primary, wide: true))
@@ -609,7 +637,7 @@ struct SoftwareInspector: View {
         } label: {
           HStack(spacing: 6) {
             Image(systemName: "folder")
-            Text("在 Finder 中显示")
+            Text(L10n.tr("common.showInFinder"))
           }
         }
         .buttonStyle(MacButtonStyle(.primary, wide: true))
@@ -630,11 +658,11 @@ struct SoftwareInspector: View {
           } label: {
             let buttonTitle: String =
               switch execution {
-              case .brewUpgrade: "升级…"
-              case .brewCaskAdopt: "纳管更新…"
-              case .masUpgrade: "更新…"
-              case .sparkleDirect: "直接更新…"
-              case .openExternal: "前往更新"
+              case .brewUpgrade: L10n.tr("inspector.action.upgrade")
+              case .brewCaskAdopt: L10n.tr("inspector.action.adoptUpgrade")
+              case .masUpgrade: L10n.tr("inspector.action.update")
+              case .sparkleDirect: L10n.tr("inspector.action.directUpdate")
+              case .openExternal: L10n.tr("inspector.action.openUpdate")
               }
             Text(buttonTitle)
               .font(.system(size: 12, weight: .medium))
@@ -647,17 +675,17 @@ struct SoftwareInspector: View {
           Button {
             store.requestAdoptUpToDateCask(for: item, token: adoptToken)
           } label: {
-            Text("无痛纳管…")
+            Text(L10n.tr("inspector.action.adopt"))
               .font(.system(size: 12, weight: .medium))
               .frame(maxWidth: .infinity)
           }
           .buttonStyle(MacButtonStyle(.secondary, wide: true))
-          .help("非破坏性纳管至 Homebrew Cask (\(adoptToken))")
+          .help(L10n.tr("inspector.action.adoptTooltip", adoptToken))
         } else {
           Button {
             store?.openDeepFileCleaner(for: item, preset: .cachesOnly)
           } label: {
-            Text("关联目录")
+            Text(L10n.tr("inspector.action.files"))
               .font(.system(size: 12, weight: .medium))
               .frame(maxWidth: .infinity)
           }
@@ -667,7 +695,7 @@ struct SoftwareInspector: View {
         Button {
           MacOSHostServices.revealInFinder(path: item.installPath)
         } label: {
-          Text("在 Finder 显示")
+          Text(L10n.tr("common.showInFinder"))
             .font(.system(size: 12, weight: .medium))
             .frame(maxWidth: .infinity)
         }
@@ -679,24 +707,24 @@ struct SoftwareInspector: View {
           Button {
             store.openDeepFileCleaner(for: item, preset: .resetApp)
           } label: {
-            Text("重置应用…")
+            Text(L10n.tr("inspector.action.reset"))
               .font(.system(size: 12, weight: .medium))
               .foregroundStyle(Theme.brewAmber)
           }
           .buttonStyle(.plain)
-          .help("保留应用本体，清除配置/缓存/登录态并刷新 cfprefsd")
+          .help(L10n.tr("inspector.action.resetTooltip"))
 
           Text("·").foregroundStyle(Theme.detail)
 
           Button {
             store.openDeepFileCleaner(for: item, preset: .fullUninstall)
           } label: {
-            Text("彻底卸载…")
+            Text(L10n.tr("inspector.action.uninstall"))
               .font(.system(size: 12, weight: .medium))
               .foregroundStyle(Theme.dangerCoral)
           }
           .buttonStyle(.plain)
-          .help("勾选应用本体与所有精确关联目录，二次确认后移入废纸篓")
+          .help(L10n.tr("inspector.action.uninstallTooltip"))
         }
         .padding(.top, 2)
       }

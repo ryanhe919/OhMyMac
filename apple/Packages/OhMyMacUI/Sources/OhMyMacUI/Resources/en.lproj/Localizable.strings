@@ -1,0 +1,7 @@
+/* OhMyMacUI — English (en) */
+"ui.tab.badgeAccessibility" = "%@, %@ items";
+"ui.metric.tooltip" = "%@: %@";
+"ui.sceneCard.tooltip" = "%@: %@ (%@)";
+"ui.search.focus" = "Focus search";
+"ui.search.clear" = "Clear search";
+"ui.search.tooltip" = "%@ (⌘F)";

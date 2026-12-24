@@ -86,13 +86,13 @@ public struct SoftwareDashboardView: View {
   // MARK: - Unified Borderless Toolbar (Screens 11–15)
 
   private var header: some View {
-    MacToolbar("应用管理") {
+    MacToolbar(L10n.tr("software.title")) {
       statusIndicator
 
       MacFloatingGlassBar(
         selection: $store.mode,
         options: AppManagementMode.allCases,
-        title: { $0.rawValue },
+        title: { $0.displayName },
         badge: { mode in
           if mode == .updates && store.outdatedCount > 0 {
             return "\(store.outdatedCount)"
@@ -108,27 +108,29 @@ public struct SoftwareDashboardView: View {
           if store.mode == .allApps || store.mode == .spaceCleanup {
             GlassSearchField(
               text: $store.searchText,
-              prompt: store.mode == .spaceCleanup ? "筛选缓存或残余" : "搜索应用或路径"
+              prompt: store.mode == .spaceCleanup
+                ? L10n.tr("software.search.spacePrompt")
+                : L10n.tr("software.search.appsPrompt")
             )
             .frame(width: layout.narrow ? 172 : 212)
           }
 
           if store.mode == .allApps && store.inspectingFilesItem == nil {
             Menu {
-              Picker("排序方式", selection: $store.sortOrder) {
+              Picker(L10n.tr("software.menu.sortTitle"), selection: $store.sortOrder) {
                 ForEach(SoftwareSortOrder.allCases) { order in
-                  Text(order.rawValue).tag(order)
+                  Text(order.displayName).tag(order)
                 }
               }
               .pickerStyle(.inline)
               Divider()
               Toggle(
-                "显示 Formula 传递依赖（+\(store.transitiveDependencyCount)）",
+                L10n.tr("software.menu.showFormulaDeps", store.transitiveDependencyCount),
                 isOn: $store.showFormulaDependencies
               )
-              Toggle("批量多选卸载模式", isOn: $store.isBatchSelectionMode)
+              Toggle(L10n.tr("software.menu.batchMode"), isOn: $store.isBatchSelectionMode)
               Divider()
-              Button("重置筛选条件") { store.clearFilters() }
+              Button(L10n.tr("common.resetFilters")) { store.clearFilters() }
                 .disabled(
                   store.selectedFilter == .all && store.searchText.isEmpty
                     && store.quickInsight == .none)
@@ -136,23 +138,23 @@ public struct SoftwareDashboardView: View {
               Image(systemName: "arrow.up.arrow.down")
             }
             .macGlassMenu(iconOnly: true)
-            .accessibilityLabel("排序与视图选项")
-            .help("排序、批量选择与依赖显示选项")
+            .accessibilityLabel(L10n.tr("software.menu.sortTooltip"))
+            .help(L10n.tr("software.menu.sortTooltip"))
           }
 
           Menu {
-            Button("导出本机清单 / Brewfile…", systemImage: "square.and.arrow.up") {
+            Button(L10n.tr("software.menu.exportManifest"), systemImage: "square.and.arrow.up") {
               store.openManifestSheet(tab: .export)
             }
-            Button("导入清单并换机恢复…", systemImage: "square.and.arrow.down") {
+            Button(L10n.tr("software.menu.importManifest"), systemImage: "square.and.arrow.down") {
               store.openManifestSheet(tab: .restore)
             }
           } label: {
             Image(systemName: "doc.badge.gearshape")
           }
           .macGlassMenu(iconOnly: true)
-          .accessibilityLabel("换机清单与环境备份")
-          .help("导出 OhMyMac 清单 / Brewfile 或从清单恢复软件")
+          .accessibilityLabel(L10n.tr("manifest.title"))
+          .help(L10n.tr("software.menu.manifestTooltip"))
 
           if store.mode == .updates {
             Button {
@@ -161,7 +163,11 @@ public struct SoftwareDashboardView: View {
               HStack(spacing: 5) {
                 Image(systemName: "arrow.clockwise")
                   .symbolEffect(.rotate, isActive: store.isCheckingUpdates && !reduceMotion)
-                Text(store.isCheckingUpdates ? "检查中…" : "重新检查更新")
+                Text(
+                  store.isCheckingUpdates
+                    ? L10n.tr("software.toolbar.checkingUpdates")
+                    : L10n.tr("software.toolbar.recheckUpdates")
+                )
               }
               .font(.system(size: 12.5, weight: .medium))
             }
@@ -179,8 +185,8 @@ public struct SoftwareDashboardView: View {
                 .contentShape(Circle())
             }
             .buttonStyle(MacButtonStyle(.toolbar))
-            .help("重新扫描已安装软件与空间 (⌘R)")
-            .accessibilityLabel("刷新")
+            .help(L10n.tr("software.toolbar.refreshTooltip"))
+            .accessibilityLabel(L10n.tr("common.refresh"))
             .keyboardShortcut("r", modifiers: .command)
             .disabled(store.isScanning)
           }
@@ -194,13 +200,13 @@ public struct SoftwareDashboardView: View {
     HStack(spacing: 5) {
       if store.isScanning {
         ProgressView().controlSize(.small)
-        Text("扫描中…")
+        Text(L10n.tr("software.status.scanning"))
       } else if store.lastError != nil {
         Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.dangerCoral)
-        Text("更新失败")
+        Text(L10n.tr("software.status.failed"))
       } else if !store.items.isEmpty && !layout.narrow {
         Image(systemName: "checkmark.circle").foregroundStyle(Theme.safeEmerald)
-        Text("已同步 · \(store.visibleUniverse.count) 项")
+        Text(L10n.tr("software.status.synced", store.visibleUniverse.count))
           .monospacedDigit()
       }
     }
@@ -245,8 +251,12 @@ public struct SoftwareDashboardView: View {
     let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
     return LazyVGrid(columns: columns, spacing: 10) {
       MacInsightCard(
-        title: "可更新",
-        value: store.isCheckingUpdates ? "检测中…" : "\(store.outdatedCount) 款",
+        title: L10n.tr("software.insight.updatable"),
+        value: store.isCheckingUpdates
+          ? L10n.tr("software.insight.checking")
+          : (store.outdatedCount == 1
+            ? L10n.tr("common.appCountSingular")
+            : L10n.tr("common.appsCount", store.outdatedCount)),
         symbol: "arrow.down.circle",
         tint: Theme.accentBlue,
         isSelected: store.quickInsight == .updatable
@@ -259,9 +269,9 @@ public struct SoftwareDashboardView: View {
       }
 
       MacInsightCard(
-        title: "可清理缓存",
+        title: L10n.tr("software.insight.cleanableCache"),
         value: store.isScanningSpace && store.spaceReport == nil
-          ? "计算中…"
+          ? L10n.tr("software.insight.calculating")
           : formatBytes(store.totalCleanableCacheBytes),
         symbol: "sparkles",
         tint: Theme.safeEmerald,
@@ -271,8 +281,10 @@ public struct SoftwareDashboardView: View {
       }
 
       MacInsightCard(
-        title: "大体积 / 久未用",
-        value: "\(store.largeOrUnusedCount) 款",
+        title: L10n.tr("software.insight.largeOrUnused"),
+        value: store.largeOrUnusedCount == 1
+          ? L10n.tr("common.appCountSingular")
+          : L10n.tr("common.appsCount", store.largeOrUnusedCount),
         symbol: "clock.arrow.circlepath",
         tint: Theme.brewAmber,
         isSelected: store.quickInsight == .largeOrUnused
@@ -283,9 +295,9 @@ public struct SoftwareDashboardView: View {
       }
 
       MacInsightCard(
-        title: "孤立残余",
+        title: L10n.tr("software.insight.orphans"),
         value: store.isScanningSpace && store.spaceReport == nil
-          ? "扫描中…"
+          ? L10n.tr("software.status.scanning")
           : formatBytes(store.totalOrphanBytes),
         symbol: "trash.slash",
         tint: Theme.caskViolet,
@@ -302,16 +314,16 @@ public struct SoftwareDashboardView: View {
         MacFloatingGlassBar(
           selection: $store.selectedFilter,
           options: SoftwareFilter.managerFilters,
-          title: { $0.rawValue },
+          title: { $0.displayName },
           badge: { store.count(for: $0).formatted() },
-          help: { $0.rawValue }
+          help: { $0.displayName }
         )
       }
       .fixedSize(horizontal: false, vertical: true)
 
       if store.selectedFilter == .brewFormula && store.transitiveDependencyCount > 0 {
         Toggle(isOn: $store.showFormulaDependencies) {
-          Text("含依赖库 (+\(store.transitiveDependencyCount))")
+          Text(L10n.tr("software.deps.include", store.transitiveDependencyCount))
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.detail)
         }
@@ -325,17 +337,17 @@ public struct SoftwareDashboardView: View {
     HStack(spacing: 10) {
       Image(systemName: "checklist")
         .foregroundStyle(Theme.accentBlue)
-      Text("批量卸载模式：已选 \(store.batchSelectedAppIDs.count) 款应用")
+      Text(L10n.tr("software.batch.summary", store.batchSelectedAppIDs.count))
         .font(.system(size: 12.5, weight: .medium))
         .monospacedDigit()
       Spacer()
-      Button("取消多选") {
+      Button(L10n.tr("software.batch.cancel")) {
         store.isBatchSelectionMode = false
         store.batchSelectedAppIDs.removeAll()
       }
       .buttonStyle(MacButtonStyle(.secondary))
 
-      Button("卸载所选 (\(store.batchSelectedAppIDs.count))") {
+      Button(L10n.tr("software.batch.uninstall", store.batchSelectedAppIDs.count)) {
         Task { await store.requestBatchUninstallSelectedApps() }
       }
       .buttonStyle(MacButtonStyle(.destructive))
@@ -366,15 +378,15 @@ public struct SoftwareDashboardView: View {
       )
       .foregroundStyle(receipt.failures.isEmpty ? Theme.safeEmerald : Theme.brewAmber)
       VStack(alignment: .leading, spacing: 2) {
-        Text("已将 \(receipt.movedCount) 项移入废纸篓，释放约 \(formatBytes(receipt.freedBytes))")
+        Text(L10n.tr("software.receipt.moved", receipt.movedCount, formatBytes(receipt.freedBytes)))
           .font(.system(size: 12.5, weight: .semibold))
         if !receipt.failures.isEmpty {
           let previewReasons = receipt.failures.prefix(2).map {
-            "\(($0.path as NSString).lastPathComponent)：\($0.reason)"
-          }.joined(separator: "；")
-          let allReasons = receipt.failures.map { "\($0.path)：\($0.reason)" }.joined(
+            "\(($0.path as NSString).lastPathComponent): \($0.reason)"
+          }.joined(separator: "; ")
+          let allReasons = receipt.failures.map { "\($0.path): \($0.reason)" }.joined(
             separator: "\n")
-          Text("另有 \(receipt.failures.count) 项未移除（\(previewReasons)）")
+          Text(L10n.tr("software.receipt.failures", receipt.failures.count, previewReasons))
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.detail)
             .lineLimit(2)
@@ -382,12 +394,12 @@ public struct SoftwareDashboardView: View {
         }
       }
       Spacer(minLength: 8)
-      Button("在废纸篓查看") {
+      Button(L10n.tr("software.receipt.openTrash")) {
         MacOSHostServices.openTrashInFinder()
       }
       .buttonStyle(MacButtonStyle(.link))
 
-      MacIconButton("关闭提示", symbol: "xmark", style: .close) {
+      MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close) {
         store.dismissTrashReceipt()
       }
     }
@@ -398,7 +410,7 @@ public struct SoftwareDashboardView: View {
 
   private func errorNotice(_ error: String) -> some View {
     HStack(spacing: 10) {
-      Label("扫描未完成", systemImage: "exclamationmark.triangle")
+      Label(L10n.tr("software.error.scanIncomplete"), systemImage: "exclamationmark.triangle")
         .foregroundStyle(Theme.dangerCoral)
         .fixedSize()
       Text(error)
@@ -406,9 +418,9 @@ public struct SoftwareDashboardView: View {
         .truncationMode(.middle)
         .help(error)
       Spacer(minLength: 0)
-      Button("重试") { Task { await store.refresh() } }
+      Button(L10n.tr("common.retry")) { Task { await store.refresh() } }
         .buttonStyle(MacButtonStyle(.link))
-      MacIconButton("关闭错误提示", symbol: "xmark", style: .close) {
+      MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close) {
         store.dismissError()
       }
     }
@@ -429,25 +441,29 @@ public struct SoftwareDashboardView: View {
     return VStack(spacing: 10) {
       if store.isScanning {
         ProgressView()
-        Text(store.progress?.message ?? "正在扫描软件…")
+        Text(store.progress?.message ?? L10n.tr("software.progress.scanning"))
       } else {
         EmptySoftwareMark()
           .padding(.bottom, 18)
-        Text(firstRun ? "尚无软件记录" : "没有匹配的软件")
-          .font(.system(size: 19, weight: .semibold))
         Text(
           firstRun
-            ? "扫描「应用程序」、系统应用与 Homebrew，建立本机完整软件资产清单。"
+            ? L10n.tr("software.empty.firstRunTitle")
+            : L10n.tr("software.empty.noMatchTitle")
+        )
+        .font(.system(size: 19, weight: .semibold))
+        Text(
+          firstRun
+            ? L10n.tr("software.empty.firstRunSubtitle")
             : store.searchText.isEmpty
-              ? "当前筛选条件下暂无记录，试试切换来源或清除筛选。"
-              : "未找到与“\(store.searchText)”匹配的名称、版本、Bundle ID 或路径。"
+              ? L10n.tr("software.empty.noFilterMatch")
+              : L10n.tr("software.empty.noSearchMatch", store.searchText)
         )
         .multilineTextAlignment(.center)
         .foregroundStyle(Theme.detail)
         .lineLimit(3).truncationMode(.middle)
         .frame(maxWidth: 420)
         if !firstRun || store.lastError == nil {
-          Button(firstRun ? "立即扫描" : "清除筛选") {
+          Button(firstRun ? L10n.tr("software.empty.scanNow") : L10n.tr("common.clearFilters")) {
             if firstRun {
               Task { await store.refresh() }
             } else {

@@ -7,25 +7,18 @@ private typealias Theme = OhMyMacTheme
 
 extension SoftwareItem {
   var sourceTitle: String {
-    switch source {
-    case .appStore: "App Store"
-    case .appBundle: "独立安装"
-    case .system: "系统自带"
-    case .homebrewCask: "Brew Cask"
-    case .homebrewFormula: "Formula"
-    case .unknown: "未知"
-    }
+    source.displayName
   }
 
   var sizeTitle: String {
-    guard let diskBytes else { return "未知" }
+    guard let diskBytes else { return L10n.tr("common.unknown") }
     return ByteCountFormatter.string(fromByteCount: Int64(clamping: diskBytes), countStyle: .file)
   }
 
   var relativeLastUsedTitle: String {
-    guard let date = lastUsedDate else { return "未知" }
+    guard let date = lastUsedDate else { return L10n.tr("common.unknown") }
     let formatter = RelativeDateTimeFormatter()
-    formatter.locale = Locale(identifier: "zh_CN")
+    formatter.locale = LocalizationStore.shared.effectiveLocale
     formatter.unitsStyle = .short
     return formatter.localizedString(for: date, relativeTo: Date())
   }
@@ -90,15 +83,15 @@ struct SoftwareList: View {
           if store.isBatchSelectionMode {
             Spacer().frame(width: 24)
           }
-          sortButton("应用与版本", order: .nameAscending)
+          sortButton(L10n.tr("software.list.colApp"), order: .nameAscending)
             .frame(maxWidth: .infinity, alignment: .leading)
-          sortButton("来源", order: .sourceThenName)
+          sortButton(L10n.tr("software.list.colSource"), order: .sourceThenName)
             .frame(width: sourceWidth, alignment: .leading)
           if showStatusColumn {
-            sortButton("版本状态", order: .updateFirst)
+            sortButton(L10n.tr("software.list.colStatus"), order: .updateFirst)
               .frame(width: statusWidth, alignment: .leading)
           }
-          sortButton("总占用", order: .sizeDescending)
+          sortButton(L10n.tr("software.list.colSize"), order: .sizeDescending)
             .frame(width: sizeWidth, alignment: .trailing)
         }
         .padding(.horizontal, inset)
@@ -156,7 +149,7 @@ struct SoftwareList: View {
           .focusable()
           .focusEffectDisabled()
           .focused(focused)
-          .accessibilityLabel("软件列表")
+          .accessibilityLabel(L10n.tr("software.list.accessibility"))
           .onKeyPress(.upArrow) { move(-1, using: reader) }
           .onKeyPress(.downArrow) { move(1, using: reader) }
           .onChange(of: store.sortOrder) { scrollToFirst(using: reader) }
@@ -195,7 +188,7 @@ struct SoftwareList: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .help(order.rawValue)
+    .help(order.displayName)
     .accessibilityAddTraits(store.sortOrder == order ? .isSelected : [])
   }
 
@@ -211,19 +204,24 @@ struct SoftwareList: View {
     return HStack(spacing: 8) {
       if items.count == store.visibleUniverse.count {
         Text(
-          "共 \(items.count) 项 · 占用 \(totalDisk)"
-            + (store.totalCleanableCacheBytes > 0 ? "（可清理 \(cleanable)）" : ""))
+          L10n.tr("software.list.footerTotal", items.count, totalDisk)
+            + (store.totalCleanableCacheBytes > 0
+              ? L10n.tr("software.list.footerCleanable", cleanable) : "")
+        )
       } else {
-        Text("显示 \(items.count) / \(store.visibleUniverse.count) 项")
+        Text(L10n.tr("software.list.footerFiltered", items.count, store.visibleUniverse.count))
       }
       Spacer(minLength: 0)
       if store.isScanning, let progress = store.progress {
         Text(progress.message).lineLimit(1).truncationMode(.middle).help(progress.message)
         ProgressView(value: progress.fractionCompleted)
           .progressViewStyle(.linear).frame(width: 58)
-          .accessibilityLabel("扫描进度")
+          .accessibilityLabel(L10n.tr("software.list.scanProgress"))
       } else {
-        Text(store.sortOrder == .sizeDescending ? "按总占用降序" : store.sortOrder.rawValue)
+        Text(
+          store.sortOrder == .sizeDescending
+            ? L10n.tr("software.sort.sizeDescFooter") : store.sortOrder.displayName
+        )
       }
     }
     .font(.system(size: 12).monospacedDigit())
@@ -256,20 +254,23 @@ private struct SoftwareRow: View {
   @State private var hovered = false
 
   private var subtitleText: String {
-    let ver = item.version ?? "版本未知"
+    let ver = item.version ?? L10n.tr("software.row.versionUnknown")
     if let cache = cacheBytes, cache >= 1_000_000 {
       let formatted = ByteCountFormatter.string(
         fromByteCount: Int64(clamping: cache), countStyle: .file)
-      return "\(ver) · 含 \(formatted) 缓存"
+      return L10n.tr("software.row.cacheSuffix", ver, formatted)
     }
     if item.source == .homebrewFormula {
-      return "\(ver) · \(item.isTransitiveFormulaDependency ? "传递依赖" : "CLI 工具")"
+      let role =
+        item.isTransitiveFormulaDependency
+        ? L10n.tr("software.row.formulaDep") : L10n.tr("software.row.formulaCli")
+      return "\(ver) · \(role)"
     }
     return ver
   }
 
   private var sizeLabel: String {
-    guard let bytes = totalBytes else { return "未知" }
+    guard let bytes = totalBytes else { return L10n.tr("common.unknown") }
     return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 
@@ -294,7 +295,7 @@ private struct SoftwareRow: View {
                 .fill(Theme.safeEmerald)
                 .frame(width: 9, height: 9)
                 .overlay(Circle().stroke(Theme.panel, lineWidth: 1.5))
-                .help("应用正在运行")
+                .help(L10n.tr("software.row.runningTooltip"))
             }
           }
 
@@ -311,7 +312,7 @@ private struct SoftwareRow: View {
           if item.isProtected {
             Image(systemName: "lock")
               .font(.system(size: 10.5, weight: .medium))
-              .accessibilityLabel("受系统保护")
+              .accessibilityLabel(L10n.tr("software.row.protectedLabel"))
           }
         }
         .font(.system(size: 12.5))
@@ -339,29 +340,30 @@ private struct SoftwareRow: View {
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(selected ? .isSelected : [])
-    .accessibilityHint("显示软件详情")
+    .accessibilityHint(L10n.tr("software.row.showDetailsHint"))
     .help(item.installPath)
     .overlay(alignment: .bottom) {
       if !selected && !hovered { MacRule().padding(.leading, inset + 48).padding(.trailing, inset) }
     }
     .onHover { hovered = $0 }
     .contextMenu {
-      Button("查看关联文件与缓存", systemImage: "folder.badge.minus") {
+      Button(L10n.tr("software.row.context.files"), systemImage: "folder.badge.minus") {
         onInspectFiles(.cachesOnly)
       }
       if !item.isProtected {
-        Button("重置应用…", systemImage: "arrow.counterclockwise") {
+        Button(L10n.tr("software.row.context.reset"), systemImage: "arrow.counterclockwise") {
           onInspectFiles(.resetApp)
         }
-        Button("彻底卸载…", systemImage: "trash", role: .destructive) {
+        Button(L10n.tr("software.row.context.uninstall"), systemImage: "trash", role: .destructive)
+        {
           onInspectFiles(.fullUninstall)
         }
       }
       Divider()
-      Button("在 Finder 中显示", systemImage: "folder") {
+      Button(L10n.tr("common.showInFinder"), systemImage: "folder") {
         MacOSHostServices.revealInFinder(path: item.installPath)
       }
-      Button("复制安装路径", systemImage: "doc.on.doc") {
+      Button(L10n.tr("software.row.context.copyPath"), systemImage: "doc.on.doc") {
         item.copyPath()
       }
     }
@@ -375,7 +377,7 @@ struct UpdateStatusPill: View {
     switch status {
     case .updateAvailable(let latest, _, _, _, _, _):
       HStack(spacing: 3) {
-        Text("可更新 → \(latest)")
+        Text(L10n.tr("software.pill.update", latest))
           .lineLimit(1)
           .truncationMode(.tail)
       }
@@ -384,39 +386,48 @@ struct UpdateStatusPill: View {
       .padding(.horizontal, 8)
       .frame(height: 22)
       .background(Theme.primaryButton, in: Capsule())
-      .help("发现新版本 \(latest)")
+      .help(L10n.tr("software.pill.updateTooltip", latest))
 
     case .upToDate(_, _, let note, let adoptable):
       HStack(spacing: 3) {
         Image(systemName: "checkmark")
           .font(.system(size: 9.5, weight: .bold))
-        Text(adoptable != nil ? "最新·可纳管" : "已是最新")
+        Text(
+          adoptable != nil ? L10n.tr("software.pill.adoptable") : L10n.tr("software.pill.upToDate")
+        )
       }
       .font(.system(size: 11, weight: .medium))
       .foregroundStyle(Theme.safeEmerald)
       .padding(.horizontal, 8)
       .frame(height: 22)
       .background(Theme.safeEmerald.opacity(0.12), in: Capsule())
-      .help(note ?? (adoptable.map { "已是最新版本，可无痛纳管至 Homebrew Cask (\($0))" } ?? "已是最新版本"))
+      .help(
+        note
+          ?? (adoptable.map { L10n.tr("software.pill.adoptableTooltip", $0) }
+            ?? L10n.tr("software.pill.upToDate"))
+      )
 
     case .pinned(let latest, _, let token, _):
       HStack(spacing: 3) {
         Image(systemName: "pin.fill")
           .font(.system(size: 9))
-        Text("已锁定")
+        Text(L10n.tr("software.pill.pinned"))
       }
       .font(.system(size: 11, weight: .medium))
       .foregroundStyle(Theme.brewAmber)
       .padding(.horizontal, 8)
       .frame(height: 22)
       .background(Theme.brewAmber.opacity(0.13), in: Capsule())
-      .help(latest.map { "已通过 brew pin 锁定 \(token)（上游最新 \($0)）" } ?? "已锁定版本 \(token)")
+      .help(
+        latest.map { L10n.tr("software.pill.pinnedWithLatest", token, $0) }
+          ?? L10n.tr("software.pill.pinnedSimple", token)
+      )
 
     case .ignored(_, _, let rule):
       HStack(spacing: 3) {
         Image(systemName: "bell.slash")
           .font(.system(size: 9))
-        Text("已忽略")
+        Text(L10n.tr("software.pill.ignored"))
       }
       .font(.system(size: 11, weight: .medium))
       .foregroundStyle(Theme.detail)
@@ -426,7 +437,7 @@ struct UpdateStatusPill: View {
       .help(rule.displaySummary)
 
     case .systemManaged:
-      Text("随系统更新")
+      Text(L10n.tr("software.pill.system"))
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(Theme.detail)
         .padding(.horizontal, 8)
@@ -436,13 +447,13 @@ struct UpdateStatusPill: View {
     case .checking:
       HStack(spacing: 4) {
         ProgressView().controlSize(.mini)
-        Text("检查中")
+        Text(L10n.tr("software.pill.checking"))
           .font(.system(size: 11))
           .foregroundStyle(Theme.detail)
       }
 
     case .unsupported(let reason):
-      Text("暂无法检测")
+      Text(L10n.tr("software.pill.unsupported"))
         .font(.system(size: 11))
         .foregroundStyle(Theme.detail.opacity(0.8))
         .help(reason)

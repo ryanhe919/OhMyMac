@@ -359,7 +359,8 @@ public enum ManifestService {
       if installedFormulaTokens.contains(f.token.lowercased()) {
         already.append(
           .init(
-            id: f.id, name: f.token, detail: "Formula 已安装", action: .installFormula(token: f.token),
+            id: f.id, name: f.token, detail: L10n.tr("manifest.status.formulaInstalled"),
+            action: .installFormula(token: f.token),
             status: .alreadyInstalled))
       } else if hasHomebrew {
         installable.append(
@@ -369,7 +370,7 @@ public enum ManifestService {
       } else {
         manual.append(
           .init(
-            id: f.id, name: f.token, detail: "需安装 Homebrew 后恢复 Formula",
+            id: f.id, name: f.token, detail: L10n.tr("manifest.status.needHomebrewFormula"),
             action: .manualLink(url: URL(string: "https://brew.sh")), status: .manualDownloadOnly))
       }
     }
@@ -381,7 +382,7 @@ public enum ManifestService {
       if existsByToken || existsByBid || existsByName {
         already.append(
           .init(
-            id: c.id, name: c.name, detail: "已安装 (\(c.token))",
+            id: c.id, name: c.name, detail: L10n.tr("manifest.status.installedToken", c.token),
             action: .installCask(token: c.token, appdir: c.appdir), status: .alreadyInstalled))
       } else if hasHomebrew {
         installable.append(
@@ -391,7 +392,7 @@ public enum ManifestService {
       } else {
         manual.append(
           .init(
-            id: c.id, name: c.name, detail: "需安装 Homebrew 后恢复 Cask (\(c.token))",
+            id: c.id, name: c.name, detail: L10n.tr("manifest.status.needHomebrewCask", c.token),
             action: .manualLink(url: URL(string: "https://brew.sh")), status: .manualDownloadOnly))
       }
     }
@@ -404,7 +405,8 @@ public enum ManifestService {
       if exists {
         already.append(
           .init(
-            id: m.id, name: m.name, detail: "App Store 应用已安装", action: .manualLink(url: nil),
+            id: m.id, name: m.name, detail: L10n.tr("manifest.status.appStoreInstalled"),
+            action: .manualLink(url: nil),
             status: .alreadyInstalled))
       } else if let appID = m.appID, hasMas {
         installable.append(
@@ -418,7 +420,8 @@ public enum ManifestService {
         manual.append(
           .init(
             id: m.id, name: m.name,
-            detail: m.appID != nil ? "未安装 mas CLI，请在 App Store 安装" : "请在 App Store 手动安装",
+            detail: m.appID != nil
+              ? L10n.tr("manifest.status.needMas") : L10n.tr("manifest.status.appStoreManual"),
             action: .manualLink(url: url), status: .manualDownloadOnly))
       }
     }
@@ -430,14 +433,15 @@ public enum ManifestService {
       if exists {
         already.append(
           .init(
-            id: ind.id, name: ind.name, detail: "独立应用已安装", action: .manualLink(url: nil),
+            id: ind.id, name: ind.name, detail: L10n.tr("manifest.status.independentInstalled"),
+            action: .manualLink(url: nil),
             status: .alreadyInstalled))
       } else if let suggested = ind.suggestedBrewCask, hasHomebrew {
         installable.append(
           .init(
             id: ind.id,
             name: ind.name,
-            detail: "通过匹配 Cask 安装：brew install --cask \(suggested)",
+            detail: L10n.tr("manifest.status.viaCask", suggested),
             action: .installCask(token: suggested, appdir: nil),
             status: .missingInstallable
           ))
@@ -447,7 +451,7 @@ public enum ManifestService {
           .init(
             id: ind.id,
             name: ind.name,
-            detail: "无自动安装源，请前往官网下载",
+            detail: L10n.tr("manifest.status.manualDownload"),
             action: .manualLink(url: url),
             status: .manualDownloadOnly
           ))

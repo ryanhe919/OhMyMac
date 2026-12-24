@@ -100,7 +100,7 @@ struct AppUpdateTests {
     #expect(SemanticVersion("1.2.3-alpha..1") == nil)
   }
 
-  @Test("GitHubReleaseClient filters drafts/prereleases and prefers arm64 DMG + SHA256 asset")
+  @Test("GitHubReleaseClient fetches public releases without Authorization headers")
   func releaseClientFilteringAndAssetSelection() async throws {
     let releasesJSON = """
       [
@@ -116,7 +116,6 @@ struct AppUpdateTests {
             {
               "id": 31,
               "name": "OhMyMac-0.3.0-beta.1-arm64.dmg",
-              "url": "https://api.github.com/repos/ryanhe919/OhMyMac/releases/assets/31",
               "browser_download_url": "https://github.com/ryanhe919/OhMyMac/releases/download/v0.3.0-beta.1/OhMyMac-0.3.0-beta.1-arm64.dmg",
               "size": 1200,
               "content_type": "application/x-apple-diskimage"
@@ -145,7 +144,6 @@ struct AppUpdateTests {
             {
               "id": 21,
               "name": "OhMyMac-0.2.0-x86_64.dmg",
-              "url": "https://api.github.com/repos/ryanhe919/OhMyMac/releases/assets/21",
               "browser_download_url": "https://github.com/ryanhe919/OhMyMac/releases/download/v0.2.0/OhMyMac-0.2.0-x86_64.dmg",
               "size": 2000,
               "content_type": "application/x-apple-diskimage"
@@ -153,7 +151,6 @@ struct AppUpdateTests {
             {
               "id": 22,
               "name": "OhMyMac-0.2.0-arm64.dmg",
-              "url": "https://api.github.com/repos/ryanhe919/OhMyMac/releases/assets/22",
               "browser_download_url": "https://github.com/ryanhe919/OhMyMac/releases/download/v0.2.0/OhMyMac-0.2.0-arm64.dmg",
               "size": 1800,
               "content_type": "application/x-apple-diskimage"
@@ -161,7 +158,6 @@ struct AppUpdateTests {
             {
               "id": 23,
               "name": "OhMyMac-0.2.0-arm64.dmg.sha256",
-              "url": "https://api.github.com/repos/ryanhe919/OhMyMac/releases/assets/23",
               "browser_download_url": "https://github.com/ryanhe919/OhMyMac/releases/download/v0.2.0/OhMyMac-0.2.0-arm64.dmg.sha256",
               "size": 92,
               "content_type": "text/plain"
@@ -180,21 +176,46 @@ struct AppUpdateTests {
       transport: transport
     )
 
-    let stable = try #require(
-      try await client.fetchLatestRelease(includePrereleases: false, authToken: "ghp_test123")
-    )
+    let stable = try #require(try await client.fetchLatestRelease(includePrereleases: false))
     #expect(stable.version == SemanticVersion("0.2.0"))
     #expect(stable.dmgAsset?.name == "OhMyMac-0.2.0-arm64.dmg")
     #expect(stable.sha256Asset?.name == "OhMyMac-0.2.0-arm64.dmg.sha256")
-    #expect(
-      transport.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer ghp_test123")
+    #expect(transport.requests.first?.value(forHTTPHeaderField: "Authorization") == nil)
 
     let beta = try #require(try await client.fetchLatestRelease(includePrereleases: true))
     #expect(beta.version == SemanticVersion("0.3.0-beta.1"))
     #expect(beta.isPrerelease)
   }
 
-  @Test("GitHubReleaseClient verifies SHA-256 and removes corrupted DMG on mismatch")
+  @Test("GitHubReleaseClient maps 404 to noPublishedReleases and 403 rate limit to rateLimited")
+  func releaseClientMapsPublicAPIErrors() async {
+    let notFoundClient = GitHubReleaseClient(
+      transport: MockUpdateTransport { request in
+        (Data(), makeHTTPResponse(url: request.url!, statusCode: 404))
+      }
+    )
+    await #expect(throws: AppUpdateError.noPublishedReleases) {
+      _ = try await notFoundClient.fetchLatestRelease(includePrereleases: false)
+    }
+
+    let rateLimitedClient = GitHubReleaseClient(
+      transport: MockUpdateTransport { request in
+        (
+          Data(),
+          makeHTTPResponse(
+            url: request.url!,
+            statusCode: 403,
+            headers: ["X-RateLimit-Remaining": "0"]
+          )
+        )
+      }
+    )
+    await #expect(throws: AppUpdateError.rateLimited(resetAt: nil)) {
+      _ = try await rateLimitedClient.fetchLatestRelease(includePrereleases: false)
+    }
+  }
+
+  @Test("GitHubReleaseClient downloads from public URL, verifies SHA-256, and cleans corrupted DMG")
   func installerDownloadVerifiesSHA256() async throws {
     let goodPayload = Data("ohmymac-dmg-binary-contents".utf8)
     let goodHash = sha256Hex(of: goodPayload)
@@ -205,7 +226,7 @@ struct AppUpdateTests {
       .appendingPathComponent("ohmymac-update-test-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    // 1. Valid SHA-256 succeeds and uses API asset URL when token is provided.
+    // 1. Valid SHA-256 downloads directly from the public browser_download_url with no auth header.
     let validTransport = MockUpdateTransport(
       dataHandler: { request in
         (Data(checksumLine.utf8), makeHTTPResponse(url: request.url!))
@@ -224,15 +245,13 @@ struct AppUpdateTests {
     let (downloadedURL, verified) = try await validClient.downloadInstaller(
       for: release,
       to: tempDir,
-      authToken: "secret-token",
       onProgress: { _, _ in }
     )
     #expect(verified)
     #expect(FileManager.default.fileExists(atPath: downloadedURL.path))
-    #expect(validTransport.requests.first?.url == release.dmgAsset?.apiURL)
-    #expect(
-      validTransport.requests.first?.value(forHTTPHeaderField: "Accept")
-        == "application/octet-stream")
+    #expect(validTransport.requests.first?.url == release.dmgAsset?.downloadURL)
+    #expect(validTransport.requests.first?.value(forHTTPHeaderField: "Authorization") == nil)
+    #expect(validTransport.requests.first?.value(forHTTPHeaderField: "Accept") == nil)
 
     // 2. Corrupted SHA-256 throws checksumMismatch and cleans up the bad file.
     let badTransport = MockUpdateTransport(
@@ -257,7 +276,6 @@ struct AppUpdateTests {
       _ = try await badClient.downloadInstaller(
         for: release,
         to: tempDir,
-        authToken: nil,
         onProgress: { _, _ in }
       )
     }
@@ -282,7 +300,6 @@ struct AppUpdateTests {
             {
               "id": 10,
               "name": "OhMyMac-0.2.0-arm64.dmg",
-              "url": "https://api.github.com/repos/ryanhe919/OhMyMac/releases/assets/10",
               "browser_download_url": "https://github.com/ryanhe919/OhMyMac/releases/download/v0.2.0/OhMyMac-0.2.0-arm64.dmg",
               "size": 32,
               "content_type": "application/x-apple-diskimage"
@@ -300,7 +317,6 @@ struct AppUpdateTests {
       .appendingPathComponent("ohmymac-mgr-test-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    let tokenStore = InMemoryUpdateTokenStore()
     let transport = MockUpdateTransport { request in
       (Data(releasesJSON.utf8), makeHTTPResponse(url: request.url!))
     }
@@ -311,7 +327,6 @@ struct AppUpdateTests {
       currentVersion: SemanticVersion(major: 0, minor: 1, patch: 0),
       buildNumber: "1",
       client: client,
-      tokenStore: tokenStore,
       userDefaults: defaults,
       downloadsDirectory: tempDir,
       now: { baseDate },
@@ -363,12 +378,6 @@ struct AppUpdateTests {
       Issue.record("Expected readyToInstall status, got \(manager.status)")
     }
 
-    // Token save & clear update state cleanly.
-    try manager.saveGitHubToken("ghp_sample")
-    #expect(manager.hasSavedGitHubToken)
-    try manager.clearGitHubToken()
-    #expect(!manager.hasSavedGitHubToken)
-
     // Persisted preferences reload in a fresh manager instance.
     manager.automaticallyChecksForUpdates = false
     manager.checkInterval = .everySixHours
@@ -378,7 +387,6 @@ struct AppUpdateTests {
       repository: "ryanhe919/OhMyMac",
       currentVersion: SemanticVersion(major: 0, minor: 1, patch: 0),
       client: client,
-      tokenStore: tokenStore,
       userDefaults: defaults,
       downloadsDirectory: tempDir
     )

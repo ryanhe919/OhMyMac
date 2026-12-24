@@ -15,7 +15,7 @@ public enum CleanupFilter: Hashable, Identifiable, Sendable {
 
   public var title: String {
     switch self {
-    case .all: "全部"
+    case .all: L10n.tr("cleanup.filter.all")
     case .category(let cat): cat.displayName
     }
   }
@@ -33,12 +33,21 @@ public enum CleanupFilter: Hashable, Identifiable, Sendable {
 }
 
 public enum CleanupSortOrder: String, CaseIterable, Identifiable, Sendable {
-  case sizeDescending = "按体积降序"
-  case inactiveDaysDescending = "按闲置时长"
-  case riskThenSize = "按安全级别"
-  case nameAscending = "按名称 A–Z"
+  case sizeDescending
+  case inactiveDaysDescending
+  case riskThenSize
+  case nameAscending
 
   public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .sizeDescending: L10n.tr("cleanup.sort.size")
+    case .inactiveDaysDescending: L10n.tr("cleanup.sort.inactive")
+    case .riskThenSize: L10n.tr("cleanup.sort.risk")
+    case .nameAscending: L10n.tr("cleanup.sort.name")
+    }
+  }
 }
 
 public struct CleanupExecutionSummary: Equatable, Sendable {
@@ -243,7 +252,7 @@ public final class CleanupStore {
     } else if canSelect(item) {
       selectedIDs.insert(item.id)
     } else {
-      selectionGuardNotice = "重复文件组必须至少保留 1 份副本：请先取消勾选同组其他副本后再切换。"
+      selectionGuardNotice = L10n.tr("cleanup.guard.keepOne")
     }
   }
 
@@ -286,7 +295,7 @@ public final class CleanupStore {
     selectionGuardNotice = nil
     progress = ScanProgressEvent(
       stage: "init",
-      message: "正在检测活跃进程、常驻服务与 Docker 环境...",
+      message: L10n.tr("cleanup.progress.init"),
       completedSteps: 0,
       totalSteps: UInt32(max(config.enabledCategories.count + 1, 1)),
       discoveredCount: UInt32(allItems.count)
@@ -318,7 +327,7 @@ public final class CleanupStore {
       self.config = saved
       self.lastError = nil
     } catch {
-      self.lastError = "保存设置失败：\(error.localizedDescription)"
+      self.lastError = L10n.tr("cleanup.error.saveConfig", error.localizedDescription)
     }
   }
 
@@ -336,7 +345,7 @@ public final class CleanupStore {
         selectedItemID = nil
       }
     } catch {
-      self.lastError = "加入忽略名单失败：\(error.localizedDescription)"
+      self.lastError = L10n.tr("cleanup.error.ignore", error.localizedDescription)
     }
   }
 
@@ -349,13 +358,13 @@ public final class CleanupStore {
     }
 
     isExecutingCleanup = true
-    executionStatusText = "正在准备清理 \(targets.count) 项..."
+    executionStatusText = L10n.tr("cleanup.exec.preparing", targets.count)
     var outcomes: [CleanupActionOutcome] = []
     var succeededIDs: Set<String> = []
     var freedBytes: UInt64 = 0
 
     for (idx, item) in targets.enumerated() {
-      executionStatusText = "正在清理 (\(idx + 1)/\(targets.count))：\(item.title)"
+      executionStatusText = L10n.tr("cleanup.exec.item", idx + 1, targets.count, item.title)
 
       if item.action == .moveToTrash {
         do {
@@ -367,7 +376,7 @@ public final class CleanupStore {
               itemID: item.id,
               succeeded: true,
               reclaimedBytes: item.sizeBytes,
-              message: "已安全移入废纸篓：\(item.title)"
+              message: L10n.tr("cleanup.exec.trashed", item.title)
             )
           )
         } catch {
@@ -376,7 +385,7 @@ public final class CleanupStore {
               itemID: item.id,
               succeeded: false,
               reclaimedBytes: 0,
-              message: "移入废纸篓失败（\(item.title)）：\(error.localizedDescription)"
+              message: L10n.tr("cleanup.exec.trashFailed", item.title, error.localizedDescription)
             )
           )
         }

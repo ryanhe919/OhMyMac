@@ -18,7 +18,7 @@ public struct CoreDiagnosticsView: View {
 
   public var body: some View {
     VStack(spacing: 0) {
-      MacToolbar("内核诊断") {
+      MacToolbar(L10n.tr("diagnostics.title")) {
         Spacer()
         Button {
           isRefreshing = true
@@ -34,12 +34,12 @@ public struct CoreDiagnosticsView: View {
             } else {
               Image(systemName: "arrow.clockwise")
             }
-            Text("刷新心跳")
+            Text(L10n.tr("common.refresh"))
           }
         }
         .buttonStyle(MacButtonStyle())
         .disabled(isRefreshing)
-        .help("重新读取内核运行时长和软件源")
+        .help(L10n.tr("diagnostics.refreshTooltip"))
       }
       OhMyMacScrollView {
         VStack(spacing: 0) {
@@ -48,26 +48,28 @@ public struct CoreDiagnosticsView: View {
             .font(.system(size: 21, weight: .semibold))
             .lineLimit(1).truncationMode(.middle).help(health.engineVersion)
             .padding(.top, 12)
-          Label("UniFFI 连接正常", systemImage: "checkmark.circle")
+          Label(L10n.tr("diagnostics.connected"), systemImage: "checkmark.circle")
             .foregroundStyle(Theme.safeEmerald)
             .padding(.top, 8)
-          MacSectionTitle("运行环境")
+          MacSectionTitle(L10n.tr("diagnostics.runtimeSection"))
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             .padding(.top, layout.short ? 15 : 25)
             .padding(.bottom, 7)
           MacGroup {
-            MacInfoRow("宿主架构", health.hostArch, technical: true)
+            MacInfoRow(L10n.tr("diagnostics.hostArch"), health.hostArch, technical: true)
             MacRule()
-            MacInfoRow("构建目标", health.rustTarget, technical: true)
+            MacInfoRow(L10n.tr("diagnostics.rustTarget"), health.rustTarget, technical: true)
             MacRule()
-            MacInfoRow("桥接方式", "Mozilla UniFFI", technical: true)
+            MacInfoRow(L10n.tr("diagnostics.bridge"), "Mozilla UniFFI", technical: true)
             MacRule()
-            MacInfoRow("桥接框架", "OhMyMacCoreFFI.xcframework", technical: true)
+            MacInfoRow(
+              L10n.tr("diagnostics.framework"), "OhMyMacCoreFFI.xcframework", technical: true)
             MacRule()
-            MacInfoRow("运行时长", "\(health.uptimeMs.formatted()) ms", technical: true)
+            MacInfoRow(
+              L10n.tr("diagnostics.uptime"), "\(health.uptimeMs.formatted()) ms", technical: true)
           }
           HStack(spacing: 8) {
-            MacSectionTitle("已注册软件源")
+            MacSectionTitle(L10n.tr("diagnostics.providersSection"))
             Text(health.registeredProviders.count.formatted())
               .font(.system(size: 12)).foregroundStyle(Theme.detail)
             Spacer()
@@ -76,7 +78,7 @@ public struct CoreDiagnosticsView: View {
           .padding(.top, 18).padding(.bottom, 7)
           MacGroup {
             if health.registeredProviders.isEmpty {
-              Label("当前没有注册的软件源。", systemImage: "info.circle")
+              Label(L10n.tr("diagnostics.providersEmpty"), systemImage: "info.circle")
                 .foregroundStyle(Theme.detail)
                 .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             }
@@ -94,9 +96,9 @@ public struct CoreDiagnosticsView: View {
   private func providerRow(_ id: String) -> some View {
     let display: (String, String) =
       switch id {
-      case "app_bundle": ("square.grid.2x2", "应用程序")
-      case "homebrew": ("shippingbox", "Homebrew")
-      default: ("puzzlepiece.extension", "扩展软件源")
+      case "app_bundle": ("square.grid.2x2", L10n.tr("diagnostics.provider.appBundle"))
+      case "homebrew": ("shippingbox", L10n.tr("diagnostics.provider.homebrew"))
+      default: ("puzzlepiece.extension", L10n.tr("diagnostics.provider.extension"))
       }
     return HStack(spacing: 11) {
       Image(systemName: display.0).foregroundStyle(Theme.accentBlue).font(.system(size: 16))
@@ -118,23 +120,22 @@ public struct MacSettingsView: View {
   @State private var fdaStatus: FullDiskAccessStatus
   @State private var isRefreshingFDA = false
   @State private var isShowingFDAGuide = false
+  @State private var localization: LocalizationStore
   private let health: CoreHealthInfo?
   private let hasActiveOperations: @MainActor () -> Bool
   private let onOpenUpdateSheet: (() -> Void)?
-
-  @State private var tokenDraft = ""
-  @State private var tokenFeedback: String?
-  @State private var tokenFeedbackIsError = false
 
   public init(
     updateManager: AppUpdateManager? = nil,
     health: CoreHealthInfo? = nil,
     initialFDAStatus: FullDiskAccessStatus? = nil,
     hasActiveOperations: @escaping @MainActor () -> Bool = { false },
+    localization: LocalizationStore = .shared,
     onOpenUpdateSheet: (() -> Void)? = nil
   ) {
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
+    _localization = State(initialValue: localization)
     self.health = health
     self.hasActiveOperations = hasActiveOperations
     self.onOpenUpdateSheet = onOpenUpdateSheet
@@ -142,11 +143,13 @@ public struct MacSettingsView: View {
 
   public var body: some View {
     VStack(spacing: 0) {
-      Text("设置").font(.system(size: 13, weight: .semibold))
+      Text(L10n.tr("settings.title")).font(.system(size: 13, weight: .semibold))
         .frame(maxWidth: .infinity).frame(height: 49)
         .overlay(alignment: .trailing) {
-          MacIconButton("关闭设置", symbol: "xmark", style: .close) { dismissWindow() }
-            .keyboardShortcut(.cancelAction)
+          MacIconButton(L10n.tr("settings.closeTooltip"), symbol: "xmark", style: .close) {
+            dismissWindow()
+          }
+          .keyboardShortcut(.cancelAction)
         }
 
       OhMyMacScrollView {
@@ -175,9 +178,9 @@ public struct MacSettingsView: View {
           }
           .padding(.top, 4)
 
+          generalSection
           updateSection
           permissionSection
-          tokenSection
           aboutSection
         }
         .padding(.bottom, 18)
@@ -188,6 +191,7 @@ public struct MacSettingsView: View {
     .padding(.horizontal, 22)
     .frame(minWidth: 460)
     .background(Theme.panel)
+    .environment(\.locale, localization.effectiveLocale)
     .ignoresSafeArea(.container, edges: .top)
     .frame(minHeight: 352 - titlebarInset)
     .onGeometryChange(for: CGFloat.self) {
@@ -223,10 +227,10 @@ public struct MacSettingsView: View {
     let granted = fdaStatus.isGranted
     return VStack(alignment: .leading, spacing: 7) {
       HStack {
-        MacSectionTitle("系统权限")
+        MacSectionTitle(L10n.tr("fda.sectionTitle"))
         Spacer()
         Label(
-          granted ? "已授权" : "未授权",
+          granted ? L10n.tr("fda.granted") : L10n.tr("fda.notGranted"),
           systemImage: granted ? "checkmark.circle" : "info.circle"
         )
         .font(.system(size: 11, weight: .medium))
@@ -238,16 +242,12 @@ public struct MacSettingsView: View {
           HStack(spacing: 12) {
             MacArtwork.crystal.view(40)
             VStack(alignment: .leading, spacing: 3) {
-              Text("完全磁盘访问权限")
+              Text(L10n.tr("fda.title"))
                 .fontWeight(.medium)
-              Text(
-                granted
-                  ? "已获得受保护目录与系统级 TCC 隐私数据库的完整读取权限。"
-                  : "授权后可完整扫描受保护的应用容器与缓存，并读取系统级隐私权限 (TCC)。"
-              )
-              .font(.system(size: 11.5))
-              .foregroundStyle(Theme.detail)
-              .fixedSize(horizontal: false, vertical: true)
+              Text(granted ? L10n.tr("fda.grantedDesc") : L10n.tr("fda.deniedDesc"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.detail)
+                .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
           }
@@ -259,7 +259,7 @@ public struct MacSettingsView: View {
               HStack(spacing: 4) {
                 Image(systemName: "arrow.clockwise")
                   .symbolEffect(.rotate, isActive: isRefreshingFDA && !reduceMotion)
-                Text("刷新状态")
+                Text(L10n.tr("fda.refreshStatus"))
               }
             }
             .buttonStyle(MacButtonStyle(.link))
@@ -270,19 +270,22 @@ public struct MacSettingsView: View {
             Button {
               isShowingFDAGuide = true
             } label: {
-              Label(granted ? "权限说明" : "图文说明", systemImage: "book")
+              Label(
+                granted ? L10n.tr("fda.guideButton") : L10n.tr("fda.illustratedGuide"),
+                systemImage: "book"
+              )
             }
             .buttonStyle(MacButtonStyle(.secondary))
 
             if !granted {
-              Button("分步引导") {
+              Button(L10n.tr("fda.coachButton")) {
                 FullDiskAccessCoachController.shared.start(
                   canRelaunch: { !hasActiveOperations() },
                   onStatusChanged: { fdaStatus = $0 }
                 )
               }
               .buttonStyle(MacButtonStyle(.primary))
-              .help("打开系统设置，并在旁边显示分步指引")
+              .help(L10n.tr("fda.coachTooltip"))
             }
           }
         }
@@ -300,10 +303,37 @@ public struct MacSettingsView: View {
     }
   }
 
+  private var generalSection: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      MacSectionTitle(L10n.tr("settings.generalSection"))
+
+      MacGroup {
+        HStack(spacing: 12) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(L10n.tr("settings.language")).fontWeight(.medium)
+            Text(L10n.tr("settings.languageHint"))
+              .font(.system(size: 11))
+              .foregroundStyle(Theme.detail)
+          }
+          Spacer(minLength: 8)
+          Picker(L10n.tr("settings.language"), selection: $localization.language) {
+            ForEach(AppLanguage.allCases) { option in
+              Text(option.displayName).tag(option)
+            }
+          }
+          .labelsHidden()
+          .pickerStyle(.menu)
+          .frame(width: 140)
+        }
+        .padding(.vertical, 10)
+      }
+    }
+  }
+
   private var updateSection: some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack {
-        MacSectionTitle("软件更新")
+        MacSectionTitle(L10n.tr("settings.updatesSection"))
         Spacer()
         updateStatusBadge
       }
@@ -311,13 +341,13 @@ public struct MacSettingsView: View {
       MacGroup {
         HStack(spacing: 12) {
           VStack(alignment: .leading, spacing: 2) {
-            Text("自动定时检查更新").fontWeight(.medium)
-            Text("按设定的频率在后台向 GitHub Releases 检查新版本")
+            Text(L10n.tr("settings.autoCheck")).fontWeight(.medium)
+            Text(L10n.tr("settings.autoCheckHint"))
               .font(.system(size: 11))
               .foregroundStyle(Theme.detail)
           }
           Spacer(minLength: 8)
-          Toggle("自动定时检查更新", isOn: $updateManager.automaticallyChecksForUpdates)
+          Toggle(L10n.tr("settings.autoCheck"), isOn: $updateManager.automaticallyChecksForUpdates)
             .labelsHidden()
             .toggleStyle(.switch)
         }
@@ -326,10 +356,10 @@ public struct MacSettingsView: View {
         MacRule()
 
         HStack(spacing: 12) {
-          Text("检查频率")
+          Text(L10n.tr("settings.checkInterval"))
             .foregroundStyle(updateManager.automaticallyChecksForUpdates ? Theme.ink : Theme.detail)
           Spacer(minLength: 8)
-          Picker("检查频率", selection: $updateManager.checkInterval) {
+          Picker(L10n.tr("settings.checkInterval"), selection: $updateManager.checkInterval) {
             ForEach(UpdateCheckInterval.allCases) { interval in
               Text(interval.displayName).tag(interval)
             }
@@ -345,13 +375,13 @@ public struct MacSettingsView: View {
 
         HStack(spacing: 12) {
           VStack(alignment: .leading, spacing: 2) {
-            Text("接收预发布版本 (Pre-release)").fontWeight(.medium)
-            Text("包含 beta / rc 等测试标签")
+            Text(L10n.tr("settings.includePrereleases")).fontWeight(.medium)
+            Text(L10n.tr("settings.includePrereleasesHint"))
               .font(.system(size: 11))
               .foregroundStyle(Theme.detail)
           }
           Spacer(minLength: 8)
-          Toggle("接收预发布版本", isOn: $updateManager.includePrereleases)
+          Toggle(L10n.tr("settings.includePrereleases"), isOn: $updateManager.includePrereleases)
             .labelsHidden()
             .toggleStyle(.switch)
         }
@@ -367,10 +397,10 @@ public struct MacSettingsView: View {
               .lineLimit(2)
             if let skipped = updateManager.skippedVersion {
               HStack(spacing: 6) {
-                Text("已跳过 v\(skipped)")
+                Text(L10n.tr("settings.skippedVersion", skipped))
                   .font(.system(size: 11))
                   .foregroundStyle(Theme.detail)
-                Button("重置") { updateManager.clearSkippedVersion() }
+                Button(L10n.tr("common.reset")) { updateManager.clearSkippedVersion() }
                   .buttonStyle(.plain)
                   .font(.system(size: 11, weight: .medium))
                   .foregroundStyle(Theme.accentBlue)
@@ -380,7 +410,7 @@ public struct MacSettingsView: View {
           Spacer(minLength: 8)
 
           if updateManager.availableRelease != nil, let onOpenUpdateSheet {
-            Button("查看更新") { onOpenUpdateSheet() }
+            Button(L10n.tr("settings.viewUpdate")) { onOpenUpdateSheet() }
               .buttonStyle(MacButtonStyle(.primary))
           }
 
@@ -398,7 +428,9 @@ public struct MacSettingsView: View {
               } else {
                 Image(systemName: "arrow.clockwise")
               }
-              Text(updateManager.isChecking ? "检查中" : "立即检查")
+              Text(
+                updateManager.isChecking
+                  ? L10n.tr("settings.checking") : L10n.tr("settings.checkNow"))
             }
           }
           .buttonStyle(MacButtonStyle(.secondary))
@@ -409,90 +441,26 @@ public struct MacSettingsView: View {
     }
   }
 
-  private var tokenSection: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      HStack {
-        MacSectionTitle("私有仓库访问凭证（可选）")
-        Spacer()
-        Text(updateManager.hasSavedGitHubToken ? "已存入钥匙串" : "未配置")
-          .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(updateManager.hasSavedGitHubToken ? Theme.safeEmerald : Theme.detail)
-      }
-
-      MacGroup {
-        VStack(alignment: .leading, spacing: 9) {
-          Text("仓库公开时无需配置；若仓库为私有，可填入仅具 Contents: Read 权限的 GitHub Token（加密存入 macOS 钥匙串）。")
-            .font(.system(size: 11.5))
-            .foregroundStyle(Theme.detail)
-            .fixedSize(horizontal: false, vertical: true)
-
-          if updateManager.hasSavedGitHubToken {
-            HStack {
-              Text("已配置只读访问凭证")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.safeEmerald)
-              Spacer()
-              Button("清除凭证") {
-                do {
-                  try updateManager.clearGitHubToken()
-                  tokenFeedback = "已从钥匙串清除凭证。"
-                  tokenFeedbackIsError = false
-                } catch {
-                  tokenFeedback = error.localizedDescription
-                  tokenFeedbackIsError = true
-                }
-              }
-              .buttonStyle(MacButtonStyle(.destructive))
-            }
-          } else {
-            HStack(spacing: 8) {
-              SecureField("粘贴只读 GitHub Token (ghp_... / github_pat_...)", text: $tokenDraft)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12, design: .monospaced))
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(Theme.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-              Button("保存") {
-                do {
-                  try updateManager.saveGitHubToken(tokenDraft)
-                  tokenDraft = ""
-                  tokenFeedback = "已安全保存至 macOS 钥匙串。"
-                  tokenFeedbackIsError = false
-                } catch {
-                  tokenFeedback = error.localizedDescription
-                  tokenFeedbackIsError = true
-                }
-              }
-              .buttonStyle(MacButtonStyle(.secondary))
-              .disabled(tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-          }
-
-          if let tokenFeedback {
-            Text(tokenFeedback)
-              .font(.system(size: 11))
-              .foregroundStyle(tokenFeedbackIsError ? Theme.dangerCoral : Theme.safeEmerald)
-          }
-        }
-        .padding(.vertical, 10)
-      }
-    }
-  }
-
   private var aboutSection: some View {
     VStack(alignment: .leading, spacing: 7) {
-      MacSectionTitle("关于")
+      MacSectionTitle(L10n.tr("settings.aboutSection"))
       MacGroup {
-        MacInfoRow("技术架构", "SwiftUI · Swift 6 · Rust (UniFFI)")
+        MacInfoRow(L10n.tr("settings.about.stack"), "SwiftUI · Swift 6 · Rust")
         MacRule()
         if let health {
-          MacInfoRow("Rust 内核", "v\(health.engineVersion) (\(health.rustTarget))", technical: true)
+          MacInfoRow(
+            L10n.tr("settings.about.core"),
+            "v\(health.engineVersion) (\(health.rustTarget))",
+            technical: true
+          )
           MacRule()
         }
-        MacInfoRow("分发方式", "非沙盒独立分发 (.dmg)")
+        MacInfoRow(
+          L10n.tr("settings.about.distribution"),
+          L10n.tr("settings.about.distributionValue")
+        )
         MacRule()
-        MacInfoRow("芯片平台", "Apple Silicon (arm64)")
+        MacInfoRow(L10n.tr("settings.about.platform"), "Apple Silicon (arm64)")
       }
     }
   }
@@ -503,23 +471,28 @@ public struct MacSettingsView: View {
     case .idle:
       EmptyView()
     case .checking:
-      Text("检查中…").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.accentBlue)
+      Text(L10n.tr("settings.badge.checking"))
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.accentBlue)
     case .upToDate:
-      Text("已是最新").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.safeEmerald)
+      Text(L10n.tr("settings.badge.upToDate"))
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.safeEmerald)
     case .updateAvailable(let release):
-      Text("可更新 v\(release.version.description)")
+      Text(L10n.tr("settings.badge.available", release.version.description))
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(Theme.accentBlue)
     case .downloading(_, let progress, _, _):
-      Text("下载中 \(Int((progress * 100).rounded()))%")
+      Text(L10n.tr("settings.badge.downloading", Int((progress * 100).rounded())))
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(Theme.accentBlue)
     case .verifying:
-      Text("校验中…").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.accentBlue)
+      Text(L10n.tr("settings.badge.verifying"))
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.accentBlue)
     case .readyToInstall:
-      Text("安装包就绪").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.safeEmerald)
+      Text(L10n.tr("settings.badge.ready"))
+        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.safeEmerald)
     case .failed:
-      Text("检查失败").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.dangerCoral)
+      Text(L10n.tr("settings.badge.failed"))
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.dangerCoral)
     }
   }
 
@@ -528,10 +501,10 @@ public struct MacSettingsView: View {
       return message
     }
     guard let lastCheckedAt = updateManager.lastCheckedAt else {
-      return "尚未检查过更新"
+      return L10n.tr("settings.neverChecked")
     }
     let formatter = DateFormatter()
     formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return "上次检查：\(formatter.string(from: lastCheckedAt))"
+    return L10n.tr("settings.lastChecked", formatter.string(from: lastCheckedAt))
   }
 }

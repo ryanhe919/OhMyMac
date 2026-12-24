@@ -11,10 +11,10 @@ public enum UpdateCheckInterval: String, CaseIterable, Identifiable, Codable, Se
 
   public var displayName: String {
     switch self {
-    case .onLaunchOnly: "仅启动时检查"
-    case .everySixHours: "每 6 小时"
-    case .daily: "每天一次"
-    case .weekly: "每周一次"
+    case .onLaunchOnly: L10n.tr("updater.interval.onLaunchOnly")
+    case .everySixHours: L10n.tr("updater.interval.everySixHours")
+    case .daily: L10n.tr("updater.interval.daily")
+    case .weekly: L10n.tr("updater.interval.weekly")
     }
   }
 
@@ -57,7 +57,6 @@ public struct UpdateReleaseAsset: Equatable, Hashable, Codable, Sendable {
   public let id: Int
   public let name: String
   public let downloadURL: URL
-  public let apiURL: URL
   public let sizeBytes: Int64
   public let contentType: String
 
@@ -65,14 +64,12 @@ public struct UpdateReleaseAsset: Equatable, Hashable, Codable, Sendable {
     id: Int,
     name: String,
     downloadURL: URL,
-    apiURL: URL,
     sizeBytes: Int64,
     contentType: String
   ) {
     self.id = id
     self.name = name
     self.downloadURL = downloadURL
-    self.apiURL = apiURL
     self.sizeBytes = sizeBytes
     self.contentType = contentType
   }
@@ -143,7 +140,6 @@ public enum AppUpdateStatus: Equatable, Sendable {
 /// Typed errors surfaced by the GitHub Release updater.
 public enum AppUpdateError: LocalizedError, Equatable, Sendable {
   case invalidRepository(String)
-  case unauthorizedPrivateRepository
   case rateLimited(resetAt: Date?)
   case noPublishedReleases
   case networkFailure(String)
@@ -155,28 +151,26 @@ public enum AppUpdateError: LocalizedError, Equatable, Sendable {
   public var errorDescription: String? {
     switch self {
     case .invalidRepository(let repo):
-      return "无效的 GitHub 仓库配置：\(repo)"
-    case .unauthorizedPrivateRepository:
-      return "无法访问发布源（私有仓库请在“设置 → 软件更新”中配置只读 GitHub Token）。"
+      return L10n.tr("updater.error.invalidRepository", repo)
     case .rateLimited(let resetAt):
       if let resetAt {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        return "GitHub API 请求已达限额，请于 \(formatter.string(from: resetAt)) 后重试或在设置中配置 Token。"
+        return L10n.tr("updater.error.rateLimitedAt", formatter.string(from: resetAt))
       }
-      return "GitHub API 请求已达限额，请稍后重试或在设置中配置 Token。"
+      return L10n.tr("updater.error.rateLimited")
     case .noPublishedReleases:
-      return "当前仓库尚未发布任何 Release 版本。"
+      return L10n.tr("updater.error.noReleases")
     case .networkFailure(let detail):
-      return "网络连接失败：\(detail)"
+      return L10n.tr("updater.error.network", detail)
     case .invalidResponse(let statusCode):
-      return "更新服务返回异常状态码：HTTP \(statusCode)"
+      return L10n.tr("updater.error.httpStatus", statusCode)
     case .missingInstallerAsset:
-      return "该版本未附带可下载的 .dmg 安装包，请前往 GitHub Release 页面手动查看。"
-    case .checksumMismatch(let expected, let actual):
-      return "安装包 SHA-256 校验失败（预期 \(expected.prefix(12))…，实际 \(actual.prefix(12))…），已自动丢弃。"
+      return L10n.tr("updater.error.missingDmg")
+    case .checksumMismatch:
+      return L10n.tr("updater.error.checksumMismatch")
     case .fileOperationFailed(let detail):
-      return "保存安装包失败：\(detail)"
+      return L10n.tr("updater.error.saveFailed", detail)
     }
   }
 }

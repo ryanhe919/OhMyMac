@@ -4,6 +4,7 @@ import PackageDescription
 
 let package = Package(
   name: "OhMyMacCore",
+  defaultLocalization: "zh-Hans",
   platforms: [
     .macOS(.v15)
   ],
@@ -23,7 +24,8 @@ let package = Package(
     .target(
       name: "OhMyMacCore",
       dependencies: ["OhMyMacCoreBindings"],
-      path: "Sources/OhMyMacCore"
+      path: "Sources/OhMyMacCore",
+      resources: [.process("Resources")]
     ),
     .testTarget(
       name: "OhMyMacCoreTests",

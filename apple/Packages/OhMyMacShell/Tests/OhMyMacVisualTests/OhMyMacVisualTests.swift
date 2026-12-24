@@ -1019,6 +1019,147 @@ struct OhMyMacVisualTests {
     #expect(measuredHeights["refresh"] == 32.0)
   }
 
+  @Test("OhMyMacUI strings parity and live English / Chinese UI visual verification")
+  func multilingualUIAndParityVerification() throws {
+    _ = NSApplication.shared
+    let zhUI = try #require(UILocalizer.stringsTable(forLanguageCode: "zh-Hans"))
+    let enUI = try #require(UILocalizer.stringsTable(forLanguageCode: "en"))
+    #expect(!zhUI.isEmpty)
+    #expect(Set(zhUI.keys) == Set(enUI.keys))
+    for (key, value) in zhUI {
+      #expect(!value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty zh UI: \(key)")
+      #expect(
+        !(enUI[key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+        "Empty en UI: \(key)")
+    }
+
+    let outDir = Self.outputDirectory
+    try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+    let engine = MockOhMyMacEngine(scenario: .populated)
+    let fdaDenied = FullDiskAccessStatus(
+      isGranted: false,
+      checkedProbePath: "/Library/Application Support/com.apple.TCC/TCC.db",
+      appBundleURL: URL(fileURLWithPath: "/Applications/OhMyMac.app"),
+      isInApplicationsFolder: true
+    )
+
+    try LocalizationStore.shared.withTemporaryLanguage(.chineseSimplified) {
+      try capture(
+        MacSettingsView(health: engine.health(), initialFDAStatus: fdaDenied),
+        filename: "61_settings_zh_light.png",
+        size: CGSize(width: 500, height: 640),
+        dark: false,
+        in: outDir
+      )
+      try capture(
+        RootSplitView(
+          engine: engine,
+          initialSection: .software,
+          softwareStore: SoftwareStore(
+            engine: engine,
+            autoRefreshOnAppear: false,
+            initialSelection: MockOhMyMacEngine.sampleItems.first?.id
+          )
+        ),
+        filename: "68_software_zh_light.png",
+        size: CGSize(width: 1140, height: 720),
+        dark: false,
+        in: outDir
+      )
+      try capture(
+        RootSplitView(
+          engine: engine,
+          initialSection: .deepCleanup,
+          cleanupStore: CleanupStore(
+            engine: engine,
+            initialReport: MockOhMyMacEngine.sampleCleanupReport,
+            initialSelection: MockOhMyMacEngine.sampleCleanupItems[2].id
+          )
+        ),
+        filename: "69_deep_cleanup_zh_dark.png",
+        size: CGSize(width: 1140, height: 720),
+        dark: true,
+        in: outDir
+      )
+      try capture(
+        FullDiskAccessGuideView(initialStatus: fdaDenied, onRefreshStatus: { fdaDenied }),
+        filename: "70_fda_guide_zh_light.png",
+        size: CGSize(width: 660, height: 558),
+        dark: false,
+        in: outDir
+      )
+    }
+
+    try LocalizationStore.shared.withTemporaryLanguage(.english) {
+      try capture(
+        MacSettingsView(health: engine.health(), initialFDAStatus: fdaDenied),
+        filename: "62_settings_en_light.png",
+        size: CGSize(width: 500, height: 640),
+        dark: false,
+        in: outDir
+      )
+      try capture(
+        MacSettingsView(health: engine.health(), initialFDAStatus: fdaDenied),
+        filename: "63_settings_en_dark.png",
+        size: CGSize(width: 500, height: 640),
+        dark: true,
+        in: outDir
+      )
+      try capture(
+        RootSplitView(
+          engine: engine,
+          initialSection: .software,
+          softwareStore: SoftwareStore(
+            engine: engine,
+            autoRefreshOnAppear: false,
+            initialSelection: MockOhMyMacEngine.sampleItems.first?.id
+          )
+        ),
+        filename: "64_software_en_dark.png",
+        size: CGSize(width: 1140, height: 720),
+        dark: true,
+        in: outDir
+      )
+      try capture(
+        RootSplitView(
+          engine: engine,
+          initialSection: .deepCleanup,
+          cleanupStore: CleanupStore(
+            engine: engine,
+            initialReport: MockOhMyMacEngine.sampleCleanupReport,
+            initialSelection: MockOhMyMacEngine.sampleCleanupItems[2].id
+          )
+        ),
+        filename: "65_deep_cleanup_en_dark.png",
+        size: CGSize(width: 1140, height: 720),
+        dark: true,
+        in: outDir
+      )
+      let sampleRelease = AppUpdateManager.sampleAvailableRelease
+      try capture(
+        AppUpdateSheetView(
+          updateManager: AppUpdateManager.makePreview(
+            status: .updateAvailable(sampleRelease),
+            availableRelease: sampleRelease,
+            showBanner: true
+          ),
+          onClose: {}
+        ),
+        filename: "66_app_update_sheet_en_dark.png",
+        size: CGSize(width: 540, height: 520),
+        dark: true,
+        in: outDir
+      )
+      try capture(
+        FullDiskAccessGuideView(initialStatus: fdaDenied, onRefreshStatus: { fdaDenied }),
+        filename: "67_fda_guide_en_light.png",
+        size: CGSize(width: 660, height: 558),
+        dark: false,
+        in: outDir
+      )
+    }
+  }
+
   // MARK: - Window-Backed Rendering Helper
 
   func makeWindow<V: View>(
@@ -1030,6 +1171,7 @@ struct OhMyMacVisualTests {
     let styledRoot = AnyView(
       rootView
         .environment(\.colorScheme, dark ? .dark : .light)
+        .environment(\.locale, LocalizationStore.shared.effectiveLocale)
         .frame(width: size.width, height: size.height)
     )
     let hostingView = NSHostingView(rootView: styledRoot)

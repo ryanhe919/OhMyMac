@@ -151,6 +151,7 @@ public struct MacFloatingGlassBar<Option: Identifiable & Hashable>: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.controlActiveState) private var activeState
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.locale) private var locale
 
   public init(
     selection: Binding<Option>,
@@ -229,7 +230,12 @@ public struct MacFloatingGlassBar<Option: Identifiable & Hashable>: View {
           .onHover { isInside in
             hovered = isInside ? option : (hovered == option ? nil : hovered)
           }
-          .accessibilityLabel(badgeText.map { "\(labelText)，\($0) 项" } ?? labelText)
+          .accessibilityLabel(
+            badgeText.map {
+              UILocalizer.tr("ui.tab.badgeAccessibility", locale: locale, labelText, $0)
+            }
+              ?? labelText
+          )
           .accessibilityAddTraits(isSelected ? .isSelected : [])
           .help(tooltip.isEmpty ? labelText : tooltip)
         }
@@ -555,6 +561,7 @@ public struct MacInsightCard: View {
   @State private var hovered = false
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.locale) private var locale
 
   public init(
     title: String,
@@ -622,7 +629,7 @@ public struct MacInsightCard: View {
     }
     .buttonStyle(.plain)
     .onHover { hovered = $0 }
-    .help("\(title)：\(value)")
+    .help(UILocalizer.tr("ui.metric.tooltip", locale: locale, title, value))
   }
 }
 

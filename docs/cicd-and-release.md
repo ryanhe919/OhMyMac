@@ -88,6 +88,21 @@ git push origin v0.2.0
 - **应用内更新提醒与 `.dmg` 下载校验**：
   - 发现新版本后，侧边栏底部会自动浮现「发现新版本 vX.Y.Z」液态玻璃卡片。
   - 点击可查看更新日志、**应用内流式下载 `.dmg`**（实时显示进度与字节数，支持随时取消）、自动核对 `.dmg.sha256` 摘要，并一键调用系统挂载打开 `.dmg` 完成拖拽覆盖升级；也可选择「跳过此版本」或「稍后」。
-- **私有仓库支持**：
-  - 当前仓库公开后无需任何配置即可直接更新；
-  - 若仓库保持私有状态，可在 **设置 → 私有仓库访问凭证（可选）** 中填入仅具 `Contents: Read` 权限的 Fine-grained GitHub Token（安全加密保存在 macOS 钥匙串 Keychain 中，跨主机重定向至对象存储时自动剥离 `Authorization` 头）。
+- **公开仓库免密更新**：
+  - 仓库已公开，直接通过公开 GitHub Releases API 与公开资产链接检查并下载 `.dmg` 与 `.sha256`，无需配置任何 GitHub Token 或钥匙串访问凭证。
+
+---
+
+## 5. 国际化（i18n）架构（中 / 英）
+
+应用内文案统一通过 `.lproj/Localizable.strings` 与响应式的 `LocalizationStore` 驱动，支持在 **设置 → 通用 → 界面语言** 中实时切换 **跟随系统 / 简体中文 / English**（无需重启）：
+
+- **`OhMyMacCore`（主文案表）**：
+  - [Localization.swift](../apple/Packages/OhMyMacCore/Sources/OhMyMacCore/Localization.swift) 提供 `AppLanguage`、`LocalizationStore`（`@Observable` + `UserDefaults` 持久化）与 `L10n.tr(...)` 查询接口。
+  - 文案表位于 `apple/Packages/OhMyMacCore/Sources/OhMyMacCore/Resources/{zh-Hans,en}.lproj/Localizable.strings`。
+- **`OhMyMacUI`（基础控件独立文案表）**：
+  - 遵循架构边界，`OhMyMacUI` 不依赖 `OhMyMacCore`，通过 [UILocalizer.swift](../apple/Packages/OhMyMacUI/Sources/OhMyMacUI/UILocalizer.swift) 响应 SwiftUI `@Environment(\.locale)`，文案表位于 `apple/Packages/OhMyMacUI/Sources/OhMyMacUI/Resources/{zh-Hans,en}.lproj/Localizable.strings`。
+- **扩展新语言**：
+  1. 在 `AppLanguage` 中新增枚举项及语言代码，并在 `Info.plist` 的 `CFBundleLocalizations` 中登记；
+  2. 在 `OhMyMacCore` 与 `OhMyMacUI` 的 `Resources/` 下分别新增 `<lang>.lproj/Localizable.strings`；
+  3. 运行 `just test`，`LocalizationTests` 会自动校验所有语言表的键值覆盖率与格式化占位符（`%@` / `%lld`）一致性。

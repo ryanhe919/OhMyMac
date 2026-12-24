@@ -24,6 +24,7 @@ public struct RootSplitView: View {
   @State private var fdaStatus: FullDiskAccessStatus
   @State private var isShowingFDAGuide = false
   @State private var isShowingUpdateSheet = false
+  @State private var localization = LocalizationStore.shared
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @State private var titlebarInset: CGFloat = 0
   private let onActiveOperationsChange: (@MainActor (Bool) -> Void)?
@@ -109,6 +110,7 @@ public struct RootSplitView: View {
           }
         )
       )
+      .environment(\.locale, localization.effectiveLocale)
     }
     .font(.system(size: 13))
     .foregroundStyle(Theme.ink)
@@ -337,7 +339,7 @@ private struct MacSidebar: View {
       if let availableAppUpdateTag {
         Button(action: onOpenAppUpdate) {
           row(
-            "新版本",
+            L10n.tr("sidebar.newVersion"),
             "arrow.down.circle.fill",
             active: false,
             hover: appUpdateHover,
@@ -346,7 +348,7 @@ private struct MacSidebar: View {
           )
         }
         .onHover { appUpdateHover = $0 }
-        .help("发现 OhMyMac \(availableAppUpdateTag)，点击查看日志并下载 .dmg 安装包")
+        .help(L10n.tr("sidebar.newVersionTooltip", availableAppUpdateTag))
         .padding(.bottom, 4)
       }
       Button {
@@ -357,7 +359,7 @@ private struct MacSidebar: View {
           Circle().fill(Color(red: 0.09, green: 0.72, blue: 0.44))
             .frame(width: 7, height: 7)
             .background(Circle().fill(Color.green.opacity(0.10)).padding(-3))
-          Text("内核运行正常").font(.system(size: 12))
+          Text(L10n.tr("sidebar.coreHealthy")).font(.system(size: 12))
           Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Theme.detail)
         }
         .padding(.leading, 17)
@@ -365,15 +367,15 @@ private struct MacSidebar: View {
         .frame(maxWidth: .infinity, minHeight: 39, alignment: .leading)
         .contentShape(Rectangle())
       }
-      .help("查看内核诊断")
+      .help(L10n.tr("sidebar.viewDiagnostics"))
 
       Button {
         openSettings()
       } label: {
-        row("设置", "gearshape", active: false, hover: settingsHover)
+        row(L10n.tr("sidebar.settings"), "gearshape", active: false, hover: settingsHover)
       }
       .onHover { settingsHover = $0 }
-      .help("打开设置 (⌘,)")
+      .help(L10n.tr("sidebar.openSettingsTooltip"))
     }
     .buttonStyle(.plain)
     .padding(.horizontal, 11)

@@ -89,16 +89,16 @@ public struct TrashConfirmationSheet: View {
   }
 
   private var confirmButtonTitle: String {
-    if isExecuting { return "正在移入废纸篓…" }
+    if isExecuting { return L10n.tr("trash.confirm.executing") }
     if request.isDestructiveUninstall
       || chosenArtifacts.contains(where: { $0.category == .appBinary })
     {
-      return "确认彻底卸载（移入废纸篓）"
+      return L10n.tr("trash.confirm.uninstall")
     }
     if request.isDestructiveReset {
-      return "确认重置应用（移入废纸篓）"
+      return L10n.tr("trash.confirm.reset")
     }
-    return "确认移入废纸篓"
+    return L10n.tr("trash.confirm.move")
   }
 
   public var body: some View {
@@ -129,7 +129,7 @@ public struct TrashConfirmationSheet: View {
           Image(systemName: "exclamationmark.triangle.fill")
             .foregroundStyle(Theme.dangerCoral)
             .padding(.top, 1.5)
-          Text("重置应用将移除该应用的本地配置、偏好设置与登录状态，并同步清理系统偏好缓存（cfprefsd）。所有文件均先移入废纸篓可恢复，应用本体将保持完好。")
+          Text(L10n.tr("trash.resetWarning"))
             .font(.system(size: 12))
             .foregroundStyle(Theme.ink)
             .fixedSize(horizontal: false, vertical: true)
@@ -155,11 +155,15 @@ public struct TrashConfirmationSheet: View {
             Image(systemName: "exclamationmark.triangle.fill")
               .foregroundStyle(Theme.brewAmber)
             Text(
-              "检测到 \(runningNow.count) 个关联应用正在运行（\(runningNow.map(\.name).joined(separator: "、"))）"
+              L10n.tr(
+                "trash.runningHeader",
+                runningNow.count,
+                runningNow.map(\.name).joined(separator: ", ")
+              )
             )
             .font(.system(size: 12.5, weight: .semibold))
           }
-          Toggle("操作前先优雅退出运行中的应用（若应用拒绝退出，将自动跳过其文件以防数据损坏）", isOn: $quitRunningBeforeClean)
+          Toggle(L10n.tr("trash.quitBeforeClean"), isOn: $quitRunningBeforeClean)
             .toggleStyle(.checkbox)
             .font(.system(size: 12))
         }
@@ -173,19 +177,39 @@ public struct TrashConfirmationSheet: View {
 
       OhMyMacScrollView(trailingInset: 0) {
         VStack(alignment: .leading, spacing: 14) {
-          artifactSection("应用程序本体", badge: "卸载目标", tint: Theme.dangerCoral, items: binaryItems)
           artifactSection(
-            "用户数据、容器与偏好设置", badge: "包含配置与登录态", tint: Theme.brewAmber, items: userDataItems)
-          artifactSection("后台启动项与辅助工具", badge: nil, tint: Theme.detail, items: backgroundItems)
-          artifactSection("安全缓存与运行日志", badge: "可重建", tint: Theme.safeEmerald, items: cacheItems)
+            L10n.tr("trash.section.binary"),
+            badge: L10n.tr("trash.section.binaryBadge"),
+            tint: Theme.dangerCoral,
+            items: binaryItems
+          )
           artifactSection(
-            "可能相关（启发式）", badge: "请人工核对路径", tint: Theme.brewAmber, items: heuristicItems)
+            L10n.tr("trash.section.userData"),
+            badge: L10n.tr("trash.section.userDataBadge"),
+            tint: Theme.brewAmber,
+            items: userDataItems
+          )
+          artifactSection(
+            L10n.tr("trash.section.background"), badge: nil, tint: Theme.detail,
+            items: backgroundItems)
+          artifactSection(
+            L10n.tr("trash.section.cache"),
+            badge: L10n.tr("trash.section.cacheBadge"),
+            tint: Theme.safeEmerald,
+            items: cacheItems
+          )
+          artifactSection(
+            L10n.tr("trash.section.heuristic"),
+            badge: L10n.tr("trash.section.heuristicBadge"),
+            tint: Theme.brewAmber,
+            items: heuristicItems
+          )
         }
       }
       .frame(maxHeight: 290)
 
       if skippedProtectedCount > 0 {
-        Label("已自动跳过 \(skippedProtectedCount) 项受系统保护或需管理员权限的文件", systemImage: "lock")
+        Label(L10n.tr("trash.skippedProtected", skippedProtectedCount), systemImage: "lock")
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
           .padding(.top, 10)
@@ -196,16 +220,16 @@ public struct TrashConfirmationSheet: View {
 
       HStack(spacing: 10) {
         VStack(alignment: .leading, spacing: 3) {
-          Text(
-            "已选 \(chosenArtifacts.count) 项 · \(ByteCountFormatter.string(fromByteCount: Int64(clamping: chosenBytes), countStyle: .file))"
-          )
-          .font(.system(size: 13, weight: .semibold).monospacedDigit())
-          Text("所有文件仅移入 macOS 废纸篓，随时可恢复。")
+          let bytesText = ByteCountFormatter.string(
+            fromByteCount: Int64(clamping: chosenBytes), countStyle: .file)
+          Text(L10n.tr("trash.footer.selected", chosenArtifacts.count, bytesText))
+            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+          Text(L10n.tr("trash.footer.reversible"))
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.detail)
         }
         Spacer()
-        Button("取消", action: onCancel)
+        Button(L10n.tr("common.cancel"), action: onCancel)
           .buttonStyle(MacButtonStyle(.secondary))
           .keyboardShortcut(.cancelAction)
           .disabled(isExecuting)
@@ -230,7 +254,7 @@ public struct TrashConfirmationSheet: View {
     .macSheetSurface()
     .interactiveDismissDisabled(isExecuting)
     .overlay(alignment: .topTrailing) {
-      MacIconButton("关闭", symbol: "xmark", style: .close, action: onCancel)
+      MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close, action: onCancel)
         .padding(14)
         .disabled(isExecuting)
     }
@@ -243,7 +267,7 @@ public struct TrashConfirmationSheet: View {
     if !items.isEmpty {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 6) {
-          MacSectionTitle("\(title)（\(items.count)）")
+          MacSectionTitle("\(title) (\(items.count))")
           if let badge {
             Text(badge)
               .font(.system(size: 10.5, weight: .semibold))
@@ -274,8 +298,8 @@ public struct TrashConfirmationSheet: View {
           .foregroundStyle(checked ? Theme.primaryButton : Theme.detail)
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("选择 \(item.displayName)")
-      .accessibilityValue(checked ? "已选中" : "未选中")
+      .accessibilityLabel(L10n.tr("cleaner.row.selectLabel", item.displayName))
+      .accessibilityValue(checked ? L10n.tr("common.selected") : L10n.tr("common.unselected"))
 
       VStack(alignment: .leading, spacing: 2) {
         Text(item.displayName)
@@ -298,7 +322,7 @@ public struct TrashConfirmationSheet: View {
       .font(.system(size: 12).monospacedDigit())
       .foregroundStyle(Theme.detail)
 
-      MacIconButton("在 Finder 中显示", symbol: "folder", style: .quiet) {
+      MacIconButton(L10n.tr("common.showInFinder"), symbol: "folder", style: .quiet) {
         MacOSHostServices.revealInFinder(path: item.path)
       }
     }

@@ -18,7 +18,6 @@ public final class AppUpdateManager {
   public private(set) var status: AppUpdateStatus = .idle
   public private(set) var availableRelease: UpdateReleaseInfo?
   public private(set) var isUpdateBannerVisible = false
-  public private(set) var hasSavedGitHubToken: Bool
 
   public var automaticallyChecksForUpdates: Bool {
     didSet {
@@ -47,7 +46,6 @@ public final class AppUpdateManager {
   public private(set) var lastCheckedAt: Date?
 
   private let client: GitHubReleaseClient
-  private let tokenStore: any UpdateTokenStore
   private let userDefaults: UserDefaults
   private let downloadsDirectory: URL
   private let now: @Sendable () -> Date
@@ -62,7 +60,6 @@ public final class AppUpdateManager {
     currentVersion: SemanticVersion = SemanticVersion(major: 0, minor: 1, patch: 0),
     buildNumber: String = "1",
     client: GitHubReleaseClient? = nil,
-    tokenStore: any UpdateTokenStore = KeychainUpdateTokenStore(),
     userDefaults: UserDefaults = .standard,
     downloadsDirectory: URL? = nil,
     now: @escaping @Sendable () -> Date = { Date() },
@@ -75,7 +72,6 @@ public final class AppUpdateManager {
     self.currentVersion = currentVersion
     self.buildNumber = buildNumber
     self.client = client ?? GitHubReleaseClient(repository: repository)
-    self.tokenStore = tokenStore
     self.userDefaults = userDefaults
     self.downloadsDirectory = downloadsDirectory ?? Self.defaultDownloadsDirectory()
     self.now = now
@@ -87,7 +83,6 @@ public final class AppUpdateManager {
     self.includePrereleases = loaded.includePrereleases
     self.skippedVersion = loaded.skippedVersion
     self.lastCheckedAt = loaded.lastCheckedAt
-    self.hasSavedGitHubToken = tokenStore.loadToken() != nil
     self.status = initialStatus
     self.availableRelease = initialAvailableRelease
     self.isUpdateBannerVisible = initialBannerVisible
@@ -126,7 +121,6 @@ public final class AppUpdateManager {
         repository: "ryanhe919/OhMyMac",
         transport: PreviewUpdateTransport()
       ),
-      tokenStore: InMemoryUpdateTokenStore(),
       userDefaults: defaults,
       launchCheckDelay: .seconds(3600),
       initialStatus: status,
@@ -157,9 +151,6 @@ public final class AppUpdateManager {
           string:
             "https://github.com/ryanhe919/OhMyMac/releases/download/v0.2.0/OhMyMac-0.2.0-arm64.dmg"
         )!,
-        apiURL: URL(
-          string: "https://api.github.com/repos/ryanhe919/OhMyMac/releases/assets/1"
-        )!,
         sizeBytes: 18_400_000,
         contentType: "application/x-apple-diskimage"
       ),
@@ -169,9 +160,6 @@ public final class AppUpdateManager {
         downloadURL: URL(
           string:
             "https://github.com/ryanhe919/OhMyMac/releases/download/v0.2.0/OhMyMac-0.2.0-arm64.dmg.sha256"
-        )!,
-        apiURL: URL(
-          string: "https://api.github.com/repos/ryanhe919/OhMyMac/releases/assets/2"
         )!,
         sizeBytes: 92,
         contentType: "text/plain"
@@ -240,10 +228,8 @@ public final class AppUpdateManager {
     status = .checking
 
     do {
-      let token = tokenStore.loadToken()
       let latest = try await client.fetchLatestRelease(
-        includePrereleases: includePrereleases,
-        authToken: token
+        includePrereleases: includePrereleases
       )
       let checkedAt = now()
       lastCheckedAt = checkedAt
@@ -301,7 +287,6 @@ public final class AppUpdateManager {
 
     let client = self.client
     let directory = self.downloadsDirectory
-    let token = self.tokenStore.loadToken()
 
     let task = Task { [weak self] in
       let manager = self
@@ -309,7 +294,6 @@ public final class AppUpdateManager {
         let (localURL, verified) = try await client.downloadInstaller(
           for: release,
           to: directory,
-          authToken: token,
           onProgress: { [weak manager] received, total in
             Task { @MainActor in
               guard let manager else { return }
@@ -403,18 +387,6 @@ public final class AppUpdateManager {
   /// Hides the in-app banner for this session without skipping the version permanently.
   public func dismissUpdateBanner() {
     isUpdateBannerVisible = false
-  }
-
-  /// Stores an optional GitHub Personal Access Token in Keychain for private repo releases.
-  public func saveGitHubToken(_ token: String) throws {
-    try tokenStore.saveToken(token)
-    hasSavedGitHubToken = tokenStore.loadToken() != nil
-  }
-
-  /// Removes any saved GitHub token from Keychain.
-  public func clearGitHubToken() throws {
-    try tokenStore.deleteToken()
-    hasSavedGitHubToken = false
   }
 
   private func rescheduleAutomaticChecksIfRunning() {

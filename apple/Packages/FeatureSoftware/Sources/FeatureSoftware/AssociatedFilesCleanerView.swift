@@ -7,9 +7,9 @@ private typealias Theme = OhMyMacTheme
 /// Stitch Screen 13: CleanMyMac-inspired 2-pane deep associated directory & cache cleaner.
 struct AssociatedFilesCleanerView: View {
   enum CleanPreset: String, CaseIterable, Identifiable {
-    case cachesOnly = "仅选缓存"
-    case resetApp = "重置应用"
-    case fullUninstall = "彻底卸载"
+    case cachesOnly
+    case resetApp
+    case fullUninstall
 
     var id: String { rawValue }
   }
@@ -143,7 +143,7 @@ struct AssociatedFilesCleanerView: View {
                   Text(formatBytes(store.totalBytes(for: item) ?? 0))
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                   if let cacheSize, cacheSize >= 1_000_000 {
-                    Text("缓存 \(formatBytes(cacheSize))")
+                    Text(L10n.tr("cleaner.cacheBadge", formatBytes(cacheSize)))
                       .font(.system(size: 10.5).monospacedDigit())
                       .foregroundStyle(Theme.accentBlue)
                   }
@@ -166,12 +166,12 @@ struct AssociatedFilesCleanerView: View {
 
   private func compactLabel(for filter: SoftwareFilter) -> String {
     switch filter {
-    case .all: "全部"
-    case .appStore: "商店"
-    case .brewCask: "Brew"
-    case .independent: "独立"
-    case .system: "系统"
-    default: filter.rawValue
+    case .all: L10n.tr("software.filter.all")
+    case .appStore: L10n.tr("software.filter.compact.appStore")
+    case .brewCask: L10n.tr("software.filter.compact.brew")
+    case .independent: L10n.tr("software.filter.compact.independent")
+    case .system: L10n.tr("software.filter.compact.system")
+    default: filter.displayName
     }
   }
 
@@ -188,13 +188,16 @@ struct AssociatedFilesCleanerView: View {
       StorageCompositionBar(
         segments: [
           .init(
-            id: "bin", label: "本体", bytes: breakdown?.binaryBytes ?? (target.diskBytes ?? 0),
+            id: "bin", label: L10n.tr("inspector.segment.binary"),
+            bytes: breakdown?.binaryBytes ?? (target.diskBytes ?? 0),
             color: Theme.primaryButton),
           .init(
-            id: "data", label: "用户数据", bytes: breakdown?.userDataBytes ?? 0,
+            id: "data", label: L10n.tr("cleaner.segment.userData"),
+            bytes: breakdown?.userDataBytes ?? 0,
             color: Theme.storeIndigo),
           .init(
-            id: "cache", label: "缓存与日志", bytes: breakdown?.cacheBytes ?? 0, color: Theme.safeEmerald
+            id: "cache", label: L10n.tr("cleaner.segment.cacheLogs"),
+            bytes: breakdown?.cacheBytes ?? 0, color: Theme.safeEmerald
           ),
         ],
         showLegend: true
@@ -211,7 +214,7 @@ struct AssociatedFilesCleanerView: View {
       if isLoading && artifacts.isEmpty {
         VStack(spacing: 10) {
           ProgressView()
-          Text("正在深度扫描 \(target.name) 的关联用户目录、容器与缓存…")
+          Text(L10n.tr("cleaner.scanning", target.name))
             .font(.system(size: 13))
             .foregroundStyle(Theme.detail)
         }
@@ -223,37 +226,39 @@ struct AssociatedFilesCleanerView: View {
               HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.shield")
                   .foregroundStyle(Theme.brewAmber)
-                Text("扫描中跳过了 \(restricted) 个受 macOS 隐私权限保护的目录；授予「完全磁盘访问权限」可获取完整统计。")
+                Text(L10n.tr("cleaner.restrictedNotice", Int(restricted)))
                   .font(.system(size: 11.5))
                   .foregroundStyle(Theme.detail)
                   .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if let fdaActions {
                   HStack(spacing: 6) {
-                    Button("图文说明") { fdaActions.openGuide() }
+                    Button(L10n.tr("fda.illustratedGuide")) { fdaActions.openGuide() }
                       .buttonStyle(.plain)
                       .font(.system(size: 11.5, weight: .medium))
                       .foregroundStyle(Theme.accentBlue)
                       .padding(.horizontal, 8)
                       .padding(.vertical, 4)
                       .contentShape(Capsule())
-                      .help("查看完全磁盘访问权限图文说明")
-                    Button("分步引导") { fdaActions.startCoach() }
+                      .help(L10n.tr("fda.illustratedGuideTooltip"))
+                    Button(L10n.tr("fda.coachButton")) { fdaActions.startCoach() }
                       .buttonStyle(.plain)
                       .font(.system(size: 11.5, weight: .semibold))
                       .foregroundStyle(Color.white)
                       .padding(.horizontal, 10)
                       .padding(.vertical, 4)
                       .background(Theme.primaryButton, in: Capsule())
-                      .help("打开系统设置并在旁边显示分步引导")
+                      .help(L10n.tr("fda.coachTooltip"))
                   }
                   .fixedSize()
                 } else {
-                  Button("前往设置") { MacOSHostServices.openFullDiskAccessSettings() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Theme.accentBlue)
-                    .fixedSize()
+                  Button(L10n.tr("fda.openSettings")) {
+                    MacOSHostServices.openFullDiskAccessSettings()
+                  }
+                  .buttonStyle(.plain)
+                  .font(.system(size: 11.5, weight: .semibold))
+                  .foregroundStyle(Theme.accentBlue)
+                  .fixedSize()
                 }
               }
               .padding(.horizontal, 12)
@@ -265,18 +270,18 @@ struct AssociatedFilesCleanerView: View {
             }
 
             artifactGroupSection(
-              title: "缓存与日志",
-              badge: "安全可清理",
+              title: L10n.tr("artifact.group.cache"),
+              badge: L10n.tr("cleaner.group.cachesBadge"),
               badgeTint: Theme.safeEmerald,
               subtitle: nil,
               items: artifacts.filter { $0.category.isSafeCache && $0.confidence == .exact }
             )
 
             artifactGroupSection(
-              title: "用户数据与容器",
+              title: L10n.tr("artifact.group.userData"),
               badge: nil,
               badgeTint: Theme.detail,
-              subtitle: "包含应用配置、登录态与本地数据",
+              subtitle: L10n.tr("cleaner.group.userDataSubtitle"),
               items: artifacts.filter {
                 [.userData, .preferences, .container, .groupContainer].contains($0.category)
                   && $0.confidence == .exact
@@ -284,7 +289,7 @@ struct AssociatedFilesCleanerView: View {
             )
 
             artifactGroupSection(
-              title: "后台服务与辅助项",
+              title: L10n.tr("artifact.group.background"),
               badge: nil,
               badgeTint: Theme.detail,
               subtitle: nil,
@@ -295,16 +300,16 @@ struct AssociatedFilesCleanerView: View {
             )
 
             artifactGroupSection(
-              title: "启发式疑似关联",
-              badge: "默认不勾选",
+              title: L10n.tr("cleaner.group.heuristicTitle"),
+              badge: L10n.tr("cleaner.group.heuristicBadge"),
               badgeTint: Theme.brewAmber,
-              subtitle: "仅按名称推断，请人工确认路径后再勾选",
+              subtitle: L10n.tr("cleaner.group.heuristicSubtitle"),
               items: artifacts.filter { $0.confidence == .heuristic }
             )
 
             artifactGroupSection(
-              title: "应用程序本体",
-              badge: target.isProtected ? "系统保护只读" : nil,
+              title: L10n.tr("artifact.group.binary"),
+              badge: target.isProtected ? L10n.tr("cleaner.group.protectedBadge") : nil,
               badgeTint: Theme.detail,
               subtitle: nil,
               items: artifacts.filter { $0.category == .appBinary }
@@ -339,14 +344,14 @@ struct AssociatedFilesCleanerView: View {
             .lineLimit(1)
 
           HStack(spacing: 3) {
-            Button("概览") { store.closeDeepFileCleaner() }
+            Button(L10n.tr("inspector.tab.overview")) { store.closeDeepFileCleaner() }
               .buttonStyle(.plain)
               .font(.system(size: 11.5, weight: .medium))
               .foregroundStyle(Theme.detail)
               .padding(.horizontal, 8)
               .frame(height: 22)
 
-            Text("关联文件与缓存 (\(artifacts.count))")
+            Text(L10n.tr("cleaner.header.filesTab", artifacts.count))
               .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
               .foregroundStyle(Theme.accentBlue)
               .padding(.horizontal, 9)
@@ -358,7 +363,7 @@ struct AssociatedFilesCleanerView: View {
         }
 
         Text(
-          "v\(target.version ?? "未知") · \(target.sourceTitle)"
+          "v\(target.version ?? L10n.tr("common.unknown")) · \(target.sourceTitle)"
             + (target.bundleID.map { " · \($0)" } ?? "")
         )
         .font(.system(size: 11.5))
@@ -370,7 +375,7 @@ struct AssociatedFilesCleanerView: View {
       Text(formatBytes(breakdown?.totalBytes ?? (target.diskBytes ?? 0)))
         .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
 
-      MacIconButton("返回总览", symbol: "xmark", style: .close) {
+      MacIconButton(L10n.tr("cleaner.header.backTooltip"), symbol: "xmark", style: .close) {
         store.closeDeepFileCleaner()
       }
     }
@@ -388,18 +393,24 @@ struct AssociatedFilesCleanerView: View {
 
     return HStack(spacing: 8) {
       presetButton(
-        .cachesOnly, title: "仅选缓存 (\(formatBytes(cacheSum)))", tint: Theme.primaryButton,
+        .cachesOnly, title: L10n.tr("cleaner.preset.cachesWithSize", formatBytes(cacheSum)),
+        tint: Theme.primaryButton,
         enabled: cacheSum > 0)
       presetButton(
-        .resetApp, title: "重置应用 (\(formatBytes(resetSum)))", tint: Theme.accentBlue,
+        .resetApp, title: L10n.tr("cleaner.preset.resetWithSize", formatBytes(resetSum)),
+        tint: Theme.accentBlue,
         enabled: resetSum > 0)
       if !target.isProtected {
         presetButton(
-          .fullUninstall, title: "彻底卸载 (\(formatBytes(fullSum)))", tint: Theme.dangerCoral,
+          .fullUninstall, title: L10n.tr("cleaner.preset.uninstallWithSize", formatBytes(fullSum)),
+          tint: Theme.dangerCoral,
           enabled: fullSum > 0)
       }
       Spacer()
-      Button(selectedArtifactIDs.isEmpty ? "全选精确项" : "取消全选") {
+      Button(
+        selectedArtifactIDs.isEmpty
+          ? L10n.tr("cleaner.selectAllExact") : L10n.tr("common.deselectAll")
+      ) {
         if selectedArtifactIDs.isEmpty {
           applyPreset(target.isProtected ? .resetApp : .fullUninstall)
         } else {
@@ -478,9 +489,12 @@ struct AssociatedFilesCleanerView: View {
               .lineLimit(1)
           }
           Spacer()
-          Text("已选 \(checkedCount) / \(items.count) · \(formatBytes(groupBytes))")
-            .font(.system(size: 11.5).monospacedDigit())
-            .foregroundStyle(Theme.detail)
+          Text(
+            L10n.tr(
+              "cleaner.group.selectedSummary", checkedCount, items.count, formatBytes(groupBytes))
+          )
+          .font(.system(size: 11.5).monospacedDigit())
+          .foregroundStyle(Theme.detail)
         }
         .padding(.vertical, 10)
 
@@ -519,8 +533,8 @@ struct AssociatedFilesCleanerView: View {
       }
       .buttonStyle(.plain)
       .disabled(!artifact.isSelectableForRemoval)
-      .accessibilityLabel("选择 \(artifact.displayName)")
-      .accessibilityValue(checked ? "已选中" : "未选中")
+      .accessibilityLabel(L10n.tr("cleaner.row.selectLabel", artifact.displayName))
+      .accessibilityValue(checked ? L10n.tr("common.selected") : L10n.tr("common.unselected"))
 
       Image(systemName: artifact.category.systemImage)
         .font(.system(size: 13))
@@ -542,7 +556,7 @@ struct AssociatedFilesCleanerView: View {
               in: Capsule()
             )
           if artifact.requiresAdmin {
-            Label("需管理员权限", systemImage: "lock")
+            Label(L10n.tr("cleaner.requiresAdmin"), systemImage: "lock")
               .font(.system(size: 10, weight: .medium))
               .foregroundStyle(Theme.brewAmber)
           }
@@ -556,12 +570,12 @@ struct AssociatedFilesCleanerView: View {
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-      Text(artifact.sizeBytes.map(formatBytes) ?? "受限")
+      Text(artifact.sizeBytes.map(formatBytes) ?? L10n.tr("cleaner.restrictedSize"))
         .font(.system(size: 12, weight: .medium).monospacedDigit())
         .foregroundStyle(artifact.sizeBytes == nil ? Theme.brewAmber : Theme.ink)
         .fixedSize()
 
-      MacIconButton("在 Finder 中显示", symbol: "folder", style: .quiet) {
+      MacIconButton(L10n.tr("common.showInFinder"), symbol: "folder", style: .quiet) {
         MacOSHostServices.revealInFinder(path: artifact.path)
       }
     }
@@ -571,12 +585,14 @@ struct AssociatedFilesCleanerView: View {
   private var stickyFooter: some View {
     HStack(spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
-        Text("已选 \(selectedArtifacts.count) 项 · 预计释放 \(formatBytes(selectedBytes))")
-          .font(.system(size: 13, weight: .semibold).monospacedDigit())
+        Text(
+          L10n.tr("cleaner.footer.selected", selectedArtifacts.count, formatBytes(selectedBytes))
+        )
+        .font(.system(size: 13, weight: .semibold).monospacedDigit())
         Text(
           includesBinary
-            ? "将把应用本体与所选关联项安全移入废纸篓，可恢复"
-            : "通过废纸篓安全移除，可恢复 · 保留应用本体"
+            ? L10n.tr("cleaner.footer.uninstallHint")
+            : L10n.tr("cleaner.footer.keepAppHint")
         )
         .font(.system(size: 11.5))
         .foregroundStyle(Theme.detail)
@@ -585,7 +601,7 @@ struct AssociatedFilesCleanerView: View {
 
       Spacer(minLength: 8)
 
-      Button("重置选择") {
+      Button(L10n.tr("cleaner.footer.resetSelection")) {
         selectedArtifactIDs.removeAll()
         activePreset = nil
       }
@@ -596,14 +612,16 @@ struct AssociatedFilesCleanerView: View {
         let isReset = isDestructiveResetSelection
         let title =
           includesBinary
-          ? "彻底卸载 \(target.name)"
-          : (isReset ? "重置 \(target.name) 至初始状态" : "清理 \(target.name) 所选缓存")
+          ? L10n.tr("cleaner.confirm.uninstallTitle", target.name)
+          : (isReset
+            ? L10n.tr("cleaner.confirm.resetTitle", target.name)
+            : L10n.tr("cleaner.confirm.cacheTitle", target.name))
         let subtitle =
           includesBinary
-          ? "包含应用本体与所选关联目录，均通过 macOS 废纸篓可撤销移除"
+          ? L10n.tr("cleaner.confirm.uninstallSubtitle")
           : (isReset
-            ? "保留应用本体，将配置、登录态与偏好移入废纸篓并刷新系统偏好缓存（cfprefsd）"
-            : "保留应用本体与个人配置，仅将安全缓存移入废纸篓")
+            ? L10n.tr("cleaner.confirm.resetSubtitle")
+            : L10n.tr("cleaner.confirm.cacheSubtitle"))
         store.requestTrash(
           artifacts: selectedArtifacts,
           title: title,
@@ -619,10 +637,10 @@ struct AssociatedFilesCleanerView: View {
               ? "trash" : (isDestructiveResetSelection ? "arrow.counterclockwise" : "sparkles"))
           Text(
             includesBinary
-              ? "彻底卸载 (\(formatBytes(selectedBytes)))…"
+              ? L10n.tr("cleaner.footer.btnUninstall", formatBytes(selectedBytes))
               : (isDestructiveResetSelection
-                ? "重置应用 (\(formatBytes(selectedBytes)))…"
-                : "清理所选 (\(formatBytes(selectedBytes)))…"))
+                ? L10n.tr("cleaner.footer.btnReset", formatBytes(selectedBytes))
+                : L10n.tr("cleaner.footer.btnClean", formatBytes(selectedBytes))))
         }
       }
       .buttonStyle(
