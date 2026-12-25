@@ -178,6 +178,7 @@ jobs:
           (cd apple/Packages/FeaturePerformance && swift test)
           (cd apple/Packages/FeatureProtection && swift test)
           (cd apple/Packages/FeatureSpaceLens && swift test)
+          (cd apple/Packages/FeatureCloudEmail && swift test)
           (cd apple/Packages/OhMyMacShell && swift test)
 
   package-and-release:

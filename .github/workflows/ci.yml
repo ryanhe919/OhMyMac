@@ -306,12 +306,12 @@ jobs:
           print(f"- **OhMyMacCore Line Coverage**: `{totals['percent']:.2f}%` ({totals['covered']}/{totals['count']})")
           PY
           fi
-          swift test --filter "CoreSecurityTests"
+          swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests"
           swift test --filter "CoreE2ETests"
           swift test --filter "CoreStressTests"
 
   swift-style-ui-features:
-    name: Swift Style, UI & Feature Tests (Software, Cleanup, Clutter, SmartCare, Performance, Protection & SpaceLens)
+    name: Swift Style, UI & Feature Tests (Software, Cleanup, Clutter, SmartCare, Performance, Protection, SpaceLens & CloudEmail)
     needs: [select-macos-runner, rust-macos-tests-and-ffi]
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
@@ -390,6 +390,10 @@ jobs:
 
       - name: Run FeatureSpaceLens unit & stress tests
         working-directory: apple/Packages/FeatureSpaceLens
+        run: swift test --enable-code-coverage
+
+      - name: Run FeatureCloudEmail unit & stress tests
+        working-directory: apple/Packages/FeatureCloudEmail
         run: swift test --enable-code-coverage
 
   swift-visual-regression:

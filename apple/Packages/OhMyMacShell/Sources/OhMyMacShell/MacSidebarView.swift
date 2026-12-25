@@ -15,6 +15,7 @@ struct MacSidebarView: View {
   let cleanupBadgeText: String?
   let clutterBadgeText: String?
   let spaceLensQueueCount: Int
+  let cloudBadgeText: String?
   let performanceBadgeCount: Int
   let protectionBadgeCount: Int
   let availableAppUpdateTag: String?
@@ -70,7 +71,7 @@ struct MacSidebarView: View {
       }
       .padding(.horizontal, layout.narrow ? 2 : 5)
     }
-    .padding(.bottom, 16)
+    .padding(.bottom, layout.short ? 10 : 14)
   }
 
   private var screenCleaningButton: some View {
@@ -144,18 +145,20 @@ struct MacSidebarView: View {
   }
 
   private var groupedNavigation: some View {
-    MacControlGroup(spacing: 4) {
-      VStack(alignment: .leading, spacing: 14) {
-        ForEach(AppSectionGroup.allCases) { group in
-          VStack(alignment: .leading, spacing: 4) {
-            Text(group.title)
-              .font(.system(size: 10.5, weight: .semibold))
-              .foregroundStyle(Theme.detail.opacity(0.85))
-              .padding(.horizontal, 12)
-              .padding(.bottom, 2)
+    ScrollView(.vertical, showsIndicators: false) {
+      MacControlGroup(spacing: layout.short ? 2 : 3) {
+        VStack(alignment: .leading, spacing: layout.short ? 10 : 13) {
+          ForEach(AppSectionGroup.allCases) { group in
+            VStack(alignment: .leading, spacing: layout.short ? 2 : 3.5) {
+              Text(group.title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.detail.opacity(0.85))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 2)
 
-            ForEach(group.sections) { section in
-              sectionButton(for: section)
+              ForEach(group.sections) { section in
+                sectionButton(for: section)
+              }
             }
           }
         }
@@ -195,7 +198,7 @@ struct MacSidebarView: View {
         }
         .padding(.leading, 17)
         .padding(.bottom, 4)
-        .frame(maxWidth: .infinity, minHeight: 39, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: layout.short ? 32 : 37, alignment: .leading)
         .contentShape(Rectangle())
       }
       .help(L10n.tr("sidebar.viewDiagnostics"))
@@ -254,6 +257,8 @@ struct MacSidebarView: View {
       return (clutterBadgeText, false)
     case .spaceLens:
       return (spaceLensQueueCount > 0 ? "\(spaceLensQueueCount)" : nil, true)
+    case .cloudCleanup:
+      return (cloudBadgeText, false)
     case .performance:
       return (performanceBadgeCount > 0 ? "\(performanceBadgeCount)" : nil, false)
     case .software:
@@ -297,7 +302,7 @@ struct MacSidebarView: View {
       }
     }
     .padding(.horizontal, 12)
-    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+    .frame(maxWidth: .infinity, minHeight: layout.short ? 31 : 34, alignment: .leading)
     .contentShape(Capsule())
 
     if active {

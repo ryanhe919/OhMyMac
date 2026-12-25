@@ -23,8 +23,8 @@ public enum AppSectionGroup: String, CaseIterable, Identifiable, Hashable, Senda
     switch self {
     case .coreCare:
       [
-        .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .performance, .software,
-        .myActivity,
+        .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .cloudCleanup, .performance,
+        .software, .myActivity,
       ]
     case .tools: [.diagnostics]
     }
@@ -38,6 +38,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
   case protection
   case clutter
   case spaceLens
+  case cloudCleanup
   case performance
   case software
   case myActivity
@@ -52,6 +53,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case .protection: L10n.tr("sidebar.protection")
     case .clutter: L10n.tr("sidebar.clutter")
     case .spaceLens: L10n.tr("sidebar.spaceLens")
+    case .cloudCleanup: L10n.tr("sidebar.cloudCleanup")
     case .performance: L10n.tr("sidebar.performance")
     case .software: L10n.tr("sidebar.software")
     case .myActivity: L10n.tr("sidebar.myActivity")
@@ -66,6 +68,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case .protection: "shield.lefthalf.filled"
     case .clutter: "tray.2.fill"
     case .spaceLens: "circle.hexagongrid.fill"
+    case .cloudCleanup: "icloud.and.arrow.up.fill"
     case .performance: "gauge.with.dots.needle.67percent"
     case .software: "square.grid.2x2"
     case .myActivity: "chart.xyaxis.line"
@@ -81,6 +84,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case "protection", "protect", "permissions", "privacy": .protection
     case "clutter", "declutter", "my_clutter": .clutter
     case "space_lens", "spacelens": .spaceLens
+    case "cloud", "cloud_cleanup", "cloudcleanup", "icloud": .cloudCleanup
     case "performance", "speed_up", "speedup", "maintenance": .performance
     case "software", "applications", "updates": .software
     case "my_activity", "activity": .myActivity

@@ -1,0 +1,478 @@
+// 云盘清理工作台主视图，整合四维 KPI 指标卡、零回拉说明横幅、多云盘卡片与双操作确认弹窗。
+
+import OhMyMacCore
+import OhMyMacUI
+import SwiftUI
+
+private typealias Theme = OhMyMacTheme
+
+/// 呈现 iCloud Drive 安全本地驱逐与 FileProvider 云盘只读占用分析的液态玻璃工作台视图。
+public struct CloudCleanupDashboardView: View {
+  @Bindable var store: CloudCleanupStore
+  @Environment(\.macLayout) private var layout
+  @Environment(\.fullDiskAccessActions) private var fdaActions
+
+  /// 初始化云盘清理工作台主视图。
+  public init(store: CloudCleanupStore) {
+    self.store = store
+  }
+
+  public var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      toolbarHeader
+
+      OhMyMacScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          summaryMetricsGrid
+
+          if store.hasThirdPartyProviders || store.report != nil {
+            nonHydrationBanner
+          }
+
+          if store.restrictedDirCount > 0 {
+            restrictedDirsBanner
+          }
+
+          if let notice = store.lastNotice {
+            noticeBanner(notice)
+          }
+
+          if let error = store.lastError {
+            errorBanner(error)
+          }
+
+          if !store.providers.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+              MacSectionTitle(L10n.tr("cloud.section.providers"))
+              CloudProviderCardsView(
+                providers: store.providers,
+                selectedFilter: store.providerFilter,
+                onSelectProvider: { provider in
+                  let target = CloudProviderFilter.from(provider)
+                  store.providerFilter = store.providerFilter == target ? .all : target
+                },
+                onRevealMount: { path in
+                  store.revealInFinder(path: path)
+                }
+              )
+            }
+          }
+
+          controlsBar
+          fileContentSection
+        }
+        .padding(.vertical, 6)
+        .padding(.bottom, 16)
+      }
+    }
+    .onAppear {
+      store.loadIfNeeded()
+    }
+    .background {
+      Button("") {
+        store.quickLookFocusedItem()
+      }
+      .keyboardShortcut(.space, modifiers: [])
+      .opacity(0)
+      .frame(width: 0, height: 0)
+      .accessibilityHidden(true)
+    }
+    .sheet(item: $store.pendingEvictConfirmation) { confirmation in
+      CloudEvictConfirmSheet(
+        confirmation: confirmation,
+        isMutating: store.isMutating,
+        errorMessage: store.sheetErrorMessage,
+        onConfirm: {
+          Task { await store.executeConfirmedEviction() }
+        },
+        onCancel: {
+          store.cancelEvictConfirmation()
+        }
+      )
+    }
+    .sheet(item: $store.pendingDeleteConfirmation) { confirmation in
+      CloudDeleteConfirmSheet(
+        confirmation: confirmation,
+        isMutating: store.isMutating,
+        errorMessage: store.sheetErrorMessage,
+        onConfirm: { acknowledged in
+          Task { await store.executeConfirmedDelete(acknowledgedCloudLoss: acknowledged) }
+        },
+        onCancel: {
+          store.cancelDeleteConfirmation()
+        }
+      )
+    }
+  }
+
+  private var toolbarHeader: some View {
+    MacToolbar(L10n.tr("cloud.title")) {
+      FixedStatusPill(mode: statusPillMode)
+      Spacer(minLength: 8)
+      if store.isScanning {
+        GlassBubbleButton(
+          L10n.tr("common.cancel"),
+          systemImage: "xmark.circle",
+          tint: Theme.brewAmber
+        ) {
+          store.cancelScan()
+        }
+        .fixedSize()
+      } else {
+        GlassBubbleButton(
+          layout.narrow ? nil : L10n.tr("cloud.action.scan"),
+          systemImage: "arrow.clockwise",
+          tooltip: L10n.tr("cloud.action.scan"),
+          tint: Theme.accentBlue,
+          isProminent: store.report == nil,
+          isSpinning: store.isProbingEviction,
+          isDisabled: store.isMutationLocked
+        ) {
+          store.startScan()
+        }
+        .fixedSize()
+      }
+    }
+  }
+
+  private var statusPillMode: FixedStatusPill.Mode {
+    if store.isScanning {
+      return .busy(message: L10n.tr("cloud.status.scanning"), fraction: 0.55)
+    }
+    if store.isProbingEviction {
+      return .busy(message: L10n.tr("cloud.status.probing"), fraction: 0.72)
+    }
+    if store.isMutating {
+      return .busy(message: L10n.tr("cloud.status.mutating"), fraction: 0.85)
+    }
+    if let err = store.lastError {
+      return .error(message: err)
+    }
+    if store.report != nil {
+      return .idle(
+        text: L10n.tr(
+          "cloud.status.summary",
+          Int64(store.providers.count),
+          CloudFormatting.formatBytes(store.totalLocalPhysicalBytes)
+        ),
+        tint: Theme.safeEmerald
+      )
+    }
+    return .idle(text: L10n.tr("cloud.status.idle"), tint: Theme.accentBlue)
+  }
+
+  private var summaryMetricsGrid: some View {
+    let columns = Array(
+      repeating: GridItem(.flexible(), spacing: 10),
+      count: layout.narrow ? 2 : 4
+    )
+    return LazyVGrid(columns: columns, spacing: 10) {
+      SceneMetricCard(
+        title: L10n.tr("cloud.metric.localOccupied"),
+        value: CloudFormatting.formatBytes(store.totalLocalPhysicalBytes),
+        subtitle: L10n.tr("cloud.metric.localOccupiedSub", Int64(store.totalDownloadedFiles)),
+        systemImage: "internaldrive.fill",
+        tint: Theme.accentBlue,
+        isSelected: store.availabilityFilter == .downloadedOnly
+      ) {
+        store.availabilityFilter = .downloadedOnly
+      }
+
+      SceneMetricCard(
+        title: L10n.tr("cloud.metric.cloudOnly"),
+        value: CloudFormatting.formatBytes(store.totalCloudOnlyLogicalBytes),
+        subtitle: L10n.tr("cloud.metric.cloudOnlySub", Int64(store.totalDatalessFiles)),
+        systemImage: "icloud",
+        tint: Theme.storeIndigo,
+        isSelected: store.availabilityFilter == .allIncludingCloudOnly
+      ) {
+        store.availabilityFilter = .allIncludingCloudOnly
+      }
+
+      SceneMetricCard(
+        title: L10n.tr("cloud.metric.evictableICloud"),
+        value: CloudFormatting.formatBytes(store.evictableICloudBytes),
+        subtitle: L10n.tr(
+          "cloud.metric.evictableICloudSub", Int64(store.evictableICloudItems.count)),
+        systemImage: "icloud.and.arrow.up.fill",
+        tint: Theme.safeEmerald,
+        isSelected: store.providerFilter == .iCloudDrive
+      ) {
+        store.providerFilter = store.providerFilter == .iCloudDrive ? .all : .iCloudDrive
+        store.availabilityFilter = .downloadedOnly
+      }
+
+      SceneMetricCard(
+        title: L10n.tr("cloud.metric.providers"),
+        value: "\(store.providers.count)",
+        subtitle: store.providers.isEmpty
+          ? L10n.tr("cloud.metric.providersEmptySub")
+          : L10n.tr("cloud.metric.providersSub"),
+        systemImage: "externaldrive.badge.icloud",
+        tint: Theme.caskViolet,
+        isDimmed: store.providers.isEmpty
+      ) {
+        store.providerFilter = .all
+      }
+    }
+  }
+
+  private var nonHydrationBanner: some View {
+    GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: Theme.accentBlue) {
+      HStack(alignment: .center, spacing: 11) {
+        Image(systemName: "shield.checkered")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(Theme.accentBlue)
+          .frame(width: 32, height: 32)
+          .background(
+            Theme.accentBlue.opacity(0.14),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+          )
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text(L10n.tr("cloud.nonHydration.title"))
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(Theme.ink)
+          Text(L10n.tr("cloud.nonHydration.body"))
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.detail)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 4)
+      }
+    }
+  }
+
+  private var restrictedDirsBanner: some View {
+    GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: Theme.brewAmber) {
+      HStack(alignment: .center, spacing: 11) {
+        Image(systemName: "lock.shield.fill")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(Theme.brewAmber)
+          .frame(width: 32, height: 32)
+          .background(
+            Theme.brewAmber.opacity(0.15),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+          )
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text(L10n.tr("cloud.fda.bannerTitle"))
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(Theme.ink)
+          Text(L10n.tr("cloud.fda.bannerBody", Int64(store.restrictedDirCount)))
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.detail)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+
+        Spacer(minLength: 8)
+
+        GlassBubbleButton(
+          L10n.tr("protection.action.grantFDA"),
+          systemImage: "hand.raised.fill",
+          tint: Theme.brewAmber,
+          isProminent: true
+        ) {
+          openFullDiskAccessFlow()
+        }
+        .fixedSize()
+      }
+    }
+  }
+
+  private var controlsBar: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 8) {
+        GlassSegmentedBar(
+          selection: $store.availabilityFilter,
+          options: CloudAvailabilityFilter.allCases,
+          compact: layout.narrow,
+          title: { $0.displayName },
+          icon: { $0.systemImage }
+        )
+
+        GlassBubbleMenu(
+          store.providerFilter.displayName,
+          systemImage: "icloud",
+          tooltip: L10n.tr("cloud.filter.provider.tooltip")
+        ) {
+          ForEach(CloudProviderFilter.allCases) { option in
+            Button(option.displayName) {
+              store.providerFilter = option
+            }
+          }
+        }
+
+        GlassBubbleMenu(
+          store.sizeThreshold.displayName,
+          systemImage: "slider.horizontal.3",
+          tooltip: L10n.tr("cloud.filter.size.tooltip")
+        ) {
+          ForEach(CloudSizeThreshold.allCases) { option in
+            Button(option.displayName) {
+              store.sizeThreshold = option
+            }
+          }
+        }
+
+        GlassSearchField(
+          text: $store.searchText,
+          prompt: L10n.tr("cloud.search.placeholder")
+        )
+        .frame(minWidth: layout.narrow ? 140 : 190, maxWidth: 280)
+      }
+
+      HStack(spacing: 8) {
+        let allSelected = store.areAllFilteredSelected
+        Button(
+          allSelected
+            ? L10n.tr("cloud.action.clearSelection")
+            : L10n.tr("cloud.action.selectAll")
+        ) {
+          if allSelected {
+            store.clearSelection()
+          } else {
+            store.selectAllFiltered()
+          }
+        }
+        .buttonStyle(MacButtonStyle(.secondary))
+        .disabled(store.isMutationLocked || store.filteredItems.isEmpty)
+        .fixedSize()
+
+        Spacer(minLength: 6)
+
+        GlassBubbleButton(
+          L10n.tr("cloud.action.evictLocalCopy", Int64(store.selectedEvictableItems.count)),
+          systemImage: "icloud.and.arrow.up",
+          tint: Theme.safeEmerald,
+          isProminent: true,
+          isSpinning: store.isProbingEviction,
+          isDisabled: store.isMutationLocked || store.selectedEvictableItems.isEmpty
+        ) {
+          Task { await store.requestEvictConfirmation() }
+        }
+        .fixedSize()
+
+        GlassBubbleButton(
+          L10n.tr("cloud.action.deleteEverywhere", Int64(store.selectedItems.count)),
+          systemImage: "trash",
+          tint: Theme.dangerCoral,
+          isProminent: !store.selectedItems.isEmpty,
+          isDisabled: store.isMutationLocked || store.selectedItems.isEmpty
+        ) {
+          store.requestDeleteConfirmation()
+        }
+        .fixedSize()
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var fileContentSection: some View {
+    if store.isScanning && store.report == nil {
+      GlassSurfaceCard(padding: 24, cornerRadius: 16) {
+        HStack(spacing: 10) {
+          ProgressView().controlSize(.small)
+          Text(L10n.tr("cloud.status.scanning"))
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.detail)
+          Spacer()
+        }
+      }
+    } else if store.filteredItems.isEmpty {
+      GlassEmptyStateCard(
+        title: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+          ? L10n.tr("cloud.empty.filteredTitle")
+          : L10n.tr("cloud.empty.title"),
+        subtitle: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+          ? L10n.tr("cloud.empty.filteredSubtitle")
+          : L10n.tr("cloud.empty.subtitle"),
+        systemImage: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+          ? "line.3.horizontal.decrease.circle"
+          : "icloud.slash",
+        tint: Theme.accentBlue,
+        actionTitle: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+          ? L10n.tr("common.resetFilters")
+          : L10n.tr("cloud.action.scan"),
+        actionIcon: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+          ? "xmark.circle"
+          : "arrow.clockwise"
+      ) {
+        if store.hasActiveFilter && !(store.report?.items.isEmpty ?? true) {
+          store.resetFilters()
+        } else {
+          store.startScan()
+        }
+      }
+    } else {
+      CloudFileListView(
+        items: store.filteredItems,
+        selectedIDs: store.selectedItemIDs,
+        focusedID: store.focusedItemID,
+        safetyChecksByPath: store.safetyChecksByPath,
+        isLocked: store.isMutationLocked,
+        onToggleSelect: { store.toggleSelection(for: $0) },
+        onQuickLook: { store.quickLook(path: $0.path) },
+        onReveal: { store.revealInFinder(path: $0.path) },
+        onEvictSingle: { item in
+          Task { await store.requestEvictConfirmation(for: [item]) }
+        },
+        onDeleteSingle: { item in
+          store.requestDeleteConfirmation(for: [item])
+        }
+      )
+    }
+  }
+
+  /// 按通知严重度渲染顶部操作反馈横幅。
+  private func noticeBanner(_ message: String) -> some View {
+    let style: (tint: Color, icon: String) =
+      switch store.noticeSeverity {
+      case .info: (Theme.safeEmerald, "checkmark.circle.fill")
+      case .warning: (Theme.brewAmber, "exclamationmark.triangle.fill")
+      case .error: (Theme.dangerCoral, "xmark.octagon.fill")
+      }
+    return GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: style.tint) {
+      HStack(spacing: 10) {
+        Image(systemName: style.icon)
+          .foregroundStyle(style.tint)
+        Text(message)
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(Theme.ink)
+        Spacer()
+        Button(L10n.tr("common.close")) {
+          store.dismissNotice()
+        }
+        .buttonStyle(MacButtonStyle(.link))
+      }
+    }
+  }
+
+  /// 渲染云盘扫描失败时的红色错误提示横幅。
+  private func errorBanner(_ message: String) -> some View {
+    GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: Theme.dangerCoral) {
+      HStack(spacing: 10) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(Theme.dangerCoral)
+        Text(message)
+          .font(.system(size: 12.5))
+          .foregroundStyle(Theme.ink)
+          .lineLimit(2)
+        Spacer()
+        Button(L10n.tr("common.close")) {
+          store.dismissError()
+        }
+        .buttonStyle(MacButtonStyle(.link))
+      }
+    }
+  }
+
+  /// 优先拉起外壳托管的完全磁盘访问权限引导面板，不可用时直达系统设置。
+  private func openFullDiskAccessFlow() {
+    if let fdaActions {
+      fdaActions.openGuide()
+    } else {
+      store.openFullDiskAccessSettings()
+    }
+  }
+}

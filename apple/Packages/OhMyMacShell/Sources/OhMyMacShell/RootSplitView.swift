@@ -2,6 +2,7 @@
 
 import AppKit
 import FeatureCleanup
+import FeatureCloudEmail
 import FeatureClutter
 import FeaturePerformance
 import FeatureProtection
@@ -33,6 +34,7 @@ public struct RootSplitView: View {
   @State private var cleanupStore: CleanupStore
   @State private var clutterStore: ClutterStore
   @State private var spaceLensStore: SpaceLensStore
+  @State private var cloudStore: CloudCleanupStore
   @State private var performanceStore: PerformanceStore
   @State private var protectionStore: ProtectionStore
   @State private var updateManager: AppUpdateManager
@@ -59,6 +61,7 @@ public struct RootSplitView: View {
     cleanupStore: CleanupStore? = nil,
     clutterStore: ClutterStore? = nil,
     spaceLensStore: SpaceLensStore? = nil,
+    cloudStore: CloudCleanupStore? = nil,
     performanceStore: PerformanceStore? = nil,
     protectionStore: ProtectionStore? = nil,
     updateManager: AppUpdateManager? = nil,
@@ -78,6 +81,7 @@ public struct RootSplitView: View {
     _cleanupStore = State(initialValue: cleanupStore ?? CleanupStore(engine: engine))
     _clutterStore = State(initialValue: clutterStore ?? ClutterStore(engine: engine))
     _spaceLensStore = State(initialValue: spaceLensStore ?? SpaceLensStore(engine: engine))
+    _cloudStore = State(initialValue: cloudStore ?? CloudCleanupStore(engine: engine))
     _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
     _protectionStore = State(initialValue: protectionStore ?? ProtectionStore(engine: engine))
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
@@ -95,6 +99,7 @@ public struct RootSplitView: View {
       || cleanupStore.isExecutingCleanup
       || clutterStore.hasActiveOperations
       || spaceLensStore.hasActiveOperations
+      || cloudStore.hasActiveOperations
       || performanceStore.isRunning
       || protectionStore.hasActiveOperations
       || screenCleaningCoordinator.isActive
@@ -125,6 +130,9 @@ public struct RootSplitView: View {
               ? Self.compactBytesBadge(clutterStore.totalReclaimableBytes)
               : nil,
             spaceLensQueueCount: spaceLensStore.cleanQueue.count,
+            cloudBadgeText: cloudStore.totalLocalPhysicalBytes > 0
+              ? Self.compactBytesBadge(cloudStore.totalLocalPhysicalBytes)
+              : nil,
             performanceBadgeCount: performanceStore.recommendedSafeCount,
             protectionBadgeCount: protectionStore.highRiskAppCount,
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
@@ -353,6 +361,8 @@ public struct RootSplitView: View {
       ClutterDashboardView(store: clutterStore)
     case .spaceLens:
       SpaceLensDashboardView(store: spaceLensStore)
+    case .cloudCleanup:
+      CloudCleanupDashboardView(store: cloudStore)
     case .performance:
       PerformanceDashboardView(store: performanceStore)
     case .software:
@@ -458,6 +468,11 @@ public struct RootSplitView: View {
     if protectionStore.privacyStore.report != nil {
       Task {
         await protectionStore.privacyStore.refresh()
+      }
+    }
+    if cloudStore.report != nil {
+      Task {
+        await cloudStore.refresh()
       }
     }
   }
