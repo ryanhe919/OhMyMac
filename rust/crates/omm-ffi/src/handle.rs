@@ -96,6 +96,15 @@ impl OhMyMacCoreHandle {
         }))
     }
 
+    /// 创建绑定至指定 SQLite 文件路径的核心引擎桥接句柄实例。
+    #[uniffi::constructor]
+    pub fn new_with_db_path(db_path: String) -> Result<Arc<Self>, FfiError> {
+        let engine = OhMyMacEngine::new_with_db_path(Path::new(&db_path))?;
+        Ok(Arc::new(Self {
+            engine: Arc::new(engine),
+        }))
+    }
+
     /// 获取核心引擎当前健康状态与运行时元信息。
     pub fn health(&self) -> FfiCoreHealthInfo {
         self.engine.health().into()

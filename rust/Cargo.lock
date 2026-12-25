@@ -618,6 +618,7 @@ name = "omm-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libc",
  "omm-domain",
  "omm-engine",
  "rusqlite",
@@ -635,6 +636,8 @@ dependencies = [
  "blake3",
  "omm-domain",
  "omm-scanner",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

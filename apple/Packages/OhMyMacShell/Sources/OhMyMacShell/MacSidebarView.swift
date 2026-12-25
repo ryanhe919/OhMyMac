@@ -44,7 +44,7 @@ struct MacSidebarView: View {
       footerSection
     }
     .buttonStyle(.plain)
-    .padding(.horizontal, layout.narrow ? 8 : 11)
+    .padding(.horizontal, layout.narrow ? 6 : 9)
     .padding(.bottom, 12)
     .background { sidebarBackdrop }
   }
@@ -153,7 +153,7 @@ struct MacSidebarView: View {
               Text(group.title)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(Theme.detail.opacity(0.85))
-                .padding(.horizontal, 12)
+                .padding(.horizontal, layout.narrow ? 8 : 12)
                 .padding(.bottom, 2)
 
               ForEach(group.sections) { section in
@@ -188,15 +188,17 @@ struct MacSidebarView: View {
         refreshHealth()
         selected = .diagnostics
       } label: {
-        HStack(spacing: 14) {
+        HStack(spacing: layout.narrow ? 9 : 14) {
           Circle()
             .fill(Color(red: 0.09, green: 0.72, blue: 0.44))
             .frame(width: 7, height: 7)
             .background(Circle().fill(Color.green.opacity(0.10)).padding(-3))
           Text(L10n.tr("sidebar.coreHealthy")).font(.system(size: 12))
+            .lineLimit(1)
+            .minimumScaleFactor(0.86)
           Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Theme.detail)
         }
-        .padding(.leading, 17)
+        .padding(.leading, layout.narrow ? 10 : 17)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, minHeight: layout.short ? 32 : 37, alignment: .leading)
         .contentShape(Rectangle())
@@ -281,29 +283,31 @@ struct MacSidebarView: View {
     badge: String? = nil,
     prominentBadge: Bool = true
   ) -> some View {
-    let content = HStack(spacing: layout.narrow ? 7 : 11) {
-      Image(systemName: symbol).font(.system(size: 15.5, weight: .medium))
+    let content = HStack(spacing: layout.narrow ? 6 : 8) {
+      Image(systemName: symbol).font(.system(size: layout.narrow ? 14 : 15, weight: .medium))
         .foregroundStyle(active ? Theme.accentBlue : Theme.detail)
-        .frame(width: 18).accessibilityHidden(true)
+        .frame(width: layout.narrow ? 16 : 18).accessibilityHidden(true)
       Text(title)
-        .font(.system(size: layout.narrow ? 12.5 : 13.5, weight: active ? .semibold : .medium))
+        .font(.system(size: layout.narrow ? 12 : 13, weight: active ? .semibold : .medium))
         .foregroundStyle(active ? Theme.sidebarLabel : Theme.ink)
         .lineLimit(1)
+        .allowsTightening(true)
+        .minimumScaleFactor(0.8)
         .truncationMode(.tail)
-        .minimumScaleFactor(0.85)
+        .layoutPriority(1)
       if let badge {
-        Spacer(minLength: 4)
+        Spacer(minLength: 2)
         Text(badge)
-          .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+          .font(.system(size: layout.narrow ? 10 : 10.5, weight: .semibold).monospacedDigit())
           .foregroundStyle(prominentBadge ? Color.white : Theme.detail)
           .lineLimit(1)
           .fixedSize()
-          .padding(.horizontal, 6)
+          .padding(.horizontal, layout.narrow ? 5 : 6)
           .frame(height: 18)
           .background(prominentBadge ? Theme.primaryButton : Theme.line, in: Capsule())
       }
     }
-    .padding(.horizontal, layout.narrow ? 8 : 12)
+    .padding(.horizontal, layout.narrow ? 7 : 9)
     .frame(maxWidth: .infinity, minHeight: layout.short ? 31 : 34, alignment: .leading)
     .contentShape(Capsule())
 

@@ -12,6 +12,7 @@ mod commands_metrics;
 mod commands_perf;
 mod commands_privacy;
 mod commands_protect;
+mod commands_remote_cloud;
 mod commands_shredder;
 mod commands_similar_images;
 mod commands_smart_care;

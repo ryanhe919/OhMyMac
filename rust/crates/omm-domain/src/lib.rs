@@ -11,6 +11,7 @@ mod malware;
 mod metrics;
 mod privacy;
 mod processes;
+mod remote_cloud;
 mod safety;
 mod shredder;
 mod similar_images;
@@ -67,6 +68,13 @@ pub use privacy::{
 pub use processes::{
     BackgroundItemKind, GlobalStartupInventory, GlobalStartupItem, ProcessActionResult,
     ProcessSample, ProcessSignalKind, ProcessSnapshot,
+};
+pub use remote_cloud::{
+    DEFAULT_REMOTE_CLOUD_LARGE_BYTES, DEFAULT_REMOTE_CLOUD_MAX_ITEMS,
+    DEFAULT_REMOTE_CLOUD_STALE_DAYS, HARD_REMOTE_CLOUD_MAX_ITEMS, OAuthProviderDescriptor,
+    RemoteCloudAnalysisReport, RemoteCloudDuplicateGroup, RemoteCloudDuplicateMatchKind,
+    RemoteCloudFile, RemoteCloudPageParseResult, RemoteCloudProvider, RemoteCloudQuota,
+    RemoteCloudScanConfig,
 };
 pub use safety::{MacOsSafetyGuard, SafetyGuard};
 pub use shredder::{

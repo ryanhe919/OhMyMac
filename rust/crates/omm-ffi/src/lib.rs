@@ -10,6 +10,7 @@ mod conversions_malware;
 mod conversions_metrics;
 mod conversions_privacy;
 mod conversions_processes;
+mod conversions_remote_cloud;
 mod conversions_shredder;
 mod conversions_similar_images;
 mod conversions_smart_care;
@@ -25,6 +26,7 @@ mod handle_malware;
 mod handle_metrics;
 mod handle_privacy;
 mod handle_processes;
+mod handle_remote_cloud;
 mod handle_shredder;
 mod handle_similar_images;
 mod handle_space_lens;
@@ -38,6 +40,7 @@ mod models_malware;
 mod models_metrics;
 mod models_privacy;
 mod models_processes;
+mod models_remote_cloud;
 mod models_shredder;
 mod models_similar_images;
 mod models_smart_care;
@@ -95,6 +98,11 @@ pub use models_privacy::{
 pub use models_processes::{
     FfiBackgroundItemKind, FfiGlobalStartupInventory, FfiGlobalStartupItem, FfiProcessActionResult,
     FfiProcessSample, FfiProcessSignalKind, FfiProcessSnapshot,
+};
+pub use models_remote_cloud::{
+    FfiOAuthProviderDescriptor, FfiRemoteCloudAnalysisReport, FfiRemoteCloudDuplicateGroup,
+    FfiRemoteCloudDuplicateMatchKind, FfiRemoteCloudFile, FfiRemoteCloudPageParseResult,
+    FfiRemoteCloudProvider, FfiRemoteCloudQuota, FfiRemoteCloudScanConfig,
 };
 pub use models_shredder::{
     FfiShredExecutionReport, FfiShredItemOutcome, FfiShredOverwriteMode, FfiShredPlanReport,
