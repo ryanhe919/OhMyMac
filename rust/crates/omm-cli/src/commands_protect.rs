@@ -164,6 +164,7 @@ fn run_quarantine_isolate(
         family: "Manual".to_string(),
         severity: MalwareSeverity::High,
         reason: args.reason,
+        expected_sha256_hex: None,
     };
     let entry = match engine.quarantine_malware_file(request) {
         Ok(entry) => entry,

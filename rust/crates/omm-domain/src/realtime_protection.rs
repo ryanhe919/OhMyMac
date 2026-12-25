@@ -90,11 +90,11 @@ pub struct RealtimeProtectionConfig {
 }
 
 impl Default for RealtimeProtectionConfig {
-    /// 返回默认关闭实时监听、每日定期扫描且带安全限流阈值的默认防护配置。
+    /// 返回默认关闭实时监听与后台定期扫描且带安全限流阈值的零侵入默认防护配置。
     fn default() -> Self {
         Self {
             enabled: false,
-            periodic_frequency: PeriodicScanFrequency::Daily,
+            periodic_frequency: PeriodicScanFrequency::Off,
             watch_paths: Vec::new(),
             excluded_dir_names: Vec::new(),
             debounce_ms: DEFAULT_REALTIME_DEBOUNCE_MS,
@@ -311,6 +311,9 @@ pub struct IncrementalCacheEntry {
     pub canonical_path: String,
     /// 文件最后修改时间的 Unix 秒级时间戳。
     pub mtime_secs: i64,
+    /// 文件最后修改时间的亚秒纳秒分量（0..1_000_000_000，消除同秒覆盖盲区）。
+    #[serde(default)]
+    pub mtime_nanos: u32,
     /// 文件逻辑字节大小。
     pub file_size: u64,
     /// 校验该文件通过时所使用的特征规则库版本号。

@@ -1,128 +1,264 @@
-// 协调实时恶意软件监控会话启停与后台定期增量查杀定时器，严格避免在测试环境触发宿主机扫描。
+// 协调实时恶意软件监控会话启停、活跃告警后台同步与定期增量查杀定时器，全部阻塞 FFI 均在后台线程执行。
 
 import Foundation
 import Observation
 
-/// 统一管理实时恶意软件监控启停、后台定期增量扫描调度与活跃告警同步的主线程协调器。
+/// 统一管理实时恶意软件监控启停、后台活跃告警轮询同步与定期增量查杀调度的主线程共享协调器。
 @Observable
 @MainActor
 public final class RealtimeProtectionCoordinator {
-  public static let defaultCheckInterval: Duration = .seconds(300)  // 后台定期增量查杀调度器默认检查间隔
+  public static let defaultCheckInterval: Duration = .seconds(300)  // 定期增量查杀检查间隔
+  public static let defaultAlertSyncInterval: Duration = .seconds(3)  // 活跃告警后台轮询间隔
+  public static let didDetectAutoNotifyAlertsNotification = Notification.Name(  // 实时告警本地通知名
+    "dev.ohmymac.realtimeProtection.didDetectAutoNotifyAlerts"
+  )
 
   public private(set) var config: RealtimeProtectionConfig
   public private(set) var status: RealtimeProtectionStatus
   public private(set) var activeAlerts: [RealtimeMalwareAlert]
+  public private(set) var isMutating = false
   public private(set) var isRunningIncrementalScan = false
   public private(set) var lastIncrementalReport: IncrementalScanReport?
   public private(set) var lastError: String?
 
   private let engine: any OhMyMacEngineProtocol
   private let checkInterval: Duration
+  private let alertSyncInterval: Duration
   private let sleepProvider: @Sendable (Duration) async throws -> Void
+  private let alertSyncSleepProvider: (@Sendable (Duration) async throws -> Void)?
   private let clockProvider: @Sendable () -> Int64
+  private let autoNotifyHandler: (@MainActor ([RealtimeMalwareAlert]) -> Void)?
+  private let isRunningUnderTests: Bool
   private var schedulerTask: Task<Void, Never>?
   private var schedulerGeneration: UInt64 = 0
+  private var alertSyncTask: Task<Void, Never>?
+  private var alertSyncGeneration: UInt64 = 0
+  private var stateGeneration: UInt64 = 0
+  private var knownAlertIDs: Set<String>
 
-  /// 使用核心引擎及可注入的调度休眠与时钟闭包初始化实时防护生命周期协调器。
+  /// 使用核心引擎及可注入的调度休眠、告警同步与时钟闭包初始化共享实时防护生命周期协调器。
   public init(
     engine: any OhMyMacEngineProtocol,
     initialConfig: RealtimeProtectionConfig? = nil,
     initialStatus: RealtimeProtectionStatus? = nil,
     initialAlerts: [RealtimeMalwareAlert]? = nil,
     checkInterval: Duration = RealtimeProtectionCoordinator.defaultCheckInterval,
+    alertSyncInterval: Duration = RealtimeProtectionCoordinator.defaultAlertSyncInterval,
     sleep: (@Sendable (Duration) async throws -> Void)? = nil,
-    clock: (@Sendable () -> Int64)? = nil
+    alertSyncSleep: (@Sendable (Duration) async throws -> Void)? = nil,
+    clock: (@Sendable () -> Int64)? = nil,
+    onAutoNotifyAlerts: (@MainActor ([RealtimeMalwareAlert]) -> Void)? = nil
   ) {
     self.engine = engine
-    self.config =
+    let resolvedConfig =
       initialConfig ?? (try? engine.realtimeProtectionConfig()) ?? RealtimeProtectionConfig()
-    self.status =
+    let resolvedStatus =
       initialStatus ?? (try? engine.realtimeProtectionStatus()) ?? RealtimeProtectionStatus()
-    self.activeAlerts =
+    let resolvedAlerts =
       initialAlerts ?? (try? engine.listRealtimeAlerts(limit: 50, activeOnly: true)) ?? []
+    self.config = resolvedConfig
+    self.status = resolvedStatus
+    self.activeAlerts = resolvedAlerts
+    self.knownAlertIDs = Set(resolvedAlerts.map(\.id))
     self.checkInterval = checkInterval
+    self.alertSyncInterval = alertSyncInterval
     self.sleepProvider =
       sleep ?? { duration in
         try await Task.sleep(for: duration)
       }
+    self.alertSyncSleepProvider = alertSyncSleep
     self.clockProvider = clock ?? { Int64(Date().timeIntervalSince1970) }
+    self.autoNotifyHandler = onAutoNotifyAlerts
+    self.isRunningUnderTests =
+      ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
   }
 
-  /// 按当前持久化配置有条件地启动实时文件监控与定期增量查杀调度器（未开启时保持零后台扫描）。
-  public func startIfEnabled() {
-    refreshState()
+  /// 按当前持久化配置在后台线程有条件启动实时监控、活跃告警同步及定期增量调度器。
+  public func startIfEnabled() async {
+    await refreshState()
     if config.enabled {
+      let engineRef = engine
+      stateGeneration &+= 1
+      let expected = stateGeneration
       do {
-        status = try engine.startRealtimeProtection()
+        let started = try await Task.detached(priority: .userInitiated) {
+          let st = try engineRef.startRealtimeProtection()
+          let alerts = try engineRef.listRealtimeAlerts(limit: 50, activeOnly: true)
+          return (st, alerts)
+        }.value
+        guard stateGeneration == expected else { return }
+        status = started.0
+        applyIncomingAlerts(started.1)
         lastError = nil
       } catch {
+        guard stateGeneration == expected else { return }
         lastError = error.localizedDescription
       }
     }
     syncSchedulerLoop()
+    syncAlertPollLoop()
   }
 
-  /// 停止后台定期增量扫描调度循环并优雅停止底层实时监控后端。
-  public func stop() {
-    schedulerGeneration &+= 1
-    schedulerTask?.cancel()
-    schedulerTask = nil
+  /// 取消定期调度与告警轮询并在后台线程优雅停止底层实时监控后端。
+  public func stop() async {
+    cancelBackgroundLoops()
+    stateGeneration &+= 1
+    let expected = stateGeneration
+    let engineRef = engine
+    if let stopped = try? await Task.detached(
+      priority: .userInitiated,
+      operation: {
+        try engineRef.stopRealtimeProtection()
+      }
+    ).value {
+      if stateGeneration == expected {
+        status = stopped
+      }
+    }
+  }
+
+  /// 在应用即将退出回调中同步中止后台任务并停止底层原生 FSEvents 监听流。
+  public func stopForTermination() {
+    cancelBackgroundLoops()
     if let stopped = try? engine.stopRealtimeProtection() {
       status = stopped
     }
   }
 
-  /// 切换实时恶意软件监听开关，持久化配置并即时启停底层 FSEvents 监控会话。
-  public func setRealtimeEnabled(_ enabled: Bool) {
-    var updated = config
-    updated.enabled = enabled
+  /// 在后台线程原子更新开关字段并即时启停底层 FSEvents 监控会话，绝不覆盖其他并发配置项。
+  public func setRealtimeEnabled(_ enabled: Bool) async {
+    isMutating = true
+    stateGeneration &+= 1
+    let expected = stateGeneration
+    let engineRef = engine
+    defer {
+      if stateGeneration == expected {
+        isMutating = false
+      }
+    }
     do {
-      config = try engine.saveRealtimeProtectionConfig(updated)
-      status =
-        enabled
-        ? try engine.startRealtimeProtection()
-        : try engine.stopRealtimeProtection()
+      let result = try await Task.detached(priority: .userInitiated) {
+        var current = try engineRef.realtimeProtectionConfig()
+        current.enabled = enabled
+        let saved = try engineRef.saveRealtimeProtectionConfig(current)
+        let st =
+          enabled
+          ? try engineRef.startRealtimeProtection()
+          : try engineRef.stopRealtimeProtection()
+        let alerts = try engineRef.listRealtimeAlerts(limit: 50, activeOnly: true)
+        return (saved, st, alerts)
+      }.value
+      guard stateGeneration == expected else { return }
+      config = result.0
+      status = result.1
+      applyIncomingAlerts(result.2)
       lastError = nil
-      refreshAlertsOnly()
+      syncAlertPollLoop()
     } catch {
+      guard stateGeneration == expected else { return }
       lastError = error.localizedDescription
     }
   }
 
-  /// 更新后台定期静默增量扫描频率并同步启动或取消定期调度循环。
-  public func setPeriodicFrequency(_ frequency: PeriodicScanFrequency) {
-    var updated = config
-    updated.periodicFrequency = frequency
+  /// 在后台线程原子更新定期静默增量查杀频率并同步启停定期调度循环。
+  public func setPeriodicFrequency(_ frequency: PeriodicScanFrequency) async {
+    isMutating = true
+    stateGeneration &+= 1
+    let expected = stateGeneration
+    let engineRef = engine
+    defer {
+      if stateGeneration == expected {
+        isMutating = false
+      }
+    }
     do {
-      config = try engine.saveRealtimeProtectionConfig(updated)
+      let result = try await Task.detached(priority: .userInitiated) {
+        var current = try engineRef.realtimeProtectionConfig()
+        current.periodicFrequency = frequency
+        let saved = try engineRef.saveRealtimeProtectionConfig(current)
+        let st = try engineRef.realtimeProtectionStatus()
+        return (saved, st)
+      }.value
+      guard stateGeneration == expected else { return }
+      config = result.0
+      status = result.1
       lastError = nil
       syncSchedulerLoop()
     } catch {
+      guard stateGeneration == expected else { return }
       lastError = error.localizedDescription
     }
   }
 
-  /// 更新实时威胁自动通知横幅开关并持久化保存。
-  public func setAutoNotify(_ autoNotify: Bool) {
-    var updated = config
-    updated.autoNotify = autoNotify
+  /// 在后台线程原子更新实时威胁自动横幅与通知开关并持久化保存。
+  public func setAutoNotify(_ autoNotify: Bool) async {
+    isMutating = true
+    stateGeneration &+= 1
+    let expected = stateGeneration
+    let engineRef = engine
+    defer {
+      if stateGeneration == expected {
+        isMutating = false
+      }
+    }
     do {
-      config = try engine.saveRealtimeProtectionConfig(updated)
+      let saved = try await Task.detached(priority: .userInitiated) {
+        var current = try engineRef.realtimeProtectionConfig()
+        current.autoNotify = autoNotify
+        return try engineRef.saveRealtimeProtectionConfig(current)
+      }.value
+      guard stateGeneration == expected else { return }
+      config = saved
       lastError = nil
     } catch {
+      guard stateGeneration == expected else { return }
       lastError = error.localizedDescription
     }
   }
 
-  /// 从底层引擎刷新最新持久化配置、实时监控运行统计与活跃威胁告警列表。
-  public func refreshState() {
-    if let latestConfig = try? engine.realtimeProtectionConfig() {
-      config = latestConfig
+  /// 在后台线程刷新最新持久化配置、实时监控运行统计与活跃威胁告警列表并同步轮询状态。
+  public func refreshState() async {
+    stateGeneration &+= 1
+    let expected = stateGeneration
+    let engineRef = engine
+    do {
+      let snapshot = try await Task.detached(priority: .userInitiated) {
+        let cfg = try engineRef.realtimeProtectionConfig()
+        let st = try engineRef.realtimeProtectionStatus()
+        let alerts = try engineRef.listRealtimeAlerts(limit: 50, activeOnly: true)
+        return (cfg, st, alerts)
+      }.value
+      guard stateGeneration == expected else { return }
+      config = snapshot.0
+      status = snapshot.1
+      applyIncomingAlerts(snapshot.2)
+      lastError = nil
+      syncAlertPollLoop()
+    } catch {
+      guard stateGeneration == expected else { return }
+      lastError = error.localizedDescription
     }
-    if let latestStatus = try? engine.realtimeProtectionStatus() {
-      status = latestStatus
+  }
+
+  /// 在后台线程轻量拉取最新监控状态与活跃告警列表，供定时同步循环与测试显式驱动。
+  public func pollAlertsOnce() async {
+    let expected = stateGeneration
+    let engineRef = engine
+    do {
+      let snapshot = try await Task.detached(priority: .utility) {
+        let st = try engineRef.realtimeProtectionStatus()
+        let alerts = try engineRef.listRealtimeAlerts(limit: 50, activeOnly: true)
+        return (st, alerts)
+      }.value
+      guard stateGeneration == expected else { return }
+      status = snapshot.0
+      applyIncomingAlerts(snapshot.1)
+      if !status.isRunning {
+        stopAlertPollLoop()
+      }
+    } catch {
+      return
     }
-    refreshAlertsOnly()
   }
 
   /// 判断按当前配置频率与上次扫描时间戳是否已到期应执行一次后台增量扫描。
@@ -153,7 +289,7 @@ public final class RealtimeProtectionCoordinator {
     do {
       let report = try await engine.scanMalwareIncremental(request, operationID: nil)
       lastIncrementalReport = report
-      refreshState()
+      await refreshState()
       return report
     } catch {
       if !(error is CancellationError) {
@@ -170,6 +306,63 @@ public final class RealtimeProtectionCoordinator {
   ) async -> IncrementalScanReport? {
     guard isPeriodicScanDue() else { return nil }
     return await runIncrementalScanNow(request: request)
+  }
+
+  /// 取消定期扫描与活跃告警轮询两个后台循环任务。
+  private func cancelBackgroundLoops() {
+    schedulerGeneration &+= 1
+    schedulerTask?.cancel()
+    schedulerTask = nil
+    stopAlertPollLoop()
+  }
+
+  /// 停止活跃告警后台同步轮询任务。
+  private func stopAlertPollLoop() {
+    alertSyncGeneration &+= 1
+    alertSyncTask?.cancel()
+    alertSyncTask = nil
+  }
+
+  /// 当底层监控运行中且允许后台轮询时启动轻量级活跃告警同步循环，停止时自动取消。
+  private func syncAlertPollLoop() {
+    guard status.isRunning else {
+      stopAlertPollLoop()
+      return
+    }
+    if isRunningUnderTests && alertSyncSleepProvider == nil {
+      return
+    }
+    if alertSyncTask != nil {
+      return
+    }
+    alertSyncGeneration &+= 1
+    let generation = alertSyncGeneration
+    let interval = alertSyncInterval
+    let sleeper =
+      alertSyncSleepProvider ?? { duration in
+        try await Task.sleep(for: duration)
+      }
+    alertSyncTask = Task { [weak self] in
+      while !Task.isCancelled {
+        do {
+          try await sleeper(interval)
+        } catch {
+          return
+        }
+        guard !Task.isCancelled else { return }
+        let keepRunning = await self?.runAlertPollTickIfCurrent(generation: generation) ?? false
+        guard keepRunning else { return }
+      }
+    }
+  }
+
+  /// 在代际号匹配且监控仍运行时执行单轮轻量告警拉取并返回循环是否继续。
+  private func runAlertPollTickIfCurrent(generation: UInt64) async -> Bool {
+    guard alertSyncGeneration == generation, status.isRunning, !Task.isCancelled else {
+      return false
+    }
+    await pollAlertsOnce()
+    return alertSyncGeneration == generation && status.isRunning
   }
 
   /// 按当前定期频率启停后台增量扫描调度循环，休眠期间弱引用自身防止延长生命周期。
@@ -206,10 +399,20 @@ public final class RealtimeProtectionCoordinator {
     return schedulerGeneration == generation && config.periodicFrequency != .off
   }
 
-  /// 刷新当前未确认且未隔离的活跃实时恶意威胁告警列表。
-  private func refreshAlertsOnly() {
-    if let alerts = try? engine.listRealtimeAlerts(limit: 50, activeOnly: true) {
-      activeAlerts = alerts
+  /// 应用最新活跃告警集合，并在 `autoNotify` 开启时为新检出的活跃威胁触发本地通知钩子。
+  private func applyIncomingAlerts(_ latest: [RealtimeMalwareAlert]) {
+    let newlyDetected = latest.filter { $0.isActive && !knownAlertIDs.contains($0.id) }
+    activeAlerts = latest
+    knownAlertIDs = Set(latest.map(\.id))
+    guard !newlyDetected.isEmpty, config.autoNotify else { return }
+    if let autoNotifyHandler {
+      autoNotifyHandler(newlyDetected)
+    } else {
+      NotificationCenter.default.post(
+        name: Self.didDetectAutoNotifyAlertsNotification,
+        object: nil,
+        userInfo: ["alerts": newlyDetected]
+      )
     }
   }
 }

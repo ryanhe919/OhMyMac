@@ -13,11 +13,17 @@ final class OhMyMacAppDelegate: NSObject, NSApplicationDelegate {
       UserDefaults.standard.object(forKey: MenuBarPreferences.keepRunningKey) as? Bool ?? true
     return companionOn && keepRunning
   }
-  static var onDidFinishLaunching: (() -> Void)?
+  static var onDidFinishLaunching: (() -> Void)?  // 应用启动完成时触发的后台初始化回调
+  static var onWillTerminate: (() -> Void)?  // 应用即将退出时触发的实时监控清理回调
 
   /// 应用启动完成后触发已绑定的菜单栏监控与后台保活初始化逻辑。
   func applicationDidFinishLaunching(_ notification: Notification) {
     Self.onDidFinishLaunching?()
+  }
+
+  /// 应用即将退出时同步停止实时恶意软件监听流，防止原生句柄或后台线程泄漏。
+  func applicationWillTerminate(_ notification: Notification) {
+    Self.onWillTerminate?()
   }
 
   /// 根据当前菜单栏后台常驻偏好决定关闭最后一个窗口后是否退出应用（Cmd+Q 始终允许正常退出）。

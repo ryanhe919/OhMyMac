@@ -110,6 +110,7 @@ pub struct OhMyMacEngine {
     inventory_generation: AtomicU64,
     browser_care_dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
     malware_sandbox: Option<malware::EphemeralMalwareSandbox>,
+    realtime_lifecycle_lock: Mutex<()>,
     realtime_monitor: Mutex<Option<realtime_protection::RealtimeMonitorSession>>,
 }
 
@@ -142,6 +143,7 @@ impl OhMyMacEngine {
             inventory_generation: AtomicU64::new(0),
             browser_care_dirs: None,
             malware_sandbox: None,
+            realtime_lifecycle_lock: Mutex::new(()),
             realtime_monitor: Mutex::new(None),
         };
         engine.migrate_legacy_cleanup_ignores();
@@ -193,6 +195,7 @@ impl OhMyMacEngine {
             inventory_generation: AtomicU64::new(0),
             browser_care_dirs: None,
             malware_sandbox: Some(malware::EphemeralMalwareSandbox::create()),
+            realtime_lifecycle_lock: Mutex::new(()),
             realtime_monitor: Mutex::new(None),
         }
     }
@@ -487,9 +490,12 @@ impl OhMyMacEngine {
 impl Drop for OhMyMacEngine {
     /// 引擎销毁时安全停止活跃的实时恶意软件监听流，防止后台线程或原生句柄泄漏。
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.realtime_monitor.lock()
-            && let Some(mut session) = guard.take()
-        {
+        let taken = self
+            .realtime_monitor
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some(mut session) = taken {
             session.stop();
         }
     }

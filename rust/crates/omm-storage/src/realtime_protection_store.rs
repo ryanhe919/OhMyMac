@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 
 use omm_domain::{
-    DomainError, IncrementalCacheEntry, RealtimeMalwareAlert, RealtimeProtectionConfig,
+    DomainError, IncrementalCacheEntry, RealtimeAlertSource, RealtimeMalwareAlert,
+    RealtimeProtectionConfig,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::now_epoch_secs;
 use crate::schema::map_sqlite_err;
+use crate::{next_unique_id, now_epoch_secs};
 
 pub const MAX_INCREMENTAL_CACHE_ENTRIES: usize = 50_000; // 增量扫描洁净文件缓存允许保留的最大记录上限
 pub const MAX_REALTIME_ALERTS: usize = 500; // 实时恶意软件告警历史表允许保留的最大条数上限
@@ -61,20 +62,22 @@ pub fn load_incremental_cache(
 ) -> Result<HashMap<String, IncrementalCacheEntry>, DomainError> {
     let mut stmt = conn
         .prepare(
-            "SELECT canonical_path, mtime_secs, file_size, rule_version, last_scanned_epoch_secs
+            "SELECT canonical_path, mtime_secs, mtime_nanos, file_size, rule_version, last_scanned_epoch_secs
              FROM malware_incremental_cache",
         )
         .map_err(map_sqlite_err)?;
     let rows = stmt
         .query_map([], |row| {
-            let file_size_raw: i64 = row.get(2)?;
-            let rule_ver_raw: i64 = row.get(3)?;
+            let mtime_nanos_raw: i64 = row.get(2)?;
+            let file_size_raw: i64 = row.get(3)?;
+            let rule_ver_raw: i64 = row.get(4)?;
             Ok(IncrementalCacheEntry {
                 canonical_path: row.get(0)?,
                 mtime_secs: row.get(1)?,
+                mtime_nanos: u32::try_from(mtime_nanos_raw).unwrap_or(0),
                 file_size: u64::try_from(file_size_raw).unwrap_or(0),
                 rule_version: u32::try_from(rule_ver_raw).unwrap_or(0),
-                last_scanned_epoch_secs: row.get(4)?,
+                last_scanned_epoch_secs: row.get(5)?,
             })
         })
         .map_err(map_sqlite_err)?;
@@ -99,21 +102,24 @@ pub fn upsert_incremental_cache_batch(
             let mut stmt = sp
                 .prepare(
                     "INSERT INTO malware_incremental_cache
-                        (canonical_path, mtime_secs, file_size, rule_version, last_scanned_epoch_secs)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                        (canonical_path, mtime_secs, mtime_nanos, file_size, rule_version, last_scanned_epoch_secs)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(canonical_path) DO UPDATE SET
                         mtime_secs = excluded.mtime_secs,
+                        mtime_nanos = excluded.mtime_nanos,
                         file_size = excluded.file_size,
                         rule_version = excluded.rule_version,
                         last_scanned_epoch_secs = excluded.last_scanned_epoch_secs",
                 )
                 .map_err(map_sqlite_err)?;
             for entry in entries {
+                let mtime_nanos_i64 = i64::from(entry.mtime_nanos);
                 let file_size_i64 = i64::try_from(entry.file_size).unwrap_or(i64::MAX);
                 let rule_ver_i64 = i64::from(entry.rule_version);
                 stmt.execute(params![
                     entry.canonical_path,
                     entry.mtime_secs,
+                    mtime_nanos_i64,
                     file_size_i64,
                     rule_ver_i64,
                     entry.last_scanned_epoch_secs,
@@ -127,6 +133,29 @@ pub fn upsert_incremental_cache_batch(
         prune_incremental_cache_in_conn(conn, max_entries)?;
     }
     count_incremental_cache(conn)
+}
+
+/// 从增量扫描洁净缓存中批量剔除已检出威胁的过时洁净路径记录。
+pub fn remove_incremental_cache_paths(
+    conn: &Connection,
+    paths: &[String],
+) -> Result<u64, DomainError> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    let sp = conn.unchecked_transaction().map_err(map_sqlite_err)?;
+    let mut removed = 0u64;
+    {
+        let mut stmt = sp
+            .prepare("DELETE FROM malware_incremental_cache WHERE canonical_path = ?1")
+            .map_err(map_sqlite_err)?;
+        for path in paths {
+            let count = stmt.execute(params![path]).map_err(map_sqlite_err)?;
+            removed = removed.saturating_add(count as u64);
+        }
+    }
+    sp.commit().map_err(map_sqlite_err)?;
+    Ok(removed)
 }
 
 /// 清空全部增量扫描洁净文件缓存并返回被清除的记录条数。
@@ -195,21 +224,38 @@ pub fn list_realtime_alerts(
     Ok(alerts)
 }
 
-/// 幂等写入单条实时恶意威胁告警，对同 `(file_path, sha256_hex)` 活跃告警执行去重刷新并裁剪超限历史。
+/// 幂等写入单条实时恶意威胁告警：活跃告警去重刷新、增量扫描不复活已忽略告警、隔离后再次落地生成新告警。
 pub fn upsert_realtime_alert(
     conn: &Connection,
     alert: &RealtimeMalwareAlert,
     max_alerts: usize,
 ) -> Result<RealtimeMalwareAlert, DomainError> {
-    let existing =
-        find_active_alert_by_target(conn, &alert.threat.file_path, &alert.threat.sha256_hex)?;
-    let stored = if let Some(mut prev) = existing {
-        prev.detected_at_epoch_secs = alert.detected_at_epoch_secs;
-        prev.source = alert.source;
-        prev.threat = alert.threat.clone();
-        prev
-    } else {
-        alert.clone()
+    let latest_match =
+        find_latest_alert_by_target(conn, &alert.threat.file_path, &alert.threat.sha256_hex)?;
+    let stored = match latest_match {
+        Some(mut prev) if !prev.acknowledged && !prev.quarantined => {
+            prev.detected_at_epoch_secs = alert.detected_at_epoch_secs;
+            prev.source = alert.source;
+            prev.threat = alert.threat.clone();
+            prev
+        }
+        Some(prev)
+            if prev.acknowledged
+                && !prev.quarantined
+                && alert.source == RealtimeAlertSource::PeriodicIncremental =>
+        {
+            return Ok(prev);
+        }
+        Some(_) => {
+            let mut fresh = alert.clone();
+            if alert_id_exists(conn, &fresh.id)? {
+                fresh.id = next_unique_id("rta");
+            }
+            fresh.acknowledged = false;
+            fresh.quarantined = false;
+            fresh
+        }
+        None => alert.clone(),
     };
 
     let json = serde_json::to_string(&stored)
@@ -353,17 +399,30 @@ fn update_single_alert_flags(
     Ok(rows > 0)
 }
 
-/// 查找尚未确认且尚未隔离的同目标路径与哈希活跃告警以便幂等去重更新。
-fn find_active_alert_by_target(
+/// 查找同目标路径与哈希的最新持久化告警记录（按检出时间倒序）以区分活跃、已忽略与已隔离状态。
+fn find_latest_alert_by_target(
     conn: &Connection,
     file_path: &str,
     sha256_hex: &str,
 ) -> Result<Option<RealtimeMalwareAlert>, DomainError> {
-    let active = list_realtime_alerts(conn, MAX_REALTIME_ALERTS as u32, true)?;
-    Ok(active.into_iter().find(|item| {
+    let all = list_realtime_alerts(conn, MAX_REALTIME_ALERTS as u32, false)?;
+    Ok(all.into_iter().find(|item| {
         item.threat.file_path == file_path
             && item.threat.sha256_hex.eq_ignore_ascii_case(sha256_hex)
     }))
+}
+
+/// 判断给定告警唯一标识符是否已存在于持久化告警表中。
+fn alert_id_exists(conn: &Connection, id: &str) -> Result<bool, DomainError> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM malware_realtime_alerts WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+    Ok(exists.is_some())
 }
 
 /// 按最旧扫描时间裁剪超出容量上限的增量扫描缓存条目。
@@ -424,144 +483,5 @@ fn prune_realtime_alerts_in_conn(conn: &Connection, max_alerts: usize) -> Result
 }
 
 #[cfg(test)]
-mod tests {
-    use omm_domain::{
-        MalwareDetectionLayer, MalwareSeverity, MalwareThreat, PeriodicScanFrequency,
-        RealtimeAlertSource,
-    };
-
-    use super::*;
-    use crate::SqliteStorage;
-
-    /// 构造用于持久化单测的确定性实时恶意威胁告警夹具。
-    fn sample_alert(id: &str, path: &str, sha_char: char, ts: i64) -> RealtimeMalwareAlert {
-        RealtimeMalwareAlert {
-            id: id.to_string(),
-            threat: MalwareThreat {
-                id: format!("thr-{id}"),
-                rule_id: "OMM_HASH_EICAR".to_string(),
-                rule_name: "EICAR".to_string(),
-                family: "Test.EICAR".to_string(),
-                severity: MalwareSeverity::High,
-                layer: MalwareDetectionLayer::Sha256Hash,
-                file_path: path.to_string(),
-                archive_member: None,
-                sha256_hex: sha_char.to_string().repeat(64),
-                file_size_bytes: 68,
-                description: "test".to_string(),
-                matched_indicators: vec!["eicar".to_string()],
-                can_quarantine: true,
-                protection_reason: None,
-                detected_at_epoch_secs: ts,
-            },
-            source: RealtimeAlertSource::FSEventsRealtime,
-            detected_at_epoch_secs: ts,
-            acknowledged: false,
-            quarantined: false,
-        }
-    }
-
-    /// 验证实时配置持久化、增量缓存批量写入与容量裁剪、告警去重与状态流转。
-    #[test]
-    fn realtime_store_config_cache_pruning_and_alert_dedup() -> Result<(), DomainError> {
-        let storage = SqliteStorage::open_in_memory()?;
-        let default_cfg = storage.load_realtime_protection_config()?;
-        assert!(!default_cfg.enabled);
-        assert_eq!(default_cfg.periodic_frequency, PeriodicScanFrequency::Daily);
-
-        let saved_cfg = storage.save_realtime_protection_config(RealtimeProtectionConfig {
-            enabled: true,
-            periodic_frequency: PeriodicScanFrequency::Every6Hours,
-            watch_paths: vec!["/Users/demo/Downloads".to_string()],
-            excluded_dir_names: vec!["custom_build".to_string()],
-            debounce_ms: 10,
-            max_files_per_sec: 1000,
-            auto_notify: false,
-        })?;
-        assert_eq!(saved_cfg.debounce_ms, 50);
-        assert_eq!(saved_cfg.max_files_per_sec, 500);
-        assert_eq!(storage.load_realtime_protection_config()?, saved_cfg);
-
-        let cache_batch: Vec<IncrementalCacheEntry> = (0..6)
-            .map(|i| IncrementalCacheEntry {
-                canonical_path: format!("/tmp/file_{i}.txt"),
-                mtime_secs: 1_700_000_000 + i,
-                file_size: 128,
-                rule_version: 2026_0401,
-                last_scanned_epoch_secs: 1_700_000_000 + i,
-            })
-            .collect();
-        let remaining =
-            storage.with_conn(|conn| upsert_incremental_cache_batch(conn, &cache_batch, 4))?;
-        assert_eq!(remaining, 4);
-        let loaded_cache = storage.load_incremental_cache()?;
-        assert!(!loaded_cache.contains_key("/tmp/file_0.txt"));
-        assert!(!loaded_cache.contains_key("/tmp/file_1.txt"));
-        assert!(loaded_cache.contains_key("/tmp/file_5.txt"));
-
-        let a1 = sample_alert("rta-1", "/tmp/eicar.com", 'a', 100);
-        let a2_dup = sample_alert("rta-2", "/tmp/eicar.com", 'a', 200);
-        let s1 = storage.upsert_realtime_alert(&a1)?;
-        let s2 = storage.upsert_realtime_alert(&a2_dup)?;
-        assert_eq!(s1.id, s2.id);
-        assert_eq!(s2.detected_at_epoch_secs, 200);
-        assert_eq!(storage.count_active_realtime_alerts()?, 1);
-
-        assert!(storage.acknowledge_realtime_alert(&s1.id)?);
-        assert_eq!(storage.count_active_realtime_alerts()?, 0);
-
-        let a3 = sample_alert("rta-3", "/tmp/other.com", 'b', 300);
-        let s3 = storage.upsert_realtime_alert(&a3)?;
-        assert_eq!(storage.count_active_realtime_alerts()?, 1);
-        assert!(storage.mark_realtime_alert_quarantined(&s3.id)?);
-        assert_eq!(storage.count_active_realtime_alerts()?, 0);
-        let all = storage.list_realtime_alerts(10, false)?;
-        assert_eq!(all.len(), 2);
-        assert!(all[0].quarantined);
-        Ok(())
-    }
-
-    /// 验证 `user_version = 3` 磁盘数据库可幂等迁移至 v4 并完整保留已有恶意软件白名单记录。
-    #[test]
-    fn v3_file_database_migrates_idempotently_to_v4() -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = tempfile::tempdir()?;
-        let root = std::fs::canonicalize(tmp.path())?;
-        let db_path = root.join("ohmymac_v3.db");
-
-        {
-            let conn = Connection::open(&db_path)?;
-            conn.execute_batch(
-                "
-                CREATE TABLE malware_whitelist (
-                    id TEXT PRIMARY KEY NOT NULL,
-                    match_kind TEXT NOT NULL,
-                    value TEXT NOT NULL,
-                    note TEXT,
-                    created_at_epoch_secs INTEGER NOT NULL,
-                    UNIQUE(match_kind, value)
-                );
-                INSERT INTO malware_whitelist VALUES ('mwl:legacy:1', 'canonical_path', '/Users/demo/ok.sh', 'keep', 1700000000);
-                PRAGMA user_version = 3;
-                ",
-            )?;
-        }
-
-        {
-            let migrated = SqliteStorage::open(&db_path)?;
-            assert_eq!(migrated.list_malware_whitelist()?.len(), 1);
-            let _ = migrated.save_realtime_protection_config(RealtimeProtectionConfig {
-                enabled: true,
-                ..Default::default()
-            })?;
-        }
-
-        {
-            let reopened = SqliteStorage::open(&db_path)?;
-            assert!(reopened.load_realtime_protection_config()?.enabled);
-            let raw = Connection::open(&db_path)?;
-            let version: i32 = raw.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            assert_eq!(version, crate::schema::SCHEMA_VERSION);
-        }
-        Ok(())
-    }
-}
+#[path = "realtime_protection_store_tests.rs"]
+mod tests;

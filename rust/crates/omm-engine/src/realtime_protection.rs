@@ -40,6 +40,12 @@ impl RealtimeMonitorSession {
     pub(crate) fn stop(&mut self) {
         self.handle.stop();
     }
+
+    /// 清除指定路径与哈希对应的去重冷却记录，保证隔离或处置后重投威胁立即再次触发告警。
+    pub(crate) fn clear_emitted_alert_for_target(&self, file_path: &str, sha256_hex: &str) {
+        self.handle
+            .clear_emitted_alert_for_target(file_path, sha256_hex);
+    }
 }
 
 /// 在增量扫描退出或被提前丢弃时自动置位取消标志并清理登记表的 RAII 守卫。
@@ -65,11 +71,16 @@ impl OhMyMacEngine {
         self.persistent_store.load_realtime_protection_config()
     }
 
-    /// 严格校验、钳位并持久化实时防护配置；若监控正在运行则自动同步停止或重启以应用新配置。
+    /// 严格校验、钳位并持久化实时防护配置；仅在监听参数实际变更时重启监控，避免无关选项重置实时计数。
     pub fn save_realtime_protection_config(
         &self,
         config: RealtimeProtectionConfig,
     ) -> Result<RealtimeProtectionConfig, DomainError> {
+        let _lifecycle = self
+            .realtime_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = self.persistent_store.load_realtime_protection_config()?;
         let saved = self
             .persistent_store
             .save_realtime_protection_config(config)?;
@@ -79,11 +90,11 @@ impl OhMyMacEngine {
             .map(|guard| guard.is_some())
             .unwrap_or(false);
         if was_running {
-            if saved.enabled {
-                let _ = self.stop_realtime_protection()?;
-                let _ = self.start_realtime_protection()?;
-            } else {
-                let _ = self.stop_realtime_protection()?;
+            if !saved.enabled {
+                self.stop_realtime_protection_locked();
+            } else if watcher_config_changed(&previous, &saved) {
+                self.stop_realtime_protection_locked();
+                self.start_realtime_protection_locked()?;
             }
         }
         Ok(saved)
@@ -91,13 +102,66 @@ impl OhMyMacEngine {
 
     /// 启动实时恶意软件监控会话（若已运行则幂等返回当前实时状态），沙盒引擎自动隔离宿主机主目录。
     pub fn start_realtime_protection(&self) -> Result<RealtimeProtectionStatus, DomainError> {
+        {
+            let _lifecycle = self
+                .realtime_lifecycle_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.start_realtime_protection_locked()?;
+        }
+        self.realtime_protection_status()
+    }
+
+    /// 优雅停止当前活跃的实时恶意软件监控会话并返回最新状态快照。
+    pub fn stop_realtime_protection(&self) -> Result<RealtimeProtectionStatus, DomainError> {
+        {
+            let _lifecycle = self
+                .realtime_lifecycle_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.stop_realtime_protection_locked();
+        }
+        self.realtime_protection_status()
+    }
+
+    /// 在规则热更新或误报白名单变更后平滑重载正在运行的实时监控会话。
+    pub(crate) fn reload_realtime_monitor_if_running(&self) {
+        let _lifecycle = self
+            .realtime_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let is_running = self
+            .realtime_monitor
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        if !is_running {
+            return;
+        }
+        self.stop_realtime_protection_locked();
+        if let Err(err) = self.start_realtime_protection_locked() {
+            tracing::warn!(error = %err, "failed to reload realtime malware monitor");
+        }
+    }
+
+    /// 清除当前活跃监控管线中指定目标的告警去重冷却状态，避免隔离后重投样本被静默抑制。
+    pub(crate) fn clear_realtime_dedup_for_target(&self, file_path: &str, sha256_hex: &str) {
+        if let Ok(guard) = self.realtime_monitor.lock()
+            && let Some(ref session) = *guard
+        {
+            session.clear_emitted_alert_for_target(file_path, sha256_hex);
+        }
+    }
+
+    /// 在持有生命周期互斥锁前提下执行实时监控会话启动逻辑。
+    fn start_realtime_protection_locked(&self) -> Result<(), DomainError> {
         let already_running = self
             .realtime_monitor
             .lock()
             .map(|guard| guard.is_some())
             .unwrap_or(false);
         if already_running {
-            return self.realtime_protection_status();
+            return Ok(());
         }
 
         let mut protection_config = self.persistent_store.load_realtime_protection_config()?;
@@ -137,15 +201,12 @@ impl OhMyMacEngine {
                 provider: "protection".to_string(),
                 message: "realtime monitor mutex poisoned".to_string(),
             })?;
-        if guard.is_none() {
-            *guard = Some(RealtimeMonitorSession { handle });
-        }
-        drop(guard);
-        self.realtime_protection_status()
+        *guard = Some(RealtimeMonitorSession { handle });
+        Ok(())
     }
 
-    /// 优雅停止当前活跃的实时恶意软件监控会话并返回最新状态快照。
-    pub fn stop_realtime_protection(&self) -> Result<RealtimeProtectionStatus, DomainError> {
+    /// 在持有生命周期互斥锁前提下取出活跃会话并在释放状态锁后优雅停止。
+    fn stop_realtime_protection_locked(&self) {
         let taken = self
             .realtime_monitor
             .lock()
@@ -154,7 +215,6 @@ impl OhMyMacEngine {
         if let Some(mut session) = taken {
             session.stop();
         }
-        self.realtime_protection_status()
     }
 
     /// 返回当前实时防护运行状态、监听目录数、事件统计、活跃告警数及最近增量扫描摘要。
@@ -198,12 +258,21 @@ impl OhMyMacEngine {
             .list_realtime_alerts(limit, active_only)
     }
 
-    /// 将指定实时威胁告警标记为已确认忽略。
+    /// 将指定实时威胁告警标记为已确认忽略，并清理对应活跃去重冷却状态。
     pub fn acknowledge_realtime_alert(&self, alert_id: &str) -> Result<bool, DomainError> {
-        self.persistent_store.acknowledge_realtime_alert(alert_id)
+        let target = self
+            .persistent_store
+            .list_realtime_alerts(ALERT_LOOKUP_LIMIT, false)?
+            .into_iter()
+            .find(|item| item.id == alert_id.trim());
+        let updated = self.persistent_store.acknowledge_realtime_alert(alert_id)?;
+        if updated && let Some(alert) = target {
+            self.clear_realtime_dedup_for_target(&alert.threat.file_path, &alert.threat.sha256_hex);
+        }
+        Ok(updated)
     }
 
-    /// 对指定实时告警指向的威胁文件执行安全守卫校验与一键 0700 隔离并同步更新告警状态。
+    /// 对指定实时告警指向的威胁文件执行安全守卫与 SHA-256 TOCTOU 复验后一键 0700 隔离。
     pub fn quarantine_realtime_alert(
         &self,
         alert_id: &str,
@@ -231,6 +300,7 @@ impl OhMyMacEngine {
             family: alert.threat.family,
             severity: alert.threat.severity,
             reason: format!("实时防护一键隔离：{}", alert.threat.description),
+            expected_sha256_hex: Some(alert.threat.sha256_hex),
         })?;
         let _ = self
             .persistent_store
@@ -317,6 +387,11 @@ impl OhMyMacEngine {
             }
         };
 
+        if !output.evicted_cache_paths.is_empty() {
+            let _ = self
+                .persistent_store
+                .remove_incremental_cache_paths(&output.evicted_cache_paths)?;
+        }
         let total_cache_entries = self
             .persistent_store
             .upsert_incremental_cache_batch(&output.updated_cache_entries)?;
@@ -380,6 +455,17 @@ impl OhMyMacEngine {
         )
         .len() as u32
     }
+}
+
+/// 判断实时防护配置变更是否影响底层监听流或限流过滤参数，用于避免无关设置重置运行统计。
+fn watcher_config_changed(
+    previous: &RealtimeProtectionConfig,
+    next: &RealtimeProtectionConfig,
+) -> bool {
+    previous.watch_paths != next.watch_paths
+        || previous.excluded_dir_names != next.excluded_dir_names
+        || previous.debounce_ms != next.debounce_ms
+        || previous.max_files_per_sec != next.max_files_per_sec
 }
 
 /// 返回当前目标平台对应的实时监控后端默认名称。

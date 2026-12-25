@@ -2557,6 +2557,8 @@
 "malware.realtime.alert.quarantineNow" = "One-Click Quarantine";
 "malware.realtime.alert.inspectDetails" = "Inspect Details";
 "malware.realtime.alert.dismiss" = "Dismiss";
+"malware.realtime.quietAlert.summary" = "%lld quiet alert(s) recorded (auto-notify off)";
+"malware.realtime.quietAlert.review" = "Review";
 "malware.realtime.detail.title" = "Real-Time Threat Alert Details";
 "malware.realtime.detail.subtitle" = "Review matched indicators, SHA-256 digest, and safety guard status before isolating or whitelisting.";
 "malware.realtime.detail.filePath" = "File Path";

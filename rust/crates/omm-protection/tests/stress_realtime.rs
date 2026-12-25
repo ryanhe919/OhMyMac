@@ -153,3 +153,68 @@ fn stress_realtime_rate_limiter_throttles_distinct_flood_and_stops_cleanly() -> 
     assert!(!handle.status().is_running);
     Ok(())
 }
+
+/// 验证 60 个真实非排除文件（末尾放置 EICAR 威胁）在 20 文件/秒限流下全部按节奏扫描，零静默漏报与规避。
+#[test]
+fn stress_realtime_60_file_burst_paces_all_files_and_catches_last_eicar() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+
+    let mut burst_paths = Vec::with_capacity(60);
+    for idx in 0..59 {
+        let p = downloads.join(format!("genuine_{idx:03}.txt"));
+        fs::write(&p, format!("benign downloaded document #{idx}"))?;
+        burst_paths.push(p);
+    }
+    let last_eicar = downloads.join("genuine_059_eicar.com");
+    fs::write(&last_eicar, hex_decode(&EICAR_STRESS_RT_HEX.concat())?)?;
+    burst_paths.push(last_eicar.clone());
+
+    let alerts: Arc<Mutex<Vec<RealtimeMalwareAlert>>> = Arc::new(Mutex::new(Vec::new()));
+    let alerts_cb = Arc::clone(&alerts);
+    let mut handle = RealtimeMonitorHandle::start(
+        RealtimeMonitorConfig {
+            protection_config: RealtimeProtectionConfig {
+                enabled: true,
+                periodic_frequency: PeriodicScanFrequency::Off,
+                watch_paths: vec![downloads.to_string_lossy().to_string()],
+                excluded_dir_names: Vec::new(),
+                debounce_ms: 50,
+                max_files_per_sec: 20,
+                auto_notify: true,
+            },
+            scan_config: MalwareScanConfig::for_sandbox(root.clone(), root.join("rules")),
+            whitelist: Vec::new(),
+            enable_os_watcher: false,
+        },
+        Arc::new(move |alert| {
+            if let Ok(mut guard) = alerts_cb.lock() {
+                guard.push(alert);
+            }
+        }),
+    )?;
+
+    handle.submit_synthetic_events(&burst_paths);
+    assert!(
+        handle.wait_until_idle(Duration::from_secs(12)),
+        "60-file paced burst should drain cleanly without deadlock"
+    );
+
+    let status = handle.status();
+    assert_eq!(status.files_scanned, 60);
+    assert!(
+        status.events_rate_limited > 0,
+        "expected token bucket pacing counter to record rate limiting"
+    );
+    assert_eq!(status.threats_detected, 1);
+
+    let captured = alerts.lock().map_err(|_| "alerts mutex poisoned")?.clone();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].threat.file_path, last_eicar.to_string_lossy());
+
+    handle.stop();
+    assert!(!handle.status().is_running);
+    Ok(())
+}

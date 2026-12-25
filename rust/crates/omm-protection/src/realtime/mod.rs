@@ -104,6 +104,12 @@ impl RealtimeMonitorHandle {
         self.pipeline.submit_paths(paths);
     }
 
+    /// 清除指定路径或哈希在实时管线冷却去重表中的记录，确保隔离后再次落地的同名威胁立即触发新告警。
+    pub fn clear_emitted_alert_for_target(&self, file_path: &str, sha256_hex: &str) {
+        self.pipeline
+            .clear_emitted_alert_for_target(file_path, sha256_hex);
+    }
+
     /// 阻塞等待当前去抖动队列与在途查杀全部排空或达到超时上限。
     pub fn wait_until_idle(&self, timeout: Duration) -> bool {
         self.pipeline.wait_until_idle(timeout)

@@ -85,17 +85,18 @@ struct RealtimeProtectionUnitTests {
       clock: { clock.now() }
     )
 
-    coordinator.startIfEnabled()
+    await coordinator.startIfEnabled()
     #expect(!coordinator.status.isRunning)
+    #expect(coordinator.config.periodicFrequency == .off)
     #expect(engine.realtimeProtectionMock.recordedLifecycleCalls().starts == 0)
     #expect(!coordinator.isPeriodicScanDue())
 
-    coordinator.setRealtimeEnabled(true)
+    await coordinator.setRealtimeEnabled(true)
     #expect(coordinator.config.enabled)
     #expect(coordinator.status.isRunning)
     #expect(engine.realtimeProtectionMock.recordedLifecycleCalls().starts == 1)
 
-    coordinator.setPeriodicFrequency(.every6Hours)
+    await coordinator.setPeriodicFrequency(.every6Hours)
     #expect(coordinator.config.periodicFrequency == .every6Hours)
     #expect(coordinator.isPeriodicScanDue())
 
@@ -115,9 +116,45 @@ struct RealtimeProtectionUnitTests {
     #expect(secondReport != nil)
     #expect(engine.realtimeProtectionMock.recordedIncrementalScanCalls() == 2)
 
-    coordinator.stop()
+    await coordinator.stop()
     #expect(!coordinator.status.isRunning)
     #expect(engine.realtimeProtectionMock.recordedLifecycleCalls().stops >= 1)
+  }
+
+  /// 验证实时告警同步能即时更新活跃告警集合，且自动通知钩子严格受 `autoNotify` 配置控制。
+  @Test("Coordinator live alert sync surfaces new alerts and honors autoNotify toggle")
+  @MainActor
+  func coordinatorLiveAlertSyncAndAutoNotifyHook() async {
+    let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
+    var notifiedBatches: [[RealtimeMalwareAlert]] = []
+    let coordinator = RealtimeProtectionCoordinator(
+      engine: engine,
+      sleep: { _ in throw CancellationError() },
+      onAutoNotifyAlerts: { batch in
+        notifiedBatches.append(batch)
+      }
+    )
+
+    await coordinator.setRealtimeEnabled(true)
+    #expect(coordinator.config.autoNotify)
+    #expect(coordinator.activeAlerts.isEmpty)
+
+    let sampleAlerts = MockOhMyMacEngine.makeSampleRealtimeAlerts()
+    engine.realtimeProtectionMock.configure(alerts: [sampleAlerts[0]])
+    await coordinator.pollAlertsOnce()
+    #expect(coordinator.activeAlerts.count == 1)
+    #expect(notifiedBatches.count == 1)
+    #expect(notifiedBatches[0].first?.id == sampleAlerts[0].id)
+
+    await coordinator.setAutoNotify(false)
+    #expect(!coordinator.config.autoNotify)
+
+    engine.realtimeProtectionMock.configure(alerts: sampleAlerts)
+    await coordinator.pollAlertsOnce()
+    #expect(coordinator.activeAlerts.count == 2)
+    #expect(notifiedBatches.count == 1)
+
+    await coordinator.stop()
   }
 
   /// 验证真实 Rust 内存引擎经由 UniFFI 完成配置持久化、隔离沙盒增量扫描未改跳过与实时告警一键隔离。

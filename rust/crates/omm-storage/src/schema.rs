@@ -7,7 +7,7 @@ use std::time::Duration;
 use omm_domain::DomainError;
 use rusqlite::Connection;
 
-pub(crate) const SCHEMA_VERSION: i32 = 4; // 当前 SQLite 数据库结构版本号
+pub(crate) const SCHEMA_VERSION: i32 = 5; // 当前 SQLite 数据库结构版本号
 const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000; // 数据库锁等待超时毫秒数
 const DB_DIR_MODE: u32 = 0o700; // 数据库父目录权限位
 const DB_FILE_MODE: u32 = 0o600; // 数据库文件权限位
@@ -122,6 +122,12 @@ CREATE INDEX IF NOT EXISTS idx_malware_realtime_alerts_detected
     ON malware_realtime_alerts (detected_at_epoch_secs DESC, id DESC);
 ";
 
+const MIGRATION_V5_SQL: &str = // 版本 5 增量扫描缓存补充亚秒纳秒修改时间戳列消除同秒覆盖盲区
+    "
+ALTER TABLE malware_incremental_cache
+    ADD COLUMN mtime_nanos INTEGER NOT NULL DEFAULT 0;
+";
+
 /// 返回默认持久化数据库文件路径。
 pub fn default_db_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
@@ -182,6 +188,9 @@ pub fn configure_and_migrate(
         }
         if current_version < 4 {
             tx.execute_batch(MIGRATION_V4_SQL).map_err(map_sqlite_err)?;
+        }
+        if current_version < 5 {
+            tx.execute_batch(MIGRATION_V5_SQL).map_err(map_sqlite_err)?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(map_sqlite_err)?;

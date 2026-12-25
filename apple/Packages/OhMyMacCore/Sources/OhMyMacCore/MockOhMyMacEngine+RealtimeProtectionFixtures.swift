@@ -93,6 +93,27 @@ public final class MockRealtimeProtectionState: @unchecked Sendable {
   public func recordedLifecycleCalls() -> (starts: Int, stops: Int) {
     lock.withLock { (startCalls, stopCalls) }
   }
+
+  /// 将匹配指定路径或 SHA-256 摘要的模拟实时告警同步标记为已处置或已隔离，与 Rust 持久化引擎保持一致。
+  public func markAlertsResolved(filePath: String, sha256Hex: String, quarantined: Bool) {
+    let lowerPath = filePath.lowercased()
+    let lowerHash = sha256Hex.lowercased()
+    lock.withLock {
+      alerts = alerts.map { alert in
+        let pathMatches = !lowerPath.isEmpty && alert.threat.filePath.lowercased() == lowerPath
+        let hashMatches = !lowerHash.isEmpty && alert.threat.sha256Hex.lowercased() == lowerHash
+        guard pathMatches || hashMatches else { return alert }
+        return RealtimeMalwareAlert(
+          id: alert.id,
+          threat: alert.threat,
+          source: alert.source,
+          detectedAtEpochSecs: alert.detectedAtEpochSecs,
+          acknowledged: true,
+          quarantined: alert.quarantined || quarantined
+        )
+      }
+    }
+  }
 }
 
 extension MockOhMyMacEngine {

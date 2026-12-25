@@ -110,5 +110,43 @@ struct RealtimeProtectionStoreTests {
       autoScanOnAppear: false
     )
     #expect(protectionStore.totalProtectionBadgeCount == alerts.count)
+    #expect(malwareStore.threatCount == alerts.count)
+    #expect(malwareStore.quarantinableThreatCount == alerts.count)
+  }
+
+  /// 验证设置页与恶意软件工作台共享同一协调器时，跨视图修改频率/自动通知与实时开关绝不相互覆盖配置。
+  @Test("Shared RealtimeProtectionCoordinator prevents Settings and MalwareStore config clobbering")
+  func sharedCoordinatorPreventsConfigClobberingAndSyncsAlerts() async {
+    let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
+    let sharedCoordinator = RealtimeProtectionCoordinator(
+      engine: engine,
+      sleep: { _ in throw CancellationError() }
+    )
+    let store = MalwareStore(
+      engine: engine,
+      realtimeCoordinator: sharedCoordinator,
+      autoLoadOnAppear: false
+    )
+
+    await sharedCoordinator.setPeriodicFrequency(.weekly)
+    await sharedCoordinator.setAutoNotify(false)
+    #expect(store.realtimeConfig.periodicFrequency == .weekly)
+    #expect(!store.realtimeConfig.autoNotify)
+
+    await store.setRealtimeMonitoringEnabled(true)
+    #expect(sharedCoordinator.config.enabled)
+    #expect(sharedCoordinator.status.isRunning)
+    #expect(sharedCoordinator.config.periodicFrequency == .weekly)
+    #expect(!sharedCoordinator.config.autoNotify)
+    #expect(store.realtimeConfig == sharedCoordinator.config)
+
+    let alerts = MockOhMyMacEngine.makeSampleRealtimeAlerts()
+    engine.realtimeProtectionMock.configure(alerts: alerts)
+    await sharedCoordinator.pollAlertsOnce()
+    #expect(store.activeRealtimeAlerts.count == 2)
+    #expect(store.threatCount == 2)
+    #expect(store.quarantinableThreatCount == 2)
+
+    await sharedCoordinator.stop()
   }
 }

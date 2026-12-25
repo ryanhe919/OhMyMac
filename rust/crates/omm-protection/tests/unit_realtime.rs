@@ -3,10 +3,9 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use omm_domain::{
     IncrementalCacheEntry, IncrementalScanRequest, MalwareSeverity, PeriodicScanFrequency,
@@ -233,10 +232,171 @@ fn unit_incremental_scan_skips_unmodified_and_rescans_on_change_or_rule_update()
     Ok(())
 }
 
+/// 验证文件名为 `build` 或 `target` 的常规恶意文件不会被目录排除规则误跳过，而子目录 `target/` 仍被排除。
+#[test]
+fn unit_realtime_detects_malicious_regular_files_named_build_or_target() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let downloads = root.join("Downloads");
+    let nested_target = downloads.join("project/target");
+    fs::create_dir_all(&nested_target)?;
+
+    let eicar = decode_eicar()?;
+    let file_named_build = downloads.join("build");
+    let file_named_target = downloads.join("target");
+    let dir_target_child = nested_target.join("foo.o");
+    fs::write(&file_named_build, &eicar)?;
+    fs::write(&file_named_target, &eicar)?;
+    fs::write(&dir_target_child, &eicar)?;
+
+    let alerts: Arc<Mutex<Vec<RealtimeMalwareAlert>>> = Arc::new(Mutex::new(Vec::new()));
+    let alerts_cb = Arc::clone(&alerts);
+    let mut handle = RealtimeMonitorHandle::start(
+        RealtimeMonitorConfig {
+            protection_config: RealtimeProtectionConfig {
+                enabled: true,
+                periodic_frequency: PeriodicScanFrequency::Off,
+                watch_paths: vec![downloads.to_string_lossy().to_string()],
+                excluded_dir_names: Vec::new(),
+                debounce_ms: 60,
+                max_files_per_sec: 100,
+                auto_notify: true,
+            },
+            scan_config: MalwareScanConfig::for_sandbox(root.clone(), root.join("rules")),
+            whitelist: Vec::new(),
+            enable_os_watcher: false,
+        },
+        Arc::new(move |alert| {
+            if let Ok(mut guard) = alerts_cb.lock() {
+                guard.push(alert);
+            }
+        }),
+    )?;
+
+    handle.submit_synthetic_events(&[
+        file_named_build.clone(),
+        file_named_target.clone(),
+        dir_target_child,
+    ]);
+    assert!(handle.wait_until_idle(Duration::from_secs(5)));
+
+    let status = handle.status();
+    assert_eq!(status.events_excluded, 1);
+    assert_eq!(status.files_scanned, 2);
+    assert_eq!(status.threats_detected, 2);
+
+    let captured = alerts.lock().map_err(|_| "alerts mutex poisoned")?.clone();
+    assert_eq!(captured.len(), 2);
+    let paths: Vec<String> = captured.into_iter().map(|a| a.threat.file_path).collect();
+    assert!(paths.contains(&file_named_build.to_string_lossy().to_string()));
+    assert!(paths.contains(&file_named_target.to_string_lossy().to_string()));
+    handle.stop();
+    Ok(())
+}
+
+/// 验证同秒等长文件被篡改为恶意载荷时亚秒纳秒戳触发复检，同时驱逐过时洁净缓存且缓存计数不重复累加。
+#[test]
+fn unit_incremental_detects_subsecond_same_size_overwrite_and_evicts_cache() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+
+    let eicar = decode_eicar()?;
+    let sample = downloads.join("swap_target.dat");
+    fs::write(&sample, vec![b'A'; eicar.len()])?;
+
+    let scan_cfg = MalwareScanConfig::for_sandbox(root.clone(), root.join("rules"));
+    let request = IncrementalScanRequest {
+        custom_paths: vec![downloads.to_string_lossy().to_string()],
+        include_default_targets: false,
+    };
+    let cancel = AtomicBool::new(false);
+
+    let pass1 = run_inc_pass(&scan_cfg, &request, HashMap::new(), &cancel)?;
+    assert_eq!(pass1.report.scan_report.scanned_file_count, 1);
+    assert_eq!(pass1.report.cache_entries_count, 1);
+    assert!(pass1.evicted_cache_paths.is_empty());
+
+    let mut cache: HashMap<String, IncrementalCacheEntry> = pass1
+        .updated_cache_entries
+        .into_iter()
+        .map(|entry| (entry.canonical_path.clone(), entry))
+        .collect();
+    let canonical_sample = sample.to_string_lossy().to_string();
+    fs::write(&sample, &eicar)?;
+    if let Some(entry) = cache.get_mut(&canonical_sample) {
+        entry.mtime_nanos = entry.mtime_nanos.wrapping_add(1);
+    }
+
+    let pass2 = run_inc_pass(&scan_cfg, &request, cache, &cancel)?;
+    assert_eq!(pass2.report.skipped_unmodified_count, 0);
+    assert_eq!(pass2.report.scan_report.scanned_file_count, 1);
+    assert_eq!(pass2.report.scan_report.threats.len(), 1);
+    assert_eq!(pass2.evicted_cache_paths, vec![canonical_sample]);
+    assert_eq!(pass2.report.cache_entries_count, 0);
+    Ok(())
+}
+
+/// 验证已触发告警的目标在隔离清除去重状态后若再次被投递，会立即再次产生新的实时威胁告警。
+#[test]
+fn unit_realtime_redropped_threat_after_clear_fires_fresh_alert() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+
+    let eicar = decode_eicar()?;
+    let target = downloads.join("redrop_eicar.com");
+    fs::write(&target, &eicar)?;
+
+    let alerts: Arc<Mutex<Vec<RealtimeMalwareAlert>>> = Arc::new(Mutex::new(Vec::new()));
+    let alerts_cb = Arc::clone(&alerts);
+    let mut handle = RealtimeMonitorHandle::start(
+        RealtimeMonitorConfig {
+            protection_config: RealtimeProtectionConfig {
+                enabled: true,
+                periodic_frequency: PeriodicScanFrequency::Off,
+                watch_paths: vec![downloads.to_string_lossy().to_string()],
+                excluded_dir_names: Vec::new(),
+                debounce_ms: 50,
+                max_files_per_sec: 100,
+                auto_notify: true,
+            },
+            scan_config: MalwareScanConfig::for_sandbox(root.clone(), root.join("rules")),
+            whitelist: Vec::new(),
+            enable_os_watcher: false,
+        },
+        Arc::new(move |alert| {
+            if let Ok(mut guard) = alerts_cb.lock() {
+                guard.push(alert);
+            }
+        }),
+    )?;
+
+    handle.submit_synthetic_events(std::slice::from_ref(&target));
+    assert!(handle.wait_until_idle(Duration::from_secs(4)));
+    let first = alerts.lock().map_err(|_| "alerts mutex poisoned")?.clone();
+    assert_eq!(first.len(), 1);
+
+    fs::remove_file(&target)?;
+    handle.clear_emitted_alert_for_target(&first[0].threat.file_path, &first[0].threat.sha256_hex);
+    fs::write(&target, &eicar)?;
+    handle.submit_synthetic_events(std::slice::from_ref(&target));
+    assert!(handle.wait_until_idle(Duration::from_secs(4)));
+
+    let all = alerts.lock().map_err(|_| "alerts mutex poisoned")?.clone();
+    assert_eq!(all.len(), 2);
+    handle.stop();
+    Ok(())
+}
+
 /// 在 macOS 平台启动真实 CoreServices FSEvents 监听流，验证外部进程写入沙盒目录触发实时告警并优雅退出。
 #[cfg(target_os = "macos")]
 #[test]
 fn unit_macos_fsevents_real_tempdir_delivers_external_write_alert() -> TestResult {
+    use std::path::PathBuf;
+    use std::time::Instant;
     let tmp = tempfile::tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
     let watch_dir = root.join("Downloads");

@@ -125,6 +125,20 @@ def _check_rust_constants(
       errors.append(f"{rel}:{line_no}: Rust 常量 '{const_name}' 缺少中文行内说明注释")
 
 
+def _is_foreign_link_decl(raw_lines: list[str], decl_idx: int) -> bool:
+  """判断声明前紧邻的属性中是否包含 C ABI 外部符号绑定 #[link_name = ...]。"""
+  idx = decl_idx - 1
+  while idx >= 0:
+    stripped = raw_lines[idx].strip()
+    if stripped.startswith("#[link_name"):
+      return True
+    if stripped.startswith("#[") or stripped.startswith("///"):
+      idx -= 1
+      continue
+    break
+  return False
+
+
 def _check_rust_functions(
     rel: Path,
     raw_lines: list[str],
@@ -144,12 +158,13 @@ def _check_rust_functions(
       errors.append(f"{rel}:{line_no}: Rust 函数 '{func_name}' 必须使用 snake_case 命名")
     if not _has_preceding_rust_doc(raw_lines, idx):
       errors.append(f"{rel}:{line_no}: Rust 函数 '{func_name}' 缺少中文功能注释")
+    span = find_block_span(code_lines, idx)
+    is_foreign_abi = span is None and _is_foreign_link_decl(raw_lines, idx)
     param_count = count_signature_params(code_lines, idx, "rust")
-    if param_count > MAX_FUNC_PARAMS:
+    if not is_foreign_abi and param_count > MAX_FUNC_PARAMS:
       errors.append(
           f"{rel}:{line_no}: Rust 函数 '{func_name}' 参数数量 {param_count} 超过上限 {MAX_FUNC_PARAMS}"
       )
-    span = find_block_span(code_lines, idx)
     if span is None:
       continue
     body_start, body_end = span

@@ -40,12 +40,14 @@ pub struct IncrementalScanInput {
     pub existing_cache: HashMap<String, IncrementalCacheEntry>,
 }
 
-/// 封装后台增量扫描完成后的汇总报告与待批量落盘的新洁净缓存条目。
+/// 封装后台增量扫描完成后的汇总报告、待批量落盘的新洁净缓存条目与需驱逐的失效缓存路径。
 pub struct IncrementalScanOutput {
     /// 面向界面、FFI 与 CLI 的增量扫描报告。
     pub report: IncrementalScanReport,
     /// 本次新核验通过且需批量更新至持久化缓存的洁净文件条目。
     pub updated_cache_entries: Vec<IncrementalCacheEntry>,
+    /// 本次检出威胁后必须从洁净增量缓存中立即驱逐的规范路径列表。
+    pub evicted_cache_paths: Vec<String>,
 }
 
 /// 聚合单次增量扫描过程中的过滤规则、缓存表、环路守卫与统计计数器。
@@ -60,6 +62,7 @@ struct IncrementalContext<'a> {
     threats: Vec<MalwareThreat>,
     new_alerts: Vec<RealtimeMalwareAlert>,
     updated_cache_entries: Vec<IncrementalCacheEntry>,
+    evicted_cache_paths: Vec<String>,
     scanned_file_count: u64,
     skipped_unmodified_count: u64,
     skipped_whitelisted_count: u64,
@@ -102,6 +105,7 @@ pub fn scan_malware_incremental(
         threats: Vec::new(),
         new_alerts: Vec::new(),
         updated_cache_entries: Vec::new(),
+        evicted_cache_paths: Vec::new(),
         scanned_file_count: 0,
         skipped_unmodified_count: 0,
         skipped_whitelisted_count: 0,
@@ -134,8 +138,15 @@ pub fn scan_malware_incremental(
         scanned_at_epoch_secs: scanned_at,
     };
 
-    let estimated_cache_count =
-        (input.existing_cache.len() + ctx.updated_cache_entries.len()) as u64;
+    let mut distinct_keys: HashSet<&str> =
+        input.existing_cache.keys().map(String::as_str).collect();
+    for evicted in &ctx.evicted_cache_paths {
+        distinct_keys.remove(evicted.as_str());
+    }
+    for updated in &ctx.updated_cache_entries {
+        distinct_keys.insert(updated.canonical_path.as_str());
+    }
+    let estimated_cache_count = distinct_keys.len() as u64;
     let report = IncrementalScanReport {
         scan_report,
         skipped_unmodified_count: ctx.skipped_unmodified_count,
@@ -147,6 +158,7 @@ pub fn scan_malware_incremental(
     Ok(IncrementalScanOutput {
         report,
         updated_cache_entries: ctx.updated_cache_entries,
+        evicted_cache_paths: ctx.evicted_cache_paths,
     })
 }
 
@@ -257,10 +269,11 @@ fn inspect_incremental_file(
         return Ok(());
     }
 
-    let mtime_secs = metadata_mtime_secs(meta);
+    let (mtime_secs, mtime_nanos) = metadata_mtime_secs_nanos(meta);
     let file_size = meta.len();
     if let Some(cached) = ctx.existing_cache.get(&canonical_str)
         && cached.mtime_secs == mtime_secs
+        && cached.mtime_nanos == mtime_nanos
         && cached.file_size == file_size
         && cached.rule_version == ctx.ruleset.version
     {
@@ -318,6 +331,7 @@ fn inspect_incremental_file(
             acknowledged: false,
             quarantined: false,
         };
+        ctx.evicted_cache_paths.push(canonical_str);
         ctx.threats.push(threat);
         ctx.new_alerts.push(alert);
         return Ok(());
@@ -326,6 +340,7 @@ fn inspect_incremental_file(
     ctx.updated_cache_entries.push(IncrementalCacheEntry {
         canonical_path: canonical_str,
         mtime_secs,
+        mtime_nanos,
         file_size: actual_size,
         rule_version: ctx.ruleset.version,
         last_scanned_epoch_secs: omm_scanner::now_epoch_secs(),
@@ -333,13 +348,17 @@ fn inspect_incremental_file(
     Ok(())
 }
 
-/// 从文件系统元数据中提取 Unix 秒级修改时间戳。
-fn metadata_mtime_secs(meta: &fs::Metadata) -> i64 {
+/// 从文件系统元数据中提取 Unix 秒级与亚秒纳秒级修改时间戳。
+fn metadata_mtime_secs_nanos(meta: &fs::Metadata) -> (i64, u32) {
     meta.modified()
         .ok()
         .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
-        .and_then(|dur| i64::try_from(dur.as_secs()).ok())
-        .unwrap_or(0)
+        .and_then(|dur| {
+            i64::try_from(dur.as_secs())
+                .ok()
+                .map(|secs| (secs, dur.subsec_nanos()))
+        })
+        .unwrap_or((0, 0))
 }
 
 /// 在类 Unix 平台上以 `(st_dev, st_ino)` 防护目录挂载环路。

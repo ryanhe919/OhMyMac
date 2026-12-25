@@ -64,7 +64,7 @@ public struct RealtimeProtectionConfig: Equatable, Hashable, Sendable, Codable {
   /// 初始化实时恶意软件监控偏好配置模型。
   public init(
     enabled: Bool = false,
-    periodicFrequency: PeriodicScanFrequency = .daily,
+    periodicFrequency: PeriodicScanFrequency = .off,
     watchPaths: [String] = [],
     excludedDirNames: [String] = [],
     debounceMs: UInt64 = RealtimeProtectionConfig.defaultDebounceMs,

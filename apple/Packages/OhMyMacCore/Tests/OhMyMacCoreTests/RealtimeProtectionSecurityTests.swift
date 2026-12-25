@@ -92,16 +92,28 @@ struct RealtimeProtectionSecurityTests {
     }
   }
 
-  /// 验证默认初始化的协调器在未显式启用前绝不自动启动监听或触发宿主机后台扫描。
-  @Test("Coordinator never auto-scans or auto-starts watcher when initialized disabled")
+  /// 验证默认初始化的协调器与新引擎配置均关闭自动后台扫描，绝不自动启动监听或触碰宿主机下载目录。
+  @Test("Coordinator and default config never auto-scan or auto-start watcher when disabled")
   @MainActor
-  func coordinatorNeverAutoScansWhenDisabled() {
+  func coordinatorNeverAutoScansWhenDisabled() async throws {
+    let rustEngine = try RustOhMyMacEngine(inMemory: true)
+    let defaultCfg = try rustEngine.realtimeProtectionConfig()
+    #expect(!defaultCfg.enabled)
+    #expect(defaultCfg.periodicFrequency == .off)
+
+    let defaultInc = try await rustEngine.scanMalwareIncremental(
+      IncrementalScanRequest(customPaths: [], includeDefaultTargets: true),
+      operationID: "swift-sec-default-sandbox"
+    )
+    #expect(defaultInc.scanReport.scannedFileCount == 0)
+
     let mockEngine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
     let coordinator = RealtimeProtectionCoordinator(
       engine: mockEngine,
       sleep: { _ in throw CancellationError() }
     )
     #expect(!coordinator.status.isRunning)
+    #expect(coordinator.config.periodicFrequency == .off)
     #expect(mockEngine.realtimeProtectionMock.recordedLifecycleCalls().starts == 0)
     #expect(mockEngine.realtimeProtectionMock.recordedIncrementalScanCalls() == 0)
   }

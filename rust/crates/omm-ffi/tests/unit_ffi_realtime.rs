@@ -113,3 +113,72 @@ async fn ffi_realtime_config_monitor_incremental_scan_and_alert_quarantine() -> 
     assert_eq!(cleared, 1);
     Ok(())
 }
+
+/// 验证默认关闭定期扫描、沙盒隔离不触碰宿主机目录、TOCTOU 替换拦截及已确认告警不被增量复扫复活。
+#[tokio::test]
+async fn ffi_realtime_defaults_toctou_swap_and_ack_persistence() -> TestResult {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
+    let default_cfg = handle.get_realtime_protection_config()?;
+    assert!(!default_cfg.enabled);
+    assert_eq!(
+        default_cfg.periodic_frequency,
+        FfiPeriodicScanFrequency::Off
+    );
+
+    let default_inc = handle
+        .scan_malware_incremental(
+            FfiIncrementalScanRequest {
+                custom_paths: Vec::new(),
+                include_default_targets: true,
+            },
+            Some("ffi-inc-sandbox-default".to_string()),
+        )
+        .await?;
+    assert_eq!(default_inc.scan_report.scanned_file_count, 0);
+
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+
+    let swap_file = downloads.join("swap_eicar.com");
+    let ack_file = downloads.join("ack_eicar.com");
+    let eicar = decode_hex_bytes(&EICAR_FFI_RT_HEX.concat())?;
+    fs::write(&swap_file, &eicar)?;
+    fs::write(&ack_file, &eicar)?;
+
+    let req = FfiIncrementalScanRequest {
+        custom_paths: vec![downloads.to_string_lossy().to_string()],
+        include_default_targets: false,
+    };
+    let pass1 = handle
+        .scan_malware_incremental(req.clone(), Some("ffi-inc-toctou-1".to_string()))
+        .await?;
+    assert_eq!(pass1.new_alerts.len(), 2);
+
+    let swap_alert = pass1
+        .new_alerts
+        .iter()
+        .find(|a| a.threat.file_path == swap_file.to_string_lossy())
+        .ok_or("missing swap alert")?;
+    let ack_alert = pass1
+        .new_alerts
+        .iter()
+        .find(|a| a.threat.file_path == ack_file.to_string_lossy())
+        .ok_or("missing ack alert")?;
+
+    let benign_replacement = b"legitimate replacement file written before quarantine";
+    fs::write(&swap_file, benign_replacement)?;
+    let swap_err = handle.quarantine_realtime_alert(swap_alert.id.clone());
+    assert!(matches!(swap_err, Err(FfiError::InvalidArgument { .. })));
+    assert_eq!(fs::read(&swap_file)?, benign_replacement);
+    assert!(handle.list_quarantine_entries()?.is_empty());
+
+    assert!(handle.acknowledge_realtime_alert(ack_alert.id.clone())?);
+    let _pass2 = handle
+        .scan_malware_incremental(req, Some("ffi-inc-toctou-2".to_string()))
+        .await?;
+    let active = handle.list_realtime_alerts(50, true)?;
+    assert!(!active.iter().any(|a| a.id == ack_alert.id));
+    Ok(())
+}

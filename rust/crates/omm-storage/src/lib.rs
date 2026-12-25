@@ -311,6 +311,13 @@ impl SqliteStorage {
         })
     }
 
+    /// 批量从增量扫描洁净缓存中剔除已检出威胁的过时路径记录。
+    pub fn remove_incremental_cache_paths(&self, paths: &[String]) -> Result<u64, DomainError> {
+        self.with_conn(|conn| {
+            realtime_protection_store::remove_incremental_cache_paths(conn, paths)
+        })
+    }
+
     /// 清空增量扫描洁净文件缓存并返回清除条目数。
     pub fn clear_incremental_cache(&self) -> Result<u64, DomainError> {
         self.with_conn(realtime_protection_store::clear_incremental_cache)

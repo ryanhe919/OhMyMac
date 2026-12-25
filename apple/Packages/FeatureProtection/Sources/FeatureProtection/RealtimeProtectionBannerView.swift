@@ -16,13 +16,17 @@ struct RealtimeProtectionBannerView: View {
       monitorStatusCard
 
       if !store.activeRealtimeAlerts.isEmpty {
-        liveAlertBanner
+        if store.realtimeConfig.autoNotify {
+          liveAlertBanner
+        } else {
+          quietAlertStrip
+        }
       }
     }
   }
 
   private var monitorStatusCard: some View {
-    let active = store.realtimeStatus.isRunning || store.realtimeConfig.enabled
+    let active = store.realtimeStatus.isRunning
     let accent = active ? Theme.safeEmerald : Theme.detail
     let skippedCount =
       store.lastIncrementalReport?.skippedUnmodifiedCount
@@ -122,7 +126,7 @@ struct RealtimeProtectionBannerView: View {
         Text(
           L10n.tr(
             "malware.realtime.card.subtitleActive",
-            Int64(max(store.realtimeStatus.watchedPathCount, 1)),
+            Int64(store.realtimeStatus.watchedPathCount),
             store.realtimeStatus.backendName
           )
         )
@@ -203,6 +207,39 @@ struct RealtimeProtectionBannerView: View {
           Text(L10n.tr("malware.realtime.alertBanner.moreCount", Int64(remaining)))
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(Theme.dangerCoral)
+        }
+      }
+    }
+  }
+
+  private var quietAlertStrip: some View {
+    let alerts = store.activeRealtimeAlerts
+    return GlassSurfaceCard(
+      padding: 10,
+      cornerRadius: 12,
+      tint: Theme.brewAmber,
+      isHighlighted: false
+    ) {
+      HStack(spacing: 8) {
+        Image(systemName: "bell.slash.fill")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(Theme.brewAmber)
+
+        Text(L10n.tr("malware.realtime.quietAlert.summary", Int64(alerts.count)))
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(Theme.ink)
+          .lineLimit(1)
+          .truncationMode(.tail)
+
+        Spacer(minLength: 6)
+
+        if let latest = alerts.first {
+          Button(L10n.tr("malware.realtime.quietAlert.review")) {
+            store.openRealtimeAlertDetail(latest)
+          }
+          .buttonStyle(MacButtonStyle(.secondary))
+          .disabled(store.hasActiveOperations)
+          .fixedSize()
         }
       }
     }

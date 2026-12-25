@@ -200,9 +200,12 @@ impl RealtimePathFilter {
             .find(|root| canonical == root.as_path() || canonical.starts_with(root))
     }
 
-    /// 判断相对路径中的任一目录或路径组件是否命中排除构建目录名称集合。
+    /// 判断相对路径的祖先目录组件是否命中排除构建目录名称集合（绝不误排同名叶常规文件）。
     fn relative_has_excluded_dir(&self, relative: &Path) -> bool {
-        for comp in relative.components() {
+        let Some(parent) = relative.parent() else {
+            return false;
+        };
+        for comp in parent.components() {
             if let Component::Normal(segment) = comp
                 && let Some(text) = segment.to_str()
                 && self.is_excluded_dir_name(text)

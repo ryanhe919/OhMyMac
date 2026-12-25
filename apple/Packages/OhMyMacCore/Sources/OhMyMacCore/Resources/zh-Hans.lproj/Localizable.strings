@@ -2557,6 +2557,8 @@
 "malware.realtime.alert.quarantineNow" = "一键隔离";
 "malware.realtime.alert.inspectDetails" = "查看详情";
 "malware.realtime.alert.dismiss" = "忽略";
+"malware.realtime.quietAlert.summary" = "已静默记录 %lld 项实时告警（自动横幅通知已关闭）";
+"malware.realtime.quietAlert.review" = "查看";
 "malware.realtime.detail.title" = "实时恶意软件威胁详情";
 "malware.realtime.detail.subtitle" = "核对命中的特征规则、完整 SHA-256 摘要与系统安全守卫状态后再执行隔离或加白。";
 "malware.realtime.detail.filePath" = "文件路径";

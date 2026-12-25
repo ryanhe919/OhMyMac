@@ -45,6 +45,7 @@ pub use malware_rules::{
     CompiledMalwareRuleSet, MaliciousHashRecord, MalwareRule, MalwareRuleSetPayload, RuleCondition,
     RuleEvaluationMatch, validate_ruleset_payload,
 };
+pub use malware_scan_io::{FileReadOutcome, read_file_and_full_sha256_bounded};
 pub use malware_scanner::{
     MAX_SCAN_FILE_BYTES, MalwareScanConfig, scan_malware, scan_malware_default,
     scan_smart_care_quick_malware,

@@ -56,8 +56,11 @@ struct OhMyMacApp: App {
         metrics?.start()
       }
       if !isRunningTests {
-        realtime?.startIfEnabled()
+        Task { await realtime?.startIfEnabled() }
       }
+    }
+    OhMyMacAppDelegate.onWillTerminate = { [weak realtime] in
+      realtime?.stopForTermination()
     }
 
     self.engine = resolvedEngine
@@ -73,6 +76,7 @@ struct OhMyMacApp: App {
     WindowGroup("OhMyMac", id: Self.mainWindowID) {
       RootSplitView(
         engine: engine,
+        realtimeCoordinator: realtimeCoordinator,
         updateManager: updateManager,
         screenCleaningCoordinator: screenCleaningCoordinator,
         menuBarPreferences: menuBarPreferences,

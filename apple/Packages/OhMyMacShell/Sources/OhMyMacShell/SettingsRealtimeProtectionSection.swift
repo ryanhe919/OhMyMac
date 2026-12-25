@@ -15,13 +15,8 @@ public struct SettingsRealtimeProtectionSection: View {
     self.coordinator = coordinator
   }
 
-  /// 使用核心引擎构造独立实时防护协调器以挂载于设置视图。
-  public init(engine: any OhMyMacEngineProtocol) {
-    self.coordinator = RealtimeProtectionCoordinator(engine: engine)
-  }
-
   private var isActive: Bool {
-    coordinator.status.isRunning || coordinator.config.enabled
+    coordinator.status.isRunning
   }
 
   public var body: some View {
@@ -78,11 +73,14 @@ public struct SettingsRealtimeProtectionSection: View {
         L10n.tr("settings.realtime.toggle.title"),
         isOn: Binding(
           get: { coordinator.config.enabled },
-          set: { coordinator.setRealtimeEnabled($0) }
+          set: { next in
+            Task { await coordinator.setRealtimeEnabled(next) }
+          }
         )
       )
       .labelsHidden()
       .toggleStyle(.switch)
+      .disabled(coordinator.isMutating)
     }
     .padding(.vertical, 9)
   }
@@ -101,7 +99,9 @@ public struct SettingsRealtimeProtectionSection: View {
         L10n.tr("settings.realtime.frequency.title"),
         selection: Binding(
           get: { coordinator.config.periodicFrequency },
-          set: { coordinator.setPeriodicFrequency($0) }
+          set: { next in
+            Task { await coordinator.setPeriodicFrequency(next) }
+          }
         )
       ) {
         ForEach(PeriodicScanFrequency.allCases) { option in
@@ -111,6 +111,7 @@ public struct SettingsRealtimeProtectionSection: View {
       .labelsHidden()
       .pickerStyle(.menu)
       .frame(width: 140)
+      .disabled(coordinator.isMutating)
     }
     .padding(.vertical, 9)
   }
@@ -129,11 +130,14 @@ public struct SettingsRealtimeProtectionSection: View {
         L10n.tr("settings.realtime.notify.title"),
         isOn: Binding(
           get: { coordinator.config.autoNotify },
-          set: { coordinator.setAutoNotify($0) }
+          set: { next in
+            Task { await coordinator.setAutoNotify(next) }
+          }
         )
       )
       .labelsHidden()
       .toggleStyle(.switch)
+      .disabled(coordinator.isMutating)
     }
     .padding(.vertical, 9)
   }

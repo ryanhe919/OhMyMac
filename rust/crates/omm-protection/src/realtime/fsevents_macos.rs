@@ -8,10 +8,12 @@ pub type RawPathsCallback = Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::ffi::{CStr, CString, c_char, c_double, c_long, c_void};
+    use std::ffi::{CStr, c_char, c_double, c_long, c_void};
+    use std::fs;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::ptr;
+    use std::sync::Arc;
 
     use omm_domain::DomainError;
 
@@ -29,6 +31,16 @@ mod imp {
     const FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER: u32 = 0x0000_0002; // 立即派发首条事件不等待批量延迟
     const FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF: u32 = 0x0000_0008; // 自动忽略当前进程自身写入触发的文件事件
     const FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS: u32 = 0x0000_0010; // 启用文件级精细事件上报
+    const FS_EVENT_FLAG_MUST_SCAN_SUBDIRS: u32 = 0x0000_0001; // 内核提示必须重扫受影响目录子项
+    const FS_EVENT_FLAG_USER_DROPPED: u32 = 0x0000_0002; // 用户态缓冲区溢出丢弃事件标志
+    const FS_EVENT_FLAG_KERNEL_DROPPED: u32 = 0x0000_0004; // 内核事件队列溢出丢弃事件标志
+    const FS_EVENT_FLAG_ITEM_CREATED: u32 = 0x0000_0100; // 文件或目录创建标志
+    const FS_EVENT_FLAG_ITEM_REMOVED: u32 = 0x0000_0200; // 文件或目录移除标志
+    const FS_EVENT_FLAG_ITEM_RENAMED: u32 = 0x0000_0800; // 文件或目录重命名标志
+    const FS_EVENT_FLAG_ITEM_MODIFIED: u32 = 0x0000_1000; // 文件内容修改标志
+    const FS_EVENT_FLAG_ITEM_IS_DIR: u32 = 0x0002_0000; // 事件目标为目录的标志位
+    const OVERFLOW_RESCAN_MAX_DEPTH: usize = 2; // 溢出恢复浅扫描的最大递归深度
+    const OVERFLOW_RESCAN_MAX_FILES: usize = 512; // 单次溢出恢复浅扫描最多采集的文件条数上限
     const QOS_CLASS_UTILITY: u32 = 0x11; // 后台低能耗串行 GCD 队列服务质量等级
     const FSEVENTS_LATENCY_SECS: c_double = 0.15; // FSEvents 内核事件合并默认延迟秒数
     const FSEVENTS_QUEUE_LABEL: &[u8] = b"com.ohmymac.malware.fsevents\0"; // 专用串行 GCD 监听队列标签
@@ -57,16 +69,6 @@ mod imp {
         *const u32,
         *const u64,
     );
-
-    type FsEventStreamCreateFn = unsafe extern "C" fn(
-        CfAllocatorRef,
-        FsEventStreamCallback,
-        *mut FsEventStreamContext,
-        CfArrayRef,
-        u64,
-        c_double,
-        u32,
-    ) -> FsEventStreamRef;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -99,6 +101,19 @@ mod imp {
 
     #[link(name = "CoreServices", kind = "framework")]
     unsafe extern "C" {
+        /// 直接通过编译期框架链接创建 macOS FSEvents 事件流对象。
+        #[allow(clippy::too_many_arguments)]
+        #[link_name = "FSEventStreamCreate"]
+        fn fs_event_stream_create(
+            allocator: CfAllocatorRef,
+            callback: FsEventStreamCallback,
+            context: *mut FsEventStreamContext,
+            paths_to_watch: CfArrayRef,
+            since_when: u64,
+            latency: c_double,
+            flags: u32,
+        ) -> FsEventStreamRef;
+
         /// 将 FSEventStream 绑定至指定串行 GCD 派发队列。
         #[link_name = "FSEventStreamSetDispatchQueue"]
         fn fs_event_stream_set_dispatch_queue(stream: FsEventStreamRef, queue: DispatchQueueRef);
@@ -149,23 +164,22 @@ mod imp {
         fn dispatch_release(object: DispatchQueueRef);
     }
 
-    /// 供 FSEvents C 回调借用的堆分配上下文载荷，在流彻底释放并排空队列后安全回收。
+    /// 供 FSEvents 通过 `Arc` 引用计数安全持有的回调上下文载荷。
     struct CallbackContext {
         on_paths: RawPathsCallback,
     }
 
-    /// 持有活跃 macOS FSEvents 事件流、专用后台 GCD 队列与回调上下文指针的安全封装。
+    /// 持有活跃 macOS FSEvents 事件流与专用后台 GCD 队列的安全封装（上下文由 Arc retain/release 托管）。
     pub struct FsEventsBackend {
         stream: FsEventStreamRef,
         queue: DispatchQueueRef,
-        context_ptr: *mut CallbackContext,
         stopped: bool,
     }
 
     unsafe impl Send for FsEventsBackend {}
 
     impl FsEventsBackend {
-        /// 为给定目录列表创建并启动原生 macOS FSEvents 文件级监听流。
+        /// 先创建串行 GCD 队列再构建并启动原生 macOS FSEvents 文件级监听流，确保任意异常路径零泄漏。
         pub fn start(
             watch_roots: &[PathBuf],
             on_paths: RawPathsCallback,
@@ -175,15 +189,22 @@ mod imp {
                     "at least one watch directory is required for macOS FSEvents".to_string(),
                 ));
             }
-            let create_fn = resolve_fs_event_stream_create()?;
-            let cf_array = build_cf_path_array(watch_roots)?;
+            let queue = create_utility_serial_queue()?;
+            let cf_array = match build_cf_path_array(watch_roots) {
+                Ok(array) => array,
+                Err(err) => {
+                    unsafe { dispatch_release(queue) };
+                    return Err(err);
+                }
+            };
 
-            let context_ptr = Box::into_raw(Box::new(CallbackContext { on_paths }));
+            let context_arc = Arc::new(CallbackContext { on_paths });
+            let raw_ctx = Arc::into_raw(context_arc).cast_mut();
             let mut stream_ctx = FsEventStreamContext {
                 version: 0,
-                info: context_ptr.cast::<c_void>(),
-                retain: None,
-                release: None,
+                info: raw_ctx.cast::<c_void>(),
+                retain: Some(retain_callback_context),
+                release: Some(release_callback_context),
                 copy_description: None,
             };
             let flags = FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS
@@ -191,7 +212,7 @@ mod imp {
                 | FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF;
 
             let stream = unsafe {
-                create_fn(
+                fs_event_stream_create(
                     ptr::null(),
                     fs_events_trampoline,
                     &raw mut stream_ctx,
@@ -201,17 +222,19 @@ mod imp {
                     flags,
                 )
             };
-            unsafe { cf_release(cf_array) };
+            unsafe {
+                cf_release(cf_array);
+                drop(Arc::from_raw(raw_ctx));
+            }
 
             if stream.is_null() {
-                unsafe { drop(Box::from_raw(context_ptr)) };
+                unsafe { dispatch_release(queue) };
                 return Err(DomainError::ProviderFailure {
                     provider: "protection".to_string(),
                     message: "FSEventStreamCreate returned null stream".to_string(),
                 });
             }
 
-            let queue = create_utility_serial_queue()?;
             unsafe {
                 fs_event_stream_set_dispatch_queue(stream, queue);
             }
@@ -221,7 +244,6 @@ mod imp {
                     fs_event_stream_invalidate(stream);
                     fs_event_stream_release(stream);
                     dispatch_sync_f(queue, ptr::null_mut(), noop_dispatch_barrier);
-                    drop(Box::from_raw(context_ptr));
                     dispatch_release(queue);
                 }
                 return Err(DomainError::ProviderFailure {
@@ -234,7 +256,6 @@ mod imp {
             Ok(Self {
                 stream,
                 queue,
-                context_ptr,
                 stopped: false,
             })
         }
@@ -244,7 +265,7 @@ mod imp {
             "macOS FSEvents"
         }
 
-        /// 严格按停止、注销、释放流、排空串行队列、释放上下文指针、释放队列的顺序安全关闭监听。
+        /// 严格按停止、注销、释放流、排空串行队列与释放队列的顺序关闭监听，由 CoreServices 自动释放 Arc 上下文。
         pub fn stop(&mut self) {
             if self.stopped {
                 return;
@@ -255,38 +276,37 @@ mod imp {
                 fs_event_stream_invalidate(self.stream);
                 fs_event_stream_release(self.stream);
                 dispatch_sync_f(self.queue, ptr::null_mut(), noop_dispatch_barrier);
-                drop(Box::from_raw(self.context_ptr));
                 dispatch_release(self.queue);
             }
             self.stream = ptr::null_mut();
             self.queue = ptr::null_mut();
-            self.context_ptr = ptr::null_mut();
         }
     }
 
     impl Drop for FsEventsBackend {
-        /// 析构时确保 FSEvents 流与回调上下文被严格按序释放，杜绝悬垂指针与资源泄漏。
+        /// 析构时确保 FSEvents 流与串行队列按序释放。
         fn drop(&mut self) {
             self.stop();
         }
     }
 
-    /// 通过已链接的 `CoreServices` 符号表解析 `FSEventStreamCreate` 函数入口地址。
-    fn resolve_fs_event_stream_create() -> Result<FsEventStreamCreateFn, DomainError> {
-        let sym_name =
-            CString::new("FSEventStreamCreate").map_err(|_| DomainError::ProviderFailure {
-                provider: "protection".to_string(),
-                message: "invalid FSEventStreamCreate symbol name".to_string(),
-            })?;
-        let raw_ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, sym_name.as_ptr()) };
-        if raw_ptr.is_null() {
-            return Err(DomainError::ProviderFailure {
-                provider: "protection".to_string(),
-                message: "failed to resolve CoreServices FSEventStreamCreate symbol".to_string(),
-            });
+    /// CoreServices 持有回调上下文时递增 `Arc` 强引用计数。
+    unsafe extern "C" fn retain_callback_context(info: *const c_void) -> *const c_void {
+        if !info.is_null() {
+            unsafe {
+                Arc::increment_strong_count(info.cast::<CallbackContext>());
+            }
         }
-        let func: FsEventStreamCreateFn = unsafe { std::mem::transmute(raw_ptr) };
-        Ok(func)
+        info
+    }
+
+    /// CoreServices 释放流对象时递减 `Arc` 强引用计数并安全回收上下文。
+    unsafe extern "C" fn release_callback_context(info: *const c_void) {
+        if !info.is_null() {
+            unsafe {
+                Arc::decrement_strong_count(info.cast::<CallbackContext>());
+            }
+        }
     }
 
     /// 将路径切片转换为由调用方负责释放的 `CFArrayRef<CFStringRef>`。
@@ -353,13 +373,13 @@ mod imp {
     /// 空操作 GCD 同步栅栏函数，用于确保失效前派发的回调已全部退出。
     unsafe extern "C" fn noop_dispatch_barrier(_context: *mut c_void) {}
 
-    /// 接收 macOS 内核派发的 C 字符串路径批次并安全转发至 Rust 去抖动查杀管线。
+    /// 接收 macOS 内核派发的路径与标志位批次，过滤纯删除与目录事件并在溢出时触发有界浅重扫。
     unsafe extern "C" fn fs_events_trampoline(
         _stream_ref: FsEventStreamRef,
         client_info: *mut c_void,
         num_events: usize,
         event_paths: *mut c_void,
-        _event_flags: *const u32,
+        event_flags: *const u32,
         _event_ids: *const u64,
     ) {
         if client_info.is_null() || event_paths.is_null() || num_events == 0 {
@@ -370,20 +390,77 @@ mod imp {
             let ptrs = unsafe {
                 std::slice::from_raw_parts(event_paths.cast::<*const c_char>(), num_events)
             };
+            let flags_slice = if event_flags.is_null() {
+                None
+            } else {
+                Some(unsafe { std::slice::from_raw_parts(event_flags, num_events) })
+            };
             let mut batch = Vec::with_capacity(num_events);
-            for &raw_cstr in ptrs {
+            for (idx, &raw_cstr) in ptrs.iter().enumerate() {
                 if raw_cstr.is_null() {
                     continue;
                 }
                 let bytes = unsafe { CStr::from_ptr(raw_cstr) }.to_bytes();
-                if !bytes.is_empty() {
-                    batch.push(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)));
+                if bytes.is_empty() {
+                    continue;
                 }
+                let path = PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+                let flags = flags_slice.and_then(|s| s.get(idx).copied()).unwrap_or(0);
+                route_fsevent_item(path, flags, &mut batch);
             }
             if !batch.is_empty() {
                 (ctx.on_paths)(&batch);
             }
         });
+    }
+
+    /// 按 FSEvents 标志位决定忽略纯删除/非溢出目录事件、常规入队或溢出有界浅重扫。
+    fn route_fsevent_item(path: PathBuf, flags: u32, batch: &mut Vec<PathBuf>) {
+        let overflow_mask = FS_EVENT_FLAG_MUST_SCAN_SUBDIRS
+            | FS_EVENT_FLAG_USER_DROPPED
+            | FS_EVENT_FLAG_KERNEL_DROPPED;
+        if (flags & overflow_mask) != 0 {
+            collect_overflow_rescan_paths(&path, 0, batch);
+            return;
+        }
+        let write_mask =
+            FS_EVENT_FLAG_ITEM_CREATED | FS_EVENT_FLAG_ITEM_MODIFIED | FS_EVENT_FLAG_ITEM_RENAMED;
+        if (flags & FS_EVENT_FLAG_ITEM_REMOVED) != 0 && (flags & write_mask) == 0 {
+            return;
+        }
+        if (flags & FS_EVENT_FLAG_ITEM_IS_DIR) != 0 {
+            return;
+        }
+        batch.push(path);
+    }
+
+    /// 在内核或用户态 FSEvents 事件溢出时对受影响目录执行深度与条数双有界的浅扫描以防止漏报。
+    fn collect_overflow_rescan_paths(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > OVERFLOW_RESCAN_MAX_DEPTH || out.len() >= OVERFLOW_RESCAN_MAX_FILES {
+            return;
+        }
+        let Ok(meta) = fs::symlink_metadata(dir) else {
+            return;
+        };
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        if meta.is_file() {
+            out.push(dir.to_path_buf());
+            return;
+        }
+        if !meta.is_dir() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= OVERFLOW_RESCAN_MAX_FILES {
+                break;
+            }
+            collect_overflow_rescan_paths(&entry.path(), depth + 1, out);
+        }
     }
 }
 

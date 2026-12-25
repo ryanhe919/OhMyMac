@@ -66,6 +66,7 @@ public struct RootSplitView: View {
     cloudStore: CloudCleanupStore? = nil,
     performanceStore: PerformanceStore? = nil,
     protectionStore: ProtectionStore? = nil,
+    realtimeCoordinator: RealtimeProtectionCoordinator? = nil,
     updateManager: AppUpdateManager? = nil,
     screenCleaningCoordinator: ScreenCleaningCoordinator? = nil,
     menuBarPreferences: MenuBarPreferences? = nil,
@@ -89,7 +90,10 @@ public struct RootSplitView: View {
     _spaceLensStore = State(initialValue: spaceLensStore ?? SpaceLensStore(engine: engine))
     _cloudStore = State(initialValue: cloudStore ?? CloudCleanupStore(engine: engine))
     _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
-    _protectionStore = State(initialValue: protectionStore ?? ProtectionStore(engine: engine))
+    _protectionStore = State(
+      initialValue: protectionStore
+        ?? ProtectionStore(engine: engine, realtimeCoordinator: realtimeCoordinator)
+    )
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _screenCleaningCoordinator = State(initialValue: resolvedCleaningCoordinator)
     _screenCleaningOverlayController = State(initialValue: fallbackOverlayController)

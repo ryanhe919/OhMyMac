@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use omm_domain::{
-    MacOsSafetyGuard, MalwareSeverity, PeriodicScanFrequency, RealtimeMalwareAlert,
+    DomainError, MacOsSafetyGuard, MalwareSeverity, PeriodicScanFrequency, RealtimeMalwareAlert,
     RealtimeProtectionConfig, SafetyGuard,
 };
 use omm_protection::{
     FilterDecision, MalwareScanConfig, QuarantineMetadataInput, QuarantineVault,
-    RealtimeMonitorConfig, RealtimeMonitorHandle, RealtimePathFilter, hex_decode,
+    RealtimeMonitorConfig, RealtimeMonitorHandle, RealtimePathFilter, hex_decode, sha256_hex,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -170,6 +170,7 @@ fn security_realtime_blocks_protected_quarantine_and_clamps_invalid_config() -> 
             family: "Test".to_string(),
             severity: MalwareSeverity::Critical,
             reason: "Realtime alert quarantine attempt".to_string(),
+            expected_sha256_hex: None,
         },
     );
     assert!(blocked.is_err());
@@ -206,6 +207,70 @@ fn security_realtime_blocks_protected_quarantine_and_clamps_invalid_config() -> 
     assert_eq!(
         clamped.max_files_per_sec,
         omm_domain::MIN_REALTIME_MAX_FILES_PER_SEC
+    );
+    Ok(())
+}
+
+/// 验证实时告警一键隔离前若文件已被替换为无害内容，TOCTOU SHA-256 复验立即拒绝并保留无害文件不被误删。
+#[test]
+fn security_quarantine_rejects_toctou_sha256_file_swap() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let vault = QuarantineVault::new(root.join("quarantine"));
+    let target = root.join("Downloads/swapped_target.bin");
+    fs::create_dir_all(target.parent().ok_or("missing parent")?)?;
+
+    let eicar = hex_decode(&EICAR_SEC_HEX.concat())?;
+    fs::write(&target, &eicar)?;
+    let expected_eicar_sha256 = sha256_hex(&eicar);
+
+    let benign_replacement = b"legitimate user file swapped in before quarantine";
+    fs::write(&target, benign_replacement)?;
+
+    let err = vault.quarantine_file(
+        &target,
+        QuarantineMetadataInput {
+            rule_id: "EICAR_TEST".to_string(),
+            rule_name: "EICAR Test Signature".to_string(),
+            family: "Test.EICAR".to_string(),
+            severity: MalwareSeverity::High,
+            reason: "Realtime alert quarantine".to_string(),
+            expected_sha256_hex: Some(expected_eicar_sha256),
+        },
+    );
+    assert!(matches!(err, Err(DomainError::InvalidArgument(_))));
+    assert!(target.exists());
+    assert_eq!(fs::read(&target)?, benign_replacement);
+    assert!(vault.list_entries()?.is_empty());
+    Ok(())
+}
+
+/// 验证命名管道（mkfifo）TOCTOU 替换目标在 `O_NONBLOCK` 标志保护下立即返回不可读，绝不永久阻塞查杀线程。
+#[cfg(unix)]
+#[test]
+fn security_realtime_mkfifo_named_pipe_does_not_block_scanner() -> TestResult {
+    use std::process::Command;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    use omm_protection::{FileReadOutcome, read_file_and_full_sha256_bounded};
+
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+    let fifo_path = downloads.join("trap_fifo.pipe");
+
+    let mkfifo_status = Command::new("mkfifo").arg(&fifo_path).status()?;
+    assert!(mkfifo_status.success());
+
+    let started = Instant::now();
+    let cancel = AtomicBool::new(false);
+    let outcome = read_file_and_full_sha256_bounded(&fifo_path, 1024 * 1024, 1024 * 1024, &cancel)?;
+    assert!(matches!(outcome, FileReadOutcome::Unreadable));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "opening mkfifo must fail non-blocking immediately"
     );
     Ok(())
 }

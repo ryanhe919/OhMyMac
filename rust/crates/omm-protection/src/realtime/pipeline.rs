@@ -1,9 +1,9 @@
-//! 实现实时恶意软件监控的有界去抖动队列、令牌桶 CPU/IO 限流器、复用查杀管线与告警去重引擎。
+//! 实现实时恶意软件监控的有界去抖动队列、无饥饿令牌桶 CPU/IO 限流器、复用查杀管线与短冷却告警去重引擎。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -22,9 +22,8 @@ use crate::path_safety::stable_short_hash;
 use crate::realtime::filter::{FilterDecision, RealtimePathFilter};
 
 pub const MAX_PENDING_REALTIME_EVENTS: usize = 2_048; // 去抖动待处理队列最大有界容量上限
-const MAX_ACTIVE_ALERT_DEDUP: usize = 1_024; // 内存态活跃告警去重集合最大条目上限
-const MAX_RATE_LIMIT_DEFERRALS: u8 = 3; // 单路径触发限流后允许重新排队的最大退避次数
-const MAX_RATE_LIMIT_WAIT_MS: u64 = 200; // 单次限流退避重排队的最大延迟毫秒数
+const MAX_ACTIVE_ALERT_DEDUP: usize = 1_024; // 内存态告警冷却去重表最大条目上限
+const ALERT_DEDUP_COOLDOWN_SECS: u64 = 5; // 同路径同哈希短时间重复写入告警去重冷却秒数
 
 /// 封装实时监控告警触发后的上层持久化或通知回调函数类型。
 pub type RealtimeAlertCallback = Arc<dyn Fn(RealtimeMalwareAlert) + Send + Sync>;
@@ -84,11 +83,11 @@ pub struct RealtimePipelineOptions {
     pub on_alert: RealtimeAlertCallback,
 }
 
-/// 表示待去抖动合并队列中单个文件路径的就绪时间与已退避次数。
+/// 表示待去抖动合并队列中单个文件路径的就绪时间与高危优先级标记。
 #[derive(Debug, Clone, Copy)]
 struct PendingEntry {
     ready_at: Instant,
-    deferrals: u8,
+    high_risk: bool,
 }
 
 /// 保护待处理路径映射表的互斥队列状态。
@@ -118,7 +117,7 @@ impl TokenBucketRateLimiter {
         }
     }
 
-    /// 尝试消耗一枚令牌执行单文件查杀，不足时返回建议等待时长。
+    /// 尝试消耗一枚令牌执行单文件查杀，不足时返回精确等待补齐时长。
     fn try_acquire(&mut self, now: Instant) -> Result<(), Duration> {
         let elapsed = now
             .saturating_duration_since(self.last_refill)
@@ -132,8 +131,21 @@ impl TokenBucketRateLimiter {
             return Ok(());
         }
         let missing = 1.0 - self.tokens;
-        let wait_secs = (missing / self.rate_per_sec).max(0.005);
-        Ok(()).and_then(|()| Err(Duration::from_secs_f64(wait_secs)))
+        let wait_secs = (missing / self.rate_per_sec).max(0.002);
+        Err(Duration::from_secs_f64(wait_secs))
+    }
+}
+
+/// 在作用域退出或异常展开时自动递减在途计数并唤醒空闲等待者的 RAII 守卫。
+struct InFlightGuard<'a> {
+    shared: &'a PipelineShared,
+}
+
+impl Drop for InFlightGuard<'_> {
+    /// 递减在途文件计数并在队列排空时持锁通知空闲条件变量。
+    fn drop(&mut self) {
+        self.shared.in_flight.fetch_sub(1, Ordering::SeqCst);
+        notify_idle_if_drained(self.shared);
     }
 }
 
@@ -153,10 +165,10 @@ struct PipelineShared {
     idle_cv: Condvar,
     in_flight: AtomicUsize,
     stop_flag: AtomicBool,
-    emitted_alerts: Mutex<HashSet<(String, String)>>,
+    emitted_alerts: Mutex<HashMap<(String, String), Instant>>,
 }
 
-/// 驱动后台单工作线程执行去抖动合并、令牌桶限流与多层规则查杀的实时防护管线。
+/// 驱动后台单工作线程执行去抖动合并、无丢失令牌桶限流与多层规则查杀的实时防护管线。
 pub struct RealtimePipeline {
     shared: Arc<PipelineShared>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -181,7 +193,7 @@ impl RealtimePipeline {
             idle_cv: Condvar::new(),
             in_flight: AtomicUsize::new(0),
             stop_flag: AtomicBool::new(false),
-            emitted_alerts: Mutex::new(HashSet::new()),
+            emitted_alerts: Mutex::new(HashMap::new()),
         });
 
         let worker_shared = Arc::clone(&shared);
@@ -234,58 +246,26 @@ impl RealtimePipeline {
             return;
         }
 
-        let ready_at = now_instant + self.shared.debounce;
-        let Ok(mut queue) = self.shared.queue.lock() else {
-            return;
-        };
-        let mut debounced = 0u64;
-        let mut rate_limited = 0u64;
-        for path in eligible {
-            if let Some(existing) = queue.entries.get_mut(&path) {
-                existing.ready_at = ready_at;
-                debounced = debounced.saturating_add(1);
-            } else if queue.entries.len() >= MAX_PENDING_REALTIME_EVENTS {
-                rate_limited = rate_limited.saturating_add(1);
-            } else {
-                queue.entries.insert(
-                    path,
-                    PendingEntry {
-                        ready_at,
-                        deferrals: 0,
-                    },
-                );
-            }
-        }
-        if debounced > 0 {
-            self.shared
-                .stats
-                .events_debounced
-                .fetch_add(debounced, Ordering::Relaxed);
-        }
-        if rate_limited > 0 {
-            self.shared
-                .stats
-                .events_rate_limited
-                .fetch_add(rate_limited, Ordering::Relaxed);
-        }
-        self.shared.queue_cv.notify_one();
+        enqueue_eligible_paths(&self.shared, eligible, now_instant + self.shared.debounce);
+    }
+
+    /// 清除指定路径或哈希在内存冷却表中的去重记录，确保隔离后再次落地的同名威胁立即告警。
+    pub fn clear_emitted_alert_for_target(&self, file_path: &str, sha256_hex: &str) {
+        let mut map = lock_unpoisoned(&self.shared.emitted_alerts);
+        map.retain(|(path, sha), _| {
+            let path_match = !file_path.is_empty() && path == file_path;
+            let sha_match = !sha256_hex.is_empty() && sha.eq_ignore_ascii_case(sha256_hex);
+            !(path_match || sha_match)
+        });
     }
 
     /// 阻塞等待队列与在途查杀全部排空或到达超时上限（用于确定性测试与排空验证）。
     pub fn wait_until_idle(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        let Ok(mut guard) = self.shared.idle_lock.lock() else {
-            return false;
-        };
+        let mut idle_guard = lock_unpoisoned(&self.shared.idle_lock);
         loop {
-            let queue_empty = self
-                .shared
-                .queue
-                .lock()
-                .map(|q| q.entries.is_empty())
-                .unwrap_or(true);
-            let active = self.shared.in_flight.load(Ordering::SeqCst);
-            if queue_empty && active == 0 {
+            let queue_empty = lock_unpoisoned(&self.shared.queue).entries.is_empty();
+            if queue_empty && self.shared.in_flight.load(Ordering::SeqCst) == 0 {
                 return true;
             }
             let now = Instant::now();
@@ -295,10 +275,10 @@ impl RealtimePipeline {
             let wait_for = deadline
                 .saturating_duration_since(now)
                 .min(Duration::from_millis(25));
-            let Ok((next_guard, _)) = self.shared.idle_cv.wait_timeout(guard, wait_for) else {
-                return false;
+            idle_guard = match self.shared.idle_cv.wait_timeout(idle_guard, wait_for) {
+                Ok((guard, _)) => guard,
+                Err(poisoned) => poisoned.into_inner().0,
             };
-            guard = next_guard;
         }
     }
 
@@ -311,13 +291,18 @@ impl RealtimePipeline {
         )
     }
 
-    /// 立即置位停止标志、唤醒等待中的条件变量并回收工作线程，保证零死锁退出。
+    /// 持队列锁置位停止标志并唤醒全部条件变量后回收工作线程，彻底消除条件变量丢失唤醒死锁。
     pub fn stop(&self) {
-        self.shared.stop_flag.store(true, Ordering::SeqCst);
-        self.shared.queue_cv.notify_all();
-        self.shared.idle_cv.notify_all();
-        let handle = self.worker.lock().ok().and_then(|mut slot| slot.take());
-        if let Some(join_handle) = handle {
+        {
+            let _queue_guard = lock_unpoisoned(&self.shared.queue);
+            self.shared.stop_flag.store(true, Ordering::SeqCst);
+            self.shared.queue_cv.notify_all();
+        }
+        {
+            let _idle_guard = lock_unpoisoned(&self.shared.idle_lock);
+            self.shared.idle_cv.notify_all();
+        }
+        if let Some(join_handle) = lock_unpoisoned(&self.worker).take() {
             let _ = join_handle.join();
         }
     }
@@ -330,123 +315,165 @@ impl Drop for RealtimePipeline {
     }
 }
 
-/// 后台查杀工作线程主循环：等待去抖到期批次并按令牌桶限流逐项查杀。
-fn run_worker_loop(shared: &PipelineShared) {
-    let mut limiter = TokenBucketRateLimiter::new(shared.max_files_per_sec, Instant::now());
-    while !shared.stop_flag.load(Ordering::Acquire) {
-        let ready_batch = pop_ready_batch(shared);
-        if ready_batch.is_empty() {
-            continue;
-        }
-        shared.in_flight.fetch_add(1, Ordering::SeqCst);
-        process_ready_batch(shared, &mut limiter, ready_batch);
-        shared.in_flight.fetch_sub(1, Ordering::SeqCst);
-        notify_idle_if_drained(shared);
-    }
-    notify_idle_if_drained(shared);
-}
-
-/// 从去抖队列等待并提取全部已到期的待检路径批次，响应停止标志零延迟退出。
-fn pop_ready_batch(shared: &PipelineShared) -> Vec<(PathBuf, u8)> {
-    let Ok(mut queue) = shared.queue.lock() else {
-        return Vec::new();
-    };
-    loop {
-        if shared.stop_flag.load(Ordering::Acquire) {
-            return Vec::new();
-        }
-        let now = Instant::now();
-        let mut ready = Vec::new();
-        let mut earliest_future: Option<Instant> = None;
-
-        for (path, entry) in &queue.entries {
-            if entry.ready_at <= now {
-                ready.push((path.clone(), entry.deferrals));
-            } else {
-                earliest_future = match earliest_future {
-                    Some(prev) => Some(prev.min(entry.ready_at)),
-                    None => Some(entry.ready_at),
-                };
-            }
-        }
-
-        if !ready.is_empty() {
-            for (path, _) in &ready {
-                queue.entries.remove(path);
-            }
-            return ready;
-        }
-
-        let wait_result = match earliest_future {
-            Some(next_ready) => {
-                let dur = next_ready.saturating_duration_since(now);
-                shared
-                    .queue_cv
-                    .wait_timeout(queue, dur)
-                    .ok()
-                    .map(|(guard, _)| guard)
-            }
-            None => shared.queue_cv.wait(queue).ok(),
-        };
-        match wait_result {
-            Some(guard) => queue = guard,
-            None => return Vec::new(),
-        }
-    }
-}
-
-/// 按令牌桶限流依次处理去抖就绪路径，超限时有限退避重排队避免高负载饥饿或死锁。
-fn process_ready_batch(
-    shared: &PipelineShared,
-    limiter: &mut TokenBucketRateLimiter,
-    ready_batch: Vec<(PathBuf, u8)>,
-) {
-    let mut deferred = Vec::new();
-    for (path, deferrals) in ready_batch {
-        if shared.stop_flag.load(Ordering::Acquire) {
-            return;
-        }
-        let now = Instant::now();
-        match limiter.try_acquire(now) {
-            Ok(()) => inspect_single_realtime_path(shared, &path),
-            Err(wait_dur) => {
-                shared
-                    .stats
-                    .events_rate_limited
-                    .fetch_add(1, Ordering::Relaxed);
-                if deferrals < MAX_RATE_LIMIT_DEFERRALS {
-                    let capped_wait = wait_dur.min(Duration::from_millis(MAX_RATE_LIMIT_WAIT_MS));
-                    deferred.push((path, now + capped_wait, deferrals.saturating_add(1)));
-                }
-            }
-        }
-    }
-    if !deferred.is_empty() && !shared.stop_flag.load(Ordering::Acquire) {
-        requeue_deferred_paths(shared, deferred);
-    }
-}
-
-/// 将因令牌桶限流暂缓的路径按退避截止时间重新放回有界去抖队列。
-fn requeue_deferred_paths(shared: &PipelineShared, deferred: Vec<(PathBuf, Instant, u8)>) {
-    let Ok(mut queue) = shared.queue.lock() else {
+/// 在队列锁保护下执行高危优先准入、去抖动合并及满载裁剪并唤醒后台工作线程。
+fn enqueue_eligible_paths(shared: &PipelineShared, eligible: Vec<PathBuf>, ready_at: Instant) {
+    let mut queue = lock_unpoisoned(&shared.queue);
+    if shared.stop_flag.load(Ordering::Acquire) {
         return;
-    };
-    for (path, ready_at, deferrals) in deferred {
-        if queue.entries.contains_key(&path) || queue.entries.len() >= MAX_PENDING_REALTIME_EVENTS {
+    }
+    let mut debounced = 0u64;
+    let mut rate_limited = 0u64;
+    for path in eligible {
+        if let Some(existing) = queue.entries.get_mut(&path) {
+            existing.ready_at = ready_at;
+            debounced = debounced.saturating_add(1);
             continue;
         }
-        queue.entries.insert(
-            path,
-            PendingEntry {
-                ready_at,
-                deferrals,
-            },
-        );
+        let high_risk = is_high_risk_path(&path);
+        let entry = PendingEntry {
+            ready_at,
+            high_risk,
+        };
+        if queue.entries.len() >= MAX_PENDING_REALTIME_EVENTS {
+            rate_limited = rate_limited.saturating_add(1);
+            if high_risk && evict_one_low_priority(&mut queue.entries) {
+                queue.entries.insert(path, entry);
+            }
+            continue;
+        }
+        queue.entries.insert(path, entry);
+    }
+    if debounced > 0 {
+        shared
+            .stats
+            .events_debounced
+            .fetch_add(debounced, Ordering::Relaxed);
+    }
+    if rate_limited > 0 {
+        shared
+            .stats
+            .events_rate_limited
+            .fetch_add(rate_limited, Ordering::Relaxed);
     }
     shared.queue_cv.notify_one();
 }
 
-/// 对单个去抖就绪路径执行完整安全过滤、反符号链接读取、规则与启发式查杀并去重派发告警。
+/// 当有界队列满载且高危路径到达时驱逐一条非高危条目以防止漏检。
+fn evict_one_low_priority(entries: &mut HashMap<PathBuf, PendingEntry>) -> bool {
+    let candidate = entries
+        .iter()
+        .filter(|(_, entry)| !entry.high_risk)
+        .min_by_key(|(_, entry)| entry.ready_at)
+        .map(|(path, _)| path.clone());
+    if let Some(key) = candidate {
+        entries.remove(&key);
+        return true;
+    }
+    false
+}
+
+/// 判断候选路径是否位于下载、应用或持久化启动项等高危投放位置。
+fn is_high_risk_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw.contains("/Downloads/")
+        || raw.contains("/LaunchAgents/")
+        || raw.contains("/LaunchDaemons/")
+        || raw.contains("/Applications/")
+}
+
+/// 后台查杀工作线程主循环：按令牌桶平滑节拍逐项取出就绪路径并在 RAII 在途守卫下查杀。
+fn run_worker_loop(shared: &PipelineShared) {
+    let mut limiter = TokenBucketRateLimiter::new(shared.max_files_per_sec, Instant::now());
+    while let Some(path) = pop_next_paced(shared, &mut limiter) {
+        let _guard = InFlightGuard { shared };
+        inspect_single_realtime_path(shared, &path);
+    }
+    notify_idle_if_drained(shared);
+}
+
+/// 在持队列锁状态下等待去抖到期与令牌桶可用，并在释放队列锁前原子递增在途计数避免假空闲竞态。
+fn pop_next_paced(
+    shared: &PipelineShared,
+    limiter: &mut TokenBucketRateLimiter,
+) -> Option<PathBuf> {
+    let mut queue = lock_unpoisoned(&shared.queue);
+    loop {
+        if shared.stop_flag.load(Ordering::Acquire) {
+            return None;
+        }
+        let now = Instant::now();
+        let (ready_path, earliest_future) = select_next_ready_or_future(&queue.entries, now);
+        if let Some(path) = ready_path {
+            match limiter.try_acquire(now) {
+                Ok(()) => {
+                    queue.entries.remove(&path);
+                    shared.in_flight.fetch_add(1, Ordering::SeqCst);
+                    return Some(path);
+                }
+                Err(wait_dur) => {
+                    shared
+                        .stats
+                        .events_rate_limited
+                        .fetch_add(1, Ordering::Relaxed);
+                    queue = wait_queue_timeout(shared, queue, wait_dur);
+                    continue;
+                }
+            }
+        }
+        queue = match earliest_future {
+            Some(next_ready) => {
+                wait_queue_timeout(shared, queue, next_ready.saturating_duration_since(now))
+            }
+            None => match shared.queue_cv.wait(queue) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            },
+        };
+    }
+}
+
+/// 从待处理队列中选出最早就绪的高危/普通路径，若均未到期则返回最近到期时刻。
+fn select_next_ready_or_future(
+    entries: &HashMap<PathBuf, PendingEntry>,
+    now: Instant,
+) -> (Option<PathBuf>, Option<Instant>) {
+    let mut best_ready: Option<(&PathBuf, PendingEntry)> = None;
+    let mut earliest_future: Option<Instant> = None;
+    for (path, &entry) in entries {
+        if entry.ready_at <= now {
+            let replace = match best_ready {
+                None => true,
+                Some((_, cur)) => {
+                    (entry.high_risk && !cur.high_risk)
+                        || (entry.high_risk == cur.high_risk && entry.ready_at < cur.ready_at)
+                }
+            };
+            if replace {
+                best_ready = Some((path, entry));
+            }
+        } else {
+            earliest_future = match earliest_future {
+                Some(prev) => Some(prev.min(entry.ready_at)),
+                None => Some(entry.ready_at),
+            };
+        }
+    }
+    (best_ready.map(|(p, _)| p.clone()), earliest_future)
+}
+
+/// 在队列条件变量上执行带超时等待并从中毒锁安全恢复。
+fn wait_queue_timeout<'a>(
+    shared: &'a PipelineShared,
+    queue: MutexGuard<'a, PendingQueue>,
+    dur: Duration,
+) -> MutexGuard<'a, PendingQueue> {
+    match shared.queue_cv.wait_timeout(queue, dur) {
+        Ok((guard, _)) => guard,
+        Err(poisoned) => poisoned.into_inner().0,
+    }
+}
+
+/// 对单个去抖就绪路径执行完整安全过滤、反符号链接读取、规则与启发式查杀并按短冷却去重派发告警。
 fn inspect_single_realtime_path(shared: &PipelineShared, raw_path: &Path) {
     let canonical = match shared.filter.classify_path(raw_path) {
         FilterDecision::Inspect(path) => path,
@@ -495,7 +522,7 @@ fn inspect_single_realtime_path(shared: &PipelineShared, raw_path: &Path) {
         return;
     };
 
-    if !mark_alert_emitted_once(shared, &canonical_str, &full_sha256_hex) {
+    if !mark_alert_emitted_with_cooldown(shared, &canonical_str, &full_sha256_hex) {
         return;
     }
 
@@ -523,30 +550,44 @@ fn inspect_single_realtime_path(shared: &PipelineShared, raw_path: &Path) {
     (shared.on_alert)(alert);
 }
 
-/// 对相同 `(file_path, sha256_hex)` 组合执行内存态去重，防止持续写入触发告警风暴。
-fn mark_alert_emitted_once(shared: &PipelineShared, file_path: &str, sha256_hex: &str) -> bool {
-    let Ok(mut set) = shared.emitted_alerts.lock() else {
-        return true;
-    };
+/// 对相同 `(file_path, sha256_hex)` 执行短冷却窗口去重，防刷屏且不永久抑制隔离后再次落地的威胁。
+fn mark_alert_emitted_with_cooldown(
+    shared: &PipelineShared,
+    file_path: &str,
+    sha256_hex: &str,
+) -> bool {
+    let mut map = lock_unpoisoned(&shared.emitted_alerts);
+    let now = Instant::now();
+    let cooldown = Duration::from_secs(ALERT_DEDUP_COOLDOWN_SECS);
     let key = (file_path.to_string(), sha256_hex.to_ascii_lowercase());
-    if set.contains(&key) {
+    if let Some(&last_sent) = map.get(&key)
+        && now.saturating_duration_since(last_sent) < cooldown
+    {
         return false;
     }
-    if set.len() >= MAX_ACTIVE_ALERT_DEDUP {
-        set.clear();
+    if map.len() >= MAX_ACTIVE_ALERT_DEDUP {
+        map.retain(|_, ts| now.saturating_duration_since(*ts) < cooldown);
+        if map.len() >= MAX_ACTIVE_ALERT_DEDUP {
+            map.clear();
+        }
     }
-    set.insert(key)
+    map.insert(key, now);
+    true
 }
 
-/// 在队列与在途查杀全部排空时通知空闲等待者。
+/// 在队列与在途查杀全部排空时持锁通知空闲等待者。
 fn notify_idle_if_drained(shared: &PipelineShared) {
-    let empty = shared
-        .queue
-        .lock()
-        .map(|q| q.entries.is_empty())
-        .unwrap_or(true);
-    if empty && shared.in_flight.load(Ordering::SeqCst) == 0 {
-        let _guard = shared.idle_lock.lock();
+    let _idle_guard = lock_unpoisoned(&shared.idle_lock);
+    if lock_unpoisoned(&shared.queue).entries.is_empty()
+        && shared.in_flight.load(Ordering::SeqCst) == 0
+    {
         shared.idle_cv.notify_all();
     }
+}
+
+/// 获取互斥锁并在锁中毒时安全恢复内部守卫。
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
