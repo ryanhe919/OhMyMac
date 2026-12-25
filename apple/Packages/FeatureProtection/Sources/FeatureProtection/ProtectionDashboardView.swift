@@ -70,7 +70,7 @@ public struct ProtectionDashboardView: View {
           text: $store.searchText,
           prompt: L10n.tr("protection.search.prompt")
         )
-        .frame(width: layout.narrow ? 154 : 214)
+        .frame(width: layout.narrow ? 186 : 224)
 
         GlassBubbleButton(
           nil,

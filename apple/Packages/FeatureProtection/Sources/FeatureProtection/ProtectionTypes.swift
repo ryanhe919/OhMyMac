@@ -70,14 +70,22 @@ public struct PermissionBatchRevokeRequest: Identifiable, Equatable, Sendable {
   public let revokableEntries: [TccAuditEntry]
   public let settingsOnlyEntries: [TccAuditEntry]
 
-  /// 初始化按应用批量撤销权限确认请求模型。
+  /// 初始化按应用批量撤销权限确认请求模型并按 tccutil 服务名去重防止重复重置。
   public init(
     app: TccAppPermissionSummary,
     revokableEntries: [TccAuditEntry],
     settingsOnlyEntries: [TccAuditEntry]
   ) {
     self.app = app
-    self.revokableEntries = revokableEntries
+    var seenServices = Set<String>()
+    var deduplicated: [TccAuditEntry] = []
+    for entry in revokableEntries {
+      guard let service = entry.tccutilServiceName, seenServices.insert(service).inserted else {
+        continue
+      }
+      deduplicated.append(entry)
+    }
+    self.revokableEntries = deduplicated
     self.settingsOnlyEntries = settingsOnlyEntries
   }
 

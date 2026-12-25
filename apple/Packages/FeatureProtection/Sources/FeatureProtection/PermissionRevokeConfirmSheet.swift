@@ -43,6 +43,7 @@ struct PermissionRevokeConfirmSheet: View {
     .padding(22)
     .frame(width: 520)
     .macSheetSurface()
+    .interactiveDismissDisabled(isExecuting)
   }
 
   private var headerSection: some View {
@@ -76,30 +77,33 @@ struct PermissionRevokeConfirmSheet: View {
 
   private var revokableListSection: some View {
     GlassSurfaceCard(padding: 12, cornerRadius: 14) {
-      VStack(alignment: .leading, spacing: 8) {
-        ForEach(request.revokableEntries) { entry in
-          HStack(spacing: 8) {
-            Image(systemName: entry.symbolName)
-              .font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(ProtectionFormatting.riskTint(entry.riskLevel))
-              .frame(width: 18)
-            Text(entry.serviceDisplayName)
-              .font(.system(size: 12.5, weight: .medium))
-              .foregroundStyle(Theme.ink)
-            Spacer()
-            StatusBadge(
-              entry.scope.displayName,
-              tint: ProtectionFormatting.scopeTint(entry.scope),
-              maxWidth: 80
-            )
-            StatusBadge(
-              entry.riskLevel.displayName,
-              tint: ProtectionFormatting.riskTint(entry.riskLevel),
-              maxWidth: 95
-            )
+      ScrollView {
+        VStack(alignment: .leading, spacing: 8) {
+          ForEach(request.revokableEntries) { entry in
+            HStack(spacing: 8) {
+              Image(systemName: entry.symbolName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ProtectionFormatting.riskTint(entry.riskLevel))
+                .frame(width: 18)
+              Text(entry.serviceDisplayName)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Theme.ink)
+              Spacer()
+              StatusBadge(
+                entry.scope.displayName,
+                tint: ProtectionFormatting.scopeTint(entry.scope),
+                maxWidth: 80
+              )
+              StatusBadge(
+                entry.riskLevel.displayName,
+                tint: ProtectionFormatting.riskTint(entry.riskLevel),
+                maxWidth: 95
+              )
+            }
           }
         }
       }
+      .frame(maxHeight: 180)
     }
   }
 
@@ -132,7 +136,7 @@ struct PermissionRevokeConfirmSheet: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
-          ForEach(request.commandPreviews, id: \.self) { command in
+          ForEach(Array(request.commandPreviews.enumerated()), id: \.offset) { _, command in
             Text(command)
               .font(.system(size: 11, design: .monospaced))
               .foregroundStyle(Theme.ink)

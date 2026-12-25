@@ -383,6 +383,7 @@ async fn smart_care_speed_up_slot_is_live_and_records_performance_activity()
         )
         .await?;
     assert_eq!(report.cards[1].dimension, SmartCareDimension::Protect);
+    assert_eq!(report.cards[1].target_section, "protection");
     assert_eq!(
         report.cards[1].status,
         SmartCareDimensionStatus::PlannedSlot

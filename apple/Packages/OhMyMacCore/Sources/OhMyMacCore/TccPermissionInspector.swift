@@ -1,4 +1,6 @@
-// 以只读方式查询应用程序在 macOS TCC 隐私数据库中的授权记录
+// 以只读方式查询应用程序在 macOS TCC 隐私数据库中的授权记录并提供撤销参数安全校验。
+
+import Darwin
 import Foundation
 import SQLite3
 
@@ -14,7 +16,11 @@ public enum TccPermissionInspector {
     let riskLevel: TccPermissionRiskLevel
   }
 
-  static let systemSettingsOnlyServices: Set<String> = [  // 仅支持在系统设置界面手动调整的受保护隐私服务集合
+  private static let fallbackPrivacySettingsURL = URL(  // 未知隐私服务跳转至系统隐私根面板的兜底深链
+    string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+  )
+
+  public static let systemSettingsOnlyServices: Set<String> = [  // 仅支持在系统设置界面手动调整的受保护隐私服务集合
     "kTCCServiceSystemPolicyAllFiles"
   ]
 
@@ -32,7 +38,6 @@ public enum TccPermissionInspector {
     "PostEvent",
     "Reminders",
     "ScreenCapture",
-    "SystemPolicyAllFiles",
     "SystemPolicyDesktopFolder",
     "SystemPolicyDocumentsFolder",
     "SystemPolicyDownloadsFolder",
@@ -43,7 +48,7 @@ public enum TccPermissionInspector {
   static let descriptors: [String: ServiceDescriptor] = {  // 已知隐私服务键与展示及风险分级信息映射
     let list: [ServiceDescriptor] = [
       .init(
-        tccKey: "kTCCServiceSystemPolicyAllFiles", tccutilName: "SystemPolicyAllFiles",
+        tccKey: "kTCCServiceSystemPolicyAllFiles", tccutilName: nil,
         nameKey: "tcc.service.allFiles", symbol: "externaldrive.badge.checkmark",
         paneAnchor: "Privacy_AllFiles", riskLevel: .critical),
       .init(
@@ -161,23 +166,39 @@ public enum TccPermissionInspector {
     }.value
   }
 
+  /// 以只读不可变模式安全打开单个 TCC SQLite 数据库，严格区分文件缺失与权限受限。
+  static func openReadOnlyDatabase(path: String) -> (db: OpaquePointer?, restricted: Bool) {
+    let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+    if Darwin.access(standardized, R_OK) != 0 {
+      let err = errno
+      if err == ENOENT || err == ENOTDIR {
+        return (nil, false)
+      }
+      return (nil, true)
+    }
+    guard let encoded = standardized.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+    else {
+      return (nil, true)
+    }
+    let uri = "file://\(encoded)?mode=ro&immutable=1"
+    var db: OpaquePointer?
+    let rc = sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil)
+    guard rc == SQLITE_OK, let db else {
+      if let db { sqlite3_close(db) }
+      return (nil, true)
+    }
+    return (db, false)
+  }
+
   /// 从单个隐私数据库文件只读查询目标应用的授权记录
   private static func queryDatabase(
     path: String,
     bundleID: String,
     scope: TccPermissionScope
   ) -> (records: [TccPermissionRecord], restricted: Bool) {
-    guard FileManager.default.fileExists(atPath: path) else {
-      return ([], false)
-    }
-
-    let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-    let uri = "file://\(encoded)?mode=ro&immutable=1"
-    var db: OpaquePointer?
-    let rc = sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil)
-    guard rc == SQLITE_OK, let db else {
-      if let db { sqlite3_close(db) }
-      return ([], true)
+    let opened = openReadOnlyDatabase(path: path)
+    guard let db = opened.db else {
+      return ([], opened.restricted)
     }
     defer { sqlite3_close(db) }
 
@@ -193,44 +214,43 @@ public enum TccPermissionInspector {
 
     var records: [TccPermissionRecord] = []
     var seen = Set<String>()
-    while sqlite3_step(stmt) == SQLITE_ROW {
-      guard let serviceCStr = sqlite3_column_text(stmt, 0) else { continue }
-      let service = String(cString: serviceCStr)
-      let authValue = sqlite3_column_int(stmt, 1)
-      let allowed = authValue == 2 || authValue == 3
-      guard seen.insert("\(scope.rawValue):\(service)").inserted else { continue }
-
-      let desc = descriptors[service]
-      let displayName =
-        desc.map { L10n.tr($0.nameKey) }
-        ?? service.replacingOccurrences(of: "kTCCService", with: "")
-      let symbol = desc?.symbol ?? "hand.raised.fill"
-      let settingsURL: URL? = desc.flatMap {
-        URL(
-          string:
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?\($0.paneAnchor)"
-        )
+    var stepCode = sqlite3_step(stmt)
+    while stepCode == SQLITE_ROW {
+      if let serviceCStr = sqlite3_column_text(stmt, 0) {
+        let service = String(cString: serviceCStr)
+        let authValue = sqlite3_column_int(stmt, 1)
+        let allowed = authValue == 2 || authValue == 3
+        if seen.insert("\(scope.rawValue):\(service)").inserted {
+          let info = serviceDisplayInfo(for: service)
+          records.append(
+            TccPermissionRecord(
+              service: service,
+              tccutilServiceName: info.tccutilName,
+              displayName: info.displayName,
+              symbolName: info.symbolName,
+              allowed: allowed,
+              scope: scope,
+              settingsURL: info.settingsURL
+            )
+          )
+        }
       }
-
-      records.append(
-        TccPermissionRecord(
-          service: service,
-          tccutilServiceName: desc?.tccutilName,
-          displayName: displayName,
-          symbolName: symbol,
-          allowed: allowed,
-          scope: scope,
-          settingsURL: settingsURL
-        )
-      )
+      stepCode = sqlite3_step(stmt)
     }
-
+    guard stepCode == SQLITE_DONE else {
+      return ([], true)
+    }
     return (records, false)
   }
 
-  /// 校验指定服务名称与包标识符是否合法且未被 Apple 系统保护规则拦截。
+  /// 校验指定服务名称与包标识符是否合法且未被系统设置独占或 Apple 系统保护规则拦截。
   public static func validateRevocation(service: String, bundleID: String) throws {
     let trimmedService = service.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmedService == "SystemPolicyAllFiles"
+      || systemSettingsOnlyServices.contains(trimmedService)
+    {
+      throw OhMyMacEngineError.invalidArgument(L10n.tr("tcc.error.systemSettingsOnly"))
+    }
     guard trimmedService == service, allowedTccutilServices.contains(trimmedService) else {
       throw OhMyMacEngineError.invalidArgument(L10n.tr("tcc.error.invalidService", service))
     }
@@ -275,7 +295,7 @@ public enum TccPermissionInspector {
     bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("com.apple.")
   }
 
-  /// 根据已知服务键返回本地化名称、图标、风险分级与系统设置深链元数据。
+  /// 根据已知服务键返回本地化名称、图标、风险分级与系统设置深链元数据（未知服务兜底至隐私根面板）。
   public static func serviceDisplayInfo(
     for service: String
   ) -> (
@@ -291,12 +311,13 @@ public enum TccPermissionInspector {
       ?? service.replacingOccurrences(of: "kTCCService", with: "")
     let symbol = desc?.symbol ?? "hand.raised.fill"
     let riskLevel = desc?.riskLevel ?? .standard
-    let settingsURL: URL? = desc.flatMap {
-      URL(
-        string:
-          "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?\($0.paneAnchor)"
-      )
-    }
+    let settingsURL: URL? =
+      desc.flatMap {
+        URL(
+          string:
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?\($0.paneAnchor)"
+        )
+      } ?? fallbackPrivacySettingsURL
     return (displayName, symbol, desc?.tccutilName, riskLevel, settingsURL)
   }
 

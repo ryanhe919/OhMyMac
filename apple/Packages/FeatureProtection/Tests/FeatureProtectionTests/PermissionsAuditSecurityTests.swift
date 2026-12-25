@@ -151,6 +151,8 @@ struct PermissionsAuditSecurityTests {
     let invalidServices = [
       "",
       "All",
+      "SystemPolicyAllFiles",
+      "kTCCServiceSystemPolicyAllFiles",
       "Camera; rm -rf /",
       "$(whoami)",
       "`id`",
@@ -165,6 +167,12 @@ struct PermissionsAuditSecurityTests {
       #expect(throws: OhMyMacEngineError.self) {
         try TccPermissionInspector.validateRevocation(service: service, bundleID: "com.example.app")
       }
+    }
+    #expect(throws: OhMyMacEngineError.self) {
+      try TccPermissionInspector.validateRevocation(
+        service: "SystemPolicyAllFiles",
+        bundleID: "com.nssurge.surge-mac"
+      )
     }
 
     let overlongBundle = "com." + String(repeating: "a", count: 260)
@@ -271,7 +279,7 @@ struct PermissionsAuditSecurityTests {
     let batchCount = await store.revokeAllPermissions(for: appleApp)
     #expect(batchCount == 0)
 
-    let fdaEntry = TccAuditEntry(
+    let spoofedFdaEntry = TccAuditEntry(
       clientBundleID: "com.nssurge.surge-mac",
       clientDisplayName: "Surge",
       service: "kTCCServiceSystemPolicyAllFiles",
@@ -286,10 +294,91 @@ struct PermissionsAuditSecurityTests {
           "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
       ),
       isInstalled: true,
-      canRevokeViaTccutil: false
+      canRevokeViaTccutil: true
     )
-    let fdaBlocked = await store.revokePermission(entry: fdaEntry)
+    let fdaBlocked = await store.revokePermission(entry: spoofedFdaEntry)
     #expect(!fdaBlocked)
+    let spoofedFdaApp = TccAppPermissionSummary(
+      clientBundleID: "com.nssurge.surge-mac",
+      displayName: "Surge",
+      entries: [spoofedFdaEntry],
+      allowedCount: 1,
+      criticalCount: 1,
+      isInstalled: true
+    )
+    let batchFdaCount = await store.revokeAllPermissions(for: spoofedFdaApp)
+    #expect(batchFdaCount == 0)
     #expect(spyEngine.recordedCalls.isEmpty)
+  }
+
+  /// 验证无读取权限的 000 数据库、含 URI 注入字符路径及损坏非 SQLite 文件均按安全失败关闭处理。
+  @Test(
+    "Unreadable chmod 000 DB, special URI path characters, and corrupt DB file fail closed safely")
+  func unreadableSpecialUriPathAndCorruptDatabaseSecurity() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.standardizedFileURL
+      .appendingPathComponent("omm-tcc-sec-edge-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let canonicalRoot = root.resolvingSymlinksInPath()
+    let unreadableURL = canonicalRoot.appendingPathComponent("locked-TCC.db")
+    let lockedDir = canonicalRoot.appendingPathComponent("locked-dir", isDirectory: true)
+    let lockedDirDB = lockedDir.appendingPathComponent("TCC.db")
+    let corruptURL = canonicalRoot.appendingPathComponent("corrupt-TCC.db")
+    let specialDir = canonicalRoot.appendingPathComponent(
+      "dir ?mode=rw#frag %20", isDirectory: true)
+    let specialDBURL = specialDir.appendingPathComponent("TCC.db")
+
+    defer {
+      try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
+      try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadableURL.path)
+      try? fm.removeItem(at: canonicalRoot)
+    }
+
+    try Data("placeholder".utf8).write(to: unreadableURL)
+    try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableURL.path)
+
+    try fm.createDirectory(at: lockedDir, withIntermediateDirectories: true)
+    try Data("placeholder".utf8).write(to: lockedDirDB)
+    try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedDir.path)
+
+    let unreadableReport = await TccPermissionInspector.auditGlobal(
+      installedSoftware: [],
+      userDBPath: unreadableURL.path,
+      systemDBPath: lockedDirDB.path,
+      bundleInstallResolver: { _ in nil }
+    )
+    #expect(unreadableReport.userDBRestricted)
+    #expect(unreadableReport.systemDBRestricted)
+    #expect(unreadableReport.entries.isEmpty)
+
+    try Data("this is definitely not a valid sqlite database file".utf8).write(to: corruptURL)
+    let corruptReport = await TccPermissionInspector.auditGlobal(
+      installedSoftware: [],
+      userDBPath: corruptURL.path,
+      systemDBPath: canonicalRoot.appendingPathComponent("missing.db").path,
+      bundleInstallResolver: { _ in nil }
+    )
+    #expect(corruptReport.userDBRestricted)
+    #expect(corruptReport.entries.isEmpty)
+
+    try fm.createDirectory(at: specialDir, withIntermediateDirectories: true)
+    var db: OpaquePointer?
+    #expect(sqlite3_open(specialDBURL.path, &db) == SQLITE_OK)
+    let sql = """
+      CREATE TABLE access (service TEXT NOT NULL, client TEXT NOT NULL, auth_value INTEGER NOT NULL);
+      INSERT INTO access VALUES ('kTCCServiceCamera', 'com.uri.escaped', 2);
+      """
+    #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(db)
+
+    let specialReport = await TccPermissionInspector.auditGlobal(
+      installedSoftware: [],
+      userDBPath: specialDBURL.path,
+      systemDBPath: canonicalRoot.appendingPathComponent("missing.db").path,
+      bundleInstallResolver: { _ in nil }
+    )
+    #expect(!specialReport.userDBRestricted)
+    #expect(specialReport.entries.count == 1)
+    #expect(specialReport.entries.first?.clientBundleID == "com.uri.escaped")
   }
 }

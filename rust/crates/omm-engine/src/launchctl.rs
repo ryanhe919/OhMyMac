@@ -22,7 +22,6 @@ const TCCUTIL_TIMEOUT_SECS: u64 = 15; // 隐私权限重置命令超时秒数
 const DEFAULTS_TIMEOUT_SECS: u64 = 10; // 偏好设置缓存清理命令超时秒数
 const MAX_IDENTIFIER_LEN: usize = 255; // 服务标签与包标识符允许的最大长度
 const ALLOWED_TCC_SERVICES: &[&str] = &[
-    "All",
     "Accessibility",
     "AddressBook",
     "AppleEvents",
@@ -36,7 +35,6 @@ const ALLOWED_TCC_SERVICES: &[&str] = &[
     "PostEvent",
     "Reminders",
     "ScreenCapture",
-    "SystemPolicyAllFiles",
     "SystemPolicyDesktopFolder",
     "SystemPolicyDocumentsFolder",
     "SystemPolicyDownloadsFolder",
@@ -149,6 +147,16 @@ impl OhMyMacEngine {
                 "无效的 Bundle ID: {bundle_id}"
             )));
         }
+        if bundle_id
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("com.apple.")
+        {
+            return Err(DomainError::ProtectedPath {
+                path: PathBuf::from(bundle_id),
+                reason: "Apple 系统内置进程禁止经由 tccutil 撤销".to_string(),
+            });
+        }
 
         let mut cmd = Command::new("/usr/bin/tccutil");
         cmd.args(["reset", service, bundle_id]).kill_on_drop(true);
@@ -178,6 +186,16 @@ impl OhMyMacEngine {
             return Err(DomainError::InvalidArgument(format!(
                 "无效的 Bundle ID: {bundle_id}"
             )));
+        }
+        if bundle_id
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("com.apple.")
+        {
+            return Err(DomainError::ProtectedPath {
+                path: PathBuf::from(bundle_id),
+                reason: "Apple 系统内置进程禁止经由 tccutil 撤销".to_string(),
+            });
         }
         let mut cmd = Command::new("/usr/bin/defaults");
         cmd.args(["delete", bundle_id]).kill_on_drop(true);
@@ -462,12 +480,16 @@ fn is_valid_launch_label(label: &str) -> bool {
 /// 校验应用包标识符格式是否安全有效。
 fn is_valid_bundle_id(bundle_id: &str) -> bool {
     !bundle_id.is_empty()
-        && !bundle_id.starts_with('-')
-        && bundle_id.contains('.')
         && bundle_id.len() <= MAX_IDENTIFIER_LEN
-        && bundle_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && bundle_id.contains('.')
+        && !bundle_id.starts_with(['.', '-'])
+        && !bundle_id.ends_with('.')
+        && !bundle_id.contains("..")
+        && bundle_id.split('.').all(|seg| {
+            let mut chars = seg.chars();
+            chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+                && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        })
 }
 
 #[cfg(test)]

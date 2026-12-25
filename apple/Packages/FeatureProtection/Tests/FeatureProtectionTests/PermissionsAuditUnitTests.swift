@@ -9,7 +9,7 @@ import Testing
 @testable import FeatureProtection
 
 /// 封装用于构造合成用户级与系统级 TCC SQLite 数据库夹具的临时沙盒。
-private struct SyntheticTccSandbox {
+struct SyntheticTccSandbox {
   let rootURL: URL
   let userDBPath: String
   let systemDBPath: String
@@ -68,7 +68,7 @@ private struct SyntheticTccSandbox {
 }
 
 /// 控制异步撤销和扫描释放时机的确定性门控信号，避免脆弱的固定时长休眠。
-private actor AsyncGate {
+actor AsyncGate {
   private var arrivedContinuation: CheckedContinuation<Void, Never>?
   private var releaseContinuation: CheckedContinuation<Void, Never>?
   private var hasArrived = false
@@ -102,7 +102,7 @@ private actor AsyncGate {
 }
 
 /// 包装内存模拟引擎以注入可控异步门控并观测权限撤销并发互斥锁行为。
-private final class GatedRevokeEngine: OhMyMacEngineProtocol, @unchecked Sendable {
+final class GatedRevokeEngine: OhMyMacEngineProtocol, @unchecked Sendable {
   private let inner: MockOhMyMacEngine
   private let gate: AsyncGate
   private let callLock = NSLock()
@@ -270,7 +270,7 @@ struct PermissionsAuditUnitTests {
     #expect(report.totalAllowedCount == 12)
     #expect(report.orphanGrantCount == 2)
     #expect(report.unsignedAppCount == 2)
-    #expect(report.highRiskAppCount >= 3)
+    #expect(report.highRiskAppCount == 4)
 
     let comboApp = try #require(
       report.byApplication.first(where: { $0.clientBundleID == "com.combo.studio" })

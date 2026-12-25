@@ -1748,7 +1748,7 @@
 "protection.filter.highRisk" = "High-Risk";
 "protection.filter.orphans" = "Orphans";
 "protection.filter.unsigned" = "Unsigned";
-"protection.search.prompt" = "Search apps or permissions…";
+"protection.search.prompt" = "Search permissions…";
 "protection.action.refresh" = "Rescan";
 "protection.action.revoke" = "Revoke";
 "protection.action.revokeAll" = "Revoke All";
@@ -1773,6 +1773,8 @@
 "protection.metric.visibilityLimited" = "Limited";
 "protection.metric.visibilityFullSub" = "User + System TCC";
 "protection.metric.visibilitySystemLocked" = "System TCC needs FDA";
+"protection.metric.visibilityPending" = "Pending";
+"protection.metric.visibilityPendingSub" = "Click rescan to audit";
 "protection.fda.bannerTitle" = "Full Disk Access Required for System TCC Database";
 "protection.fda.bannerSystemOnly" = "Without Full Disk Access, the System TCC database (Full Disk Access, Screen Recording, Accessibility, Input Monitoring) is restricted. User-scope grants are shown below.";
 "protection.fda.bannerBoth" = "Both User and System TCC databases are currently restricted. Grant OhMyMac Full Disk Access and rescan.";
@@ -1793,7 +1795,10 @@
 "protection.notice.revokedSingle" = "Revoked permission for %@: %@";
 "protection.notice.revokedBatch" = "Revoked permissions for %@ (%lld items)";
 "protection.notice.revokedPartial" = "%@: revoked %lld permission(s), %lld failed";
+"protection.notice.settingsOnlySuffix" = " (%lld more require System Settings)";
 "protection.error.revokeFailed" = "Failed to revoke %@ (%@): %@";
+"protection.error.batchRevokeFailed" = "Batch revoke failed for %@ (%lld item(s)): %@";
+"protection.error.tccutilReturnedFalse" = "tccutil could not reset this grant; adjust it manually in System Settings";
 "protection.activity.revokeSingleTitle" = "Revoked privacy permission for %@";
 "protection.activity.revokeBatchTitle" = "Batch revoked privacy permissions for %@";
 "protection.confirm.title" = "Confirm Batch Permission Revocation";

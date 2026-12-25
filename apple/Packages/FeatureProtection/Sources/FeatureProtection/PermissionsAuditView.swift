@@ -82,22 +82,42 @@ struct PermissionsAuditView: View {
 
       SceneMetricCard(
         title: L10n.tr("protection.metric.visibility"),
-        value: store.isPartiallyRestricted
-          ? L10n.tr("protection.metric.visibilityLimited")
-          : L10n.tr("protection.metric.visibilityFull"),
-        subtitle: store.isPartiallyRestricted
-          ? L10n.tr("protection.metric.visibilitySystemLocked")
-          : L10n.tr("protection.metric.visibilityFullSub"),
-        systemImage: store.isPartiallyRestricted
-          ? "lock.trianglebadge.exclamationmark.fill"
-          : "externaldrive.badge.checkmark",
-        tint: store.isPartiallyRestricted ? Theme.brewAmber : Theme.safeEmerald
+        value: visibilityCardState.value,
+        subtitle: visibilityCardState.subtitle,
+        systemImage: visibilityCardState.symbol,
+        tint: visibilityCardState.tint,
+        isDimmed: store.report == nil
       ) {
         if store.isPartiallyRestricted {
           openFullDiskAccessFlow()
         }
       }
     }
+  }
+
+  private var visibilityCardState: (value: String, subtitle: String, symbol: String, tint: Color) {
+    guard store.report != nil else {
+      return (
+        L10n.tr("protection.metric.visibilityPending"),
+        L10n.tr("protection.metric.visibilityPendingSub"),
+        "clock",
+        Theme.detail
+      )
+    }
+    if store.isPartiallyRestricted {
+      return (
+        L10n.tr("protection.metric.visibilityLimited"),
+        L10n.tr("protection.metric.visibilitySystemLocked"),
+        "lock.trianglebadge.exclamationmark.fill",
+        Theme.brewAmber
+      )
+    }
+    return (
+      L10n.tr("protection.metric.visibilityFull"),
+      L10n.tr("protection.metric.visibilityFullSub"),
+      "externaldrive.badge.checkmark",
+      Theme.safeEmerald
+    )
   }
 
   private var fdaRestrictedBanner: some View {
@@ -196,7 +216,7 @@ struct PermissionsAuditView: View {
               PermissionServiceGroupCard(
                 group: group,
                 isExpanded: store.isGroupExpanded("svc:\(group.id)"),
-                isRevoking: store.isRevoking,
+                isActionDisabled: store.hasActiveOperations,
                 revokingEntryIDs: store.revokingEntryIDs,
                 onToggleExpand: { store.toggleGroupExpanded("svc:\(group.id)") },
                 onRevokeEntry: { entry in
@@ -220,7 +240,7 @@ struct PermissionsAuditView: View {
               PermissionAppGroupCard(
                 app: app,
                 isExpanded: store.isGroupExpanded("app:\(app.id)"),
-                isRevoking: store.isRevoking,
+                isActionDisabled: store.hasActiveOperations,
                 revokingEntryIDs: store.revokingEntryIDs,
                 onToggleExpand: { store.toggleGroupExpanded("app:\(app.id)") },
                 onRevokeEntry: { entry in

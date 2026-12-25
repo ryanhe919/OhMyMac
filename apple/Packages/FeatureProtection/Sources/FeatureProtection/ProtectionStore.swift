@@ -1,4 +1,4 @@
-// 管理安全与隐私工作区的全机 TCC 双向审计状态、筛选搜索、单条与批量撤销及权限引导流转。
+// 管理安全与隐私工作区的全机 TCC 双向审计状态、筛选搜索、扫描生命周期与宿主跳转动作。
 
 import Foundation
 import Observation
@@ -21,8 +21,8 @@ public final class ProtectionStore {
     string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
   )
 
-  private let engine: any OhMyMacEngineProtocol
-  private let auditProvider: AuditProvider
+  let engine: any OhMyMacEngineProtocol
+  let auditProvider: AuditProvider
   private let settingsURLOpener: SettingsURLOpener
   private let fullDiskAccessOpener: FullDiskAccessOpener
   private let revealFinderHandler: RevealFinderHandler
@@ -32,17 +32,17 @@ public final class ProtectionStore {
   public var groupingMode: PermissionsGroupingMode
   public var filter: PermissionsAuditFilter
   public var searchText: String
-  public private(set) var report: TccGlobalAuditReport?
-  public private(set) var isScanning = false
-  public private(set) var isRevoking = false
-  public private(set) var revokingEntryIDs: Set<String> = []
-  public private(set) var lastNotice: String?
-  public private(set) var lastError: String?
+  public internal(set) var report: TccGlobalAuditReport?
+  public internal(set) var isScanning = false
+  public internal(set) var isRevoking = false
+  public internal(set) var revokingEntryIDs: Set<String> = []
+  public internal(set) var lastNotice: String?
+  public internal(set) var lastError: String?
   public var pendingBatchRevoke: PermissionBatchRevokeRequest?
   public var collapsedGroupIDs: Set<String> = []
 
-  private var scanGeneration: UInt64 = 0
-  private var activeScanTask: Task<Void, Never>?
+  var scanGeneration: UInt64 = 0
+  var activeScanTask: Task<Void, Never>?
 
   /// 初始化安全与隐私工作区状态容器并支持按测试场景注入审计提供器与初始快照。
   public init(
@@ -123,7 +123,8 @@ public final class ProtectionStore {
     guard let report else { return [] }
     let query = normalizedSearchQuery
     let appByID = Dictionary(
-      uniqueKeysWithValues: report.byApplication.map { ($0.clientBundleID.lowercased(), $0) }
+      report.byApplication.map { ($0.clientBundleID.lowercased(), $0) },
+      uniquingKeysWith: { first, _ in first }
     )
     return report.byService.compactMap { group -> TccServicePermissionGroup? in
       let serviceMatchesQuery =
@@ -187,12 +188,13 @@ public final class ProtectionStore {
 
   /// 在首次进入页面且尚未存在报告快照时触发一次全机只读审计。
   public func loadIfNeeded() async {
-    guard autoScanOnAppear, report == nil, !isScanning else { return }
+    guard autoScanOnAppear, report == nil, !isScanning, !isRevoking else { return }
     await refresh()
   }
 
   /// 使用单调递增代际护栏重新执行全机 TCC 只读审计并丢弃过期结果。
   public func refresh() async {
+    guard !isRevoking else { return }
     activeScanTask?.cancel()
     scanGeneration &+= 1
     let generation = scanGeneration
@@ -223,160 +225,6 @@ public final class ProtectionStore {
     activeScanTask?.cancel()
     activeScanTask = nil
     isScanning = false
-  }
-
-  /// 在互斥锁与安全白名单校验保护下撤销单条应用隐私权限并刷新审计报告。
-  @discardableResult
-  public func revokePermission(entry: TccAuditEntry) async -> Bool {
-    guard !isRevoking else { return false }
-    lastError = nil
-    lastNotice = nil
-
-    guard entry.canRevokeViaTccutil, let tccService = entry.tccutilServiceName else {
-      if entry.isAppleSystemApp {
-        lastError = L10n.tr("tcc.error.appleSystemBlocked", entry.clientBundleID)
-      } else {
-        lastError = L10n.tr("tcc.error.systemSettingsOnly")
-      }
-      return false
-    }
-
-    do {
-      try TccPermissionInspector.validateRevocation(
-        service: tccService,
-        bundleID: entry.clientBundleID
-      )
-    } catch {
-      lastError = error.localizedDescription
-      return false
-    }
-
-    isRevoking = true
-    revokingEntryIDs.insert(entry.id)
-    defer {
-      revokingEntryIDs.remove(entry.id)
-      isRevoking = false
-    }
-
-    do {
-      let succeeded = try await engine.resetAppTccPermission(
-        service: tccService,
-        bundleID: entry.clientBundleID
-      )
-      guard succeeded else {
-        lastError = L10n.tr(
-          "protection.error.revokeFailed",
-          entry.clientDisplayName,
-          entry.serviceDisplayName,
-          tccService
-        )
-        return false
-      }
-      recordRevocationActivity(
-        title: L10n.tr("protection.activity.revokeSingleTitle", entry.clientDisplayName),
-        detail: "\(entry.serviceDisplayName) (\(entry.clientBundleID))",
-        count: 1,
-        status: .succeeded
-      )
-      lastNotice = L10n.tr(
-        "protection.notice.revokedSingle",
-        entry.clientDisplayName,
-        entry.serviceDisplayName
-      )
-      await refreshReportDirect()
-      return true
-    } catch {
-      lastError = L10n.tr(
-        "protection.error.revokeFailed",
-        entry.clientDisplayName,
-        entry.serviceDisplayName,
-        error.localizedDescription
-      )
-      return false
-    }
-  }
-
-  /// 为指定应用弹出批量撤销二次确认表单，仅纳入允许通过 tccutil 撤销的生效权限。
-  public func requestBatchRevoke(for app: TccAppPermissionSummary) {
-    guard !isRevoking else { return }
-    lastError = nil
-    if app.isAppleSystemApp {
-      lastError = L10n.tr("tcc.error.appleSystemBlocked", app.clientBundleID)
-      return
-    }
-    let revokable = app.revokableEntries
-    guard !revokable.isEmpty else {
-      lastError = L10n.tr("tcc.error.systemSettingsOnly")
-      return
-    }
-    pendingBatchRevoke = PermissionBatchRevokeRequest(
-      app: app,
-      revokableEntries: revokable,
-      settingsOnlyEntries: app.systemSettingsOnlyEntries
-    )
-  }
-
-  /// 关闭并取消当前的批量撤销权限确认表单。
-  public func cancelBatchRevoke() {
-    pendingBatchRevoke = nil
-  }
-
-  /// 确认并执行当前确认表单对应的按应用批量撤销权限操作。
-  public func confirmBatchRevoke() async {
-    guard let request = pendingBatchRevoke else { return }
-    pendingBatchRevoke = nil
-    _ = await revokeAllPermissions(for: request.app)
-  }
-
-  /// 对指定应用的所有可撤销生效权限逐项执行安全校验和撤销并刷新全局审计状态。
-  @discardableResult
-  public func revokeAllPermissions(for app: TccAppPermissionSummary) async -> Int {
-    guard !isRevoking else { return 0 }
-    lastError = nil
-    lastNotice = nil
-    if app.isAppleSystemApp {
-      lastError = L10n.tr("tcc.error.appleSystemBlocked", app.clientBundleID)
-      return 0
-    }
-    let targets = app.revokableEntries
-    guard !targets.isEmpty else {
-      lastError = L10n.tr("tcc.error.systemSettingsOnly")
-      return 0
-    }
-
-    isRevoking = true
-    defer {
-      revokingEntryIDs.removeAll()
-      isRevoking = false
-    }
-
-    var succeededCount = 0
-    var failedCount = 0
-    for entry in targets {
-      guard let tccService = entry.tccutilServiceName else {
-        failedCount += 1
-        continue
-      }
-      revokingEntryIDs.insert(entry.id)
-      do {
-        try TccPermissionInspector.validateRevocation(
-          service: tccService,
-          bundleID: entry.clientBundleID
-        )
-        let ok = try await engine.resetAppTccPermission(
-          service: tccService,
-          bundleID: entry.clientBundleID
-        )
-        if ok { succeededCount += 1 } else { failedCount += 1 }
-      } catch {
-        failedCount += 1
-      }
-      revokingEntryIDs.remove(entry.id)
-    }
-
-    finalizeBatchRevoke(app: app, succeeded: succeededCount, failed: failedCount)
-    await refreshReportDirect()
-    return succeededCount
   }
 
   /// 打开指定隐私权限项或隐私与安全性总览的系统设置深链。
@@ -416,63 +264,7 @@ public final class ProtectionStore {
     searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   }
 
-  /// 在权限撤销完成后直接重新审计并更新当前报告快照。
-  private func refreshReportDirect() async {
-    scanGeneration &+= 1
-    let generation = scanGeneration
-    let latest = await auditProvider()
-    if scanGeneration == generation {
-      report = latest
-    }
-  }
-
-  /// 汇总批量撤销执行结果、写入持久化活动记录并更新界面反馈横幅。
-  private func finalizeBatchRevoke(app: TccAppPermissionSummary, succeeded: Int, failed: Int) {
-    let status: ActivityStatus =
-      failed == 0 ? .succeeded : (succeeded > 0 ? .partial : .failed)
-    if succeeded > 0 {
-      recordRevocationActivity(
-        title: L10n.tr("protection.activity.revokeBatchTitle", app.displayName),
-        detail: "\(app.clientBundleID) · \(succeeded)/\(succeeded + failed)",
-        count: UInt32(succeeded),
-        status: status
-      )
-    }
-    if failed == 0 {
-      lastNotice = L10n.tr("protection.notice.revokedBatch", app.displayName, succeeded)
-    } else if succeeded > 0 {
-      lastNotice = L10n.tr("protection.notice.revokedPartial", app.displayName, succeeded, failed)
-    } else {
-      lastError = L10n.tr(
-        "protection.error.revokeFailed",
-        app.displayName,
-        L10n.tr("protection.action.revokeAll"),
-        "\(failed)"
-      )
-    }
-  }
-
-  /// 将权限撤销事件记录到核心引擎的持久化活动历史日志。
-  private func recordRevocationActivity(
-    title: String,
-    detail: String,
-    count: UInt32,
-    status: ActivityStatus
-  ) {
-    _ = try? engine.recordActivity(
-      NewActivityEvent(
-        module: .protection,
-        action: "revoke_tcc_permission",
-        title: title,
-        detail: detail,
-        reclaimedBytes: 0,
-        itemCount: count,
-        status: status
-      )
-    )
-  }
-
-  /// 判断单条权限审计记录是否满足当前选中的风险筛选条件。
+  /// 判断单条权限审计记录是否与按应用视图口径一致地满足当前筛选条件。
   private func matchesFilter(
     entry: TccAuditEntry,
     appSummary: TccAppPermissionSummary?
@@ -482,11 +274,11 @@ public final class ProtectionStore {
       return true
     case .highRisk:
       return !entry.isAppleSystemApp
-        && (entry.riskLevel == .critical
-          || (appSummary?.hasHighRiskCombo ?? false)
-          || entry.isUnsignedOrBrokenSignature)
+        && (entry.isUnsignedOrBrokenSignature
+          || (entry.allowed
+            && (entry.riskLevel == .critical || (appSummary?.hasHighRiskCombo ?? false))))
     case .orphans:
-      return entry.isLeftoverOrphan
+      return entry.allowed && entry.isLeftoverOrphan
     case .unsigned:
       return entry.isUnsignedOrBrokenSignature
     }
@@ -500,7 +292,7 @@ public final class ProtectionStore {
     case .highRisk:
       return app.isHighRiskApp
     case .orphans:
-      return app.isLeftoverOrphan
+      return app.isLeftoverOrphan && app.allowedCount > 0
     case .unsigned:
       return app.isUnsignedOrBrokenSignature
     }

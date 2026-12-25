@@ -1773,6 +1773,8 @@
 "protection.metric.visibilityLimited" = "部分受限";
 "protection.metric.visibilityFullSub" = "用户 + 系统 TCC";
 "protection.metric.visibilitySystemLocked" = "系统 TCC 需 FDA";
+"protection.metric.visibilityPending" = "待扫描";
+"protection.metric.visibilityPendingSub" = "点击右上角扫描";
 "protection.fda.bannerTitle" = "需要完全磁盘访问权限以读取系统级 TCC 数据库";
 "protection.fda.bannerSystemOnly" = "未授予完全磁盘访问权限时，无法读取系统级 TCC 数据库（涵盖完全磁盘访问、屏幕录制、辅助功能与输入监控）；下方已先展示用户级授权记录。";
 "protection.fda.bannerBoth" = "用户级与系统级 TCC 数据库当前均受限，请授予 OhMyMac 完全磁盘访问权限后重新扫描。";
@@ -1793,7 +1795,10 @@
 "protection.notice.revokedSingle" = "已撤销「%@」的「%@」权限";
 "protection.notice.revokedBatch" = "已为「%@」批量撤销 %lld 项隐私权限";
 "protection.notice.revokedPartial" = "「%@」已撤销 %lld 项权限，%lld 项失败";
+"protection.notice.settingsOnlySuffix" = "（另有 %lld 项需在系统设置中手动关闭）";
 "protection.error.revokeFailed" = "撤销「%@」的「%@」权限失败：%@";
+"protection.error.batchRevokeFailed" = "批量撤销「%@」权限失败（%lld 项）：%@";
+"protection.error.tccutilReturnedFalse" = "系统 tccutil 未能完成重置，请在系统设置中手动调整";
 "protection.activity.revokeSingleTitle" = "撤销「%@」的隐私权限";
 "protection.activity.revokeBatchTitle" = "批量撤销「%@」的隐私权限";
 "protection.confirm.title" = "确认批量撤销应用隐私权限";

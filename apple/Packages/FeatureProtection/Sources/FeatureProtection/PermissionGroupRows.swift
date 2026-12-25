@@ -11,7 +11,7 @@ private typealias Theme = OhMyMacTheme
 struct PermissionServiceGroupCard: View {
   let group: TccServicePermissionGroup
   let isExpanded: Bool
-  let isRevoking: Bool
+  let isActionDisabled: Bool
   let revokingEntryIDs: Set<String>
   let onToggleExpand: () -> Void
   let onRevokeEntry: (TccAuditEntry) -> Void
@@ -35,7 +35,7 @@ struct PermissionServiceGroupCard: View {
               }
               PermissionServiceEntryRow(
                 entry: entry,
-                isRevoking: isRevoking,
+                isActionDisabled: isActionDisabled,
                 isEntryRevoking: revokingEntryIDs.contains(entry.id),
                 onRevoke: { onRevokeEntry(entry) },
                 onOpenSettings: { onOpenSettings(entry.settingsURL) }
@@ -127,7 +127,7 @@ struct PermissionServiceGroupCard: View {
 /// 渲染按权限类型分组卡片内的单条应用授权行与单项撤销或系统设置跳转控件。
 private struct PermissionServiceEntryRow: View {
   let entry: TccAuditEntry
-  let isRevoking: Bool
+  let isActionDisabled: Bool
   let isEntryRevoking: Bool
   let onRevoke: () -> Void
   let onOpenSettings: () -> Void
@@ -244,7 +244,7 @@ private struct PermissionServiceEntryRow: View {
             L10n.tr("protection.action.revoke"),
             systemImage: "xmark.shield",
             tint: Theme.dangerCoral,
-            isDisabled: isRevoking
+            isDisabled: isActionDisabled
           ) {
             onRevoke()
           }
@@ -268,7 +268,7 @@ private struct PermissionServiceEntryRow: View {
 struct PermissionAppGroupCard: View {
   let app: TccAppPermissionSummary
   let isExpanded: Bool
-  let isRevoking: Bool
+  let isActionDisabled: Bool
   let revokingEntryIDs: Set<String>
   let onToggleExpand: () -> Void
   let onRevokeEntry: (TccAuditEntry) -> Void
@@ -298,7 +298,7 @@ struct PermissionAppGroupCard: View {
               }
               PermissionAppEntryRow(
                 entry: entry,
-                isRevoking: isRevoking,
+                isActionDisabled: isActionDisabled,
                 isEntryRevoking: revokingEntryIDs.contains(entry.id),
                 onRevoke: { onRevokeEntry(entry) },
                 onOpenSettings: { onOpenSettings(entry.settingsURL) }
@@ -400,7 +400,7 @@ struct PermissionAppGroupCard: View {
           L10n.tr("protection.action.revokeAll"),
           systemImage: "trash.slash",
           tint: Theme.dangerCoral,
-          isDisabled: isRevoking
+          isDisabled: isActionDisabled
         ) {
           onRequestBatchRevoke(app)
         }
@@ -451,7 +451,7 @@ struct PermissionAppGroupCard: View {
 /// 渲染按应用分组卡片内的单条权限明细行与撤销或系统设置按钮。
 private struct PermissionAppEntryRow: View {
   let entry: TccAuditEntry
-  let isRevoking: Bool
+  let isActionDisabled: Bool
   let isEntryRevoking: Bool
   let onRevoke: () -> Void
   let onOpenSettings: () -> Void
@@ -515,7 +515,7 @@ private struct PermissionAppEntryRow: View {
               L10n.tr("protection.action.revoke"),
               systemImage: "xmark.shield",
               tint: Theme.dangerCoral,
-              isDisabled: isRevoking
+              isDisabled: isActionDisabled
             ) {
               onRevoke()
             }
