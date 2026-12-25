@@ -2,6 +2,8 @@
 
 mod activity;
 mod cookie_whitelist;
+mod daemon_store;
+mod daemon_trash_store;
 mod ignore_list;
 mod malware_store;
 mod realtime_protection_store;
@@ -23,6 +25,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use daemon_store::{MAX_HEALTH_ALERTS, MAX_SCHEDULED_TASK_RUNS, MAX_TRASH_LEFTOVER_OFFERS};
 pub use realtime_protection_store::{MAX_INCREMENTAL_CACHE_ENTRIES, MAX_REALTIME_ALERTS};
 pub use schema::default_db_path;
 

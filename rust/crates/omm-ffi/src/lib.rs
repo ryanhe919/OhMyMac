@@ -4,6 +4,7 @@ mod conversions_browser_care;
 mod conversions_cleanup;
 mod conversions_cloud;
 mod conversions_clutter;
+mod conversions_daemon;
 mod conversions_extensions;
 mod conversions_mail;
 mod conversions_maintenance;
@@ -23,6 +24,7 @@ mod handle;
 mod handle_browser_care;
 mod handle_cloud;
 mod handle_clutter;
+mod handle_daemon;
 mod handle_extensions;
 mod handle_mail;
 mod handle_malware;
@@ -38,6 +40,7 @@ mod models_browser_care;
 mod models_cleanup;
 mod models_cloud;
 mod models_clutter;
+mod models_daemon;
 mod models_extensions;
 mod models_mail;
 mod models_maintenance;
@@ -74,6 +77,12 @@ pub use models_cloud::{
 pub use models_clutter::{
     FfiClutterScanReport, FfiClutterScanRequest, FfiClutterVolumeOption, FfiDownloadClutterItem,
     FfiDownloadItemKind, FfiDownloadSourceKind, FfiDuplicateRetentionPolicy,
+};
+pub use models_daemon::{
+    FfiHealthAlertConfig, FfiHealthAlertEvaluationInput, FfiHealthAlertEvaluationOutcome,
+    FfiHealthAlertEvent, FfiHealthAlertKind, FfiHealthAlertSeverity, FfiHungAppCandidate,
+    FfiScheduleFrequency, FfiScheduledTaskKind, FfiScheduledTaskRule, FfiScheduledTaskRunResult,
+    FfiTrashAppLeftoverOffer, FfiTrashAppWatcherStatus,
 };
 pub use models_extensions::{
     FfiExtensionCategory, FfiExtensionInventory, FfiExtensionItem, FfiExtensionScope,

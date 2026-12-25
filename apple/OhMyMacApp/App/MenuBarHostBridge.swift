@@ -33,6 +33,10 @@ struct MenuBarPopoverHostView: View {
         onClose: { store.handlePopoverClose() }
       )
     )
+    .onReceive(NotificationCenter.default.publisher(for: OhMyMacApp.openMainWindowNotification)) {
+      _ in
+      openMainWorkspace(target: nil)
+    }
   }
 
   /// 唤醒可见或已最小化的主窗口（全部关闭时调用 openWindow 新建），并投递强类型分区路由。

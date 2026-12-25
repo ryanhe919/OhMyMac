@@ -402,4 +402,47 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func unregisterBrowserCareHost(
     browsers: [ChromiumBrowserKind]
   ) throws -> [BrowserCareHostInstallEntry]
+  /// 读取持久化保存的后台健康告警配置
+  func healthAlertConfig() throws -> HealthAlertConfig
+  /// 规整并持久化保存后台健康告警配置
+  func saveHealthAlertConfig(_ config: HealthAlertConfig) throws -> HealthAlertConfig
+  /// 评估单轮宿主机健康指标并返回新增告警与防骚扰抑制计数
+  func evaluateHealthAlerts(
+    _ input: HealthAlertEvaluationInput
+  ) throws -> HealthAlertEvaluationOutcome
+  /// 按创建时间倒序查询持久化后台健康告警事件列表
+  func listHealthAlerts(limit: UInt32, activeOnly: Bool) throws -> [HealthAlertEvent]
+  /// 将指定后台健康告警标记为已确认忽略
+  func acknowledgeHealthAlert(alertID: String) throws -> Bool
+  /// 启动废纸篓 `.app` 卸载残留监听会话并返回运行态快照
+  func startTrashAppWatcher(
+    customTrashDir: String?,
+    customHomeDir: String?
+  ) throws -> TrashAppWatcherStatus
+  /// 优雅停止废纸篓 `.app` 卸载残留监听会话并返回最新状态快照
+  func stopTrashAppWatcher() throws -> TrashAppWatcherStatus
+  /// 查询废纸篓 `.app` 卸载残留监听器当前运行态与活跃提议数量
+  func trashAppWatcherStatus() throws -> TrashAppWatcherStatus
+  /// 按需立即分析指定废纸篓 `.app` 的非受保护关联残留并落盘提议
+  func inspectTrashedAppNow(
+    trashedAppPath: String,
+    homeDirOverride: String?
+  ) throws -> TrashAppLeftoverOffer?
+  /// 查询持久化保存的废纸篓 `.app` 卸载残留提议列表
+  func listTrashAppLeftoverOffers(activeOnly: Bool) throws -> [TrashAppLeftoverOffer]
+  /// 将指定废纸篓 `.app` 卸载残留提议标记为已处理或已忽略
+  func dismissTrashAppLeftoverOffer(offerID: String) throws -> Bool
+  /// 查询全部持久化只读定时计划任务规则
+  func listScheduledTaskRules() throws -> [ScheduledTaskRule]
+  /// 强制固化只读标志并持久化保存单条定时计划任务规则
+  func saveScheduledTaskRule(_ rule: ScheduledTaskRule) throws -> ScheduledTaskRule
+  /// 查询最近执行的只读定时计划任务历史结果列表
+  func listScheduledTaskRuns(limit: UInt32) throws -> [ScheduledTaskRunResult]
+  /// 以严格只读模式异步执行单次指定定时计划任务（零文件删除）
+  func executeScheduledTask(
+    kind: ScheduledTaskKind,
+    nowEpochSecs: Int64
+  ) async throws -> ScheduledTaskRunResult
+  /// 以严格只读模式异步执行全部已到期定时计划任务（零文件删除）
+  func runDueScheduledTasks(nowEpochSecs: Int64) async throws -> [ScheduledTaskRunResult]
 }

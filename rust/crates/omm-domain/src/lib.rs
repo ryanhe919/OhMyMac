@@ -4,6 +4,7 @@ mod browser_care;
 mod cleanup;
 mod cloud;
 mod clutter;
+mod daemon;
 mod error;
 mod extensions;
 mod mail;
@@ -41,6 +42,20 @@ pub use clutter::{
     ClutterAgeBucket, ClutterFileKind, ClutterScanReport, ClutterScanRequest, ClutterSizeBucket,
     ClutterVolumeOption, DownloadClutterItem, DownloadItemKind, DownloadSourceKind,
     DuplicateRetentionPolicy,
+};
+pub use daemon::{
+    BYTES_PER_DECIMAL_GB, DEFAULT_ALERT_COOLDOWN_MINUTES, DEFAULT_LOW_DISK_FREE_GB,
+    DEFAULT_LOW_DISK_FREE_PERCENT, DEFAULT_MEMORY_PRESSURE_PERCENT,
+    DEFAULT_MEMORY_PRESSURE_SUSTAINED_SAMPLES, DEFAULT_TRASH_OVERFLOW_GB, HealthAlertConfig,
+    HealthAlertEvaluationInput, HealthAlertEvaluationOutcome, HealthAlertEvent, HealthAlertKind,
+    HealthAlertSeverity, HungAppCandidate, MAX_ALERT_COOLDOWN_MINUTES, MAX_LOW_DISK_FREE_GB,
+    MAX_LOW_DISK_FREE_PERCENT, MAX_MEMORY_PRESSURE_PERCENT, MAX_MEMORY_PRESSURE_SUSTAINED_SAMPLES,
+    MAX_PREFERRED_HOUR, MAX_TRASH_OVERFLOW_GB, MIN_ALERT_COOLDOWN_MINUTES, MIN_LOW_DISK_FREE_GB,
+    MIN_LOW_DISK_FREE_PERCENT, MIN_MEMORY_PRESSURE_PERCENT, MIN_MEMORY_PRESSURE_SUSTAINED_SAMPLES,
+    MIN_TRASH_OVERFLOW_GB, RULE_ID_MALWARE_RULE_DB_CHECK, RULE_ID_SMART_CARE_SILENT_SCAN,
+    SECS_PER_DAY, SECS_PER_HOUR, SECS_PER_MONTH, SECS_PER_WEEK, ScheduleFrequency,
+    ScheduledTaskKind, ScheduledTaskRule, ScheduledTaskRunResult, TrashAppLeftoverOffer,
+    TrashAppWatcherStatus,
 };
 pub use error::DomainError;
 pub use extensions::{

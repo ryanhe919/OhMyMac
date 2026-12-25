@@ -50,6 +50,17 @@ pub(crate) fn inspect_app_storage_with_peers(
     installed_peers: &[SoftwareItem],
 ) -> AppStorageBreakdown {
     let home = home_dir();
+    inspect_app_storage_with_peers_in_home(guard, item, installed_peers, home.as_deref(), true)
+}
+
+/// 在显式指定主目录与是否包含系统资源库的前提下分析单个应用的关联文件及空间分布。
+pub(crate) fn inspect_app_storage_with_peers_in_home(
+    guard: &dyn SafetyGuard,
+    item: &SoftwareItem,
+    installed_peers: &[SoftwareItem],
+    home: Option<&Path>,
+    include_system_library: bool,
+) -> AppStorageBreakdown {
     let mut candidates: HashMap<PathBuf, CandidateSpec> = HashMap::new();
     let peer_bundles: HashSet<String> = installed_peers
         .iter()
@@ -70,9 +81,14 @@ pub(crate) fn inspect_app_storage_with_peers(
         );
     }
 
-    collect_cask_zap_candidates(guard, item, home.as_deref(), &app_path, &mut candidates);
-    let mut restricted_dirs =
-        collect_library_candidates(item, home.as_deref(), &peer_bundles, &mut candidates);
+    collect_cask_zap_candidates(guard, item, home, &app_path, &mut candidates);
+    let mut restricted_dirs = collect_library_candidates(
+        item,
+        home,
+        &peer_bundles,
+        include_system_library,
+        &mut candidates,
+    );
 
     let (artifacts, eval_restricted) = evaluate_storage_candidates(guard, candidates);
     restricted_dirs = restricted_dirs.saturating_add(eval_restricted);
@@ -123,6 +139,7 @@ fn collect_library_candidates(
     item: &SoftwareItem,
     home: Option<&Path>,
     peer_bundles: &HashSet<String>,
+    include_system_library: bool,
     candidates: &mut HashMap<PathBuf, CandidateSpec>,
 ) -> u32 {
     if item.source == InstallSource::HomebrewFormula && item.bundle_id.is_none() {
@@ -150,8 +167,10 @@ fn collect_library_candidates(
             restricted_dirs += scan_directory_for_app(&dir, *default_cat, &ctx, candidates);
         }
     }
-    for (abs, cat) in SYSTEM_LIBRARY_ROOTS {
-        restricted_dirs += scan_directory_for_app(Path::new(abs), *cat, &ctx, candidates);
+    if include_system_library {
+        for (abs, cat) in SYSTEM_LIBRARY_ROOTS {
+            restricted_dirs += scan_directory_for_app(Path::new(abs), *cat, &ctx, candidates);
+        }
     }
     restricted_dirs
 }

@@ -481,10 +481,16 @@ struct MenuBarServicesUnitTests {
     try await service.safeEjectVolume(at: ssdURL.path)
     #expect(controller.recordedEjectedPaths.count == 1)
 
+    let (gateStream, gateContinuation) = AsyncStream.makeStream(of: Void.self)
     let cancelledTask = Task {
-      try await service.previewHiddenServiceFiles(at: ssdURL.path)
+      for await _ in gateStream {
+        break
+      }
+      return try await service.previewHiddenServiceFiles(at: ssdURL.path)
     }
     cancelledTask.cancel()
+    gateContinuation.yield(())
+    gateContinuation.finish()
     await #expect(throws: CancellationError.self) {
       _ = try await cancelledTask.value
     }

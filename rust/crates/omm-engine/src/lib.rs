@@ -13,6 +13,9 @@ mod browser_care_store;
 mod cancellation;
 mod cloud;
 mod clutter;
+mod daemon_alerts;
+mod daemon_scheduler;
+mod daemon_trash;
 mod extensions;
 mod launch_processes;
 mod launchctl;
@@ -97,7 +100,7 @@ pub struct OhMyMacEngine {
     extensions: ExtensionsService,
     maintenance: MaintenanceService,
     metrics_sampler: Arc<Mutex<SystemMetricsSampler>>,
-    storage: InMemorySoftwareStore,
+    storage: Arc<InMemorySoftwareStore>,
     persistent_store: Arc<SqliteStorage>,
     last_smart_care: RwLock<Option<SmartCareReport>>,
     last_privacy_scan: RwLock<Option<PrivacyScanReport>>,
@@ -113,6 +116,9 @@ pub struct OhMyMacEngine {
     malware_sandbox: Option<malware::EphemeralMalwareSandbox>,
     realtime_lifecycle_lock: Mutex<()>,
     realtime_monitor: Mutex<Option<realtime_protection::RealtimeMonitorSession>>,
+    consecutive_memory_pressure: Mutex<u32>,
+    trash_watcher_lifecycle_lock: Mutex<()>,
+    trash_watcher: Mutex<Option<daemon_trash::TrashAppWatcherSession>>,
 }
 
 impl OhMyMacEngine {
@@ -130,7 +136,7 @@ impl OhMyMacEngine {
             extensions: ExtensionsService,
             maintenance: MaintenanceService,
             metrics_sampler: Arc::new(Mutex::new(SystemMetricsSampler::new())),
-            storage: InMemorySoftwareStore::default(),
+            storage: Arc::new(InMemorySoftwareStore::default()),
             persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
             last_smart_care: RwLock::new(None),
             last_privacy_scan: RwLock::new(None),
@@ -146,6 +152,9 @@ impl OhMyMacEngine {
             malware_sandbox: None,
             realtime_lifecycle_lock: Mutex::new(()),
             realtime_monitor: Mutex::new(None),
+            consecutive_memory_pressure: Mutex::new(0),
+            trash_watcher_lifecycle_lock: Mutex::new(()),
+            trash_watcher: Mutex::new(None),
         };
         engine.migrate_legacy_cleanup_ignores();
         engine
@@ -182,7 +191,7 @@ impl OhMyMacEngine {
             extensions: ExtensionsService,
             maintenance: MaintenanceService,
             metrics_sampler: Arc::new(Mutex::new(SystemMetricsSampler::new())),
-            storage: InMemorySoftwareStore::default(),
+            storage: Arc::new(InMemorySoftwareStore::default()),
             persistent_store,
             last_smart_care: RwLock::new(None),
             last_privacy_scan: RwLock::new(None),
@@ -198,6 +207,9 @@ impl OhMyMacEngine {
             malware_sandbox: Some(malware::EphemeralMalwareSandbox::create()),
             realtime_lifecycle_lock: Mutex::new(()),
             realtime_monitor: Mutex::new(None),
+            consecutive_memory_pressure: Mutex::new(0),
+            trash_watcher_lifecycle_lock: Mutex::new(()),
+            trash_watcher: Mutex::new(None),
         }
     }
 
@@ -489,7 +501,7 @@ impl OhMyMacEngine {
 }
 
 impl Drop for OhMyMacEngine {
-    /// 引擎销毁时安全停止活跃的实时恶意软件监听流，防止后台线程或原生句柄泄漏。
+    /// 引擎销毁时安全停止活跃的实时恶意软件与废纸篓监听流，防止后台线程或原生句柄泄漏。
     fn drop(&mut self) {
         let taken = self
             .realtime_monitor
@@ -497,6 +509,14 @@ impl Drop for OhMyMacEngine {
             .ok()
             .and_then(|mut guard| guard.take());
         if let Some(mut session) = taken {
+            session.stop();
+        }
+        let taken_trash = self
+            .trash_watcher
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some(mut session) = taken_trash {
             session.stop();
         }
     }

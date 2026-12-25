@@ -7,7 +7,7 @@ use std::time::Duration;
 use omm_domain::DomainError;
 use rusqlite::Connection;
 
-pub(crate) const SCHEMA_VERSION: i32 = 5; // 当前 SQLite 数据库结构版本号
+pub(crate) const SCHEMA_VERSION: i32 = 6; // 当前 SQLite 数据库结构版本号
 const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000; // 数据库锁等待超时毫秒数
 const DB_DIR_MODE: u32 = 0o700; // 数据库父目录权限位
 const DB_FILE_MODE: u32 = 0o600; // 数据库文件权限位
@@ -128,6 +128,61 @@ ALTER TABLE malware_incremental_cache
     ADD COLUMN mtime_nanos INTEGER NOT NULL DEFAULT 0;
 ";
 
+const MIGRATION_V6_SQL: &str =
+    // 版本 6 后台健康告警配置、告警历史、冷却状态、定时计划任务与废纸篓残留提议建表语句
+    "
+CREATE TABLE IF NOT EXISTS daemon_health_alert_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    config_json TEXT NOT NULL,
+    updated_at_epoch_secs INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS daemon_health_alerts (
+    id TEXT PRIMARY KEY NOT NULL,
+    alert_json TEXT NOT NULL,
+    created_at_epoch_secs INTEGER NOT NULL,
+    acknowledged INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_daemon_health_alerts_created
+    ON daemon_health_alerts (created_at_epoch_secs DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS daemon_alert_cooldowns (
+    alert_kind TEXT NOT NULL,
+    subject_key TEXT NOT NULL,
+    last_notified_epoch_secs INTEGER NOT NULL,
+    PRIMARY KEY (alert_kind, subject_key)
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_task_rules (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL UNIQUE,
+    rule_json TEXT NOT NULL,
+    updated_at_epoch_secs INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_task_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    rule_id TEXT NOT NULL,
+    run_json TEXT NOT NULL,
+    started_at_epoch_secs INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_started
+    ON scheduled_task_runs (started_at_epoch_secs DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS trash_app_leftover_offers (
+    id TEXT PRIMARY KEY NOT NULL,
+    trashed_app_path TEXT NOT NULL UNIQUE,
+    offer_json TEXT NOT NULL,
+    detected_at_epoch_secs INTEGER NOT NULL,
+    dismissed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_trash_app_leftover_offers_detected
+    ON trash_app_leftover_offers (detected_at_epoch_secs DESC, id DESC);
+";
+
 /// 返回默认持久化数据库文件路径。
 pub fn default_db_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
@@ -191,6 +246,9 @@ pub fn configure_and_migrate(
         }
         if current_version < 5 {
             tx.execute_batch(MIGRATION_V5_SQL).map_err(map_sqlite_err)?;
+        }
+        if current_version < 6 {
+            tx.execute_batch(MIGRATION_V6_SQL).map_err(map_sqlite_err)?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(map_sqlite_err)?;

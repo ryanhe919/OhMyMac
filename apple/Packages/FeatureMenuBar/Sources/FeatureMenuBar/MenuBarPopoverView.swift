@@ -48,7 +48,16 @@ public struct MenuBarPopoverView: View {
           if let selectedCard = store.selectedCard {
             detailView(for: selectedCard)
           } else {
-            MenuBarOverviewGridView(store: store)
+            VStack(spacing: 10) {
+              if let daemon = store.daemonCoordinator, daemon.totalActiveAttentionCount > 0 {
+                MenuBarHealthAlertsBannerView(
+                  store: store,
+                  coordinator: daemon,
+                  onOpenMainWindow: onOpenMainWindow
+                )
+              }
+              MenuBarOverviewGridView(store: store)
+            }
           }
         }
         .padding(.horizontal, 14)
@@ -78,6 +87,28 @@ public struct MenuBarPopoverView: View {
           endPoint: .bottomTrailing
         )
       }
+    }
+    .sheet(
+      item: Binding(
+        get: { store.pendingLeftoverOfferForSheet },
+        set: { next in
+          if next == nil { store.closeLeftoverConfirmSheet() }
+        }
+      )
+    ) { offer in
+      TrashAppLeftoversConfirmSheet(
+        offer: offer,
+        isCleaning: store.daemonCoordinator?.cleaningOfferID == offer.id,
+        errorMessage: store.leftoverSheetError,
+        onConfirm: { selectedIDs in
+          Task {
+            _ = await store.confirmCleanLeftovers(offer: offer, selectedArtifactIDs: selectedIDs)
+          }
+        },
+        onCancel: {
+          store.closeLeftoverConfirmSheet()
+        }
+      )
     }
   }
 
