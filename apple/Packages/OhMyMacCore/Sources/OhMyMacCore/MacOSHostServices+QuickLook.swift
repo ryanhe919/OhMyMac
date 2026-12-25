@@ -35,6 +35,28 @@ extension MacOSHostServices {
     }
     return url.standardizedFileURL.path
   }
+
+  /// 打开支持多选的文件与文件夹选择面板并返回用户选取的原始绝对路径列表。
+  @MainActor
+  public static func chooseFilesAndFoldersPanel(
+    title: String,
+    initialDirectory: String? = nil
+  ) -> [String] {
+    let panel = NSOpenPanel()
+    panel.title = title
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = true
+    panel.allowsMultipleSelection = true
+    panel.canCreateDirectories = false
+    panel.resolvesAliases = false
+    if let initialDirectory, !initialDirectory.isEmpty {
+      panel.directoryURL = URL(fileURLWithPath: initialDirectory, isDirectory: true)
+    }
+    guard panel.runModal() == .OK else {
+      return []
+    }
+    return panel.urls.map(\.path)
+  }
 }
 
 /// 协调原生 QLPreviewPanel 数据源、代理与响应链重新绑定的主线程单例控制器。

@@ -5,6 +5,7 @@ mod conversions_clutter;
 mod conversions_extensions;
 mod conversions_maintenance;
 mod conversions_processes;
+mod conversions_shredder;
 mod conversions_smart_care;
 mod conversions_software;
 mod conversions_space_lens;
@@ -13,12 +14,14 @@ mod handle;
 mod handle_clutter;
 mod handle_extensions;
 mod handle_processes;
+mod handle_shredder;
 mod handle_space_lens;
 mod models_cleanup;
 mod models_clutter;
 mod models_extensions;
 mod models_maintenance;
 mod models_processes;
+mod models_shredder;
 mod models_smart_care;
 mod models_software;
 mod models_space_lens;
@@ -49,6 +52,10 @@ pub use models_maintenance::{
 pub use models_processes::{
     FfiBackgroundItemKind, FfiGlobalStartupInventory, FfiGlobalStartupItem, FfiProcessActionResult,
     FfiProcessSample, FfiProcessSignalKind, FfiProcessSnapshot,
+};
+pub use models_shredder::{
+    FfiShredExecutionReport, FfiShredItemOutcome, FfiShredOverwriteMode, FfiShredPlanReport,
+    FfiShredTargetInspection, FfiShredTargetKind, FfiShredTargetSafety,
 };
 pub use models_smart_care::{
     FfiHealthGrade, FfiHealthScoreFactor, FfiMacHealthScore, FfiRecommendationPriority,

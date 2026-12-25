@@ -199,6 +199,16 @@ public protocol OhMyMacEngineProtocol: Sendable {
     _ request: ClutterScanRequest,
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> ClutterScanReport
+  /// 异步预检待粉碎目标列表并返回安全准入判定、不可变标志、占用进程与 APFS 限制提示
+  func inspectShredTargets(paths: [String]) async throws -> ShredPlanReport
+  /// 异步执行正式不可逆文件粉碎（未显式确认时必须拒绝执行）并实时回调进度事件
+  func executeShredTargets(
+    paths: [String],
+    mode: ShredOverwriteMode,
+    confirmedIrreversible: Bool,
+    operationID: String?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> ShredExecutionReport
 }
 
 extension OhMyMacEngineProtocol {

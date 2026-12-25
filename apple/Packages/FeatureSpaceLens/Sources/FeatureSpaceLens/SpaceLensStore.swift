@@ -21,6 +21,8 @@ public final class SpaceLensStore {
   internal var scanTask: Task<Void, Never>?
 
   public var selectedRootPath: String
+  public var workspaceMode: SpaceLensWorkspaceMode
+  public let shredderStore: ShredderStore
   public var summary: SpaceLensSessionSummary?
   public var currentLevel: SpaceLensLevelView?
   public var viewMode: SpaceLensViewMode
@@ -38,6 +40,8 @@ public final class SpaceLensStore {
   public init(
     engine: any OhMyMacEngineProtocol,
     initialRootPath: String? = nil,
+    initialWorkspaceMode: SpaceLensWorkspaceMode = .spaceLens,
+    shredderStore: ShredderStore? = nil,
     initialSummary: SpaceLensSessionSummary? = nil,
     initialLevel: SpaceLensLevelView? = nil,
     initialViewMode: SpaceLensViewMode = .bubbleMap,
@@ -52,6 +56,8 @@ public final class SpaceLensStore {
     self.selectedRootPath = Self.normalizePath(
       initialRootPath ?? initialSummary?.rootPath ?? fallbackHome
     )
+    self.workspaceMode = initialWorkspaceMode
+    self.shredderStore = shredderStore ?? ShredderStore(engine: engine)
     self.summary = initialSummary
     self.currentLevel = initialLevel
     self.viewMode = initialViewMode
@@ -72,9 +78,15 @@ public final class SpaceLensStore {
       }
   }
 
-  /// 返回当前是否存在正在执行中的扫描或移入废纸篓异步任务。
+  /// 返回当前是否存在正在执行中的扫描、废纸篓移动或文件粉碎异步任务。
   public var hasActiveOperations: Bool {
-    isScanning || isMovingToTrash
+    isScanning || isMovingToTrash || shredderStore.hasActiveOperations
+  }
+
+  /// 在无活跃移入废纸篓或粉碎任务时安全切换空间透镜与文件粉碎机工作区模式。
+  public func setWorkspaceMode(_ next: SpaceLensWorkspaceMode) {
+    guard !shredderStore.isShredding, !isMovingToTrash else { return }
+    workspaceMode = next
   }
 
   /// 返回当前层处于悬停或选中状态的焦点节点（优先展示悬停节点）。

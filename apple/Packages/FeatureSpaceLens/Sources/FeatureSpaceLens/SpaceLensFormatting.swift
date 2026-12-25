@@ -5,6 +5,30 @@ import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
+/// 标识空间透镜模块内顶层工作区切换模式（空间透镜目录分析 vs 敏感文件粉碎机）。
+public enum SpaceLensWorkspaceMode: String, CaseIterable, Identifiable, Hashable, Sendable {
+  case spaceLens
+  case shredder
+
+  public var id: String { rawValue }
+
+  /// 返回顶层工作区模式的本地化标题。
+  public var displayName: String {
+    switch self {
+    case .spaceLens: L10n.tr("spaceLens.workspace.lens")
+    case .shredder: L10n.tr("spaceLens.workspace.shredder")
+    }
+  }
+
+  /// 返回顶层工作区模式对应的 SF Symbols 图标名。
+  public var systemImage: String {
+    switch self {
+    case .spaceLens: "circle.hexagongrid.fill"
+    case .shredder: "flame.fill"
+    }
+  }
+}
+
 /// 标识空间透镜主工作区支持的可视化视图切换模式。
 public enum SpaceLensViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
   case bubbleMap
@@ -52,7 +76,10 @@ public enum SpaceLensFormatting {
 
   /// 使用系统文件计数规范将字节数格式化为与全应用一致的紧凑磁盘占用文本。
   public static func formatBytes(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    if bytes == 0 {
+      return "0 B"
+    }
+    return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 
   /// 将 0.0 至 1.0 占比数值格式化为保留一位小数的百分比文本。

@@ -20,24 +20,36 @@ public struct SpaceLensDashboardView: View {
   public var body: some View {
     VStack(alignment: .leading, spacing: layout.short ? 10 : 12) {
       toolbar
-      if let summary = store.summary {
-        SpaceLensLegendBarView(
-          breakdown: summary.volumeBreakdown,
-          isFullVolumeScan: summary.rootPath == "/"
-        )
+      if store.workspaceMode == .shredder {
+        ShredderWorkspaceView(store: store.shredderStore)
+      } else {
+        if let summary = store.summary {
+          SpaceLensLegendBarView(
+            breakdown: summary.volumeBreakdown,
+            isFullVolumeScan: summary.rootPath == "/"
+          )
+        }
+        navigationAndModeRow
+        feedbackBanner
+        mainWorkspaceSplit
       }
-      navigationAndModeRow
-      feedbackBanner
-      mainWorkspaceSplit
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .focusable()
     .focusEffectDisabled()
     .onKeyPress(.space) {
-      store.previewFocusedNodeInQuickLook() ? .handled : .ignored
+      guard store.workspaceMode == .spaceLens else { return .ignored }
+      return store.previewFocusedNodeInQuickLook() ? .handled : .ignored
     }
     .onAppear {
-      store.loadInitialScanIfNeeded()
+      if store.workspaceMode == .spaceLens {
+        store.loadInitialScanIfNeeded()
+      }
+    }
+    .onChange(of: store.workspaceMode) { _, nextMode in
+      if nextMode == .spaceLens {
+        store.loadInitialScanIfNeeded()
+      }
     }
     .alert(
       L10n.tr("spaceLens.trash.confirmTitle"),
@@ -64,11 +76,76 @@ public struct SpaceLensDashboardView: View {
 
   private var toolbar: some View {
     MacToolbar(L10n.tr("spaceLens.title")) {
-      FixedStatusPill(mode: statusPillMode)
+      GlassSegmentedBar(
+        selection: workspaceModeBinding,
+        options: SpaceLensWorkspaceMode.allCases,
+        compact: layout.narrow,
+        title: \.displayName,
+        icon: \.systemImage
+      )
+      .disabled(store.shredderStore.isShredding || store.isMovingToTrash)
+
+      if !layout.narrow {
+        FixedStatusPill(
+          mode: store.workspaceMode == .shredder ? shredderStatusPillMode : statusPillMode
+        )
+      }
       Spacer(minLength: 8)
-      folderPickerMenu
-      scanActionButton
+      if store.workspaceMode == .shredder {
+        GlassBubbleButton(
+          L10n.tr("shredder.action.addItems"),
+          systemImage: "plus.circle.fill",
+          tint: Theme.accentBlue,
+          isProminent: true,
+          isDisabled: store.shredderStore.isMutationLocked
+        ) {
+          store.shredderStore.pickFilesAndFolders()
+        }
+      } else {
+        folderPickerMenu
+        scanActionButton
+      }
     }
+  }
+
+  private var workspaceModeBinding: Binding<SpaceLensWorkspaceMode> {
+    Binding(
+      get: { store.workspaceMode },
+      set: { store.setWorkspaceMode($0) }
+    )
+  }
+
+  private var shredderStatusPillMode: FixedStatusPill.Mode {
+    let shredder = store.shredderStore
+    if let err = shredder.errorMessage {
+      return .error(message: err)
+    }
+    if shredder.isShredding {
+      return .busy(
+        message: L10n.tr("shredder.status.shredding"),
+        fraction: shredder.shredProgressFraction
+      )
+    }
+    if shredder.isInspecting {
+      return .busy(message: L10n.tr("shredder.status.inspecting"), fraction: 0.35)
+    }
+    if !shredder.allowedTargets.isEmpty {
+      return .idle(
+        text: L10n.tr(
+          "shredder.status.summary",
+          Int64(shredder.allowedTargets.count),
+          SpaceLensFormatting.formatBytes(shredder.totalAllowedBytes)
+        ),
+        tint: Theme.dangerCoral
+      )
+    }
+    if !shredder.blockedTargets.isEmpty {
+      return .idle(
+        text: L10n.tr("shredder.status.blockedOnly", Int64(shredder.blockedTargets.count)),
+        tint: Theme.brewAmber
+      )
+    }
+    return .idle(text: L10n.tr("shredder.status.idleEmpty"), tint: Theme.accentBlue)
   }
 
   private var statusPillMode: FixedStatusPill.Mode {

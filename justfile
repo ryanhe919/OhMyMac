@@ -57,7 +57,7 @@ test-unit: build-core
     cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests"
     cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests"
     cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreUnitTests"
-    cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests"
+    cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests|ShredderUnitTests"
 
 # Run all Security test suites across Rust and Swift
 test-security: build-core
