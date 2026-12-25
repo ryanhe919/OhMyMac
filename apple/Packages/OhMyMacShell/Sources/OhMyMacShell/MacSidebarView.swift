@@ -16,6 +16,7 @@ struct MacSidebarView: View {
   let clutterBadgeText: String?
   let spaceLensQueueCount: Int
   let performanceBadgeCount: Int
+  let protectionBadgeCount: Int
   let availableAppUpdateTag: String?
   let onNavigateTarget: (String) -> Void
   let onOpenAppUpdate: () -> Void
@@ -222,6 +223,8 @@ struct MacSidebarView: View {
       return (nil, false)
     case .deepCleanup:
       return (cleanupBadgeText, false)
+    case .protection:
+      return (protectionBadgeCount > 0 ? "\(protectionBadgeCount)" : nil, false)
     case .clutter:
       return (clutterBadgeText, false)
     case .spaceLens:

@@ -176,6 +176,7 @@ jobs:
           (cd apple/Packages/FeatureClutter && swift test)
           (cd apple/Packages/FeatureSmartCare && swift test)
           (cd apple/Packages/FeaturePerformance && swift test)
+          (cd apple/Packages/FeatureProtection && swift test)
           (cd apple/Packages/FeatureSpaceLens && swift test)
           (cd apple/Packages/OhMyMacShell && swift test)
 

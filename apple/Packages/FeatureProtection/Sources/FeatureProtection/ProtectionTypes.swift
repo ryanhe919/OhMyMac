@@ -1,0 +1,111 @@
+// 定义安全与隐私工作区模式、双向分组切换、筛选条件、批量撤销确认请求与视觉着色工具。
+
+import Foundation
+import OhMyMacCore
+import OhMyMacUI
+import SwiftUI
+
+/// 标识安全与隐私主工作区的顶部分段功能模块（预留后续隐私清理与恶意软件查杀扩展位）。
+public enum ProtectionWorkspaceMode: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case permissions = "permissions"
+
+  public var id: String { rawValue }
+
+  /// 返回工作区模式面向界面展示的本地化标题。
+  public var displayName: String {
+    switch self {
+    case .permissions: return L10n.tr("protection.mode.permissions")
+    }
+  }
+}
+
+/// 标识全局应用权限审计中心的双向分组展示模式。
+public enum PermissionsGroupingMode: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case byPermission = "by_permission"
+  case byApplication = "by_application"
+
+  public var id: String { rawValue }
+
+  /// 返回分组模式面向界面的本地化标题。
+  public var displayName: String {
+    switch self {
+    case .byPermission: return L10n.tr("protection.group.byPermission")
+    case .byApplication: return L10n.tr("protection.group.byApplication")
+    }
+  }
+
+  /// 返回分组模式对应的系统符号图标名。
+  public var systemImage: String {
+    switch self {
+    case .byPermission: return "shield.checkered"
+    case .byApplication: return "app.badge.checkmark"
+    }
+  }
+}
+
+/// 标识权限审计列表支持的风险与异常快速筛选条件。
+public enum PermissionsAuditFilter: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case all = "all"
+  case highRisk = "high_risk"
+  case orphans = "orphans"
+  case unsigned = "unsigned"
+
+  public var id: String { rawValue }
+
+  /// 返回筛选条件面向界面的本地化名称。
+  public var displayName: String {
+    switch self {
+    case .all: return L10n.tr("protection.filter.all")
+    case .highRisk: return L10n.tr("protection.filter.highRisk")
+    case .orphans: return L10n.tr("protection.filter.orphans")
+    case .unsigned: return L10n.tr("protection.filter.unsigned")
+    }
+  }
+}
+
+/// 封装待二次确认执行的按应用批量撤销权限请求载荷。
+public struct PermissionBatchRevokeRequest: Identifiable, Equatable, Sendable {
+  public var id: String { app.id }
+  public let app: TccAppPermissionSummary
+  public let revokableEntries: [TccAuditEntry]
+  public let settingsOnlyEntries: [TccAuditEntry]
+
+  /// 初始化按应用批量撤销权限确认请求模型。
+  public init(
+    app: TccAppPermissionSummary,
+    revokableEntries: [TccAuditEntry],
+    settingsOnlyEntries: [TccAuditEntry]
+  ) {
+    self.app = app
+    self.revokableEntries = revokableEntries
+    self.settingsOnlyEntries = settingsOnlyEntries
+  }
+
+  /// 生成确认弹窗中展示的完整 tccutil 系统命令行预览列表。
+  public var commandPreviews: [String] {
+    revokableEntries.compactMap { entry in
+      guard let service = entry.tccutilServiceName else { return nil }
+      return "/usr/bin/tccutil reset \(service) \(entry.clientBundleID)"
+    }
+  }
+}
+
+/// 提供权限审计工作区共享的风险等级着色、作用域着色与状态徽章工具函数。
+public enum ProtectionFormatting {
+  /// 返回不同隐私权限风险等级对应的语义强调色。
+  public static func riskTint(_ risk: TccPermissionRiskLevel) -> Color {
+    switch risk {
+    case .critical: return OhMyMacTheme.dangerCoral
+    case .high: return OhMyMacTheme.brewAmber
+    case .standard: return OhMyMacTheme.accentBlue
+    }
+  }
+
+  /// 返回用户级与系统级 TCC 权限作用域对应的语义胶囊着色。
+  public static func scopeTint(_ scope: TccPermissionScope) -> Color {
+    switch scope {
+    case .system: return OhMyMacTheme.caskViolet
+    case .user: return OhMyMacTheme.storeIndigo
+    }
+  }
+}

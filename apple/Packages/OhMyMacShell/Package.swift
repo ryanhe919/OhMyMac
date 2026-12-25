@@ -18,6 +18,7 @@ let package = Package(
     .package(path: "../FeatureClutter"),
     .package(path: "../FeatureSmartCare"),
     .package(path: "../FeaturePerformance"),
+    .package(path: "../FeatureProtection"),
     .package(path: "../FeatureSpaceLens"),
   ],
   targets: [
@@ -31,6 +32,7 @@ let package = Package(
         "FeatureClutter",
         "FeatureSmartCare",
         "FeaturePerformance",
+        "FeatureProtection",
         "FeatureSpaceLens",
       ],
       path: "Sources/OhMyMacShell"
@@ -46,6 +48,7 @@ let package = Package(
         "FeatureClutter",
         "FeatureSmartCare",
         "FeaturePerformance",
+        "FeatureProtection",
         "FeatureSpaceLens",
       ],
       path: "Tests/OhMyMacVisualTests"

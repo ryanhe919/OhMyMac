@@ -4,6 +4,7 @@ import AppKit
 import FeatureCleanup
 import FeatureClutter
 import FeaturePerformance
+import FeatureProtection
 import FeatureSmartCare
 import FeatureSoftware
 import FeatureSpaceLens
@@ -30,6 +31,7 @@ public struct RootSplitView: View {
   @State private var clutterStore: ClutterStore
   @State private var spaceLensStore: SpaceLensStore
   @State private var performanceStore: PerformanceStore
+  @State private var protectionStore: ProtectionStore
   @State private var updateManager: AppUpdateManager
   @State private var health: CoreHealthInfo
   @State private var fdaStatus: FullDiskAccessStatus
@@ -52,6 +54,7 @@ public struct RootSplitView: View {
     clutterStore: ClutterStore? = nil,
     spaceLensStore: SpaceLensStore? = nil,
     performanceStore: PerformanceStore? = nil,
+    protectionStore: ProtectionStore? = nil,
     updateManager: AppUpdateManager? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
@@ -64,6 +67,7 @@ public struct RootSplitView: View {
     _clutterStore = State(initialValue: clutterStore ?? ClutterStore(engine: engine))
     _spaceLensStore = State(initialValue: spaceLensStore ?? SpaceLensStore(engine: engine))
     _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
+    _protectionStore = State(initialValue: protectionStore ?? ProtectionStore(engine: engine))
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _health = State(initialValue: engine.health())
     _fdaStatus = State(initialValue: MacOSHostServices.fullDiskAccessStatus())
@@ -78,6 +82,7 @@ public struct RootSplitView: View {
       || clutterStore.hasActiveOperations
       || spaceLensStore.hasActiveOperations
       || performanceStore.isRunning
+      || protectionStore.hasActiveOperations
   }
 
   public var body: some View {
@@ -106,6 +111,7 @@ public struct RootSplitView: View {
               : nil,
             spaceLensQueueCount: spaceLensStore.cleanQueue.count,
             performanceBadgeCount: performanceStore.recommendedSafeCount,
+            protectionBadgeCount: protectionStore.highRiskAppCount,
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
               ? updateManager.availableRelease?.tagName
               : nil,
@@ -311,6 +317,8 @@ public struct RootSplitView: View {
       )
     case .deepCleanup:
       DeepCleanupDashboardView(store: cleanupStore)
+    case .protection:
+      ProtectionDashboardView(store: protectionStore)
     case .clutter:
       ClutterDashboardView(store: clutterStore)
     case .spaceLens:
@@ -410,6 +418,11 @@ public struct RootSplitView: View {
     if softwareStore.spaceReport != nil {
       Task {
         await softwareStore.loadGlobalSpace(force: true)
+      }
+    }
+    if protectionStore.report != nil {
+      Task {
+        await protectionStore.refresh()
       }
     }
   }

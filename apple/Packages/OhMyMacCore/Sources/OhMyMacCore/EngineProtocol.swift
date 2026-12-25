@@ -34,6 +34,8 @@ public protocol OhMyMacEngineProtocol: Sendable {
   ) async throws -> Bool
   /// 重置指定应用在某项系统隐私服务中的授权记录
   func resetAppTccPermission(service: String, bundleID: String) async throws -> Bool
+  /// 异步执行全机 TCC 应用隐私权限全局只读审计并聚合双向分组报告
+  func auditGlobalTccPermissions() async -> TccGlobalAuditReport
   /// 清除指定应用的系统偏好设置缓存
   func clearAppDefaultsCache(bundleID: String) async throws -> Bool
   /// 执行全局磁盘缓存与孤立残留空间扫描
