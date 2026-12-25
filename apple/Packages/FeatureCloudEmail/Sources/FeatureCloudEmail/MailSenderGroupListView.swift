@@ -240,16 +240,34 @@ struct MailSenderGroupListView: View {
         .foregroundStyle(Theme.ink)
         .frame(minWidth: 68, alignment: .trailing)
 
-      HStack(spacing: 4) {
-        MacIconButton(
-          L10n.tr("mail.action.archiveSingle"),
-          symbol: "archivebox",
-          style: .quiet
-        ) {
-          onArchiveSingle(scoped)
-        }
-        .disabled(isLocked)
+      messageRowActions(scoped: scoped, isInTrash: message.isInTrash)
+    }
+    .padding(.vertical, 7)
+    .contentShape(Rectangle())
+    .onTapGesture {
+      onToggleMessageSelect(row.accountID, message.id)
+    }
+  }
 
+  /// 渲染单封邮件行尾的归档与废纸篓快捷按钮（已在废纸篓的邮件仅展示状态徽章）。
+  private func messageRowActions(scoped: MailScopedMessage, isInTrash: Bool) -> some View {
+    HStack(spacing: 6) {
+      MacIconButton(
+        L10n.tr("mail.action.archiveSingle"),
+        symbol: "archivebox",
+        style: .quiet
+      ) {
+        onArchiveSingle(scoped)
+      }
+      .disabled(isLocked)
+
+      if isInTrash {
+        StatusBadge(
+          L10n.tr("mail.badge.alreadyInTrash"),
+          tint: Theme.detail,
+          maxWidth: 84
+        )
+      } else {
         MacIconButton(
           L10n.tr("mail.action.trashSingle"),
           symbol: "trash",
@@ -259,11 +277,6 @@ struct MailSenderGroupListView: View {
         }
         .disabled(isLocked)
       }
-    }
-    .padding(.vertical, 7)
-    .contentShape(Rectangle())
-    .onTapGesture {
-      onToggleMessageSelect(row.accountID, message.id)
     }
   }
 }

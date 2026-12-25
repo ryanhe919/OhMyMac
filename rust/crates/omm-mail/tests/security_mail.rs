@@ -89,6 +89,13 @@ fn security_mail_resolved_ip_ssrf_guard() -> TestResult {
         "fe80::1",
         "ff02::1",
         "2001:db8::1",
+        "2002:7f00:0001::1",
+        "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+        "2001:0010::1",
+        "2001:0020::1",
+        "2001:01ff::1",
+        "3fff::1",
+        "3fff:0fff::1",
     ];
     for raw in blocked_ips {
         let parsed = IpAddr::from_str(raw)?;
@@ -164,6 +171,14 @@ fn security_mail_server_config_and_imap_crlf_injection_rejection() {
         assert!(build_imap_move_command("A1", "1:3", evil_mailbox).is_err());
     }
     assert!(build_imap_quoted_string("pass\r\nA2 LOGOUT").is_err());
+    assert!(build_imap_quoted_string("pass\x01soh").is_err());
+    assert!(build_imap_quoted_string("密码非ASCII").is_err());
+    for bad_uid_set in ["1::2", "1,,2", "01", "5:2", "0:5", "1:2:3"] {
+        assert!(
+            build_imap_move_command("A1", bad_uid_set, "Archive").is_err(),
+            "must reject malformed UID set: {bad_uid_set}"
+        );
+    }
     assert!(validate_imap_uids(&[]).is_err());
     assert!(validate_imap_uids(&[0, 1]).is_err());
 }

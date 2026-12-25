@@ -95,14 +95,24 @@ fn decode_charset_bytes(charset: &str, bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// 解码标准 RFC 4648 Base64 字节流。
+/// 严格解码标准 RFC 4648 Base64 字节流（拒绝中间填充、全等号及越界填充）。
 fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    if input.is_empty() || !input.len().is_multiple_of(4) {
+        return None;
+    }
     let mut output = Vec::with_capacity(input.len() * 3 / 4);
     let mut quartet = [0_u8; 4];
     let mut count = 0_usize;
     let mut pad_count = 0_usize;
+    let mut finished_padding = false;
     for b in input.bytes() {
+        if finished_padding {
+            return None;
+        }
         if b == b'=' {
+            if count < 2 {
+                return None;
+            }
             quartet[count] = 0;
             count += 1;
             pad_count += 1;
@@ -115,13 +125,16 @@ fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
             count += 1;
         }
         if count == 4 {
+            if pad_count > 2 {
+                return None;
+            }
             emit_base64_quartet(&mut output, quartet, pad_count);
+            if pad_count > 0 {
+                finished_padding = true;
+            }
             count = 0;
             pad_count = 0;
         }
-    }
-    if count != 0 {
-        return None;
     }
     Some(output)
 }
@@ -255,7 +268,8 @@ fn parse_timezone_offset_secs(token: &str) -> Option<i64> {
     match token.to_ascii_uppercase().as_str() {
         "UTC" | "GMT" | "UT" | "Z" => Some(0),
         "EST" => Some(-5 * SECONDS_PER_HOUR),
-        "EDT" | "CST" => Some(-4 * SECONDS_PER_HOUR),
+        "EDT" => Some(-4 * SECONDS_PER_HOUR),
+        "CST" => Some(-6 * SECONDS_PER_HOUR),
         "CDT" => Some(-5 * SECONDS_PER_HOUR),
         "MST" => Some(-7 * SECONDS_PER_HOUR),
         "MDT" => Some(-6 * SECONDS_PER_HOUR),

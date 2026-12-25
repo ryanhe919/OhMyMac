@@ -2636,6 +2636,7 @@
 "mail.action.unsubscribe" = "1-Click Unsubscribe";
 "mail.action.unsubscribeTooltip" = "Send an SSRF-checked RFC 8058 one-click HTTPS POST unsubscribe";
 "mail.badge.unsubscribed" = "Unsubscribed";
+"mail.badge.alreadyInTrash" = "In Trash";
 "mail.sender.countBadge" = "%lld msgs";
 "mail.sender.attachmentSub" = "Attach %@";
 "mail.message.noSubject" = "(No Subject)";
@@ -2659,7 +2660,13 @@
 "mail.setup.emailPlaceholder" = "e.g. name@icloud.com or name@gmail.com";
 "mail.setup.passwordLabel" = "App-Specific Password / Authorization Code";
 "mail.setup.passwordPlaceholder" = "Paste app password or auth code (never logged)";
-"mail.setup.passwordHintFallback" = "Enable IMAP in your provider security settings and generate a dedicated App-Specific Password.";
+"mail.setup.hint.icloud" = "Generate an App-Specific Password at account.apple.com under Sign-In and Security.";
+"mail.setup.hint.outlook" = "Enable IMAP in Outlook web settings and sign in with an App Password.";
+"mail.setup.hint.qq" = "Enable POP3/IMAP in QQ Mail Settings → Account and copy the 16-char Authorization Code.";
+"mail.setup.hint.netease163" = "Enable IMAP/SMTP in 163 Mail Settings and generate a client Authorization Password.";
+"mail.setup.hint.gmailAppPassword" = "Enable 2-Step Verification and create a 16-char Google App Password (no CASA review needed).";
+"mail.setup.hint.gmailOAuthByo" = "Optional: sign in with your own public Google Desktop OAuth 2.0 PKCE Client ID (XOAUTH2).";
+"mail.setup.hint.customImap" = "Enter your public IMAPS FQDN and TLS port (default 993; plaintext port 143 is blocked).";
 "mail.setup.byoClientIDLabel" = "BYO Public Google Desktop OAuth Client ID (No Secret)";
 "mail.setup.byoClientIDPlaceholder" = "Paste your public Desktop OAuth Client ID";
 "mail.setup.byoOAuthHint" = "Uses RFC 8252 127.0.0.1 loopback PKCE S256 sign-in and connects to Gmail IMAPS via XOAUTH2—no third-party CASA audit needed.";

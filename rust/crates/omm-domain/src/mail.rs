@@ -261,6 +261,9 @@ pub struct MailHeaderEnvelope {
     pub auto_submitted: Option<String>,
     /// 原始 `Precedence` 邮件头值。
     pub precedence: Option<String>,
+    /// 原始 `X-Auto-Response-Suppress` 邮件头值。
+    #[serde(default)]
+    pub x_auto_response_suppress: Option<String>,
 }
 
 /// 描述经严格 SSRF 与 RFC 8058 规范校验的安全 HTTPS 退订目标。
@@ -303,6 +306,9 @@ pub struct MailClassifiedMessage {
     pub reason: String,
     /// 邮件是否已读。
     pub is_seen: bool,
+    /// 邮件是否已位于邮箱废纸篓文件夹（防止重复自移动）。
+    #[serde(default)]
+    pub is_in_trash: bool,
     /// 该邮件解析出的安全退订目标（若存在）。
     pub unsubscribe: Option<MailUnsubscribeTarget>,
 }

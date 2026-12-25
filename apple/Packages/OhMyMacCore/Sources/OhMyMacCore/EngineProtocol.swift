@@ -366,6 +366,8 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func validateIMAPMailboxName(_ rawName: String) throws -> String
   /// 校验并压缩非空正整数 IMAP UID 序列集合字符串
   func validateIMAPUIDs(_ uids: [UInt32]) throws -> String
+  /// 将纯 ASCII 且不含控制字符的参数安全编码为防 CRLF 注入的 IMAP 引号字符串
+  func buildIMAPQuotedString(_ value: String) throws -> String
   /// 构造仅拉取邮件头、FLAGS、尺寸与附件元数据的零正文 BODY.PEEK 指令
   func buildIMAPHeaderFetchCommand(tag: String, uidSet: String) throws -> String
   /// 构造防注入的可逆 UID MOVE 归档或移入废纸篓指令

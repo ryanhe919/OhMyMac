@@ -124,7 +124,7 @@ extension VisualRegressionTests {
       makeEmailCleanupRootView(
         engine: engine,
         populated: true,
-        category: .largeAttachments,
+        category: .draftsAndTrash,
         language: .chineseSimplified,
         expandFirstSender: true
       ),
@@ -134,29 +134,29 @@ extension VisualRegressionTests {
     #expect(enLight.metrics.meanLuminance - zhDark.metrics.meanLuminance > 0.25)
   }
 
-  /// 校验遗忘未读/草稿废纸篓分类视图与零账号引导空态的视觉呈现与明显像素差异。
-  @Test("Email Cleanup Drafts/Trash tab and Empty Onboarding state render cleanly")
+  /// 校验遗忘未读分类视图与零账号引导空态的视觉呈现与明显像素差异。
+  @Test("Email Cleanup Forgotten Emails tab and Empty Onboarding state render cleanly")
   func emailCleanupDraftsTrashAndEmptyOnboarding() throws {
     let outDir = try prepareOutputDirectory()
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
 
-    let draftsTrashSpec = VisualCaptureSpec(
-      id: "email_cleanup_drafts_trash_light_zh",
+    let forgottenSpec = VisualCaptureSpec(
+      id: "email_cleanup_forgotten_light_zh",
       category: "integrity",
-      filename: "reg_245_email_cleanup_drafts_trash_light_zh.png",
+      filename: "reg_245_email_cleanup_forgotten_light_zh.png",
       size: Self.mailWideSize,
       dark: false,
       language: .chineseSimplified
     )
-    let draftsTrashRes = try captureAndVerify(
+    let forgottenRes = try captureAndVerify(
       makeEmailCleanupRootView(
         engine: engine,
         populated: true,
-        category: .draftsAndTrash,
+        category: .forgottenEmails,
         language: .chineseSimplified,
         expandFirstSender: true
       ),
-      spec: draftsTrashSpec,
+      spec: forgottenSpec,
       in: outDir
     )
 
@@ -180,7 +180,7 @@ extension VisualRegressionTests {
     )
 
     let diff = try VisualRegressionAnalyzer.pixelDiffRatio(
-      lhsURL: draftsTrashRes.url,
+      lhsURL: forgottenRes.url,
       rhsURL: emptyRes.url
     )
     #expect(diff > 0.05)
@@ -246,7 +246,9 @@ extension VisualRegressionTests {
     let sampleItems: [MailScopedMessage] = seeded.profiles.flatMap {
       profile -> [MailScopedMessage] in
       guard let report = seeded.reports[profile.id],
-        let firstMsg = report.senderGroups.first?.messages.first
+        let firstNonTrash = report.senderGroups
+          .flatMap(\.messages)
+          .first(where: { !$0.isInTrash })
       else {
         return []
       }
@@ -255,10 +257,11 @@ extension VisualRegressionTests {
           accountID: profile.id,
           accountEmail: profile.email,
           provider: profile.provider,
-          message: firstMsg
+          message: firstNonTrash
         )
       ]
     }
+    #expect(sampleItems.allSatisfy { !$0.message.isInTrash })
     let confirmSnapshot = MailCleanupConfirmation(action: .moveToTrash, items: sampleItems)
 
     let confirmSheetSpec = VisualCaptureSpec(

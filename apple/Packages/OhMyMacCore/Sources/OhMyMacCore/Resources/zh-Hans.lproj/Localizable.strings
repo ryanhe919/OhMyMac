@@ -2636,6 +2636,7 @@
 "mail.action.unsubscribe" = "一键退订";
 "mail.action.unsubscribeTooltip" = "发送严格防 SSRF 的 RFC 8058 一键 HTTPS POST 退订请求";
 "mail.badge.unsubscribed" = "已提交退订";
+"mail.badge.alreadyInTrash" = "已在废纸篓";
 "mail.sender.countBadge" = "%lld 封";
 "mail.sender.attachmentSub" = "附件 %@";
 "mail.message.noSubject" = "(无主题)";
@@ -2659,7 +2660,13 @@
 "mail.setup.emailPlaceholder" = "例如 name@icloud.com 或 name@qq.com";
 "mail.setup.passwordLabel" = "应用专用密码 / IMAP 授权码";
 "mail.setup.passwordPlaceholder" = "粘贴应用专用密码或授权码（绝不写入日志）";
-"mail.setup.passwordHintFallback" = "请在邮箱网页安全设置中开启 IMAP 并生成独立的应用专用密码或授权码。";
+"mail.setup.hint.icloud" = "请在 account.apple.com 登录与安全页面生成 iCloud 应用专用密码。";
+"mail.setup.hint.outlook" = "请在 Outlook 网页设置中开启 IMAP 并使用账户应用密码登录。";
+"mail.setup.hint.qq" = "请在 QQ 邮箱「设置 → 账户」中开启 POP3/IMAP 服务并复制 16 位授权码。";
+"mail.setup.hint.netease163" = "请在网易 163 邮箱「设置 → POP3/SMTP/IMAP」开启服务并生成客户端授权密码。";
+"mail.setup.hint.gmailAppPassword" = "请在 Google 账户开启两步验证后生成 16 位应用专用密码（免 CASA 审核）。";
+"mail.setup.hint.gmailOAuthByo" = "可选：使用您自备的 Google 桌面端 OAuth 2.0 PKCE 公开 Client ID（XOAUTH2）。";
+"mail.setup.hint.customImap" = "请输入公网邮箱服务器域名（FQDN）与 TLS 端口（默认 993，已禁用明文 143 端口）。";
 "mail.setup.byoClientIDLabel" = "自备 Google 桌面端公开 OAuth Client ID（无密钥）";
 "mail.setup.byoClientIDPlaceholder" = "粘贴您的公开 Desktop Client ID";
 "mail.setup.byoOAuthHint" = "通过 RFC 8252 本地 127.0.0.1 回环完成 PKCE S256 授权并通过 XOAUTH2 连接 Gmail IMAPS，无需第三方审核。";

@@ -1,4 +1,4 @@
-// 邮箱清理状态容器安全测试：验证错误脱敏不泄漏密码、拒绝非 RFC 8058 静默退订、确认快照冻结与断连清缓存。
+// 邮箱清理状态容器安全测试（基于真实 RustOhMyMacEngine）：验证错误脱敏、防自移废纸篓、KPI 同步与快照冻结。
 
 import Foundation
 import OhMyMacCore
@@ -6,14 +6,14 @@ import Testing
 
 @testable import FeatureCloudEmail
 
-/// 覆盖 MailCleanupStore 的凭据防泄露、确认快照冻结、非一键退订拦截与断连彻底清零安全测试。
+/// 覆盖 MailCleanupStore 基于真实 Rust 引擎的凭据防泄露、确认快照冻结、废纸篓防自移与退订 KPI 扣减安全测试。
 @MainActor
-@Suite("Security: MailCleanupStore Redaction, Snapshot Freeze & Guardrails")
+@Suite("Security: MailCleanupStore Real Rust Redaction, Trash Guard & Snapshot Freeze")
 struct MailCleanupStoreSecurityTests {
-  /// 验证接入失败时弹窗内联错误文本严格脱敏，绝不回显用户输入的应用专用密码。
-  @Test("Failed addAccount strictly redacts app password from inline sheetErrorMessage")
-  func failedAddAccountRedactsSecretPassword() async {
-    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+  /// 验证接入失败时通过真实 Rust 脱敏器彻底抹除应用专用密码，绝不回显至弹窗内联错误。
+  @Test("Failed addAccount strictly redacts app password via real Rust engine")
+  func failedAddAccountRedactsSecretPassword() async throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let secretPW = "top-secret-app-pw-882199"
     let failingService = FailingAuthMailService(leakingSecret: secretPW)
     let store = MailCleanupStore(engine: engine, service: failingService, autoLoadOnAppear: false)
@@ -36,12 +36,13 @@ struct MailCleanupStoreSecurityTests {
     #expect(errText.contains("[REDACTED]"))
   }
 
-  /// 验证仅支持 RFC 8058 一键 POST 的目标才可拉起退订确认弹窗，普通 mailto/非一键链接被静默忽略。
-  @Test("Non-RFC8058 targets cannot open one-click unsubscribe confirmation")
-  func nonOneClickTargetIsRejected() {
-    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+  /// 验证仅支持 RFC 8058 一键 POST 的目标才可拉起退订确认弹窗，且退订成功后 KPI 计数立即扣减。
+  @Test("Non-RFC8058 target is rejected and confirmed unsubscribe immediately decrements KPI count")
+  func nonOneClickRejectedAndUnsubscribeDecrementsKPI() async throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let service = MockMailCleanupService(engine: engine, initiallyPopulated: true)
     let store = MailCleanupStore(engine: engine, service: service, autoLoadOnAppear: false)
+    await store.refreshAccounts()
 
     let manualOnly = MailUnsubscribeTarget(
       httpsURL: "https://unsub.example.com/manual",
@@ -55,26 +56,55 @@ struct MailCleanupStoreSecurityTests {
       target: manualOnly
     )
     #expect(store.pendingUnsubscribeConfirmation == nil)
+
+    let countBefore = store.unsubscribableSenderCount
+    let row = try #require(
+      store.filteredSenderGroups.first(where: { $0.group.supportsOneClickUnsubscribe })
+    )
+    let target = try #require(row.group.unsubscribeTarget)
+    store.requestUnsubscribeConfirmation(
+      accountID: row.accountID,
+      senderEmail: row.group.senderEmail,
+      senderName: row.group.senderName,
+      target: target
+    )
+    await store.executeConfirmedUnsubscribe()
+    #expect(store.unsubscribableSenderCount == countBefore - 1)
   }
 
-  /// 验证打开归档确认弹窗后，变更锁阻断外部勾选篡改且冻结快照保持不变。
-  @Test("Mutation lock freezes cleanup confirmation snapshot against concurrent selection changes")
-  func cleanupConfirmationFreezesSelection() async throws {
-    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+  /// 验证已在废纸篓中的邮件会被排除在移入废纸篓确认弹窗之外，而可逆归档仍然可用，且变更锁冻结快照。
+  @Test(
+    "Already-in-Trash messages are blocked from Move-to-Trash while Archive & snapshot lock hold")
+  func alreadyInTrashGuardAndSnapshotFreeze() async throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let service = MockMailCleanupService(engine: engine, initiallyPopulated: true)
     let store = MailCleanupStore(engine: engine, service: service, autoLoadOnAppear: false)
     await store.refreshAccounts()
 
-    let firstRow = try #require(store.filteredSenderGroups.first)
-    store.toggleSenderSelection(firstRow)
-    store.requestCleanupConfirmation(action: .moveToTrash)
-    #expect(store.isMutationLocked)
+    store.selectedCategory = .draftsAndTrash
+    let trashRow = try #require(
+      store.filteredSenderGroups.first(where: { row in
+        row.visibleMessages.contains(where: \.isInTrash)
+      })
+    )
+    store.toggleSenderSelection(trashRow)
+    #expect(store.selectedScopedMessages.count == 1)
+    #expect(store.selectedTrashableMessages.isEmpty)
 
+    store.requestCleanupConfirmation(action: .moveToTrash)
+    #expect(store.pendingCleanupConfirmation == nil)
+
+    store.requestCleanupConfirmation(action: .archive)
+    #expect(store.isMutationLocked)
     let frozenCount = try #require(store.pendingCleanupConfirmation?.items.count)
     store.selectAllVisible()
     #expect(store.pendingCleanupConfirmation?.items.count == frozenCount)
     store.cancelCleanupConfirmation()
     #expect(!store.isMutationLocked)
+
+    try await service.disconnectAndWipeAccount(accountID: trashRow.accountID)
+    await store.refreshAccounts()
+    #expect(store.unsubscribedByAccount[trashRow.accountID] == nil)
   }
 }
 

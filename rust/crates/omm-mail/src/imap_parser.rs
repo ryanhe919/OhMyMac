@@ -76,7 +76,9 @@ pub fn parse_mail_headers_json(raw_json: &str) -> Result<Vec<MailHeaderEnvelope>
     };
     let mut envelopes = Vec::with_capacity(items.len());
     for item in items {
-        envelopes.push(decode_single_json_item(item)?);
+        if let Some(env) = decode_single_json_item(item)? {
+            envelopes.push(env);
+        }
     }
     Ok(envelopes)
 }
@@ -139,6 +141,7 @@ pub fn parse_imap_fetch_block(input: &ImapFetchInput) -> Result<MailHeaderEnvelo
         list_unsubscribe_post_raw: headers.get("list-unsubscribe-post").cloned(),
         auto_submitted: headers.get("auto-submitted").cloned(),
         precedence: headers.get("precedence").cloned(),
+        x_auto_response_suppress: headers.get("x-auto-response-suppress").cloned(),
     })
 }
 
@@ -169,13 +172,16 @@ fn default_inbox_name() -> String {
     "INBOX".to_string()
 }
 
-/// 将单条 JSON 对象解码为 `MailHeaderEnvelope`，同时支持规范领域模型与原始 FETCH DTO。
-fn decode_single_json_item(value: Value) -> Result<MailHeaderEnvelope, DomainError> {
+/// 将单条 JSON 对象解码为 `MailHeaderEnvelope`，自动过滤已标记 `\Deleted` 的非 MOVE 回退残影消息。
+fn decode_single_json_item(value: Value) -> Result<Option<MailHeaderEnvelope>, DomainError> {
     if value.get("raw_headers").is_some() {
         let input: ImapFetchInput = serde_json::from_value(value).map_err(|err| {
             DomainError::InvalidArgument(format!("invalid raw IMAP fetch item: {err}"))
         })?;
-        return parse_imap_fetch_block(&input);
+        if has_deleted_flag(&input.flags, input.flags_raw.as_deref()) {
+            return Ok(None);
+        }
+        return parse_imap_fetch_block(&input).map(Some);
     }
     let mut envelope: MailHeaderEnvelope = serde_json::from_value(value).map_err(|err| {
         DomainError::InvalidArgument(format!("invalid MailHeaderEnvelope JSON item: {err}"))
@@ -192,18 +198,34 @@ fn decode_single_json_item(value: Value) -> Result<MailHeaderEnvelope, DomainErr
     if is_draft_mailbox(&envelope.mailbox) {
         envelope.is_draft = true;
     }
-    Ok(envelope)
+    Ok(Some(envelope))
 }
 
-/// 在首个空行处截断输入，绝对确保任何意外附带的邮件正文文本被立即丢弃。
+/// 检查 IMAP FLAGS 数组或原始括号标志字符串中是否包含 `\Deleted` 标志。
+fn has_deleted_flag(flags: &[String], flags_raw: Option<&str>) -> bool {
+    if flags
+        .iter()
+        .any(|f| f.trim().eq_ignore_ascii_case("\\deleted"))
+    {
+        return true;
+    }
+    let Some(raw) = flags_raw else {
+        return false;
+    };
+    raw.trim()
+        .trim_matches(|c| c == '(' || c == ')')
+        .split_whitespace()
+        .any(|tok| tok.eq_ignore_ascii_case("\\deleted"))
+}
+
+/// 在最早出现的空行边界（`\r\n\r\n` 或 `\n\n`）处截断输入，绝不保留任何邮件正文文本。
 fn strip_any_body_after_blank_line(raw: &str) -> &str {
-    if let Some(pos) = raw.find("\r\n\r\n") {
-        return &raw[..pos];
+    match (raw.find("\r\n\r\n"), raw.find("\n\n")) {
+        (Some(crlf_pos), Some(lf_pos)) => &raw[..crlf_pos.min(lf_pos)],
+        (Some(crlf_pos), None) => &raw[..crlf_pos],
+        (None, Some(lf_pos)) => &raw[..lf_pos],
+        (None, None) => raw,
     }
-    if let Some(pos) = raw.find("\n\n") {
-        return &raw[..pos];
-    }
-    raw
 }
 
 /// 展开 RFC 5322 折行邮件头并解析为小写键名映射表。
@@ -355,6 +377,9 @@ fn parse_sexpr(
     if bytes[*cursor] == b'"' {
         return Ok(SExpr::Atom(parse_quoted_sexpr_string(bytes, cursor)));
     }
+    if bytes[*cursor] == b'{' {
+        return Ok(SExpr::Atom(parse_literal_sexpr_string(bytes, cursor)?));
+    }
     let atom = parse_unquoted_sexpr_atom(bytes, cursor);
     if atom.eq_ignore_ascii_case("NIL") {
         Ok(SExpr::Nil)
@@ -370,24 +395,55 @@ fn skip_sexpr_ws(bytes: &[u8], cursor: &mut usize) {
     }
 }
 
-/// 解析 S-表达式带双引号的字符串原子并处理反斜杠转义。
+/// 解析 S-表达式带双引号的字符串原子并按原始 UTF-8 字节流解码以防国际化文件名乱码。
 fn parse_quoted_sexpr_string(bytes: &[u8], cursor: &mut usize) -> String {
     *cursor += 1;
-    let mut out = String::new();
+    let mut raw = Vec::new();
     while *cursor < bytes.len() {
         let ch = bytes[*cursor];
         *cursor += 1;
         if ch == b'\\' && *cursor < bytes.len() {
-            out.push(char::from(bytes[*cursor]));
+            raw.push(bytes[*cursor]);
             *cursor += 1;
             continue;
         }
         if ch == b'"' {
             break;
         }
-        out.push(char::from(ch));
+        raw.push(ch);
     }
-    out
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+/// 解析 IMAP S-表达式中的 `{len}\r\n<len bytes>` 字面量字符串并按 UTF-8 解码。
+fn parse_literal_sexpr_string(bytes: &[u8], cursor: &mut usize) -> Result<String, DomainError> {
+    *cursor += 1;
+    let len_start = *cursor;
+    while *cursor < bytes.len() && bytes[*cursor].is_ascii_digit() {
+        *cursor += 1;
+    }
+    let len_str = std::str::from_utf8(&bytes[len_start..*cursor]).map_err(|_| {
+        DomainError::InvalidArgument("malformed IMAP literal length in BODYSTRUCTURE".to_string())
+    })?;
+    let literal_len = len_str.parse::<usize>().map_err(|_| {
+        DomainError::InvalidArgument("invalid IMAP literal length in BODYSTRUCTURE".to_string())
+    })?;
+    if literal_len > MAX_IMAP_PAYLOAD_BYTES || *cursor >= bytes.len() || bytes[*cursor] != b'}' {
+        return Err(DomainError::InvalidArgument(
+            "BODYSTRUCTURE literal exceeds cap or missing closing brace".to_string(),
+        ));
+    }
+    *cursor += 1;
+    if *cursor < bytes.len() && bytes[*cursor] == b'\r' {
+        *cursor += 1;
+    }
+    if *cursor < bytes.len() && bytes[*cursor] == b'\n' {
+        *cursor += 1;
+    }
+    let end = cursor.saturating_add(literal_len).min(bytes.len());
+    let text = String::from_utf8_lossy(&bytes[*cursor..end]).into_owned();
+    *cursor = end;
+    Ok(text)
 }
 
 /// 解析 S-表达式非引号原子标记。

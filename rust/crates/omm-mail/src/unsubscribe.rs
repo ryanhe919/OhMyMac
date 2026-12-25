@@ -324,16 +324,17 @@ fn is_public_unicast_v4(ip: Ipv4Addr) -> bool {
         || is_reserved)
 }
 
-/// 判断单枚 IPv6 地址是否严格属于可路由全局单播地址（拦截环回、ULA、链路本地、文档与 IPv4 映射）。
+/// 判断单枚 IPv6 地址是否严格属于可路由全局单播地址（拦截环回、ULA、链路本地、6to4、Teredo/ORCHID、文档段与 IPv4 映射）。
 fn is_public_unicast_v6(ip: Ipv6Addr) -> bool {
     let segs = ip.segments();
     let is_ipv4_mapped = segs[0..5] == [0, 0, 0, 0, 0] && segs[5] == 0xffff;
     let is_ula = (segs[0] & 0xfe00) == 0xfc00;
     let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+    let is_ietf_protocol_2001 = segs[0] == 0x2001 && segs[1] < 0x0200;
     let is_documentation = segs[0] == 0x2001 && segs[1] == 0x0db8;
-    let is_benchmark = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0;
-    let is_nat64 = (segs[0] == 0x0064 && segs[1] == 0xff9b)
-        || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001);
+    let is_rfc9637_doc = segs[0] == 0x3fff && segs[1] < 0x1000;
+    let is_6to4 = segs[0] == 0x2002;
+    let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b;
     let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
     let is_global_unicast_prefix = (segs[0] & 0xe000) == 0x2000;
     is_global_unicast_prefix
@@ -343,8 +344,10 @@ fn is_public_unicast_v6(ip: Ipv6Addr) -> bool {
             || is_ipv4_mapped
             || is_ula
             || is_link_local
+            || is_ietf_protocol_2001
             || is_documentation
-            || is_benchmark
+            || is_rfc9637_doc
+            || is_6to4
             || is_nat64
             || is_discard)
 }

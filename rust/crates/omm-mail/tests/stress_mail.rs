@@ -59,6 +59,7 @@ fn stress_mail_6000_envelopes_classification_and_hard_cap() {
             list_unsubscribe_post_raw: is_promo.then(|| "List-Unsubscribe=One-Click".to_string()),
             auto_submitted: is_auto.then(|| "auto-generated".to_string()),
             precedence: None,
+            x_auto_response_suppress: None,
         });
     }
 

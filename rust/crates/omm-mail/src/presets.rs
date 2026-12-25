@@ -227,14 +227,16 @@ pub fn validate_imap_uids(uids: &[u32]) -> Result<String, DomainError> {
     Ok(parts.join(","))
 }
 
-/// 将任意不含控制字符与换行的字符串安全编码为 RFC 3501 引号字符串（阻断 CRLF 注入）。
+/// 将纯 ASCII 且不含控制字符与换行的字符串安全编码为 RFC 3501 引号字符串（阻断 CRLF 注入）。
 pub fn build_imap_quoted_string(value: &str) -> Result<String, DomainError> {
-    if value
-        .chars()
-        .any(|ch| ch.is_control() || matches!(ch, '\r' | '\n' | '\0'))
+    if !value.is_ascii()
+        || value
+            .bytes()
+            .any(|b| b < 0x20 || b == 0x7f || matches!(b, b'\r' | b'\n' | b'\0'))
     {
         return Err(DomainError::InvalidArgument(
-            "IMAP argument contains forbidden CRLF or control characters".to_string(),
+            "IMAP quoted argument must be printable ASCII without CRLF or control characters"
+                .to_string(),
         ));
     }
     let mut escaped = String::with_capacity(value.len() + 2);
@@ -254,7 +256,7 @@ pub fn build_imap_header_fetch_command(tag: &str, uid_set: &str) -> Result<Strin
     let valid_tag = validate_imap_tag(tag)?;
     let valid_uids = validate_uid_set_syntax(uid_set)?;
     Ok(format!(
-        "{valid_tag} UID FETCH {valid_uids} (UID FLAGS RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)])"
+        "{valid_tag} UID FETCH {valid_uids} (UID FLAGS RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE X-AUTO-RESPONSE-SUPPRESS)])"
     ))
 }
 
@@ -316,20 +318,52 @@ fn validate_imap_tag(tag: &str) -> Result<&str, DomainError> {
     Ok(tag)
 }
 
-/// 校验 IMAP UID 序列集合仅由数字、逗号与冒号组成，防止命令注入。
+/// 严格校验每个逗号分段为合法正整数 UID 或 `start:end` 区间，拒绝连续分隔符与超限序列。
 fn validate_uid_set_syntax(uid_set: &str) -> Result<&str, DomainError> {
-    if uid_set.is_empty()
-        || !uid_set
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b == b',' || b == b':')
-        || uid_set.starts_with([',', ':'])
-        || uid_set.ends_with([',', ':'])
-    {
+    if uid_set.is_empty() || uid_set.len() > 65_536 {
         return Err(DomainError::InvalidArgument(
-            "IMAP UID sequence set contains invalid characters".to_string(),
+            "IMAP UID sequence set is empty or exceeds length limit".to_string(),
         ));
     }
+    let mut segment_count = 0_usize;
+    for segment in uid_set.split(',') {
+        segment_count += 1;
+        if segment.is_empty() || segment_count > MAX_UID_BATCH_COUNT {
+            return Err(DomainError::InvalidArgument(
+                "IMAP UID sequence set contains empty segment or exceeds batch cap".to_string(),
+            ));
+        }
+        if let Some((start_raw, end_raw)) = segment.split_once(':') {
+            let start = parse_positive_uid_token(start_raw)?;
+            let end = parse_positive_uid_token(end_raw)?;
+            if start > end {
+                return Err(DomainError::InvalidArgument(
+                    "IMAP UID range start must not exceed end".to_string(),
+                ));
+            }
+        } else {
+            let _ = parse_positive_uid_token(segment)?;
+        }
+    }
     Ok(uid_set)
+}
+
+/// 解析单个非零纯十进制正整数 IMAP UID 标记（拒绝前导零、符号与非数字字符）。
+fn parse_positive_uid_token(token: &str) -> Result<u32, DomainError> {
+    if token.is_empty() || token.starts_with('0') || !token.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(DomainError::InvalidArgument(
+            "IMAP UID token must be a positive canonical integer".to_string(),
+        ));
+    }
+    let uid = token.parse::<u32>().map_err(|_| {
+        DomainError::InvalidArgument("IMAP UID token overflows u32 range".to_string())
+    })?;
+    if uid == 0 {
+        return Err(DomainError::InvalidArgument(
+            "IMAP UID 0 is invalid per RFC 3501".to_string(),
+        ));
+    }
+    Ok(uid)
 }
 
 /// 将单个起止 UID 区间追加至压缩序列片段列表。

@@ -1,4 +1,4 @@
-// 提供基于 Apple Network.framework TLS 1.2+ 的原生 IMAPS 993 底层网络传输与有界会话实现。
+// 提供基于 Apple Network.framework TLS 1.2+ 的原生 IMAPS 993 防 SSRF（IP 钉扎+SNI）与全阶段超时会话实现。
 
 import Foundation
 import Network
@@ -6,9 +6,9 @@ import Security
 
 /// 抽象单条已建立 TLS 加密的 IMAPS 文本行/字面量会话通道，便于安全单元测试注入假服务器。
 public protocol MailIMAPWireSession: Sendable {
-  /// 发送单条以 CRLF 结尾的原始 IMAP 协议命令行。
+  /// 发送单条以 CRLF 结尾的原始 IMAP 协议命令行（严禁包含控制字符或嵌入式换行）。
   func sendLine(_ line: String) async throws
-  /// 读取单条以 CRLF 结尾的服务器响应行（受 16 MiB 缓冲上限保护）。
+  /// 读取单条以 CRLF 结尾的服务器响应行（受 16 MiB 缓冲上限与超时控制保护）。
   func readLine() async throws -> String
   /// 精确读取指定字节数的 IMAP 字面量块（用于读取邮件头片段，绝不拉取正文）。
   func readExact(bytes count: Int) async throws -> Data
@@ -18,7 +18,7 @@ public protocol MailIMAPWireSession: Sendable {
 
 /// 抽象创建强制 TLS 1.2+ IMAPS 连接的底层网络工厂边界。
 public protocol MailIMAPWireTransporting: Sendable {
-  /// 仅允许通过 TLS 1.2+ 建立到指定公网主机与端口的 IMAPS 会话。
+  /// 仅允许通过 TLS 1.2+ 且经过 DNS SSRF 公网 IP 校验后建立 IMAPS 会话。
   func connectTLS(
     host: String,
     port: UInt16,
@@ -26,21 +26,23 @@ public protocol MailIMAPWireTransporting: Sendable {
   ) async throws -> any MailIMAPWireSession
 }
 
-/// 生产级 Apple `Network.framework` IMAPS TLS 1.2+ 会话实现（16 MiB 缓冲硬上限与超时控制）。
+/// 生产级 Apple `Network.framework` IMAPS TLS 1.2+ 会话实现（16 MiB 上限、全操作超时与任务取消联动）。
 private final class NetworkFrameworkIMAPSession: MailIMAPWireSession, @unchecked Sendable {
   private static let maxBufferBytes = 16 * 1024 * 1024  // 单次 IMAPS 会话读缓冲区最大字节上限（16 MiB）
   private static let readChunkSize = 65_536  // 单次 NWConnection 分片读取大小
 
   private let connection: NWConnection
   private let queue: DispatchQueue
+  private let timeoutSeconds: TimeInterval
   private let lock = NSLock()
   private var buffer = Data()
   private var isClosed = false
 
-  /// 使用已进入就绪态的 TLS `NWConnection` 初始化 IMAPS 会话。
-  init(connection: NWConnection, queue: DispatchQueue) {
+  /// 使用已进入就绪态的 TLS `NWConnection` 与读写超时秒数初始化 IMAPS 会话。
+  init(connection: NWConnection, queue: DispatchQueue, timeoutSeconds: TimeInterval) {
     self.connection = connection
     self.queue = queue
+    self.timeoutSeconds = max(timeoutSeconds, 1)
   }
 
   /// 释放会话时无条件取消底层 TLS 连接防止套接字泄漏。
@@ -48,43 +50,72 @@ private final class NetworkFrameworkIMAPSession: MailIMAPWireSession, @unchecked
     connection.cancel()
   }
 
-  /// 发送带 CRLF 换行符的 UTF-8 IMAP 命令行。
+  /// 校验单行协议命令不含控制字符/嵌入式 CRLF 或非 ASCII 字节，并在限时内写入 TLS 连接。
   func sendLine(_ line: String) async throws {
-    let payload = Data((line + "\r\n").utf8)
-    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-      connection.send(
-        content: payload,
-        completion: .contentProcessed { error in
-          if let error {
-            cont.resume(throwing: MailCleanupError.imapConnectionFailed(error.localizedDescription))
-          } else {
-            cont.resume(returning: ())
-          }
-        }
+    guard Self.isSafeProtocolLine(line) else {
+      throw MailCleanupError.imapProtocolError(
+        "IMAP protocol line contains forbidden CRLF, control, or non-ASCII bytes."
       )
+    }
+    let payload = Data((line + "\r\n").utf8)
+    let resolution = PendingAsyncResolution<Void>()
+    let conn = connection
+    let q = queue
+    let timeout = timeoutSeconds
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { cont in
+        let timer = DispatchSource.makeTimerSource(queue: q)
+        timer.schedule(deadline: .now() + timeout)
+        timer.setEventHandler {
+          conn.cancel()
+          resolution.finish(
+            with: .failure(MailCleanupError.imapConnectionFailed("IMAPS write timed out"))
+          )
+        }
+        resolution.install(cont, timer: timer)
+        conn.send(
+          content: payload,
+          completion: .contentProcessed { error in
+            if let error {
+              resolution.finish(
+                with: .failure(
+                  MailCleanupError.imapConnectionFailed(error.localizedDescription)
+                )
+              )
+            } else {
+              resolution.finish(with: .success(()))
+            }
+          }
+        )
+      }
+    } onCancel: {
+      conn.cancel()
+      resolution.finish(with: .failure(CancellationError()))
     }
   }
 
-  /// 按 `\r\n` 边界读取单行响应文本并实时强制 16 MiB 缓冲上限。
+  /// 按 `\r\n` 边界读取单行响应文本并受总体超时与 16 MiB 缓冲硬上限保护。
   func readLine() async throws -> String {
+    let deadline = Date().addingTimeInterval(timeoutSeconds)
     while true {
       if let lineData = takeBufferedLine() {
         return String(decoding: lineData, as: UTF8.self)
       }
-      try await appendNextChunk()
+      try await appendNextChunk(until: deadline)
     }
   }
 
-  /// 从缓冲区或底层 TLS 流中精确读取指定长度的原始字节块。
+  /// 从缓冲区或底层 TLS 流中精确读取指定长度的原始字节块并受总体超时保护。
   func readExact(bytes count: Int) async throws -> Data {
     guard count >= 0, count <= Self.maxBufferBytes else {
       throw MailCleanupError.responseTooLarge(Self.maxBufferBytes)
     }
+    let deadline = Date().addingTimeInterval(timeoutSeconds)
     while true {
       if let chunk = takeBufferedBytes(count) {
         return chunk
       }
-      try await appendNextChunk()
+      try await appendNextChunk(until: deadline)
     }
   }
 
@@ -98,6 +129,13 @@ private final class NetworkFrameworkIMAPSession: MailIMAPWireSession, @unchecked
     }
     if shouldCancel {
       connection.cancel()
+    }
+  }
+
+  /// 校验命令行仅由可打印 ASCII 字符构成，阻断任何嵌入 `\r`/`\n`/`\0` 命令注入。
+  private static func isSafeProtocolLine(_ line: String) -> Bool {
+    !line.utf8.contains { byte in
+      byte < 0x20 || byte >= 0x7F
     }
   }
 
@@ -124,26 +162,49 @@ private final class NetworkFrameworkIMAPSession: MailIMAPWireSession, @unchecked
     }
   }
 
-  /// 从 `NWConnection` 读取下一块密文解密后的明文分片并校验 16 MiB 上限。
-  private func appendNextChunk() async throws {
-    let chunk: Data = try await withCheckedThrowingContinuation { cont in
-      connection.receive(minimumIncompleteLength: 1, maximumLength: Self.readChunkSize) {
-        data, _, isComplete, error in
-        if let error {
-          cont.resume(throwing: MailCleanupError.imapConnectionFailed(error.localizedDescription))
-          return
+  /// 在截止时间前从 `NWConnection` 读取下一块明文分片，杜绝空分片死循环并强制 16 MiB 上限。
+  private func appendNextChunk(until deadline: Date) async throws {
+    let remaining = deadline.timeIntervalSinceNow
+    guard remaining > 0 else {
+      connection.cancel()
+      throw MailCleanupError.imapConnectionFailed("IMAPS read timed out")
+    }
+    let resolution = PendingAsyncResolution<Data>()
+    let conn = connection
+    let q = queue
+    let chunk: Data = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { cont in
+        let timer = DispatchSource.makeTimerSource(queue: q)
+        timer.schedule(deadline: .now() + remaining)
+        timer.setEventHandler {
+          conn.cancel()
+          resolution.finish(
+            with: .failure(MailCleanupError.imapConnectionFailed("IMAPS read timed out"))
+          )
         }
-        if let data, !data.isEmpty {
-          cont.resume(returning: data)
-          return
+        resolution.install(cont, timer: timer)
+        conn.receive(minimumIncompleteLength: 1, maximumLength: Self.readChunkSize) {
+          data, _, isComplete, error in
+          if let error {
+            resolution.finish(
+              with: .failure(MailCleanupError.imapConnectionFailed(error.localizedDescription))
+            )
+            return
+          }
+          if let data, !data.isEmpty {
+            resolution.finish(with: .success(data))
+            return
+          }
+          let reason =
+            isComplete
+            ? "IMAPS server closed connection"
+            : "IMAPS connection returned empty read chunk"
+          resolution.finish(with: .failure(MailCleanupError.imapConnectionFailed(reason)))
         }
-        if isComplete {
-          cont.resume(
-            throwing: MailCleanupError.imapConnectionFailed("IMAPS server closed connection"))
-          return
-        }
-        cont.resume(returning: Data())
       }
+    } onCancel: {
+      conn.cancel()
+      resolution.finish(with: .failure(CancellationError()))
     }
     try lock.withLock {
       if buffer.count + chunk.count > Self.maxBufferBytes {
@@ -154,89 +215,137 @@ private final class NetworkFrameworkIMAPSession: MailIMAPWireSession, @unchecked
   }
 }
 
-/// 生产级强制 TLS 1.2+ IMAPS 传输工厂（严禁任何明文非 TLS IMAP 连接）。
+/// 生产级强制 TLS 1.2+ IMAPS 传输工厂（阻断明文端口、前置 DNS 公网 IP 校验、IP 钉扎与显式 TLS SNI）。
 public final class NetworkFrameworkIMAPSClient: MailIMAPWireTransporting, Sendable {
-  /// 初始化基于 Apple `Network.framework` 的纯 TLS IMAPS 传输客户端。
-  public init() {}
+  private static let forbiddenPorts: Set<UInt16> = [0, 25, 80, 110, 143]  // 明确拒绝的零端口与明文协议端口集合
 
-  /// 建立强制启用 TLS 1.2+ 且带连接超时保护的 IMAPS 会话。
+  private let dnsResolver: any MailDNSResolving
+  private let ipValidator: @Sendable ([String]) throws -> Bool
+
+  /// 使用引擎内置 Rust SSRF 校验器与异步离池 DNS 解析器初始化纯 TLS IMAPS 传输客户端。
+  public init(
+    engine: any OhMyMacEngineProtocol,
+    dnsResolver: any MailDNSResolving = POSIXMailDNSResolver()
+  ) {
+    self.dnsResolver = dnsResolver
+    self.ipValidator = { ips in
+      try engine.validateMailUnsubscribeResolvedIPs(ips)
+    }
+  }
+
+  /// 支持显式注入自定义 DNS 解析器与 IP 校验闭包（用于防 SSRF 单元测试）。
+  public init(
+    dnsResolver: any MailDNSResolving = POSIXMailDNSResolver(),
+    ipValidator: @escaping @Sendable ([String]) throws -> Bool
+  ) {
+    self.dnsResolver = dnsResolver
+    self.ipValidator = ipValidator
+  }
+
+  /// 校验非明文端口与全量 DNS 公网 IP，钉扎目标 IP 并配置显式 TLS SNI 后建立 IMAPS 会话。
   public func connectTLS(
     host: String,
     port: UInt16,
     timeoutSeconds: TimeInterval
   ) async throws -> any MailIMAPWireSession {
-    guard let nwPort = NWEndpoint.Port(rawValue: port), port != 143 else {
+    guard !Self.forbiddenPorts.contains(port), let nwPort = NWEndpoint.Port(rawValue: port) else {
       throw MailCleanupError.invalidConfig("Plaintext or invalid IMAP port \(port) rejected.")
     }
+    let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !cleanHost.isEmpty, !cleanHost.utf8.contains(where: { $0 <= 0x20 || $0 >= 0x7F }) else {
+      throw MailCleanupError.invalidConfig("Invalid IMAPS hostname.")
+    }
+    let pinnedIP = try await resolveAndValidatePinnedIP(for: cleanHost)
     let tlsOptions = NWProtocolTLS.Options()
     sec_protocol_options_set_min_tls_protocol_version(
       tlsOptions.securityProtocolOptions,
       .TLSv12
     )
+    sec_protocol_options_set_tls_server_name(
+      tlsOptions.securityProtocolOptions,
+      cleanHost
+    )
     let parameters = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
-    let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: parameters)
+    let connection = NWConnection(
+      host: NWEndpoint.Host(pinnedIP),
+      port: nwPort,
+      using: parameters
+    )
+    let effectiveTimeout = max(timeoutSeconds, 1)
     let queue = DispatchQueue(label: "dev.ohmymac.mail.imaps.\(UUID().uuidString.prefix(8))")
-    try await waitUntilReady(connection: connection, queue: queue, timeoutSeconds: timeoutSeconds)
-    return NetworkFrameworkIMAPSession(connection: connection, queue: queue)
+    try await waitUntilReady(
+      connection: connection,
+      queue: queue,
+      timeoutSeconds: effectiveTimeout
+    )
+    return NetworkFrameworkIMAPSession(
+      connection: connection,
+      queue: queue,
+      timeoutSeconds: effectiveTimeout
+    )
   }
 
-  /// 等待 `NWConnection` 完成 TLS 握手进入 `.ready` 状态或在超时后自动取消。
+  /// 异步解析目标域名并通过 Rust SSRF 校验全部 IP，返回用于连接钉扎的首个公网 IP。
+  private func resolveAndValidatePinnedIP(for host: String) async throws -> String {
+    let resolvedIPs = try await dnsResolver.resolveIPAddresses(for: host)
+    guard !resolvedIPs.isEmpty else {
+      throw MailCleanupError.imapConnectionFailed("DNS returned no IP addresses for '\(host)'.")
+    }
+    let isAllowed: Bool
+    do {
+      isAllowed = try ipValidator(resolvedIPs)
+    } catch {
+      throw MailCleanupError.invalidConfig(
+        "IMAPS host '\(host)' resolved to a blocked IP address."
+      )
+    }
+    guard isAllowed else {
+      throw MailCleanupError.invalidConfig(
+        "IMAPS host '\(host)' resolved to a blocked IP address."
+      )
+    }
+    return resolvedIPs[0]
+  }
+
+  /// 等待 `NWConnection` 完成 TLS 握手进入 `.ready` 状态，并在超时或任务取消时干净中止连接。
   private func waitUntilReady(
     connection: NWConnection,
     queue: DispatchQueue,
     timeoutSeconds: TimeInterval
   ) async throws {
-    let settled = ConnectionSettleBox()
-    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-      let timer = DispatchSource.makeTimerSource(queue: queue)
-      timer.schedule(deadline: .now() + max(timeoutSeconds, 1))
-      timer.setEventHandler {
-        if settled.trySettle() {
+    let resolution = PendingAsyncResolution<Void>()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { cont in
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + timeoutSeconds)
+        timer.setEventHandler {
           connection.cancel()
-          cont.resume(throwing: MailCleanupError.imapConnectionFailed("TLS handshake timed out"))
+          resolution.finish(
+            with: .failure(MailCleanupError.imapConnectionFailed("TLS handshake timed out"))
+          )
         }
-      }
-      timer.resume()
+        resolution.install(cont, timer: timer)
 
-      connection.stateUpdateHandler = { state in
-        switch state {
-        case .ready:
-          if settled.trySettle() {
-            timer.cancel()
-            cont.resume(returning: ())
-          }
-        case .failed(let error):
-          if settled.trySettle() {
-            timer.cancel()
+        connection.stateUpdateHandler = { state in
+          switch state {
+          case .ready:
+            resolution.finish(with: .success(()))
+          case .failed(let error):
             connection.cancel()
-            cont.resume(
-              throwing: MailCleanupError.imapConnectionFailed(error.localizedDescription))
+            resolution.finish(
+              with: .failure(MailCleanupError.imapConnectionFailed(error.localizedDescription))
+            )
+          case .cancelled:
+            resolution.finish(with: .failure(CancellationError()))
+          default:
+            break
           }
-        case .cancelled:
-          if settled.trySettle() {
-            timer.cancel()
-            cont.resume(throwing: CancellationError())
-          }
-        default:
-          break
         }
+        connection.start(queue: queue)
       }
-      connection.start(queue: queue)
-    }
-  }
-}
-
-/// 线程安全的一次性状态位，保证 TLS 握手续体至多被恢复一次。
-private final class ConnectionSettleBox: @unchecked Sendable {
-  private let lock = NSLock()
-  private var didSettle = false
-
-  /// 原子尝试标记已结算并返回本次调用是否获得恢复权。
-  func trySettle() -> Bool {
-    lock.withLock {
-      guard !didSettle else { return false }
-      didSettle = true
-      return true
+    } onCancel: {
+      connection.cancel()
+      resolution.finish(with: .failure(CancellationError()))
     }
   }
 }

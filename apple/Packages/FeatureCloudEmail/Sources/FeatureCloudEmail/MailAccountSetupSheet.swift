@@ -48,10 +48,6 @@ public struct MailAccountSetupSheet: View {
     _customPortInput = State(initialValue: "993")
   }
 
-  private var activePresetDescriptor: MailServerPreset? {
-    presets.first(where: { $0.preset == selectedPreset })
-  }
-
   public var body: some View {
     VStack(alignment: .leading, spacing: 13) {
       headerSection
@@ -192,13 +188,10 @@ public struct MailAccountSetupSheet: View {
           .textFieldStyle(.roundedBorder)
           .font(.system(size: 12.5))
           .disabled(isConnecting)
-          Text(
-            activePresetDescriptor?.appPasswordHelpHint
-              ?? L10n.tr("mail.setup.passwordHintFallback")
-          )
-          .font(.system(size: 11))
-          .foregroundStyle(Theme.detail)
-          .fixedSize(horizontal: false, vertical: true)
+          Text(selectedPreset.localizedAppPasswordHelpHint)
+            .font(.system(size: 11))
+            .foregroundStyle(Theme.detail)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
 
@@ -261,6 +254,13 @@ public struct MailAccountSetupSheet: View {
       : !appPasswordInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let canSubmit = hasEmail && hasCredential && !isConnecting
 
+    let submitTitle =
+      isConnecting
+      ? L10n.tr("mail.setup.connecting")
+      : (selectedPreset.usesGmailOAuthBYO
+        ? L10n.tr("mail.setup.connectOAuth")
+        : L10n.tr("mail.setup.connectIMAP"))
+
     return HStack {
       Spacer()
       Button(L10n.tr("common.cancel")) {
@@ -269,14 +269,8 @@ public struct MailAccountSetupSheet: View {
       .buttonStyle(MacButtonStyle(.secondary))
       .disabled(isConnecting)
 
-      Button(
-        isConnecting
-          ? L10n.tr("mail.setup.connecting")
-          : (selectedPreset.usesGmailOAuthBYO
-            ? L10n.tr("mail.setup.connectOAuth")
-            : L10n.tr("mail.setup.connectIMAP"))
-      ) {
-        let port = UInt16(customPortInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 993
+      Button {
+        let port = UInt16(customPortInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         let config = MailServerConfig(
           preset: selectedPreset,
           email: emailInput.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -293,8 +287,24 @@ public struct MailAccountSetupSheet: View {
           selectedPreset.usesGmailOAuthBYO ? nil : appPasswordInput,
           selectedPreset.usesGmailOAuthBYO ? oauthClientIDInput : nil
         )
+      } label: {
+        Text(submitTitle)
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(canSubmit ? Color.white : Theme.detail)
+          .lineLimit(1)
+          .padding(.horizontal, 16)
+          .frame(height: 34)
+          .background(
+            Capsule().fill(canSubmit ? Theme.accentBlue : Theme.field)
+          )
+          .overlay(
+            Capsule().strokeBorder(
+              canSubmit ? Color.white.opacity(0.24) : Theme.line,
+              lineWidth: 0.9
+            )
+          )
       }
-      .buttonStyle(MacButtonStyle(.primary))
+      .buttonStyle(.plain)
       .disabled(!canSubmit)
     }
   }

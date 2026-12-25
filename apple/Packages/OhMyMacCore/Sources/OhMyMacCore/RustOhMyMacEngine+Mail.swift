@@ -37,6 +37,15 @@ extension RustOhMyMacEngine {
     }
   }
 
+  /// 经由 Rust 核心将纯可打印 ASCII 参数安全编码为防 CRLF 注入的 IMAP 引号字符串。
+  public func buildIMAPQuotedString(_ value: String) throws -> String {
+    do {
+      return try handle.buildImapQuotedString(value: value)
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
   /// 经由 Rust 核心构造零正文 `BODY.PEEK[HEADER.FIELDS ...]` 指令。
   public func buildIMAPHeaderFetchCommand(tag: String, uidSet: String) throws -> String {
     do {
@@ -233,7 +242,8 @@ extension RustOhMyMacEngine {
       listUnsubscribeRaw: env.listUnsubscribeRaw,
       listUnsubscribePostRaw: env.listUnsubscribePostRaw,
       autoSubmitted: env.autoSubmitted,
-      precedence: env.precedence
+      precedence: env.precedence,
+      xAutoResponseSuppress: env.xAutoResponseSuppress
     )
   }
 
@@ -259,7 +269,8 @@ extension RustOhMyMacEngine {
       listUnsubscribeRaw: raw.listUnsubscribeRaw,
       listUnsubscribePostRaw: raw.listUnsubscribePostRaw,
       autoSubmitted: raw.autoSubmitted,
-      precedence: raw.precedence
+      precedence: raw.precedence,
+      xAutoResponseSuppress: raw.xAutoResponseSuppress
     )
   }
 
@@ -303,6 +314,7 @@ extension RustOhMyMacEngine {
       category: mapMailCategory(raw.category),
       reason: raw.reason,
       isSeen: raw.isSeen,
+      isInTrash: raw.isInTrash,
       unsubscribe: raw.unsubscribe.map(mapMailUnsubscribeTarget)
     )
   }

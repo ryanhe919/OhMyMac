@@ -48,6 +48,7 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
   static let gmailIMAPScope = "https://mail.google.com/"  // Gmail XOAUTH2 IMAP 作用域
   static let oauthTimeoutSeconds: TimeInterval = 120  // Gmail BYO OAuth 浏览器回调超时秒数
   static let tokenRefreshMarginSecs: Int64 = 60  // 访问令牌提前刷新的过期安全余量秒数
+  static let minSecondaryMailboxBudget = 200  // 草稿箱与废纸篓默认最低保底配额
 
   let engine: any OhMyMacEngineProtocol
   let profileStore: MailAccountProfileStore
@@ -58,6 +59,7 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
   let loopbackListener: any CloudOAuthLoopbackListening
   let externalURLOpener: any CloudOAuthExternalURLOpening
   let nowProvider: @Sendable () -> Int64
+  let refreshCoalescer = MailOAuthRefreshCoalescer()
   private let cacheLock = NSLock()
   private var reportsByAccount: [String: MailAnalysisReport] = [:]
   private var lastScannedByAccount: [String: Int64] = [:]
@@ -110,7 +112,11 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
       throw MailCleanupError.invalidConfig(error.localizedDescription)
     }
 
-    let accountID = makeAccountID(provider: validated.preset, email: validated.email)
+    let accountID = makeAccountID(
+      provider: validated.preset,
+      email: validated.email,
+      imapHost: validated.imapHost
+    )
     let credential: MailCredentialRecord
     if validated.preset.usesGmailOAuthBYO {
       credential = try await acquireGmailBYOOAuthCredential(
@@ -118,10 +124,23 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
         rawClientID: oauthClientID ?? ""
       )
     } else {
-      let secret = (appPassword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let rawPassword = appPassword ?? ""
+      guard !Self.containsForbiddenControlChars(rawPassword) else {
+        throw MailCleanupError.invalidConfig(
+          "IMAP App Password contains forbidden CRLF or control characters."
+        )
+      }
+      let secret = rawPassword.trimmingCharacters(in: .whitespaces)
       guard !secret.isEmpty else {
         throw MailCleanupError.missingCredential(
           "Please enter your IMAP App-Specific Password or Authorization Code."
+        )
+      }
+      do {
+        _ = try engine.buildIMAPQuotedString(secret)
+      } catch {
+        throw MailCleanupError.invalidConfig(
+          "IMAP App Password must be printable ASCII without control characters."
         )
       }
       credential = MailCredentialRecord(
@@ -145,7 +164,12 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
       trashMailbox: validated.trashMailbox,
       addedAtEpochSecs: nowProvider()
     )
-    try profileStore.upsert(profile)
+    do {
+      try profileStore.upsert(profile)
+    } catch {
+      try? credentialStore.delete(forAccountID: accountID)
+      throw error
+    }
     return buildSnapshot(for: profile)
   }
 
@@ -163,7 +187,7 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
     clearInMemoryCaches(for: accountID)
   }
 
-  /// 仅拉取邮件头与 BODYSTRUCTURE 元数据并在 Rust 本地完成五大分类与发件人聚合。
+  /// 按公平多文件夹配额仅拉取邮件头与 BODYSTRUCTURE 元数据，并在 Rust 本地完成五大分类。
   public func scanAccount(
     accountID: String,
     config: MailScanConfig
@@ -171,17 +195,17 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
     let profile = try resolveProfile(accountID: accountID)
     let credential = try await resolveValidCredential(for: profile)
     let serverConfig = makeServerConfig(from: profile)
-    let mailboxes = buildScanMailboxList(for: profile)
     let maxMsgs = Int(
       config.maxMessages == 0
         ? MailScanConfig.defaultMaxMessages
         : min(config.maxMessages, MailScanConfig.hardMaxMessages)
     )
+    let mailboxBudgets = buildScanMailboxBudgets(for: profile, totalLimit: maxMsgs)
     let envelopes = try await imapClient.fetchHeaderEnvelopes(
       config: serverConfig,
       credential: credential,
-      mailboxes: mailboxes,
-      maxMessages: maxMsgs
+      mailboxBudgets: mailboxBudgets,
+      totalLimit: maxMsgs
     )
     let effectiveConfig = MailScanConfig(
       promotionMinAgeDays: config.promotionMinAgeDays,
@@ -204,7 +228,7 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
     return report
   }
 
-  /// 执行可逆归档或移入邮箱废纸篓动作，更新内存报告并写入零敏感信息审计事件。
+  /// 执行可逆归档或移入邮箱废纸篓动作（禁止同目录自移动），更新内存报告并写入脱敏活动日志。
   public func executeCleanupAction(
     accountID: String,
     messages: [MailClassifiedMessage],
@@ -222,18 +246,26 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
     var removedIDs: Set<String> = []
 
     for (sourceMailbox, batch) in groupedByMailbox.sorted(by: { $0.key < $1.key }) {
-      let uids = batch.map(\.uid)
+      if sourceMailbox.caseInsensitiveCompare(destination) == .orderedSame {
+        let failedBatch = Self.makeFailedOutcomes(
+          batch: batch,
+          error: "Messages are already in '\(destination)'."
+        )
+        failedCount = MailMath.saturatingAdd(failedCount, UInt32(clamping: failedBatch.count))
+        outcomes.append(contentsOf: failedBatch)
+        continue
+      }
       do {
         try await imapClient.moveMessages(
           config: serverConfig,
           credential: credential,
           sourceMailbox: sourceMailbox,
-          uids: uids,
+          uids: batch.map(\.uid),
           destinationMailbox: destination
         )
         for msg in batch {
-          succeededCount &+= 1
-          totalBytes &+= msg.sizeBytes
+          succeededCount = MailMath.saturatingAdd(succeededCount, 1)
+          totalBytes = MailMath.saturatingAdd(totalBytes, msg.sizeBytes)
           removedIDs.insert(msg.id)
           outcomes.append(
             MailActionItemOutcome(
@@ -250,19 +282,9 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
           error.localizedDescription,
           extraSecrets: credential.sensitiveValues
         )
-        for msg in batch {
-          failedCount &+= 1
-          outcomes.append(
-            MailActionItemOutcome(
-              messageID: msg.id,
-              uid: msg.uid,
-              mailbox: msg.mailbox,
-              succeeded: false,
-              sizeBytes: 0,
-              error: safeErr
-            )
-          )
-        }
+        let failedBatch = Self.makeFailedOutcomes(batch: batch, error: safeErr)
+        failedCount = MailMath.saturatingAdd(failedCount, UInt32(clamping: failedBatch.count))
+        outcomes.append(contentsOf: failedBatch)
       }
     }
 
@@ -331,6 +353,30 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
     cacheLock.withLock { unsubscribedByAccount[accountID] ?? [] }
   }
 
+  /// 将同一批次失败的邮件列表统一映射为带脱敏错误信息的执行回执数组。
+  private static func makeFailedOutcomes(
+    batch: [MailClassifiedMessage],
+    error: String
+  ) -> [MailActionItemOutcome] {
+    batch.map { msg in
+      MailActionItemOutcome(
+        messageID: msg.id,
+        uid: msg.uid,
+        mailbox: msg.mailbox,
+        succeeded: false,
+        sizeBytes: 0,
+        error: error
+      )
+    }
+  }
+
+  /// 检查原始凭据文本是否包含任意 ASCII 控制字符（如 `\r`、`\n`、`\0` 或 DEL）。
+  private static func containsForbiddenControlChars(_ value: String) -> Bool {
+    value.unicodeScalars.contains { scalar in
+      scalar.value < 0x20 || scalar.value == 0x7F
+    }
+  }
+
   /// 查找指定账号标识对应的非敏感档案，不存在时报错。
   private func resolveProfile(accountID: String) throws -> MailAccountProfile {
     guard let profile = profileStore.loadAll().first(where: { $0.id == accountID }) else {
@@ -352,33 +398,61 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
     )
   }
 
-  /// 构造单次扫描需要只读检查的文件夹集合（INBOX + 废纸篓 + 草稿箱，自动去重）。
-  private func buildScanMailboxList(for profile: MailAccountProfile) -> [String] {
-    var result = ["INBOX"]
+  /// 为草稿箱与废纸篓预留保底扫描配额并将未用余量全部顺延给收件箱，杜绝大收件箱饿死次级文件夹。
+  private func buildScanMailboxBudgets(
+    for profile: MailAccountProfile,
+    totalLimit: Int
+  ) -> [(mailbox: String, limit: Int)] {
     let draftMailbox =
       profile.provider.usesGmailOAuthBYO || profile.provider == .gmailAppPassword
       ? "[Gmail]/Drafts"
       : "Drafts"
+    var secondaries: [String] = []
     for candidate in [draftMailbox, profile.trashMailbox]
-    where !candidate.isEmpty && !result.contains(candidate) {
-      result.append(candidate)
+    where
+      !candidate.isEmpty
+      && candidate.caseInsensitiveCompare("INBOX") != .orderedSame
+      && !secondaries.contains(where: { $0.caseInsensitiveCompare(candidate) == .orderedSame })
+    {
+      secondaries.append(candidate)
     }
-    return result
+    let sliceCap = max(0, totalLimit / max(1, secondaries.count + 1))
+    let secondaryBudget = min(
+      max(Self.minSecondaryMailboxBudget, totalLimit / 6),
+      sliceCap
+    )
+    var budgets: [(mailbox: String, limit: Int)] = secondaries.compactMap { box in
+      secondaryBudget > 0 ? (mailbox: box, limit: secondaryBudget) : nil
+    }
+    budgets.append((mailbox: "INBOX", limit: totalLimit))
+    return budgets
   }
 
-  /// 汇总单条账号的 Keychain 存在性与内存分析指标快照。
+  /// 汇总单条账号的 Keychain 存在性与内存分析指标快照（扣除已退订发件人）。
   private func buildSnapshot(for profile: MailAccountProfile) -> MailAccountSnapshot {
     let hasCred = (try? credentialStore.load(forAccountID: profile.id)) != nil
-    let (report, scannedAt) = cacheLock.withLock {
-      (reportsByAccount[profile.id], lastScannedByAccount[profile.id])
+    let (report, scannedAt, unsubSet) = cacheLock.withLock {
+      (
+        reportsByAccount[profile.id],
+        lastScannedByAccount[profile.id],
+        unsubscribedByAccount[profile.id] ?? []
+      )
     }
+    let remainingUnsubCount: UInt64 =
+      report?.senderGroups.reduce(into: UInt64(0)) { acc, group in
+        if group.supportsOneClickUnsubscribe
+          && !unsubSet.contains(group.senderEmail.lowercased())
+        {
+          acc = MailMath.saturatingAdd(acc, 1)
+        }
+      } ?? 0
     return MailAccountSnapshot(
       profile: profile,
       hasStoredCredential: hasCred,
       lastScannedEpochSecs: scannedAt,
       scannedMessageCount: report?.totalScannedMessages ?? 0,
       reclaimableBytes: report?.totalReclaimableBytes ?? 0,
-      unsubscribableSenderCount: report?.unsubscribableSenderCount ?? 0
+      unsubscribableSenderCount: remainingUnsubCount
     )
   }
 
@@ -420,9 +494,17 @@ public final class LiveMailCleanupService: MailCleanupServicing, @unchecked Send
     _ = try? engine.recordActivity(event)
   }
 
-  /// 为指定提供方与邮箱生成稳定脱敏账号标识。
-  private func makeAccountID(provider: MailProviderPresetKind, email: String) -> String {
+  /// 为指定提供方与邮箱生成稳定脱敏账号标识（自定义 IMAPS 附加规范主机名防止同邮箱冲突）。
+  private func makeAccountID(
+    provider: MailProviderPresetKind,
+    email: String,
+    imapHost: String
+  ) -> String {
     let clean = email.lowercased().replacingOccurrences(of: "@", with: "_at_")
+    if provider == .customImap {
+      let safeHost = imapHost.lowercased().replacingOccurrences(of: ".", with: "_")
+      return "mail_\(provider.rawValue)_\(safeHost)_\(clean)"
+    }
     return "mail_\(provider.rawValue)_\(clean)"
   }
 }

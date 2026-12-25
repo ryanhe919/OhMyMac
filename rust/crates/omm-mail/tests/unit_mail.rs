@@ -70,6 +70,74 @@ fn unit_mail_rfc2047_and_rfc2822_parsing() -> TestResult {
     let epoch_cn =
         parse_rfc2822_date_epoch("Thu, 01 Jan 1970 08:00:00 +0800").ok_or("cn tz parse failed")?;
     assert_eq!(epoch_cn, 0);
+
+    let epoch_cst =
+        parse_rfc2822_date_epoch("Thu, 01 Jan 1970 00:00:00 CST").ok_or("cst tz parse failed")?;
+    assert_eq!(epoch_cst, 6 * 3_600);
+
+    assert_eq!(
+        decode_rfc2047_header_value("=?UTF-8?B?QQ==QQ==?="),
+        "=?UTF-8?B?QQ==QQ==?="
+    );
+    assert_eq!(
+        decode_rfc2047_header_value("=?UTF-8?B?====?="),
+        "=?UTF-8?B?====?="
+    );
+    Ok(())
+}
+
+/// 验证 BODYSTRUCTURE 支持 UTF-8 引号与 IMAP 字面量文件名、`X-Auto-Response-Suppress` 及 `\Deleted` 过滤。
+#[test]
+fn unit_mail_utf8_bodystructure_auto_suppress_and_deleted_filter() -> TestResult {
+    let utf8_name = "年度财务报表.pdf";
+    let literal_bs = format!(
+        "((\"APPLICATION\" \"PDF\" (\"NAME\" {{{}}}\r\n{}) NIL NIL \"BASE64\" 8000000 NIL (\"ATTACHMENT\" (\"FILENAME\" \"{}\"))) \"MIXED\")",
+        utf8_name.len(),
+        utf8_name,
+        utf8_name
+    );
+    let attachments = parse_bodystructure_attachments(&literal_bs)?;
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].filename, utf8_name);
+
+    let raw_batch = r#"[
+        {
+            "uid": 91,
+            "mailbox": "INBOX",
+            "flags_raw": "(\\Seen \\Deleted)",
+            "size_bytes": 50000,
+            "raw_headers": "From: ghost@example.com\r\nSubject: Deleted phantom\r\nDate: Mon, 01 Sep 2025 00:00:00 +0000\r\n"
+        },
+        {
+            "uid": 92,
+            "mailbox": "INBOX",
+            "flags_raw": "(\\Seen)",
+            "size_bytes": 50000,
+            "raw_headers": "From: hr@company.example.com\nSubject: Out of office\nX-Auto-Response-Suppress: OOF, AutoReply\n\nBody-Line: must-ignore\r\n\r\nLater: ignored"
+        }
+    ]"#;
+    let parsed = parse_mail_headers_json(raw_batch)?;
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].uid, 92);
+    assert_eq!(
+        parsed[0].x_auto_response_suppress.as_deref(),
+        Some("OOF, AutoReply")
+    );
+    let report = analyze_mail_envelopes(
+        "acct_auto",
+        "me@example.com",
+        MailProviderPresetKind::Outlook,
+        parsed,
+        &MailScanConfig {
+            now_epoch_secs: FIXED_NOW_EPOCH,
+            ..MailScanConfig::default()
+        },
+    );
+    assert_eq!(report.sender_groups.len(), 1);
+    assert_eq!(
+        report.sender_groups[0].primary_category,
+        MailCategory::AutomatedEmails
+    );
     Ok(())
 }
 
@@ -294,5 +362,6 @@ fn base_envelope(
         list_unsubscribe_post_raw: None,
         auto_submitted: None,
         precedence: None,
+        x_auto_response_suppress: None,
     }
 }

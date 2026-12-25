@@ -167,6 +167,7 @@ impl From<MailHeaderEnvelope> for FfiMailHeaderEnvelope {
             list_unsubscribe_post_raw: value.list_unsubscribe_post_raw,
             auto_submitted: value.auto_submitted,
             precedence: value.precedence,
+            x_auto_response_suppress: value.x_auto_response_suppress,
         }
     }
 }
@@ -193,6 +194,7 @@ impl From<FfiMailHeaderEnvelope> for MailHeaderEnvelope {
             list_unsubscribe_post_raw: value.list_unsubscribe_post_raw,
             auto_submitted: value.auto_submitted,
             precedence: value.precedence,
+            x_auto_response_suppress: value.x_auto_response_suppress,
         }
     }
 }
@@ -225,6 +227,7 @@ impl From<MailClassifiedMessage> for FfiMailClassifiedMessage {
             category: value.category.into(),
             reason: value.reason,
             is_seen: value.is_seen,
+            is_in_trash: value.is_in_trash,
             unsubscribe: value.unsubscribe.map(Into::into),
         }
     }

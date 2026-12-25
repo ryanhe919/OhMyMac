@@ -54,6 +54,15 @@ struct MailCleanupUnitTests {
     #expect(report.senderGroups.count == 1)
     #expect(report.senderGroups[0].primaryCategory == .oldPromotions)
     #expect(report.unsubscribableSenderCount == 1)
+
+    #expect(try engine.buildIMAPQuotedString("a\"b\\c") == "\"a\\\"b\\\\c\"")
+    var crlfRejected = false
+    do {
+      _ = try engine.buildIMAPQuotedString("bad\r\nLOGOUT")
+    } catch {
+      crlfRejected = true
+    }
+    #expect(crlfRejected)
   }
 
   /// 验证 MockMailCleanupService 完整支持账号添加、归档/移入废纸篓投影与 RFC 8058 一键退订。

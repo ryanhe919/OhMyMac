@@ -284,16 +284,14 @@ public struct MailCleanupView: View {
           searchField
             .frame(minWidth: 0, maxWidth: .infinity)
         }
-        actionsRow
+        actionsRow(includeSearch: false)
       } else {
         HStack(spacing: 8) {
           wideCategoryTabsBar
-          Spacer(minLength: 6)
+          Spacer(minLength: 8)
           accountFilterMenu
-          searchField
-            .frame(minWidth: 165, maxWidth: 230)
         }
-        actionsRow
+        actionsRow(includeSearch: true)
       }
     }
   }
@@ -397,10 +395,17 @@ public struct MailCleanupView: View {
     )
   }
 
-  private var actionsRow: some View {
+  /// 渲染底部批量勾选与可逆操作栏，宽屏模式下将搜索框置于左侧保证充足输入宽度。
+  private func actionsRow(includeSearch: Bool) -> some View {
     let allSelected = store.areAllVisibleSelected
     let selectedCount = store.selectedScopedMessages.count
+    let trashableCount = store.selectedTrashableMessages.count
     return HStack(spacing: 8) {
+      if includeSearch {
+        searchField
+          .frame(minWidth: 240, maxWidth: 300)
+      }
+
       Button(
         allSelected
           ? L10n.tr("mail.action.clearSelection")
@@ -430,11 +435,11 @@ public struct MailCleanupView: View {
       .fixedSize()
 
       GlassBubbleButton(
-        L10n.tr("mail.action.trashSelected", Int64(selectedCount)),
+        L10n.tr("mail.action.trashSelected", Int64(trashableCount)),
         systemImage: "trash",
         tint: Theme.accentBlue,
         isProminent: false,
-        isDisabled: store.isMutationLocked || selectedCount == 0
+        isDisabled: store.isMutationLocked || trashableCount == 0
       ) {
         store.requestCleanupConfirmation(action: .moveToTrash)
       }

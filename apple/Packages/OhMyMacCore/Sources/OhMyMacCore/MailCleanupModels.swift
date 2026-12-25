@@ -80,6 +80,19 @@ public enum MailProviderPresetKind: String, CaseIterable, Identifiable, Sendable
   public var authKind: MailAuthKind {
     usesGmailOAuthBYO ? .gmailXOAuth2Byo : .imapPassword
   }
+
+  /// 返回该邮箱服务商预设本地化后的应用专用密码或授权码获取引导文案。
+  public var localizedAppPasswordHelpHint: String {
+    switch self {
+    case .iCloud: L10n.tr("mail.setup.hint.icloud")
+    case .outlook: L10n.tr("mail.setup.hint.outlook")
+    case .qqMail: L10n.tr("mail.setup.hint.qq")
+    case .netEase163: L10n.tr("mail.setup.hint.netease163")
+    case .gmailAppPassword: L10n.tr("mail.setup.hint.gmailAppPassword")
+    case .gmailOAuthByo: L10n.tr("mail.setup.hint.gmailOAuthByo")
+    case .customImap: L10n.tr("mail.setup.hint.customImap")
+    }
+  }
 }
 
 /// 标识邮箱连接使用的认证协议方式。
@@ -237,6 +250,7 @@ public struct MailHeaderEnvelope: Sendable, Equatable, Hashable, Codable {
   public let listUnsubscribePostRaw: String?
   public let autoSubmitted: String?
   public let precedence: String?
+  public let xAutoResponseSuppress: String?
 
   /// 初始化单条零正文邮件头信封。
   public init(
@@ -257,7 +271,8 @@ public struct MailHeaderEnvelope: Sendable, Equatable, Hashable, Codable {
     listUnsubscribeRaw: String? = nil,
     listUnsubscribePostRaw: String? = nil,
     autoSubmitted: String? = nil,
-    precedence: String? = nil
+    precedence: String? = nil,
+    xAutoResponseSuppress: String? = nil
   ) {
     self.uid = uid
     self.mailbox = mailbox
@@ -277,6 +292,7 @@ public struct MailHeaderEnvelope: Sendable, Equatable, Hashable, Codable {
     self.listUnsubscribePostRaw = listUnsubscribePostRaw
     self.autoSubmitted = autoSubmitted
     self.precedence = precedence
+    self.xAutoResponseSuppress = xAutoResponseSuppress
   }
 }
 
@@ -313,6 +329,7 @@ public struct MailClassifiedMessage: Identifiable, Sendable, Equatable, Hashable
   public let category: MailCategory
   public let reason: String
   public let isSeen: Bool
+  public let isInTrash: Bool
   public let unsubscribe: MailUnsubscribeTarget?
 
   /// 初始化单封已分类邮件条目。
@@ -330,6 +347,7 @@ public struct MailClassifiedMessage: Identifiable, Sendable, Equatable, Hashable
     category: MailCategory,
     reason: String,
     isSeen: Bool,
+    isInTrash: Bool = false,
     unsubscribe: MailUnsubscribeTarget? = nil
   ) {
     self.id = id
@@ -345,6 +363,7 @@ public struct MailClassifiedMessage: Identifiable, Sendable, Equatable, Hashable
     self.category = category
     self.reason = reason
     self.isSeen = isSeen
+    self.isInTrash = isInTrash
     self.unsubscribe = unsubscribe
   }
 }

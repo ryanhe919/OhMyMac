@@ -210,6 +210,7 @@ fn classify_single_envelope(
         category,
         reason,
         is_seen: env.is_seen,
+        is_in_trash: env.is_in_trash,
         unsubscribe,
     })
 }
@@ -268,6 +269,12 @@ fn is_promotional_email(env: &MailHeaderEnvelope) -> bool {
     {
         return true;
     }
+    if let Some(ref suppress) = env.x_auto_response_suppress {
+        let trimmed = suppress.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() && trimmed != "none" {
+            return true;
+        }
+    }
     let sender_lower = env.sender_email.to_ascii_lowercase();
     if PROMO_SENDER_MARKERS
         .iter()
@@ -295,6 +302,12 @@ fn is_automated_email(env: &MailHeaderEnvelope) -> bool {
             .iter()
             .any(|val| lower.contains(val))
         {
+            return true;
+        }
+    }
+    if let Some(ref suppress) = env.x_auto_response_suppress {
+        let trimmed = suppress.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() && trimmed != "none" {
             return true;
         }
     }

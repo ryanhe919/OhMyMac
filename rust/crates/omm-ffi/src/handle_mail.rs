@@ -38,6 +38,11 @@ impl OhMyMacCoreHandle {
         Ok(self.engine.validate_imap_uids(&uids)?)
     }
 
+    /// 将纯 ASCII 且不含控制字符的参数安全编码为防 CRLF 注入的 IMAP 引号字符串。
+    pub fn build_imap_quoted_string(&self, value: String) -> Result<String, FfiError> {
+        Ok(self.engine.build_imap_quoted_string(&value)?)
+    }
+
     /// 构造仅拉取头部、FLAGS、尺寸与附件元数据的零正文 `BODY.PEEK` IMAP 指令。
     pub fn build_imap_header_fetch_command(
         &self,

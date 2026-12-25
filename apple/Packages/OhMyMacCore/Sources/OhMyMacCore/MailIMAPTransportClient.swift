@@ -6,17 +6,18 @@ import Foundation
 public final class MailIMAPClient: Sendable {
   public static let defaultTimeoutSeconds: TimeInterval = 30  // 单次 IMAPS 会话默认超时秒数
   private static let fetchBatchSize = 200  // 单条 UID FETCH 头部批处理消息数上限
+  private static let maxLiteralsPerFetch = 256  // 单条 FETCH 响应允许的最大字面量段数上限
 
   private let engine: any OhMyMacEngineProtocol
   private let transport: any MailIMAPWireTransporting
 
-  /// 初始化高层 IMAPS 协议客户端并支持注入可测试 TLS 会话传输层。
+  /// 初始化高层 IMAPS 协议客户端，默认使用带 DNS SSRF 校验与 IP 钉扎的纯 TLS 传输层。
   public init(
     engine: any OhMyMacEngineProtocol,
-    transport: any MailIMAPWireTransporting = NetworkFrameworkIMAPSClient()
+    transport: (any MailIMAPWireTransporting)? = nil
   ) {
     self.engine = engine
-    self.transport = transport
+    self.transport = transport ?? NetworkFrameworkIMAPSClient(engine: engine)
   }
 
   /// 建立纯 TLS IMAPS 连接并校验凭据可成功登录（登录错误绝不回显密码或 XOAUTH2 载荷）。
@@ -29,26 +30,45 @@ public final class MailIMAPClient: Sendable {
     await logoutQuietly(session)
   }
 
-  /// 以只读 `EXAMINE` 与 `BODY.PEEK[HEADER.FIELDS ...]` 拉取零正文邮件头并交由 Rust 解析。
+  /// 使用固定总上限顺序扫描文件夹列表并以零正文 `BODY.PEEK` 方式拉取邮件头。
   public func fetchHeaderEnvelopes(
     config: MailServerConfig,
     credential: MailCredentialRecord,
     mailboxes: [String],
     maxMessages: Int
   ) async throws -> [MailHeaderEnvelope] {
+    let budgets = mailboxes.map { (mailbox: $0, limit: maxMessages) }
+    return try await fetchHeaderEnvelopes(
+      config: config,
+      credential: credential,
+      mailboxBudgets: budgets,
+      totalLimit: maxMessages
+    )
+  }
+
+  /// 按每文件夹独立配额（余量自动顺延）执行 `UID SEARCH UNDELETED` 与零正文头部拉取。
+  public func fetchHeaderEnvelopes(
+    config: MailServerConfig,
+    credential: MailCredentialRecord,
+    mailboxBudgets: [(mailbox: String, limit: Int)],
+    totalLimit: Int
+  ) async throws -> [MailHeaderEnvelope] {
     let validated = try engine.validateMailServerConfig(config)
     let session = try await openAuthenticatedSession(config: validated, credential: credential)
     var rawBlocks: [[String: Any]] = []
     var tagCounter = 10
     do {
-      for mailbox in mailboxes where rawBlocks.count < maxMessages {
+      for (mailbox, mailboxLimit) in mailboxBudgets where rawBlocks.count < totalLimit {
+        let allowed = min(mailboxLimit, max(0, totalLimit - rawBlocks.count))
+        if allowed <= 0 { continue }
         let safeMailbox = try engine.validateIMAPMailboxName(mailbox)
+        let quotedMailbox = try quoteIMAP(safeMailbox)
         tagCounter += 1
         let examTag = "E\(tagCounter)"
         let examResp = try await runTaggedCommand(
           session: session,
           tag: examTag,
-          command: "\(examTag) EXAMINE \(quoteIMAP(safeMailbox))",
+          command: "\(examTag) EXAMINE \(quotedMailbox)",
           secrets: credential.sensitiveValues
         )
         guard examResp.isOK else { continue }
@@ -57,12 +77,11 @@ public final class MailIMAPClient: Sendable {
         let searchResp = try await runTaggedCommand(
           session: session,
           tag: searchTag,
-          command: "\(searchTag) UID SEARCH ALL",
+          command: "\(searchTag) UID SEARCH UNDELETED",
           secrets: credential.sensitiveValues
         )
         let uids = extractSearchUIDs(from: searchResp.lines)
-        let remaining = max(0, maxMessages - rawBlocks.count)
-        let slice = Array(uids.suffix(remaining))
+        let slice = Array(uids.suffix(allowed))
         if slice.isEmpty { continue }
         let fetched = try await fetchMailboxHeaderBatches(
           session: session,
@@ -94,7 +113,14 @@ public final class MailIMAPClient: Sendable {
     let validated = try engine.validateMailServerConfig(config)
     let safeSource = try engine.validateIMAPMailboxName(sourceMailbox)
     let safeDest = try engine.validateIMAPMailboxName(destinationMailbox)
+    guard safeSource.caseInsensitiveCompare(safeDest) != .orderedSame else {
+      throw MailCleanupError.imapProtocolError(
+        "Source and destination mailboxes are identical ('\(safeDest)')."
+      )
+    }
     let uidSet = try engine.validateIMAPUIDs(uids)
+    let quotedSource = try quoteIMAP(safeSource)
+    let quotedDest = try quoteIMAP(safeDest)
     let session = try await openAuthenticatedSession(config: validated, credential: credential)
     do {
       let caps = try await runTaggedCommand(
@@ -103,11 +129,11 @@ public final class MailIMAPClient: Sendable {
         command: "C1 CAPABILITY",
         secrets: credential.sensitiveValues
       )
-      let supportsMove = caps.lines.contains { $0.uppercased().contains(" MOVE") }
+      let supportsMove = Self.hasExactCapability("MOVE", in: caps.lines)
       let selectResp = try await runTaggedCommand(
         session: session,
         tag: "C2",
-        command: "C2 SELECT \(quoteIMAP(safeSource))",
+        command: "C2 SELECT \(quotedSource)",
         secrets: credential.sensitiveValues
       )
       guard selectResp.isOK else {
@@ -129,19 +155,10 @@ public final class MailIMAPClient: Sendable {
           throw MailCleanupError.imapProtocolError("UID MOVE rejected by mail server")
         }
       } else {
-        let copyResp = try await runTaggedCommand(
+        try await executeNonMoveFallback(
           session: session,
-          tag: "C3",
-          command: "C3 UID COPY \(uidSet) \(quoteIMAP(safeDest))",
-          secrets: credential.sensitiveValues
-        )
-        guard copyResp.isOK else {
-          throw MailCleanupError.imapProtocolError("UID COPY rejected by mail server")
-        }
-        _ = try await runTaggedCommand(
-          session: session,
-          tag: "C4",
-          command: "C4 UID STORE \(uidSet) +FLAGS.SILENT (\\Deleted)",
+          uidSet: uidSet,
+          quotedDest: quotedDest,
           secrets: credential.sensitiveValues
         )
       }
@@ -152,11 +169,66 @@ public final class MailIMAPClient: Sendable {
     }
   }
 
-  /// 打开 TLS 会话、读取服务器欢迎行并按配置执行 `LOGIN` 或 `AUTHENTICATE XOAUTH2` 认证。
+  /// 在服务器缺失 `MOVE` 能力时依次执行 `UID COPY` 与 `UID STORE +FLAGS.SILENT (\Deleted)` 并双检终态。
+  private func executeNonMoveFallback(
+    session: any MailIMAPWireSession,
+    uidSet: String,
+    quotedDest: String,
+    secrets: [String]
+  ) async throws {
+    let copyResp = try await runTaggedCommand(
+      session: session,
+      tag: "C3",
+      command: "C3 UID COPY \(uidSet) \(quotedDest)",
+      secrets: secrets
+    )
+    guard copyResp.isOK else {
+      throw MailCleanupError.imapProtocolError("UID COPY rejected by mail server")
+    }
+    let storeResp = try await runTaggedCommand(
+      session: session,
+      tag: "C4",
+      command: "C4 UID STORE \(uidSet) +FLAGS.SILENT (\\Deleted)",
+      secrets: secrets
+    )
+    guard storeResp.isOK else {
+      throw MailCleanupError.imapProtocolError(
+        "UID STORE \\Deleted rejected by mail server after UID COPY"
+      )
+    }
+  }
+
+  /// 打开 TLS 会话、读取服务器欢迎行并按配置执行防注入 `LOGIN` 或 `AUTHENTICATE XOAUTH2` 认证。
   private func openAuthenticatedSession(
     config: MailServerConfig,
     credential: MailCredentialRecord
   ) async throws -> any MailIMAPWireSession {
+    let authCommand: String
+    let extraSecrets: [String]
+    switch credential.authKind {
+    case .imapPassword:
+      guard let password = credential.appPassword, !password.isEmpty else {
+        throw MailCleanupError.missingCredential("Missing IMAP App Password in Keychain.")
+      }
+      let quotedEmail = try quoteIMAP(config.email)
+      let quotedPassword = try quoteIMAP(password)
+      authCommand = "A001 LOGIN \(quotedEmail) \(quotedPassword)"
+      extraSecrets = credential.sensitiveValues
+    case .gmailXOAuth2Byo:
+      guard let token = credential.oauthAccessToken, !token.isEmpty else {
+        throw MailCleanupError.missingCredential("Missing Gmail BYO OAuth access token.")
+      }
+      guard Self.isValidSASLField(config.email), Self.isValidSASLField(token) else {
+        throw MailCleanupError.imapAuthFailed(
+          "OAuth credential contains forbidden control or SOH characters."
+        )
+      }
+      let saslRaw = "user=\(config.email)\u{01}auth=Bearer \(token)\u{01}\u{01}"
+      let b64 = Data(saslRaw.utf8).base64EncodedString()
+      authCommand = "A001 AUTHENTICATE XOAUTH2 \(b64)"
+      extraSecrets = credential.sensitiveValues + [b64]
+    }
+
     let session = try await transport.connectTLS(
       host: config.imapHost,
       port: config.imapPort,
@@ -167,53 +239,25 @@ public final class MailIMAPClient: Sendable {
       guard greeting.hasPrefix("* OK") || greeting.hasPrefix("* PREAUTH") else {
         throw MailCleanupError.imapConnectionFailed("Unexpected IMAP server greeting")
       }
-      switch credential.authKind {
-      case .imapPassword:
-        guard let password = credential.appPassword, !password.isEmpty else {
-          throw MailCleanupError.missingCredential("Missing IMAP App Password in Keychain.")
-        }
-        let cmd = "A001 LOGIN \(quoteIMAP(config.email)) \(quoteIMAP(password))"
-        let authResp = try await runTaggedCommand(
-          session: session,
-          tag: "A001",
-          command: cmd,
-          secrets: credential.sensitiveValues
+      let authResp = try await runTaggedCommand(
+        session: session,
+        tag: "A001",
+        command: authCommand,
+        secrets: extraSecrets
+      )
+      guard authResp.isOK else {
+        throw MailCleanupError.imapAuthFailed(
+          engine.redactMailSecrets(authResp.statusLine, extraSecrets: extraSecrets)
         )
-        guard authResp.isOK else {
-          throw MailCleanupError.imapAuthFailed(
-            engine.redactMailSecrets(authResp.statusLine, extraSecrets: credential.sensitiveValues)
-          )
-        }
-      case .gmailXOAuth2Byo:
-        guard let token = credential.oauthAccessToken, !token.isEmpty else {
-          throw MailCleanupError.missingCredential("Missing Gmail BYO OAuth access token.")
-        }
-        let saslRaw = "user=\(config.email)\u{01}auth=Bearer \(token)\u{01}\u{01}"
-        let b64 = Data(saslRaw.utf8).base64EncodedString()
-        let cmd = "A001 AUTHENTICATE XOAUTH2 \(b64)"
-        let authResp = try await runTaggedCommand(
-          session: session,
-          tag: "A001",
-          command: cmd,
-          secrets: credential.sensitiveValues + [b64]
-        )
-        guard authResp.isOK else {
-          throw MailCleanupError.imapAuthFailed(
-            engine.redactMailSecrets(
-              authResp.statusLine,
-              extraSecrets: credential.sensitiveValues + [b64]
-            )
-          )
-        }
       }
       return session
     } catch {
       await session.close()
-      throw sanitizeError(error, secrets: credential.sensitiveValues)
+      throw sanitizeError(error, secrets: extraSecrets)
     }
   }
 
-  /// 分批执行零正文 `BODY.PEEK[HEADER.FIELDS ...]` 拉取并解析服务器字面量响应块。
+  /// 分批执行零正文 `BODY.PEEK[HEADER.FIELDS ...]` 拉取并解析服务器多字面量响应块。
   private func fetchMailboxHeaderBatches(
     session: any MailIMAPWireSession,
     mailbox: String,
@@ -243,7 +287,7 @@ public final class MailIMAPClient: Sendable {
     return collected
   }
 
-  /// 持续读取 `UID FETCH` 的非标记响应与邮件头字面量，直至命中配对标记终态行。
+  /// 循环消费每条 `UID FETCH` 响应中的全部 `{len}` 字面量（兼容 BODYSTRUCTURE 与邮件头任意顺序）。
   private func readFetchResponses(
     session: any MailIMAPWireSession,
     tag: String,
@@ -262,15 +306,11 @@ public final class MailIMAPClient: Sendable {
         return results
       }
       guard line.hasPrefix("* "), line.uppercased().contains(" FETCH ") else { continue }
-      var rawHeaders = ""
-      var fullMetaLine = line
-      if let litCount = trailingLiteralByteCount(in: line) {
-        let headerBytes = try await session.readExact(bytes: litCount)
-        rawHeaders = String(decoding: headerBytes, as: UTF8.self)
-        let trailingLine = try await session.readLine()
-        fullMetaLine += " " + trailingLine
-      }
-      if let dto = buildFetchJSONItem(
+      let (fullMetaLine, rawHeaders) = try await consumeFetchResponseLiterals(
+        initialLine: line,
+        session: session
+      )
+      if let dto = IMAPFetchResponseParser.buildFetchJSONItem(
         metaLine: fullMetaLine,
         rawHeaders: rawHeaders,
         mailbox: mailbox
@@ -280,7 +320,37 @@ public final class MailIMAPClient: Sendable {
     }
   }
 
-  /// 发送单条带标签命令并收集非标记响应行直至收到同标签终态行。
+  /// 顺序消费单条 FETCH 响应中的所有 `{len}\r\n<len bytes>` 字面量并分离邮件头与元数据字面量。
+  private func consumeFetchResponseLiterals(
+    initialLine: String,
+    session: any MailIMAPWireSession
+  ) async throws -> (metaLine: String, rawHeaders: String) {
+    var currentLine = initialLine
+    var fullMetaLine = ""
+    var rawHeaders = ""
+    var literalCount = 0
+    while let split = IMAPFetchResponseParser.splitTrailingLiteral(in: currentLine) {
+      guard literalCount < Self.maxLiteralsPerFetch else {
+        throw MailCleanupError.imapProtocolError(
+          "IMAP FETCH response exceeded maximum literal segment limit."
+        )
+      }
+      literalCount += 1
+      let literalBytes = try await session.readExact(bytes: split.byteCount)
+      let decoded = String(decoding: literalBytes, as: UTF8.self)
+      if IMAPFetchResponseParser.isHeaderFieldsLiteralPrefix(split.prefix) {
+        fullMetaLine += split.prefix + "\"\""
+        rawHeaders = decoded
+      } else {
+        fullMetaLine += split.prefix + "{\(decoded.utf8.count)}\r\n" + decoded
+      }
+      currentLine = try await session.readLine()
+    }
+    fullMetaLine += currentLine
+    return (fullMetaLine, rawHeaders)
+  }
+
+  /// 发送单条带标签命令并收集非标记响应行直至收到同标签终态行（兼容裸 `+` 续行提示）。
   private func runTaggedCommand(
     session: any MailIMAPWireSession,
     tag: String,
@@ -298,7 +368,7 @@ public final class MailIMAPClient: Sendable {
           lines: untagged
         )
       }
-      if line.hasPrefix("+ ") {
+      if line == "+" || line.hasPrefix("+ ") {
         try await session.sendLine("")
         continue
       }
@@ -326,102 +396,69 @@ public final class MailIMAPClient: Sendable {
     return uids
   }
 
-  /// 解析行尾 `{<n>}` 字面量字节长度声明。
-  private func trailingLiteralByteCount(in line: String) -> Int? {
-    guard line.hasSuffix("}"), let open = line.lastIndex(of: "{") else { return nil }
-    let digits = line[line.index(after: open)..<line.index(before: line.endIndex)]
-    return Int(digits)
-  }
-
-  /// 从单条 FETCH 响应行提取 UID、FLAGS、RFC822.SIZE 与 BODYSTRUCTURE 组装 Rust 解析输入字典。
-  private func buildFetchJSONItem(
-    metaLine: String,
-    rawHeaders: String,
-    mailbox: String
-  ) -> [String: Any]? {
-    guard let uid = extractUnsignedInt(after: "UID ", in: metaLine), uid > 0 else { return nil }
-    let sizeBytes = extractUnsignedInt64(after: "RFC822.SIZE ", in: metaLine) ?? 0
-    let flagsRaw = extractBalancedGroup(after: "FLAGS ", in: metaLine)
-    let bodyStructure = extractBalancedGroup(after: "BODYSTRUCTURE ", in: metaLine)
-    var dto: [String: Any] = [
-      "uid": uid,
-      "mailbox": mailbox,
-      "size_bytes": sizeBytes,
-      "raw_headers": rawHeaders,
-    ]
-    if let flagsRaw {
-      dto["flags_raw"] = flagsRaw
+  /// 以精确空白分隔词元在 `* CAPABILITY ...` 行中匹配指定 IMAP 能力关键字。
+  private static func hasExactCapability(_ capability: String, in lines: [String]) -> Bool {
+    let expected = capability.uppercased()
+    return lines.contains { line in
+      let tokens = line.uppercased().split(whereSeparator: { $0 == " " || $0 == "\t" })
+      return tokens.count >= 2 && tokens[0] == "*" && tokens[1] == "CAPABILITY"
+        && tokens.dropFirst(2).contains(Substring(expected))
     }
-    if let bodyStructure {
-      dto["bodystructure"] = bodyStructure
+  }
+
+  /// 校验 XOAUTH2 SASL 字段非空且不含 SOH (`0x01`)、空白、控制字符或非 ASCII 字节。
+  private static func isValidSASLField(_ value: String) -> Bool {
+    !value.isEmpty && value.utf8.allSatisfy { $0 > 0x20 && $0 < 0x7F }
+  }
+
+  /// 经由 Rust 核心构造严格防 CRLF/控制字符注入的 RFC 3501 引号字符串。
+  private func quoteIMAP(_ value: String) throws -> String {
+    do {
+      return try engine.buildIMAPQuotedString(value)
+    } catch {
+      throw MailCleanupError.imapProtocolError(
+        "IMAP argument contains forbidden CRLF, control, or non-ASCII characters."
+      )
     }
-    return dto
   }
 
-  /// 提取紧跟指定关键字后的无符号 32 位整数值。
-  private func extractUnsignedInt(after marker: String, in line: String) -> UInt32? {
-    guard let range = line.range(of: marker, options: .caseInsensitive) else { return nil }
-    let digits = line[range.upperBound...].prefix { $0.isASCII && $0.isNumber }
-    return UInt32(digits)
-  }
-
-  /// 提取紧跟指定关键字后的无符号 64 位整数值。
-  private func extractUnsignedInt64(after marker: String, in line: String) -> UInt64? {
-    guard let range = line.range(of: marker, options: .caseInsensitive) else { return nil }
-    let digits = line[range.upperBound...].prefix { $0.isASCII && $0.isNumber }
-    return UInt64(digits)
-  }
-
-  /// 提取紧跟指定关键字后的平衡括号表达式（用于 FLAGS 与 BODYSTRUCTURE）。
-  private func extractBalancedGroup(after marker: String, in line: String) -> String? {
-    guard let range = line.range(of: marker, options: .caseInsensitive) else { return nil }
-    let rest = line[range.upperBound...]
-    guard rest.first == "(" else { return nil }
-    var depth = 0
-    var inQuotes = false
-    var escaped = false
-    var endIdx = rest.startIndex
-    for idx in rest.indices {
-      let ch = rest[idx]
-      if escaped {
-        escaped = false
-        continue
-      }
-      if ch == "\\" && inQuotes {
-        escaped = true
-        continue
-      }
-      if ch == "\"" {
-        inQuotes.toggle()
-        continue
-      }
-      if !inQuotes {
-        if ch == "(" { depth += 1 } else if ch == ")" { depth -= 1 }
-        if depth == 0 {
-          endIdx = rest.index(after: idx)
-          return String(rest[rest.startIndex..<endIdx])
-        }
-      }
-    }
-    return nil
-  }
-
-  /// 将字符串编码为安全 IMAP 引号字面量。
-  private func quoteIMAP(_ value: String) -> String {
-    let escaped =
-      value
-      .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
-    return "\"\(escaped)\""
-  }
-
-  /// 对抛出的任意错误强制脱敏全部邮箱密码与 OAuth 令牌后再返回。
+  /// 对抛出的任意错误（含 `MailCleanupError` 关联消息）强制脱敏全部邮箱密码与 OAuth 令牌后再返回。
   private func sanitizeError(_ error: any Error, secrets: [String]) -> any Error {
     if let mailErr = error as? MailCleanupError {
-      return mailErr
+      return redactMailCleanupError(mailErr, secrets: secrets)
     }
     let clean = engine.redactMailSecrets(error.localizedDescription, extraSecrets: secrets)
     return MailCleanupError.imapConnectionFailed(clean)
+  }
+
+  /// 逐项脱敏 `MailCleanupError` 携带的关联文本，杜绝任何凭据通过已包装错误回显。
+  private func redactMailCleanupError(
+    _ error: MailCleanupError,
+    secrets: [String]
+  ) -> MailCleanupError {
+    let scrub: (String) -> String = { text in
+      self.engine.redactMailSecrets(text, extraSecrets: secrets)
+    }
+    switch error {
+    case .invalidConfig(let msg):
+      return .invalidConfig(scrub(msg))
+    case .missingCredential(let msg):
+      return .missingCredential(scrub(msg))
+    case .imapConnectionFailed(let msg):
+      return .imapConnectionFailed(scrub(msg))
+    case .imapAuthFailed(let msg):
+      return .imapAuthFailed(scrub(msg))
+    case .imapProtocolError(let msg):
+      return .imapProtocolError(scrub(msg))
+    case .unsubscribeSSRFBlocked(let msg):
+      return .unsubscribeSSRFBlocked(scrub(msg))
+    case .redirectBlocked(let msg):
+      return .redirectBlocked(scrub(msg))
+    case .accountNotFound(let id):
+      return .accountNotFound(scrub(id))
+    case .keychainFailure, .unsubscribeNotOneClick, .unsubscribeHTTPFailed, .responseTooLarge:
+      return error
+    }
   }
 }
 

@@ -144,6 +144,8 @@ pub struct FfiMailHeaderEnvelope {
     pub auto_submitted: Option<String>,
     /// 原始 `Precedence` 头部。
     pub precedence: Option<String>,
+    /// 原始 `X-Auto-Response-Suppress` 头部。
+    pub x_auto_response_suppress: Option<String>,
 }
 
 /// 描述跨语言传递的安全 HTTPS / RFC 8058 退订目标。
@@ -186,6 +188,8 @@ pub struct FfiMailClassifiedMessage {
     pub reason: String,
     /// 是否已读。
     pub is_seen: bool,
+    /// 是否已位于邮箱废纸篓文件夹。
+    pub is_in_trash: bool,
     /// 安全退订目标。
     pub unsubscribe: Option<FfiMailUnsubscribeTarget>,
 }

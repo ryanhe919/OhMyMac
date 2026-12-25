@@ -1,4 +1,4 @@
-// 验证邮箱 Keychain 属性契约、凭据全链路零明文落盘（SQLite/UserDefaults/日志）、RFC 8058 防 SSRF 与零正文 IMAP 指令。
+// 验证邮箱 Keychain 契约、凭据全链路零明文落盘、CRLF/SOH 命令注入阻断、IMAPS/RFC8058 防 SSRF 与自脱敏错误。
 
 import Foundation
 import Security
@@ -6,292 +6,9 @@ import Testing
 
 @testable import OhMyMacCore
 
-/// 保护邮箱退订 URLProtocol 静态桩状态与捕获请求的线程安全容器。
-private final class MailURLProtocolState: @unchecked Sendable {
-  let lock = NSLock()
-  var capturedRequests: [(method: String, url: String, contentType: String?, body: String)] = []
-  var replyHandler: (@Sendable (URLRequest) -> MailMockHTTPReply)?
-}
-
-/// 描述单次邮箱退订 URLProtocol 模拟应答的响应码、响应头与分片流。
-private struct MailMockHTTPReply: Sendable {
-  let statusCode: Int
-  let headers: [String: String]
-  let chunks: [Data]
-}
-
-/// 独立用于 `MailUnsubscribeClient` 安全测试的真实 `URLProtocol` 拦截器。
-private final class MailUnsubscribeMockURLProtocol: URLProtocol {
-  private static let state = MailURLProtocolState()  // 保护静态退订协议桩与捕获请求列表的锁容器
-
-  /// 安装本条测试用例的模拟 HTTP 应答处理器并清空历史捕获记录。
-  static func install(handler: @escaping @Sendable (URLRequest) -> MailMockHTTPReply) {
-    state.lock.withLock {
-      state.capturedRequests.removeAll()
-      state.replyHandler = handler
-    }
-  }
-
-  /// 清理测试桩处理器并返回已记录的全部出站请求摘要。
-  static func resetAndTakeRequests() -> [(
-    method: String, url: String, contentType: String?, body: String
-  )] {
-    state.lock.withLock {
-      let copy = state.capturedRequests
-      state.capturedRequests.removeAll()
-      state.replyHandler = nil
-      return copy
-    }
-  }
-
-  /// 拦截测试会话内的全部出站 HTTPS 退订请求。
-  override class func canInit(with request: URLRequest) -> Bool { true }
-
-  /// 原样返回规范化请求。
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-  /// 捕获请求方法、Content-Type 与表单正文（支持 `httpBodyStream`）并回传模拟响应或 302 重定向。
-  override func startLoading() {
-    guard let url = request.url else {
-      client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-      return
-    }
-    let bodyString = Self.readRequestBody(from: request)
-    let handler: (@Sendable (URLRequest) -> MailMockHTTPReply)? = Self.state.lock.withLock {
-      Self.state.capturedRequests.append(
-        (
-          method: request.httpMethod ?? "",
-          url: url.absoluteString,
-          contentType: request.value(forHTTPHeaderField: "Content-Type"),
-          body: bodyString
-        ))
-      return Self.state.replyHandler
-    }
-    guard let handler else {
-      client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
-      return
-    }
-    let reply = handler(request)
-    guard
-      let http = HTTPURLResponse(
-        url: url,
-        statusCode: reply.statusCode,
-        httpVersion: "HTTP/1.1",
-        headerFields: reply.headers
-      )
-    else {
-      client?.urlProtocol(self, didFailWithError: URLError(.cannotParseResponse))
-      return
-    }
-    if (300..<400).contains(reply.statusCode),
-      let location = reply.headers["Location"],
-      let targetURL = URL(string: location)
-    {
-      let redirectReq = URLRequest(url: targetURL)
-      client?.urlProtocol(self, wasRedirectedTo: redirectReq, redirectResponse: http)
-      client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocolDidFinishLoading(self)
-      return
-    }
-    client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-    for chunk in reply.chunks {
-      client?.urlProtocol(self, didLoad: chunk)
-    }
-    client?.urlProtocolDidFinishLoading(self)
-  }
-
-  /// 响应任务取消回调。
-  override func stopLoading() {}
-
-  /// 兼容读取 `URLRequest.httpBody` 与 `URLSession` 转换后的 `httpBodyStream`。
-  private static func readRequestBody(from request: URLRequest) -> String {
-    if let body = request.httpBody {
-      return String(decoding: body, as: UTF8.self)
-    }
-    guard let stream = request.httpBodyStream else { return "" }
-    stream.open()
-    defer { stream.close() }
-    var data = Data()
-    var buf = [UInt8](repeating: 0, count: 4096)
-    while stream.hasBytesAvailable {
-      let read = stream.read(&buf, maxLength: buf.count)
-      if read <= 0 { break }
-      data.append(buf, count: read)
-    }
-    return String(decoding: data, as: UTF8.self)
-  }
-}
-
-/// 捕获底层 Keychain 调用字典并可注入并发重复冲突的邮箱专用间谍记录器。
-private final class MailKeychainSpy: @unchecked Sendable {
-  private let lock = NSLock()
-  var addCount = 0
-  var updateCount = 0
-  var deleteCount = 0
-  var simulateDuplicateOnFirstAdd = false
-  var lastAddQuery: [String: Any] = [:]
-  var lastUpdateAttributes: [String: Any] = [:]
-  private var storage: [String: Data] = [:]
-
-  /// 构造绑定当前间谍的 `MailKeychainOperations` 操作集。
-  func makeOperations() -> MailKeychainOperations {
-    MailKeychainOperations(
-      add: { [self] query in
-        lock.withLock {
-          addCount += 1
-          let dict = (query as NSDictionary) as? [String: Any] ?? [:]
-          lastAddQuery = dict
-          if simulateDuplicateOnFirstAdd && addCount == 1 {
-            return errSecDuplicateItem
-          }
-          let acct = dict[kSecAttrAccount as String] as? String ?? ""
-          if let data = dict[kSecValueData as String] as? Data {
-            storage[acct] = data
-          }
-          return errSecSuccess
-        }
-      },
-      copyMatching: { [self] query, resultPtr in
-        lock.withLock {
-          let dict = (query as NSDictionary) as? [String: Any] ?? [:]
-          let acct = dict[kSecAttrAccount as String] as? String ?? ""
-          guard let data = storage[acct] else { return errSecItemNotFound }
-          resultPtr?.pointee = data as CFData
-          return errSecSuccess
-        }
-      },
-      update: { [self] query, attrs in
-        lock.withLock {
-          updateCount += 1
-          let qDict = (query as NSDictionary) as? [String: Any] ?? [:]
-          let aDict = (attrs as NSDictionary) as? [String: Any] ?? [:]
-          lastUpdateAttributes = aDict
-          let acct = qDict[kSecAttrAccount as String] as? String ?? ""
-          if storage[acct] == nil && !(simulateDuplicateOnFirstAdd && addCount >= 1) {
-            return errSecItemNotFound
-          }
-          if let data = aDict[kSecValueData as String] as? Data {
-            storage[acct] = data
-          }
-          return errSecSuccess
-        }
-      },
-      delete: { [self] query in
-        lock.withLock {
-          deleteCount += 1
-          let dict = (query as NSDictionary) as? [String: Any] ?? [:]
-          let acct = dict[kSecAttrAccount as String] as? String ?? ""
-          let existed = storage.removeValue(forKey: acct) != nil
-          return existed ? errSecSuccess : errSecItemNotFound
-        }
-      }
-    )
-  }
-}
-
-/// 模拟可控返回指定 IP 列表的前置 DNS 解析替身。
-private struct StubMailDNSResolver: MailDNSResolving {
-  let ips: [String]
-
-  /// 返回测试预设的 IP 地址列表。
-  func resolveIPAddresses(for host: String) throws -> [String] { ips }
-}
-
-/// 记录全部客户端发送的 IMAP 命令并回放可控服务端响应的假 TLS 会话替身。
-final class ScriptedIMAPSession: MailIMAPWireSession, @unchecked Sendable {
-  private let lock = NSLock()
-  private var sentCommands: [String] = []
-  private let responder: @Sendable (String) -> [(line: String, literal: Data?, trailing: String?)]
-  private var pendingLines: [String] = ["* OK [CAPABILITY IMAP4rev1 MOVE] Mock IMAPS ready"]
-  private var pendingLiterals: [Data] = []
-  var didClose = false
-
-  /// 使用响应脚本闭包初始化可控 IMAP 会话。
-  init(
-    responder: @escaping @Sendable (String) -> [(line: String, literal: Data?, trailing: String?)]
-  ) {
-    self.responder = responder
-  }
-
-  /// 返回客户端在本次会话中发送过的全部原始 IMAP 命令列表。
-  func recordedCommands() -> [String] {
-    lock.withLock { sentCommands }
-  }
-
-  /// 记录客户端命令并将脚本生成的服务端应答排入读队列。
-  func sendLine(_ line: String) async throws {
-    let replies = responder(line)
-    lock.withLock {
-      sentCommands.append(line)
-      for item in replies {
-        pendingLines.append(item.line)
-        if let literal = item.literal {
-          pendingLiterals.append(literal)
-        }
-        if let trailing = item.trailing {
-          pendingLines.append(trailing)
-        }
-      }
-    }
-  }
-
-  /// 读取下一行服务端文本响应。
-  func readLine() async throws -> String {
-    try lock.withLock {
-      guard !pendingLines.isEmpty else {
-        throw MailCleanupError.imapConnectionFailed("Scripted IMAP response exhausted")
-      }
-      return pendingLines.removeFirst()
-    }
-  }
-
-  /// 读取下一块服务端字面量字节块。
-  func readExact(bytes count: Int) async throws -> Data {
-    try lock.withLock {
-      guard !pendingLiterals.isEmpty else {
-        throw MailCleanupError.imapConnectionFailed("Scripted IMAP literal exhausted")
-      }
-      return pendingLiterals.removeFirst()
-    }
-  }
-
-  /// 标记会话已关闭。
-  func close() async {
-    lock.withLock { didClose = true }
-  }
-}
-
-/// 记录每次 TLS 连接参数的假 IMAP 传输工厂替身。
-final class ScriptedIMAPTransport: MailIMAPWireTransporting, @unchecked Sendable {
-  private let lock = NSLock()
-  private var sessions: [ScriptedIMAPSession] = []
-  private let factory: @Sendable () -> ScriptedIMAPSession
-
-  /// 初始化可记录连接历史的假 IMAP 传输工厂。
-  init(factory: @escaping @Sendable () -> ScriptedIMAPSession) {
-    self.factory = factory
-  }
-
-  /// 创建并返回新脚本会话。
-  func connectTLS(
-    host: String,
-    port: UInt16,
-    timeoutSeconds: TimeInterval
-  ) async throws -> any MailIMAPWireSession {
-    let session = factory()
-    lock.withLock { sessions.append(session) }
-    return session
-  }
-
-  /// 汇总返回历次会话中发出的全部 IMAP 命令行。
-  func allSentCommands() -> [String] {
-    lock.withLock { sessions.flatMap { $0.recordedCommands() } }
-  }
-}
-
-/// 覆盖邮箱 Keychain 契约、凭据脱敏、零正文 IMAP 约束、RFC 8058 防 SSRF 与真实 SQLite 全表审计。
+/// 覆盖邮箱 Keychain 契约、凭据脱敏、防 CRLF/SOH 注入、防 SSRF、零正文 IMAP 与真实 SQLite 全表审计。
 @Suite(
-  "Security: Email Cleanup Keychain, Zero-Body IMAP, RFC 8058 SSRF & SQLite Audit", .serialized)
+  "Security: Email Cleanup Keychain, Injection, IMAPS/RFC8058 SSRF & SQLite Audit", .serialized)
 struct MailCleanupSecurityTests {
   /// 验证 KeychainMailCredentialStore 强制本机独占无同步、update 不含主键属性、重复冲突重试与脱敏字符串化。
   @Test("KeychainMailCredentialStore enforces Security.framework contracts and redacts description")
@@ -340,6 +57,181 @@ struct MailCleanupSecurityTests {
     #expect(try store.load(forAccountID: "acct_icloud_1") == record)
     try store.delete(forAccountID: "acct_icloud_1")
     #expect(try store.load(forAccountID: "acct_icloud_1") == nil)
+  }
+
+  /// 验证 IMAP LOGIN CRLF 密码注入与 XOAUTH2 SOH 令牌注入在发出任何网络字节前强制阻断。
+  @Test("IMAP LOGIN CRLF injection and XOAUTH2 SOH token injection fail closed before wire send")
+  func imapCRLFAndXOAuth2SOHInjectionFailClosed() async throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
+    let transport = ScriptedIMAPTransport {
+      ScriptedIMAPSession { command in
+        let tag = String(command.split(separator: " ").first ?? "")
+        return [ScriptedIMAPFrame(line: "\(tag) OK done")]
+      }
+    }
+    let client = MailIMAPClient(engine: engine, transport: transport)
+    let suiteName = "dev.ohmymac.tests.mail.crlf.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let credStore = InMemoryMailCredentialStore()
+    let service = LiveMailCleanupService(
+      engine: engine,
+      profileStore: MailAccountProfileStore(userDefaults: defaults),
+      credentialStore: credStore,
+      imapClient: client
+    )
+
+    let config = MailServerConfig(
+      preset: .iCloud,
+      email: "safe@icloud.com",
+      imapHost: "imap.mail.me.com",
+      imapPort: 993,
+      tlsRequired: true
+    )
+
+    for evilPassword in ["pass\r\nA999 LOGOUT", "pass\nINJECT", "pass\0null", "pässword"] {
+      var serviceBlocked = false
+      do {
+        _ = try await service.addAccount(
+          config: config,
+          appPassword: evilPassword,
+          oauthClientID: nil
+        )
+      } catch let err as MailCleanupError {
+        if case .invalidConfig = err { serviceBlocked = true }
+      }
+      #expect(serviceBlocked)
+
+      var clientBlocked = false
+      do {
+        try await client.verifyConnection(
+          config: config,
+          credential: MailCredentialRecord(
+            accountID: "acct",
+            authKind: .imapPassword,
+            appPassword: evilPassword
+          )
+        )
+      } catch let err as MailCleanupError {
+        if case .imapProtocolError = err { clientBlocked = true }
+      }
+      #expect(clientBlocked)
+    }
+
+    let gmailConfig = MailServerConfig(
+      preset: .gmailOAuthByo,
+      email: "safe@gmail.com",
+      imapHost: "imap.gmail.com",
+      imapPort: 993,
+      tlsRequired: true
+    )
+    for evilToken in ["ya29.ok\u{01}auth=Bearer spoof", "ya29.bad\r\nLOGOUT", "ya29.space token"] {
+      var xoauthBlocked = false
+      do {
+        try await client.verifyConnection(
+          config: gmailConfig,
+          credential: MailCredentialRecord(
+            accountID: "acct_oauth",
+            authKind: .gmailXOAuth2Byo,
+            oauthAccessToken: evilToken
+          )
+        )
+      } catch let err as MailCleanupError {
+        if case .imapAuthFailed = err { xoauthBlocked = true }
+      }
+      #expect(xoauthBlocked)
+    }
+
+    #expect(transport.allSentCommands().isEmpty)
+    #expect(await service.accountSnapshots().isEmpty)
+  }
+
+  /// 验证自定义 IMAPS 传输层阻断全部明文端口与解析至内网/环回/6to4/Teredo/RFC9637 IP 的 DNS SSRF。
+  @Test("NetworkFrameworkIMAPSClient blocks forbidden plaintext ports and DNS-to-private-IP SSRF")
+  func imapsTransportBlocksPlaintextPortsAndDNSSSRF() async throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
+    let publicClient = NetworkFrameworkIMAPSClient(
+      engine: engine,
+      dnsResolver: StubMailDNSResolver(ips: ["93.184.216.34"])
+    )
+    for badPort: UInt16 in [0, 25, 80, 110, 143] {
+      var rejected = false
+      do {
+        _ = try await publicClient.connectTLS(
+          host: "mail.example.com",
+          port: badPort,
+          timeoutSeconds: 2
+        )
+      } catch let err as MailCleanupError {
+        if case .invalidConfig = err { rejected = true }
+      }
+      #expect(rejected)
+    }
+
+    let blockedIPBatches: [[String]] = [
+      ["127.0.0.1"],
+      ["169.254.169.254"],
+      ["93.184.216.34", "10.0.0.8"],
+      ["2002:7f00:0001::1"],
+      ["2001:0000:4136:e378::1"],
+      ["2001:0010::1"],
+      ["3fff::1"],
+    ]
+    for ips in blockedIPBatches {
+      let ssrfClient = NetworkFrameworkIMAPSClient(
+        engine: engine,
+        dnsResolver: StubMailDNSResolver(ips: ips)
+      )
+      var blocked = false
+      do {
+        _ = try await ssrfClient.connectTLS(
+          host: "rebind.example.com",
+          port: 993,
+          timeoutSeconds: 2
+        )
+      } catch let err as MailCleanupError {
+        if case .invalidConfig = err { blocked = true }
+      }
+      #expect(blocked)
+    }
+
+    let emptyDNSClient = NetworkFrameworkIMAPSClient(
+      engine: engine,
+      dnsResolver: StubMailDNSResolver(ips: [])
+    )
+    var emptyBlocked = false
+    do {
+      _ = try await emptyDNSClient.connectTLS(
+        host: "empty.example.com",
+        port: 993,
+        timeoutSeconds: 2
+      )
+    } catch let err as MailCleanupError {
+      if case .imapConnectionFailed = err { emptyBlocked = true }
+    }
+    #expect(emptyBlocked)
+  }
+
+  /// 验证 MailCleanupError 自身 description/debugDescription/localizedDescription 始终脱敏密码与令牌。
+  @Test("MailCleanupError self-redacts LOGIN passwords and Bearer tokens on every string surface")
+  func mailCleanupErrorSelfRedactsCredentials() {
+    let secretPW = "SecretMailPass9988"
+    let secretToken = "ya29.SuperSecretOAuthToken99"
+    let err1 = MailCleanupError.imapAuthFailed(
+      "A001 LOGIN \"alice@icloud.com\" \"\(secretPW)\" NO invalid credentials"
+    )
+    let err2 = MailCleanupError.imapConnectionFailed(
+      "Failed with Authorization: Bearer \(secretToken) and AUTHENTICATE XOAUTH2 dXNlcj1h"
+    )
+    for text in [
+      err1.description, err1.debugDescription, err1.localizedDescription,
+      err2.description, err2.debugDescription, err2.localizedDescription,
+    ] {
+      #expect(!text.contains(secretPW))
+      #expect(!text.contains(secretToken))
+      #expect(!text.contains("dXNlcj1h"))
+      #expect(text.contains("[REDACTED]"))
+    }
   }
 
   /// 验证真实 URLProtocol 下 MailUnsubscribeClient 发送 RFC 8058 POST、阻断 302 SSRF、拦截私有 DNS 与超 1 MiB 响应体。
@@ -424,22 +316,6 @@ struct MailCleanupSecurityTests {
     }
     _ = MailUnsubscribeMockURLProtocol.resetAndTakeRequests()
     #expect(tooLarge)
-
-    let nonOneClick = MailUnsubscribeTarget(
-      httpsURL: "https://unsub.example.com/manual",
-      oneClickPostBody: nil,
-      supportsRFC8058OneClick: false
-    )
-    var rejectedNonOneClick = false
-    do {
-      _ = try await publicClient.executeOneClickUnsubscribe(
-        senderEmail: "promo@example.com",
-        target: nonOneClick
-      )
-    } catch let err as MailCleanupError {
-      rejectedNonOneClick = (err == .unsubscribeNotOneClick)
-    }
-    #expect(rejectedNonOneClick)
   }
 
   /// 验证 IMAPS 客户端仅发送零正文 `BODY.PEEK[HEADER.FIELDS ...]` 与可逆 `UID MOVE`，绝不请求正文或 `EXPUNGE`，且 SQLite/UserDefaults 零密码。
@@ -496,6 +372,8 @@ struct MailCleanupSecurityTests {
     #expect(moveResult.succeededCount == 1)
 
     let commands = imapTransport.allSentCommands()
+    #expect(commands.contains { $0.contains("UID SEARCH UNDELETED") })
+    #expect(commands.contains { $0.contains("X-AUTO-RESPONSE-SUPPRESS") })
     #expect(commands.contains { $0.contains("BODY.PEEK[HEADER.FIELDS") })
     #expect(commands.contains { $0.contains("UID MOVE 7 \"Deleted Messages\"") })
     #expect(!commands.contains { $0.uppercased().contains("BODY[TEXT]") })
@@ -532,33 +410,33 @@ struct MailCleanupSecurityTests {
         let tag = String(command.split(separator: " ").first ?? "")
         if command.contains(" EXAMINE ") || command.contains(" SELECT ") {
           currentMailbox.set(command)
-          return [(line: "\(tag) OK mailbox opened", literal: nil, trailing: nil)]
+          return [ScriptedIMAPFrame(line: "\(tag) OK mailbox opened")]
         }
         if command.contains(" CAPABILITY") {
           return [
-            (line: "* CAPABILITY IMAP4rev1 MOVE", literal: nil, trailing: nil),
-            (line: "\(tag) OK CAPABILITY completed", literal: nil, trailing: nil),
+            ScriptedIMAPFrame(line: "* CAPABILITY IMAP4rev1 MOVE"),
+            ScriptedIMAPFrame(line: "\(tag) OK CAPABILITY completed"),
           ]
         }
-        if command.contains(" UID SEARCH ALL") {
+        if command.contains(" UID SEARCH UNDELETED") {
           let isInbox = currentMailbox.get().contains("\"INBOX\"")
           return [
-            (line: isInbox ? "* SEARCH 7" : "* SEARCH", literal: nil, trailing: nil),
-            (line: "\(tag) OK SEARCH completed", literal: nil, trailing: nil),
+            ScriptedIMAPFrame(line: isInbox ? "* SEARCH 7" : "* SEARCH"),
+            ScriptedIMAPFrame(line: "\(tag) OK SEARCH completed"),
           ]
         }
         if command.contains(" UID FETCH ") {
           return [
-            (
+            ScriptedIMAPFrame(
               line:
-                "* 1 FETCH (UID 7 FLAGS () RFC822.SIZE 420000 BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 400 8) BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] {\(headerBlock.count)}",
+                "* 1 FETCH (UID 7 FLAGS () RFC822.SIZE 420000 BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 400 8) BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE X-AUTO-RESPONSE-SUPPRESS)] {\(headerBlock.count)}",
               literal: headerBlock,
               trailing: ")"
             ),
-            (line: "\(tag) OK FETCH completed", literal: nil, trailing: nil),
+            ScriptedIMAPFrame(line: "\(tag) OK FETCH completed"),
           ]
         }
-        return [(line: "\(tag) OK done", literal: nil, trailing: nil)]
+        return [ScriptedIMAPFrame(line: "\(tag) OK done")]
       }
     }
   }

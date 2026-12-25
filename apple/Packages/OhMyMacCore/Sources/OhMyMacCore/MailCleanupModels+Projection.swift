@@ -1,9 +1,56 @@
-// 提供邮箱账号非敏感档案、实时状态快照、批量可逆处置回执、错误枚举及分析报告不可变投影扩展。
+// 提供邮箱账号非敏感档案、实时状态快照、批量可逆处置回执、自脱敏错误枚举、饱和算术及报告投影扩展。
 
 import Foundation
 
+/// 提供邮箱统计场景专用的饱和无溢出整数加法与通用脱敏辅助工具。
+public enum MailMath {
+  /// 执行防回绕的 `UInt64` 饱和加法。
+  public static func saturatingAdd(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
+    let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+    return overflow ? UInt64.max : sum
+  }
+
+  /// 执行防回绕的 `UInt32` 饱和加法。
+  public static func saturatingAdd(_ lhs: UInt32, _ rhs: UInt32) -> UInt32 {
+    let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+    return overflow ? UInt32.max : sum
+  }
+}
+
+/// 在 Swift 端同步抹除 IMAP `LOGIN` 密码、`AUTHENTICATE XOAUTH2/PLAIN` 载荷与 OAuth 敏感令牌。
+public enum MailSecretRedactor {
+  private static let loginRegex = try? NSRegularExpression(  // 预编译 IMAP LOGIN 密码脱敏正则
+    pattern: #"(?i)(\bLOGIN\s+(?:"(?:\\.|[^"\\])*"|\S+)\s+)(?:"(?:\\.|[^"\\])*"|\S+)"#
+  )
+  private static let authRegex = try? NSRegularExpression(  // IMAP AUTHENTICATE 脱敏正则
+    pattern: #"(?i)(\bAUTHENTICATE\s+(?:XOAUTH2|PLAIN)\s+)\S+"#
+  )
+
+  /// 对邮箱日志、协议诊断与错误对象执行全量敏感凭据脱敏。
+  public static func redact(_ input: String, extraSecrets: [String] = []) -> String {
+    var result = CloudTokenRedactor.redact(input, extraSecrets: extraSecrets)
+    if let loginRegex {
+      let range = NSRange(result.startIndex..<result.endIndex, in: result)
+      result = loginRegex.stringByReplacingMatches(
+        in: result,
+        range: range,
+        withTemplate: "$1[REDACTED]"
+      )
+    }
+    if let authRegex {
+      let range = NSRange(result.startIndex..<result.endIndex, in: result)
+      result = authRegex.stringByReplacingMatches(
+        in: result,
+        range: range,
+        withTemplate: "$1[REDACTED]"
+      )
+    }
+    return result
+  }
+}
+
 extension MailAnalysisReport {
-  /// 在归档或移入废纸篓成功后将已移除消息投影至当前内存报告并重算全部聚合统计。
+  /// 在归档或移入废纸篓成功后将已移除消息投影至当前内存报告并按 Rust 一致规则重算全部统计。
   public func applyingRemovedMessageIDs(_ removedIDs: Set<String>) -> MailAnalysisReport {
     guard !removedIDs.isEmpty else { return self }
     var nextGroups: [MailSenderGroup] = []
@@ -12,8 +59,8 @@ extension MailAnalysisReport {
       let kept = group.messages.filter { !removedIDs.contains($0.id) }
       guard !kept.isEmpty else { continue }
       remainingMessages.append(contentsOf: kept)
-      let totalBytes = kept.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-      let attachBytes = kept.reduce(UInt64(0)) { $0 &+ $1.attachmentBytes }
+      let totalBytes = kept.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.sizeBytes) }
+      let attachBytes = kept.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.attachmentBytes) }
       let oldest = kept.map(\.ageDays).max() ?? 0
       let bestTarget =
         kept.compactMap(\.unsubscribe).first(where: \.supportsRFC8058OneClick)
@@ -22,7 +69,7 @@ extension MailAnalysisReport {
         MailSenderGroup(
           senderEmail: group.senderEmail,
           senderName: group.senderName,
-          primaryCategory: kept.first?.category ?? group.primaryCategory,
+          primaryCategory: Self.pickPrimaryCategory(for: kept, fallback: group.primaryCategory),
           messageCount: UInt64(kept.count),
           totalBytes: totalBytes,
           attachmentBytes: attachBytes,
@@ -35,14 +82,15 @@ extension MailAnalysisReport {
     }
     nextGroups.sort { lhs, rhs in
       if lhs.totalBytes != rhs.totalBytes { return lhs.totalBytes > rhs.totalBytes }
-      return lhs.messageCount > rhs.messageCount
+      if lhs.messageCount != rhs.messageCount { return lhs.messageCount > rhs.messageCount }
+      return lhs.senderEmail < rhs.senderEmail
     }
     let summaries = MailCategory.allCases.map { cat in
       let matching = remainingMessages.filter { $0.category == cat }
       return MailCategorySummary(
         category: cat,
         messageCount: UInt64(matching.count),
-        totalBytes: matching.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+        totalBytes: matching.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.sizeBytes) }
       )
     }
     return MailAnalysisReport(
@@ -50,8 +98,12 @@ extension MailAnalysisReport {
       accountEmail: accountEmail,
       provider: provider,
       totalScannedMessages: totalScannedMessages,
-      totalReclaimableBytes: remainingMessages.reduce(UInt64(0)) { $0 &+ $1.sizeBytes },
-      totalAttachmentBytes: remainingMessages.reduce(UInt64(0)) { $0 &+ $1.attachmentBytes },
+      totalReclaimableBytes: remainingMessages.reduce(UInt64(0)) {
+        MailMath.saturatingAdd($0, $1.sizeBytes)
+      },
+      totalAttachmentBytes: remainingMessages.reduce(UInt64(0)) {
+        MailMath.saturatingAdd($0, $1.attachmentBytes)
+      },
       unsubscribableSenderCount: UInt64(nextGroups.filter(\.supportsOneClickUnsubscribe).count),
       categorySummaries: summaries,
       senderGroups: nextGroups,
@@ -59,6 +111,35 @@ extension MailAnalysisReport {
       warnings: warnings,
       durationMs: durationMs
     )
+  }
+
+  /// 与 Rust `pick_primary_category` 保持一致：按各类别累计字节数（再按件数）选出主导分类。
+  private static func pickPrimaryCategory(
+    for messages: [MailClassifiedMessage],
+    fallback: MailCategory
+  ) -> MailCategory {
+    var totals: [MailCategory: (bytes: UInt64, count: UInt64)] = [:]
+    for msg in messages {
+      let prev = totals[msg.category] ?? (0, 0)
+      totals[msg.category] = (
+        MailMath.saturatingAdd(prev.bytes, msg.sizeBytes),
+        MailMath.saturatingAdd(prev.count, 1)
+      )
+    }
+    var bestCategory = fallback
+    var bestScore: (bytes: UInt64, count: UInt64) = (0, 0)
+    var hasBest = false
+    for cat in MailCategory.allCases {
+      guard let score = totals[cat] else { continue }
+      if !hasBest || score.bytes > bestScore.bytes
+        || (score.bytes == bestScore.bytes && score.count > bestScore.count)
+      {
+        bestCategory = cat
+        bestScore = score
+        hasBest = true
+      }
+    }
+    return bestCategory
   }
 }
 
@@ -197,8 +278,10 @@ public struct MailUnsubscribeResult: Sendable, Equatable, Hashable {
   }
 }
 
-/// 统一表达邮箱连接、Keychain 存储、IMAPS 通信与 RFC 8058 退订过程中的脱敏错误类型。
-public enum MailCleanupError: LocalizedError, Equatable, Sendable {
+/// 统一表达邮箱连接、Keychain 存储、IMAPS 通信与 RFC 8058 退订过程中的自脱敏错误类型。
+public enum MailCleanupError:
+  LocalizedError, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible
+{
   case invalidConfig(String)
   case missingCredential(String)
   case keychainFailure(OSStatus)
@@ -212,19 +295,26 @@ public enum MailCleanupError: LocalizedError, Equatable, Sendable {
   case responseTooLarge(Int)
   case unsubscribeHTTPFailed(Int)
 
+  public var description: String { errorDescription ?? "MailCleanupError" }
+  public var debugDescription: String { "MailCleanupError(\(description))" }
+
   public var errorDescription: String? {
     switch self {
-    case .invalidConfig(let msg): msg
-    case .missingCredential(let msg): msg
+    case .invalidConfig(let msg): MailSecretRedactor.redact(msg)
+    case .missingCredential(let msg): MailSecretRedactor.redact(msg)
     case .keychainFailure(let status): "macOS Keychain operation failed (OSStatus \(status))."
-    case .accountNotFound(let id): "Mail account '\(id)' is not connected."
-    case .imapConnectionFailed(let msg): "IMAPS TLS connection failed: \(msg)"
-    case .imapAuthFailed(let msg): "IMAPS authentication failed: \(msg)"
-    case .imapProtocolError(let msg): "IMAPS protocol error: \(msg)"
+    case .accountNotFound(let id):
+      "Mail account '\(MailSecretRedactor.redact(id))' is not connected."
+    case .imapConnectionFailed(let msg):
+      "IMAPS TLS connection failed: \(MailSecretRedactor.redact(msg))"
+    case .imapAuthFailed(let msg): "IMAPS authentication failed: \(MailSecretRedactor.redact(msg))"
+    case .imapProtocolError(let msg): "IMAPS protocol error: \(MailSecretRedactor.redact(msg))"
     case .unsubscribeNotOneClick:
       "Sender does not advertise RFC 8058 List-Unsubscribe=One-Click HTTPS POST support."
-    case .unsubscribeSSRFBlocked(let msg): "Unsubscribe target blocked by SSRF guard: \(msg)"
-    case .redirectBlocked(let detail): "HTTP redirect blocked for security: \(detail)"
+    case .unsubscribeSSRFBlocked(let msg):
+      "Unsubscribe target blocked by SSRF guard: \(MailSecretRedactor.redact(msg))"
+    case .redirectBlocked(let detail):
+      "HTTP redirect blocked for security: \(MailSecretRedactor.redact(detail))"
     case .responseTooLarge(let limit): "Server response exceeded \(limit) byte safety cap."
     case .unsubscribeHTTPFailed(let code): "Unsubscribe endpoint returned HTTP \(code)."
     }

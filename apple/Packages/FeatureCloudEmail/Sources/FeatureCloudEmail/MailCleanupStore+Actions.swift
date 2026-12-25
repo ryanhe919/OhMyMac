@@ -24,6 +24,7 @@ extension MailCleanupStore {
       unsubscribedByAccount[snapshot.id] = service.unsubscribedSenders(for: snapshot.id)
     }
     reportsByAccount = reportsByAccount.filter { validIDs.contains($0.key) }
+    unsubscribedByAccount = unsubscribedByAccount.filter { validIDs.contains($0.key) }
     if let filterID = selectedAccountIDFilter, !validIDs.contains(filterID) {
       selectedAccountIDFilter = nil
     }
@@ -209,13 +210,15 @@ extension MailCleanupStore {
     }
   }
 
-  /// 冻结待归档或移入废纸篓的邮件选区并打开可逆操作确认弹窗。
+  /// 冻结待归档或移入废纸篓的邮件选区并打开可逆操作确认弹窗（移入废纸篓自动过滤已在废纸篓的邮件）。
   public func requestCleanupConfirmation(
     action: MailCleanupActionKind,
     explicitItems: [MailScopedMessage]? = nil
   ) {
     guard !isMutationLocked else { return }
-    let targets = explicitItems ?? selectedScopedMessages
+    let rawTargets = explicitItems ?? selectedScopedMessages
+    let targets =
+      action == .moveToTrash ? rawTargets.filter { !$0.message.isInTrash } : rawTargets
     guard !targets.isEmpty else { return }
     sheetErrorMessage = nil
     pendingCleanupConfirmation = MailCleanupConfirmation(action: action, items: targets)
@@ -248,16 +251,16 @@ extension MailCleanupStore {
           messages: batch.map(\.message),
           action: confirmation.action
         )
-        succeededTotal &+= result.succeededCount
-        failedTotal &+= result.failedCount
-        reclaimedBytes &+= result.totalReclaimedBytes
+        succeededTotal = MailMath.saturatingAdd(succeededTotal, result.succeededCount)
+        failedTotal = MailMath.saturatingAdd(failedTotal, result.failedCount)
+        reclaimedBytes = MailMath.saturatingAdd(reclaimedBytes, result.totalReclaimedBytes)
         let removedMessageIDs = Set(result.outcomes.filter(\.succeeded).map(\.messageID))
         applyRemovedMessagesLocally(accountID: accountID, messageIDs: removedMessageIDs)
         if firstError == nil {
           firstError = result.outcomes.first(where: { !$0.succeeded })?.error
         }
       } catch {
-        failedTotal &+= UInt32(clamping: batch.count)
+        failedTotal = MailMath.saturatingAdd(failedTotal, UInt32(clamping: batch.count))
         if firstError == nil {
           firstError = engine.redactMailSecrets(error.localizedDescription, extraSecrets: [])
         }
@@ -336,6 +339,7 @@ extension MailCleanupStore {
       unsubscribedByAccount[confirmation.accountID] = set
       isMutating = false
       pendingUnsubscribeConfirmation = nil
+      await refreshAccounts()
       setNotice(
         L10n.tr("mail.notice.unsubscribeSucceeded", confirmation.senderName),
         severity: .info

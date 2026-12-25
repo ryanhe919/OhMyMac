@@ -31,6 +31,11 @@ impl OhMyMacEngine {
         omm_mail::validate_imap_uids(uids)
     }
 
+    /// 将纯 ASCII 且不含控制字符的字符串编码为防 CRLF 注入的 IMAP 引号参数。
+    pub fn build_imap_quoted_string(&self, value: &str) -> Result<String, DomainError> {
+        omm_mail::build_imap_quoted_string(value)
+    }
+
     /// 构造仅拉取头部、FLAGS、尺寸与 BODYSTRUCTURE 的零正文 `BODY.PEEK` 指令。
     pub fn build_imap_header_fetch_command(
         &self,

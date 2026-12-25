@@ -84,8 +84,16 @@ fn unit_ffi_mail_presets_validation_and_redaction() -> TestResult {
 
     let uid_set = handle.validate_imap_uids(vec![5, 2, 3, 4])?;
     assert_eq!(uid_set, "2:5");
+    let quoted = handle.build_imap_quoted_string("safe\"pw\\1".to_string())?;
+    assert_eq!(quoted, "\"safe\\\"pw\\\\1\"");
+    assert!(
+        handle
+            .build_imap_quoted_string("evil\r\nA2 LOGOUT".to_string())
+            .is_err()
+    );
     let fetch_cmd = handle.build_imap_header_fetch_command("T1".to_string(), uid_set.clone())?;
     assert!(fetch_cmd.contains("BODY.PEEK[HEADER.FIELDS"));
+    assert!(fetch_cmd.contains("X-AUTO-RESPONSE-SUPPRESS"));
     assert!(!fetch_cmd.contains("BODY[TEXT]"));
     let move_cmd = handle.build_imap_move_command(
         "T2".to_string(),

@@ -16,11 +16,11 @@ public struct MailSenderGroupRowModel: Identifiable, Equatable, Sendable {
   public var id: String { "\(accountID)::\(group.senderEmail)" }
 
   public var visibleTotalBytes: UInt64 {
-    visibleMessages.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+    visibleMessages.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.sizeBytes) }
   }
 
   public var visibleAttachmentBytes: UInt64 {
-    visibleMessages.reduce(UInt64(0)) { $0 &+ $1.attachmentBytes }
+    visibleMessages.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.attachmentBytes) }
   }
 
   public var oldestVisibleAgeDays: UInt32 {
@@ -86,7 +86,7 @@ public struct MailCleanupConfirmation: Identifiable, Equatable, Sendable {
   }
 
   public var totalBytes: UInt64 {
-    items.reduce(UInt64(0)) { $0 &+ $1.message.sizeBytes }
+    items.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.message.sizeBytes) }
   }
 }
 
@@ -202,11 +202,11 @@ public final class MailCleanupStore {
   }
 
   public var totalReclaimableBytes: UInt64 {
-    scopedReports.reduce(UInt64(0)) { $0 &+ $1.totalReclaimableBytes }
+    scopedReports.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.totalReclaimableBytes) }
   }
 
   public var totalScannedMessages: UInt64 {
-    scopedReports.reduce(UInt64(0)) { $0 &+ $1.totalScannedMessages }
+    scopedReports.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.totalScannedMessages) }
   }
 
   public var oldPromotionsBytes: UInt64 {
@@ -226,7 +226,16 @@ public final class MailCleanupStore {
   }
 
   public var unsubscribableSenderCount: UInt64 {
-    scopedReports.reduce(UInt64(0)) { $0 &+ $1.unsubscribableSenderCount }
+    scopedReports.reduce(UInt64(0)) { total, report in
+      let done = unsubscribedByAccount[report.accountID] ?? []
+      let remaining = report.senderGroups.reduce(UInt64(0)) { acc, group in
+        if group.supportsOneClickUnsubscribe && !done.contains(group.senderEmail.lowercased()) {
+          return MailMath.saturatingAdd(acc, 1)
+        }
+        return acc
+      }
+      return MailMath.saturatingAdd(total, remaining)
+    }
   }
 
   /// 返回指定分类在当前筛选账号范围内的邮件数量与合计字节数。
@@ -235,8 +244,8 @@ public final class MailCleanupStore {
     var bytes: UInt64 = 0
     for report in scopedReports {
       if let summary = report.categorySummaries.first(where: { $0.category == category }) {
-        count &+= summary.messageCount
-        bytes &+= summary.totalBytes
+        count = MailMath.saturatingAdd(count, summary.messageCount)
+        bytes = MailMath.saturatingAdd(bytes, summary.totalBytes)
       }
     }
     return (count, bytes)
@@ -319,6 +328,10 @@ public final class MailCleanupStore {
       }
       return lhs.id < rhs.id
     }
+  }
+
+  public var selectedTrashableMessages: [MailScopedMessage] {
+    selectedScopedMessages.filter { !$0.message.isInTrash }
   }
 
   public var areAllVisibleSelected: Bool {
