@@ -3,10 +3,11 @@
 import Foundation
 import OhMyMacCore
 
-/// 标识个人杂乱文件整理工作区的四个子标签页。
+/// 标识个人杂乱文件整理工作区的五个子标签页。
 public enum ClutterTab: String, CaseIterable, Identifiable, Hashable, Sendable {
   case downloads
   case duplicates
+  case similarImages
   case largeOld
   case aiClutter
 
@@ -17,6 +18,7 @@ public enum ClutterTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .downloads: L10n.tr("clutter.tab.downloads")
     case .duplicates: L10n.tr("clutter.tab.duplicates")
+    case .similarImages: L10n.tr("clutter.tab.similarImages")
     case .largeOld: L10n.tr("clutter.tab.largeOld")
     case .aiClutter: L10n.tr("clutter.tab.aiClutter")
     }
@@ -27,6 +29,7 @@ public enum ClutterTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .downloads: "arrow.down.circle.fill"
     case .duplicates: "doc.on.doc.fill"
+    case .similarImages: "photo.on.rectangle.angled"
     case .largeOld: "externaldrive.badge.timemachine"
     case .aiClutter: "brain.head.profile"
     }
@@ -152,5 +155,31 @@ public enum ClutterFormatting {
       return "~" + path.dropFirst(home.count)
     }
     return path
+  }
+
+  /// 将秒级 Unix 时间戳格式化为本地墙钟时区的紧凑日期时间文本（与 macOS 访达展示一致）。
+  public static func formatEpochDate(
+    _ epochSecs: Int64,
+    timeZone: TimeZone = .current
+  ) -> String {
+    guard epochSecs > 0 else { return "—" }
+    let date = Date(timeIntervalSince1970: TimeInterval(epochSecs))
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+    let year = parts.year ?? 1970
+    let month = parts.month ?? 1
+    let day = parts.day ?? 1
+    let hour = parts.hour ?? 0
+    let minute = parts.minute ?? 0
+    return String(format: "%04d-%02d-%02d %02d:%02d", year, month, day, hour, minute)
+  }
+
+  /// 将拉普拉斯清晰度评分格式化为易读紧凑数值文本。
+  public static func formatSharpness(_ score: Double) -> String {
+    if score >= 1_000 {
+      return String(format: "%.0f", score)
+    }
+    return String(format: "%.1f", score)
   }
 }

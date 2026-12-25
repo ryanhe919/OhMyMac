@@ -1525,6 +1525,7 @@
 "clutter.title" = "My Clutter";
 "clutter.tab.downloads" = "Downloads";
 "clutter.tab.duplicates" = "Duplicates";
+"clutter.tab.similarImages" = "Similar Images";
 "clutter.tab.largeOld" = "Large & Old";
 "clutter.tab.aiClutter" = "AI Clutter";
 
@@ -1680,3 +1681,44 @@
 "shredder.outcome.partialSuffix" = ", %lld failed or blocked";
 "shredder.outcome.failed" = "No targets were shredded: %@";
 "shredder.outcome.cancelled" = "File shredding operation cancelled.";
+
+/* MARK: - Similar Images */
+"clutter.similar.sensitivity.strict" = "Strict";
+"clutter.similar.sensitivity.balanced" = "Balanced";
+"clutter.similar.sensitivity.broad" = "Broad";
+"clutter.similar.sensitivity.label" = "Similarity Threshold";
+"clutter.similar.primaryGuardNote" = "Each group locks 1 Best Shot scored by sharpness, resolution, and EXIF; remaining copies require review.";
+"clutter.similar.guard.primaryBlocked" = "The recommended Best Shot (and at least 1 photo per group) cannot be moved to Trash.";
+"clutter.similar.badge.bestShot" = "Best Shot";
+"clutter.similar.badge.review" = "Review";
+"clutter.similar.badge.similarity" = "%lld%% Match";
+"clutter.similar.badge.sharpness" = "Sharp %@";
+"clutter.similar.group.header" = "Similar Group · %lld Photos";
+"clutter.similar.action.compare" = "Compare";
+"clutter.similar.action.closeCompare" = "Hide Compare";
+"clutter.similar.action.selectRedundant" = "Select Redundant";
+"clutter.similar.action.markTrash" = "Mark for Trash";
+"clutter.similar.action.keepPhoto" = "Keep Photo";
+"clutter.similar.compare.title" = "Side-by-Side Comparison";
+"clutter.similar.compare.bestLabel" = "Recommended Best Shot";
+"clutter.similar.compare.candidateLabel" = "Candidate Photo";
+"clutter.similar.compare.resolution" = "Resolution";
+"clutter.similar.compare.size" = "File Size";
+"clutter.similar.compare.sharpness" = "Laplacian Sharpness";
+"clutter.similar.compare.captured" = "Capture Time";
+"clutter.similar.compare.exif" = "EXIF Score";
+"clutter.similar.compare.format" = "Format / Match";
+"clutter.similar.compare.spaceHint" = "Press Space for Quick Look preview";
+"clutter.similar.empty.prescanTitle" = "Find Similar Photos & Burst Shots";
+"clutter.similar.empty.prescanSubtitle" = "Fast Rust perceptual hashing + local Apple Vision feature clustering locks the sharpest Best Shot with 100% on-device privacy.";
+"clutter.similar.empty.cleanTitle" = "No Similar Photo Groups";
+"clutter.similar.empty.cleanSubtitle" = "No similar photos matched this threshold. Switch to Broad or choose another folder to scan.";
+"clutter.similar.summary.scanned" = "Analyzed %lld photos · %lld groups · %@ reclaimable";
+"clutter.similar.status.scanning" = "Scanning & clustering similar images…";
+"clutter.similar.status.summary" = "%lld groups · %@ reclaimable";
+"clutter.similar.progress.vision" = "Extracting Apple Vision features for %lld photos…";
+"clutter.similar.progress.analyzing" = "Analyzing visual similarity & sharpness (%lld/%lld)…";
+"clutter.similar.progress.done" = "Found %lld similar photo groups";
+"clutter.similar.warning.decodeFallback" = "Could not decode \"%@\"; fell back to perceptual hash distance.";
+"clutter.similar.warning.visionFallback" = "Vision feature extraction failed for \"%@\"; fell back to perceptual hash distance.";
+"clutter.similar.activity.title" = "Similar Images Cleanup";

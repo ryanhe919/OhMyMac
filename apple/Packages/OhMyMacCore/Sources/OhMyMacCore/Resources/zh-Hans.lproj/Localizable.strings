@@ -1525,6 +1525,7 @@
 "clutter.title" = "杂乱整理";
 "clutter.tab.downloads" = "下载整理";
 "clutter.tab.duplicates" = "重复文件";
+"clutter.tab.similarImages" = "相似图片";
 "clutter.tab.largeOld" = "大旧文件";
 "clutter.tab.aiClutter" = "AI 杂乱";
 
@@ -1680,3 +1681,44 @@
 "shredder.outcome.partialSuffix" = "，%lld 项失败或被拦截";
 "shredder.outcome.failed" = "未能粉碎任何目标：%@";
 "shredder.outcome.cancelled" = "文件粉碎操作已中止。";
+
+/* MARK: - Similar Images */
+"clutter.similar.sensitivity.strict" = "严格匹配";
+"clutter.similar.sensitivity.balanced" = "均衡推荐";
+"clutter.similar.sensitivity.broad" = "宽松召回";
+"clutter.similar.sensitivity.label" = "相似度阈值";
+"clutter.similar.primaryGuardNote" = "每组综合清晰度、分辨率与 EXIF 锁定唯一推荐主图，其余照片需复核后方可移入废纸篓。";
+"clutter.similar.guard.primaryBlocked" = "推荐保留的唯一主图或同组最后一张照片禁止移入废纸篓。";
+"clutter.similar.badge.bestShot" = "推荐保留";
+"clutter.similar.badge.review" = "需复核";
+"clutter.similar.badge.similarity" = "%lld%% 相似";
+"clutter.similar.badge.sharpness" = "清晰度 %@";
+"clutter.similar.group.header" = "相似照片组 · %lld 张";
+"clutter.similar.action.compare" = "并排对比";
+"clutter.similar.action.closeCompare" = "收起对比";
+"clutter.similar.action.selectRedundant" = "勾选冗余照片";
+"clutter.similar.action.markTrash" = "标记移入废纸篓";
+"clutter.similar.action.keepPhoto" = "保留此照片";
+"clutter.similar.compare.title" = "并排高清对比";
+"clutter.similar.compare.bestLabel" = "推荐保留主图";
+"clutter.similar.compare.candidateLabel" = "待复核照片";
+"clutter.similar.compare.resolution" = "分辨率";
+"clutter.similar.compare.size" = "文件大小";
+"clutter.similar.compare.sharpness" = "拉普拉斯清晰度";
+"clutter.similar.compare.captured" = "拍摄时间";
+"clutter.similar.compare.exif" = "EXIF 完整度";
+"clutter.similar.compare.format" = "格式 / 相似度";
+"clutter.similar.compare.spaceHint" = "按空格键 Quick Look 预览当前选中照片";
+"clutter.similar.empty.prescanTitle" = "查找相似图片与连拍冗余";
+"clutter.similar.empty.prescanSubtitle" = "Rust 感知哈希快速分桶 + Apple Vision 本地特征向量聚类，自动推荐最清晰主图，全程 100% 本地隐私处理。";
+"clutter.similar.empty.cleanTitle" = "未发现相似图片组";
+"clutter.similar.empty.cleanSubtitle" = "当前目录与相似度阈值下未检出相似照片，可切换「宽松召回」或更换目录后重新扫描。";
+"clutter.similar.summary.scanned" = "已扫描 %lld 张图片 · %lld 组相似 · 可释放 %@";
+"clutter.similar.status.scanning" = "正在扫描并聚类相似图片…";
+"clutter.similar.status.summary" = "%lld 组相似 · 可释放 %@";
+"clutter.similar.progress.vision" = "正在使用 Apple Vision 提取 %lld 张照片特征向量…";
+"clutter.similar.progress.analyzing" = "正在分析相似特征与清晰度 (%lld/%lld)…";
+"clutter.similar.progress.done" = "相似图片聚类完成，共发现 %lld 组";
+"clutter.similar.warning.decodeFallback" = "无法完整解码图片「%@」，已降级采用感知哈希评估。";
+"clutter.similar.warning.visionFallback" = "图片「%@」的 Vision 特征提取失败，已降级采用感知哈希评估。";
+"clutter.similar.activity.title" = "相似图片清理";

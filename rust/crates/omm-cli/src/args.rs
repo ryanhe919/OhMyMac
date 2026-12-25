@@ -89,6 +89,8 @@ pub enum Command {
     SpaceLens(SpaceLensArgs),
     /// Irreversibly overwrite and unlink sensitive or uchg-locked files (dry-run by default; requires --force)
     Shred(ShredArgs),
+    /// Pre-scan similar images via perceptual hashing (dHash + pHash) and time-window bucketing
+    SimilarImages(SimilarImagesArgs),
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -283,4 +285,20 @@ pub struct ShredArgs {
     /// Explicitly execute irreversible overwrite and unlink (omit for safe dry-run)
     #[arg(long)]
     pub force: bool,
+}
+
+/// 相似图片第一阶段预扫描子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct SimilarImagesArgs {
+    /// Optional absolute directory path to scan (defaults to user Pictures/Downloads/Desktop/Documents)
+    pub path: Option<PathBuf>,
+    /// Maximum perceptual hash Hamming distance for Stage 1 bucketing (default: 12)
+    #[arg(long, default_value_t = 12)]
+    pub max_distance: u32,
+    /// Shooting-time window in hours (0 disables the time-window filter, default: 24)
+    #[arg(long, default_value_t = 24)]
+    pub window_hours: u64,
+    /// Maximum candidate buckets printed in table mode
+    #[arg(long, default_value_t = 30)]
+    pub limit: usize,
 }

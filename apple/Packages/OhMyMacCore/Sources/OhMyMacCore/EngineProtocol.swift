@@ -209,6 +209,18 @@ public protocol OhMyMacEngineProtocol: Sendable {
     operationID: String?,
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> ShredExecutionReport
+  /// 异步执行相似图片第一阶段 Rust 感知哈希预分桶扫描
+  func prescanSimilarImages(
+    _ request: SimilarImageScanRequest,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> SimilarImagePreScanReport
+  /// 异步执行相似图片两阶段混合检测（Rust 预分桶 + Apple Vision 特征聚类与最佳主图推荐）
+  func scanSimilarImages(
+    scanRoots: [String],
+    sensitivity: SimilarImageSensitivity,
+    operationID: String?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> SimilarImagesReport
 }
 
 extension OhMyMacEngineProtocol {

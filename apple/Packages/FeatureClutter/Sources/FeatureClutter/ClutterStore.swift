@@ -32,18 +32,20 @@ public final class ClutterStore {
   public var largeAgeFilter: ClutterAgeBucket?
   public var largeKindFilter: ClutterFileKind?
   public var previewURL: URL?
+  public let similarState: SimilarImagesState
 
   let trashExecutor: (@Sendable (String) throws -> Void)?
-  private var cachedLockedPrimaryPaths: Set<String>
+  var cachedLockedPrimaryPaths: Set<String>
   private var appliedDuplicatePolicy: DuplicateRetentionPolicy
   private var scanGeneration: UInt64 = 0
   private var activeScanTask: Task<Void, Never>?
   private var activeOperationID: String?
 
-  /// 初始化杂乱整理状态容器并允许注入初始报告、标签页与废纸篓执行钩子。
+  /// 初始化杂乱整理状态容器并允许注入初始报告、相似图片报告、标签页与废纸篓执行钩子。
   public init(
     engine: any OhMyMacEngineProtocol,
     initialReport: ClutterScanReport? = nil,
+    initialSimilarReport: SimilarImagesReport? = nil,
     initialTab: ClutterTab = .downloads,
     initialScope: ClutterScanScope = .home,
     initialVolumes: [ClutterVolumeOption]? = nil,
@@ -59,16 +61,12 @@ public final class ClutterStore {
     self.appliedDuplicatePolicy = .newestModified
     self.selectedIDs = Self.defaultSelectedIDs(from: initialReport)
     self.trashExecutor = trashExecutor
+    self.similarState = SimilarImagesState(initialReport: initialSimilarReport)
   }
 
   /// 返回是否存在正在进行中的扫描或移入废纸篓操作。
   public var hasActiveOperations: Bool {
-    isScanning || isTrashing
-  }
-
-  /// 返回被重复文件保留策略锁定的唯一主副本规范路径集合，跨标签页禁止删除。
-  public var lockedPrimaryPaths: Set<String> {
-    cachedLockedPrimaryPaths
+    isScanning || isTrashing || similarState.isScanning || similarState.isTrashing
   }
 
   /// 返回当前报告按规范路径去重后的可安全回收字节总数。
@@ -256,18 +254,33 @@ public final class ClutterStore {
     availableVolumes = volumes
   }
 
-  /// 切换扫描范围并在非清理态且需重扫时启动目标范围扫描。
+  /// 切换扫描范围时清空非活跃侧陈旧结果并在非清理态且需重扫时启动目标范围扫描。
   public func selectScope(_ nextScope: ClutterScanScope, rescan: Bool = true) {
-    guard !isTrashing else { return }
+    guard !isAnyTrashing else { return }
+    let changed = scope != nextScope
     scope = nextScope
+    if changed {
+      if activeTab == .similarImages {
+        report = nil
+        selectedIDs.removeAll()
+      } else {
+        similarState.report = nil
+        similarState.selectedPhotoIDs.removeAll()
+        closeSimilarComparison()
+      }
+    }
     if rescan {
-      startScan()
+      if activeTab == .similarImages {
+        startSimilarImagesScan()
+      } else {
+        startScan()
+      }
     }
   }
 
   /// 切换重复文件主副本保留策略并仅重算重复副本选择，失败或取消时回滚策略显示。
   public func selectDuplicatePolicy(_ policy: DuplicateRetentionPolicy) {
-    guard !isTrashing, duplicatePolicy != policy else { return }
+    guard !isAnyTrashing, duplicatePolicy != policy else { return }
     duplicatePolicy = policy
     if report != nil {
       startScan(preserveOtherTabSelections: true)
@@ -278,7 +291,7 @@ public final class ClutterStore {
 
   /// 启动新的异步杂乱整理扫描任务并自动取消上一轮未完成的扫描。
   public func startScan(preserveOtherTabSelections: Bool = false) {
-    guard !isTrashing else { return }
+    guard !isAnyTrashing else { return }
     cancelScan(revertPendingPolicy: false)
     let task = Task { [weak self] in
       guard let self else { return }
@@ -289,7 +302,7 @@ public final class ClutterStore {
 
   /// 立即执行个人杂乱文件四维异步扫描（全年龄段大文件）并响应任务取消与代际防竞态保护。
   public func scanNow(preserveOtherTabSelections: Bool = false) async {
-    guard !isTrashing else { return }
+    guard !isAnyTrashing else { return }
     if let previousOpID = activeOperationID {
       _ = engine.cancelOperation(operationID: previousOpID)
     }

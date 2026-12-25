@@ -46,41 +46,59 @@ public struct ClutterDashboardView: View {
   }
 
   private var toolbar: some View {
-    MacToolbar(L10n.tr("clutter.title")) {
+    let onSimilarTab = store.activeTab == .similarImages
+    let isTabScanning = onSimilarTab ? store.similarState.isScanning : store.isScanning
+    let isTabTrashing = store.isAnyTrashing
+    let hasTabReport = onSimilarTab ? (store.similarState.report != nil) : (store.report != nil)
+    let tabSelectedCount = onSimilarTab ? store.selectedSimilarCount : store.selectedCount
+
+    return MacToolbar(L10n.tr("clutter.title")) {
       FixedStatusPill(mode: statusPillMode)
       Spacer(minLength: 8)
       HStack(spacing: 8) {
-        if store.isScanning {
+        if isTabScanning {
           GlassBubbleButton(
             L10n.tr("clutter.action.cancel"),
             systemImage: "xmark.circle",
             tint: Theme.dangerCoral
           ) {
-            store.cancelScan()
+            if onSimilarTab {
+              store.cancelSimilarImagesScan()
+            } else {
+              store.cancelScan()
+            }
           }
           .fixedSize()
         } else {
           GlassBubbleButton(
-            store.report == nil ? L10n.tr("clutter.action.scan") : L10n.tr("clutter.action.rescan"),
+            hasTabReport ? L10n.tr("clutter.action.rescan") : L10n.tr("clutter.action.scan"),
             systemImage: "arrow.clockwise",
             tint: Theme.accentBlue,
-            isProminent: store.report == nil,
-            isDisabled: store.isTrashing
+            isProminent: !hasTabReport,
+            isDisabled: isTabTrashing
           ) {
-            store.startScan()
+            if onSimilarTab {
+              store.startSimilarImagesScan()
+            } else {
+              store.startScan()
+            }
           }
           .fixedSize()
         }
 
         GlassBubbleButton(
-          L10n.tr("clutter.action.trashSelected", store.selectedCount),
+          L10n.tr("clutter.action.trashSelected", tabSelectedCount),
           systemImage: "trash",
           tint: Theme.dangerCoral,
-          isProminent: store.selectedCount > 0,
-          isDisabled: store.selectedCount == 0 || store.isScanning || store.isTrashing
+          isProminent: tabSelectedCount > 0,
+          isDisabled: tabSelectedCount == 0 || isTabScanning || isTabTrashing
         ) {
           Task {
-            _ = await store.trashSelectedItems()
+            if onSimilarTab {
+              _ = await store.trashSelectedSimilarPhotos()
+            } else {
+              _ = await store.trashSelectedItems()
+            }
           }
         }
         .fixedSize()
@@ -88,25 +106,50 @@ public struct ClutterDashboardView: View {
     }
   }
 
+  @ViewBuilder
   private var controlStrip: some View {
-    HStack(spacing: 10) {
-      MacFloatingGlassBar(
-        selection: $store.activeTab,
-        options: ClutterTab.allCases,
-        title: { $0.displayName },
-        badge: { tabBadge(for: $0) }
-      )
+    if layout.narrow {
+      VStack(alignment: .leading, spacing: 8) {
+        ScrollView(.horizontal, showsIndicators: false) {
+          MacFloatingGlassBar(
+            selection: $store.activeTab,
+            options: ClutterTab.allCases,
+            title: { $0.displayName },
+            badge: { tabBadge(for: $0) }
+          )
+        }
 
-      Spacer(minLength: 4)
+        HStack(spacing: 8) {
+          scopeMenu
+            .disabled(store.isAnyTrashing)
+          Spacer(minLength: 4)
+          GlassSearchField(
+            text: $store.searchText,
+            prompt: L10n.tr("clutter.search.prompt")
+          )
+          .frame(width: 210)
+        }
+      }
+    } else {
+      HStack(spacing: 10) {
+        MacFloatingGlassBar(
+          selection: $store.activeTab,
+          options: ClutterTab.allCases,
+          title: { $0.displayName },
+          badge: { tabBadge(for: $0) }
+        )
 
-      scopeMenu
-        .disabled(store.isTrashing)
+        Spacer(minLength: 4)
 
-      GlassSearchField(
-        text: $store.searchText,
-        prompt: L10n.tr("clutter.search.prompt")
-      )
-      .frame(width: layout.narrow ? 148 : 200)
+        scopeMenu
+          .disabled(store.isAnyTrashing)
+
+        GlassSearchField(
+          text: $store.searchText,
+          prompt: L10n.tr("clutter.search.prompt")
+        )
+        .frame(width: 176)
+      }
     }
   }
 
@@ -121,7 +164,7 @@ public struct ClutterDashboardView: View {
       } label: {
         Label(L10n.tr("clutter.scope.home"), systemImage: "house.fill")
       }
-      .disabled(store.isTrashing)
+      .disabled(store.isAnyTrashing)
 
       if !store.availableVolumes.isEmpty {
         Divider()
@@ -134,7 +177,7 @@ public struct ClutterDashboardView: View {
               systemImage: volume.isRemovable ? "externaldrive.fill.badge.eject" : "externaldrive"
             )
           }
-          .disabled(store.isTrashing)
+          .disabled(store.isAnyTrashing)
         }
       }
 
@@ -144,7 +187,7 @@ public struct ClutterDashboardView: View {
       } label: {
         Label(L10n.tr("clutter.scope.chooseFolder"), systemImage: "folder.badge.plus")
       }
-      .disabled(store.isTrashing)
+      .disabled(store.isAnyTrashing)
     }
   }
 
@@ -198,7 +241,7 @@ public struct ClutterDashboardView: View {
       }
     }
 
-    if let warnings = store.report?.warnings, !warnings.isEmpty {
+    if store.activeTab != .similarImages, let warnings = store.report?.warnings, !warnings.isEmpty {
       GlassSurfaceCard(padding: 11, cornerRadius: 14, tint: Theme.brewAmber) {
         VStack(alignment: .leading, spacing: 4) {
           Text(L10n.tr("clutter.warnings.title", warnings.count))
@@ -214,25 +257,35 @@ public struct ClutterDashboardView: View {
   }
 
   private var metricsGrid: some View {
-    LazyVGrid(
+    let onSimilarTab = store.activeTab == .similarImages
+    let reclaimableBytes =
+      onSimilarTab ? store.totalSimilarReclaimableBytes : store.totalReclaimableBytes
+    let actionableCount =
+      onSimilarTab ? store.totalSimilarRedundantCount : store.totalActionableCount
+    let selectedBytesValue = onSimilarTab ? store.selectedSimilarBytes : store.selectedBytes
+    let selectedCountValue = onSimilarTab ? store.selectedSimilarCount : store.selectedCount
+    let hasActiveReport =
+      onSimilarTab ? (store.similarState.report != nil) : (store.report != nil)
+
+    return LazyVGrid(
       columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4),
       spacing: 10
     ) {
       SceneMetricCard(
         title: L10n.tr("clutter.metric.reclaimable"),
-        value: ClutterFormatting.formatMetricBytes(store.totalReclaimableBytes),
-        subtitle: L10n.tr("clutter.metric.itemsUnit", store.totalActionableCount),
+        value: ClutterFormatting.formatMetricBytes(reclaimableBytes),
+        subtitle: L10n.tr("clutter.metric.itemsUnit", actionableCount),
         systemImage: "sparkles",
         tint: Theme.accentBlue,
-        isDimmed: store.report == nil
+        isDimmed: !hasActiveReport
       )
       SceneMetricCard(
         title: L10n.tr("clutter.metric.selected"),
-        value: ClutterFormatting.formatMetricBytes(store.selectedBytes),
-        subtitle: L10n.tr("clutter.metric.selectedItems", store.selectedCount),
+        value: ClutterFormatting.formatMetricBytes(selectedBytesValue),
+        subtitle: L10n.tr("clutter.metric.selectedItems", selectedCountValue),
         systemImage: "checkmark.circle.fill",
         tint: Theme.safeEmerald,
-        isDimmed: store.selectedCount == 0
+        isDimmed: selectedCountValue == 0
       )
       SceneMetricCard(
         title: L10n.tr("clutter.metric.downloads"),
@@ -268,7 +321,7 @@ public struct ClutterDashboardView: View {
           L10n.tr("clutter.scope.home"),
           systemImage: "house.fill",
           isSelected: store.scope == .home,
-          isDisabled: store.isTrashing,
+          isDisabled: store.isAnyTrashing,
           tint: Theme.accentBlue
         ) {
           store.selectScope(.home)
@@ -281,7 +334,7 @@ public struct ClutterDashboardView: View {
             systemImage: volume.isRemovable
               ? "externaldrive.fill.badge.eject" : "externaldrive.fill",
             isSelected: selected,
-            isDisabled: store.isTrashing,
+            isDisabled: store.isAnyTrashing,
             tint: Theme.caskViolet
           ) {
             store.selectScope(.externalVolume(volume))
@@ -293,7 +346,9 @@ public struct ClutterDashboardView: View {
 
   @ViewBuilder
   private var workspaceContent: some View {
-    if store.report == nil && !store.isScanning {
+    if store.activeTab == .similarImages {
+      ClutterSimilarImagesView(store: store)
+    } else if store.report == nil && !store.isScanning {
       GlassEmptyStateCard(
         title: L10n.tr("clutter.prescan.title"),
         subtitle: L10n.tr("clutter.prescan.subtitle"),
@@ -310,6 +365,8 @@ public struct ClutterDashboardView: View {
         ClutterDownloadsView(store: store)
       case .duplicates:
         ClutterDuplicatesView(store: store)
+      case .similarImages:
+        ClutterSimilarImagesView(store: store)
       case .largeOld:
         ClutterLargeOldView(store: store)
       case .aiClutter:
@@ -319,6 +376,9 @@ public struct ClutterDashboardView: View {
   }
 
   private var statusPillMode: FixedStatusPill.Mode {
+    if store.activeTab == .similarImages {
+      return similarStatusPillMode
+    }
     if store.isScanning {
       let progress = store.scanProgress
       let fraction =
@@ -351,22 +411,55 @@ public struct ClutterDashboardView: View {
     return .idle(text: L10n.tr("clutter.status.idle"), tint: Theme.detail)
   }
 
+  private var similarStatusPillMode: FixedStatusPill.Mode {
+    if store.similarState.isScanning {
+      let progress = store.similarState.scanProgress
+      let fraction =
+        if let progress, progress.totalSteps > 0 {
+          Double(progress.completedSteps) / Double(progress.totalSteps)
+        } else {
+          0.3
+        }
+      return .busy(
+        message: progress?.message ?? L10n.tr("clutter.similar.status.scanning"),
+        fraction: fraction
+      )
+    }
+    if store.similarState.isTrashing {
+      return .busy(message: L10n.tr("clutter.status.trashing"), fraction: 0.6)
+    }
+    if let error = store.similarState.lastError {
+      return .error(message: error)
+    }
+    if let similarReport = store.similarState.report {
+      return .idle(
+        text: L10n.tr(
+          "clutter.similar.status.summary",
+          similarReport.groups.count,
+          ClutterFormatting.formatBytes(similarReport.totalReclaimableBytes)
+        ),
+        tint: similarReport.groups.isEmpty ? Theme.safeEmerald : Theme.accentBlue
+      )
+    }
+    return .idle(text: L10n.tr("clutter.status.idle"), tint: Theme.detail)
+  }
+
   /// 返回每个子标签页右侧展示的紧凑数量徽标。
   private func tabBadge(for tab: ClutterTab) -> String? {
-    guard let report = store.report else { return nil }
     let count: Int =
       switch tab {
-      case .downloads: report.downloads.count
+      case .downloads: store.report?.downloads.count ?? 0
       case .duplicates: store.redundantDuplicateCount
-      case .largeOld: report.largeOldFiles.count
-      case .aiClutter: report.aiClutter.count
+      case .similarImages: store.totalSimilarRedundantCount
+      case .largeOld: store.report?.largeOldFiles.count ?? 0
+      case .aiClutter: store.report?.aiClutter.count ?? 0
       }
     return count > 0 ? "\(count)" : nil
   }
 
   /// 通过原生目录选择面板选取自定义扫描根目录并切换扫描范围。
   private func chooseCustomFolder() {
-    guard !store.isTrashing else { return }
+    guard !store.isAnyTrashing else { return }
     let panel = NSOpenPanel()
     panel.title = L10n.tr("clutter.scope.panelTitle")
     panel.canChooseDirectories = true
