@@ -1,4 +1,4 @@
-// 安全与隐私主工作区视图，承载双行工具栏与恶意软件查杀、0700 隔离区、权限审计和隐私清理四合一切换。
+// 安全与隐私主工作区视图，承载双行工具栏、统一模态弹窗路由与恶意软件查杀/隔离区/权限审计/隐私清理切换。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -8,6 +8,28 @@ private typealias Theme = OhMyMacTheme
 
 /// 承载安全与隐私工作区双行工具栏、恶意软件查杀、安全隔离区、全局权限审计与隐私清理界面的根视图。
 public struct ProtectionDashboardView: View {
+  /// 统一汇总安全与隐私工作区全部模态确认与配置弹窗，避免同一视图链式挂载多枚 `.sheet`。
+  private enum ProtectionSheet: Identifiable {
+    case batchRevoke(PermissionBatchRevokeRequest)
+    case cookieWhitelist
+    case privacyCleanConfirm
+    case malwareQuarantineConfirm([MalwareThreat])
+    case quarantineDestroyConfirm(QuarantineEntry)
+    case malwareRuleUpdate
+
+    var id: String {
+      switch self {
+      case .batchRevoke(let req): return "revoke:\(req.id)"
+      case .cookieWhitelist: return "privacy:cookie-whitelist"
+      case .privacyCleanConfirm: return "privacy:clean-confirm"
+      case .malwareQuarantineConfirm(let items):
+        return "malware:quarantine:\(items.map(\.id).joined(separator: ","))"
+      case .quarantineDestroyConfirm(let entry): return "quarantine:destroy:\(entry.id)"
+      case .malwareRuleUpdate: return "malware:rule-update"
+      }
+    }
+  }
+
   @Bindable private var store: ProtectionStore
   @Environment(\.macLayout) private var layout
 
@@ -50,45 +72,8 @@ public struct ProtectionDashboardView: View {
         await store.privacyStore.loadIfNeeded()
       }
     }
-    .sheet(item: $store.pendingBatchRevoke) { request in
-      PermissionRevokeConfirmSheet(
-        request: request,
-        isExecuting: store.isRevoking,
-        onOpenSystemSettings: { url in
-          store.openSystemSettings(url: url)
-        },
-        onConfirm: {
-          Task { await store.confirmBatchRevoke() }
-        },
-        onCancel: {
-          store.cancelBatchRevoke()
-        }
-      )
-    }
-    .sheet(isPresented: whitelistSheetBinding) {
-      CookieWhitelistSheet(store: store.privacyStore)
-    }
-    .sheet(isPresented: cleanConfirmSheetBinding) {
-      PrivacyCleanConfirmSheet(store: store.privacyStore)
-    }
-    .sheet(isPresented: quarantineConfirmSheetBinding) {
-      MalwareQuarantineConfirmSheet(store: store.malwareStore)
-    }
-    .sheet(item: pendingDestroyBinding) { entry in
-      QuarantineDestroyConfirmSheet(
-        entry: entry,
-        isExecuting: store.malwareStore.isMutating,
-        errorMessage: store.malwareStore.lastError,
-        onConfirm: { phrase in
-          store.malwareStore.confirmPermanentDestroy(typedPhrase: phrase)
-        },
-        onCancel: {
-          store.malwareStore.cancelPermanentDestroy()
-        }
-      )
-    }
-    .sheet(isPresented: ruleUpdateSheetBinding) {
-      MalwareRuleUpdateSheet(store: store.malwareStore)
+    .sheet(item: activeSheetBinding) { sheet in
+      sheetContent(for: sheet)
     }
   }
 
@@ -146,7 +131,7 @@ public struct ProtectionDashboardView: View {
           text: malwareSearchBinding,
           prompt: L10n.tr("malware.search.prompt")
         )
-        .frame(width: layout.narrow ? 148 : 196)
+        .frame(width: layout.narrow ? 172 : 210)
 
         GlassBubbleButton(
           nil,
@@ -154,25 +139,31 @@ public struct ProtectionDashboardView: View {
           tooltip: L10n.tr("malware.action.ruleUpdate"),
           isDisabled: store.hasActiveOperations
         ) {
-          store.malwareStore.isRuleUpdateSheetPresented = true
+          store.malwareStore.openRuleUpdateSheet()
         }
         .fixedSize()
 
         if store.malwareStore.isScanning {
+          let cancelLabel = L10n.tr("malware.action.cancelScan")
           GlassBubbleButton(
-            L10n.tr("malware.action.cancelScan"),
+            layout.narrow ? nil : cancelLabel,
             systemImage: "xmark.circle",
-            tint: Theme.dangerCoral
+            tooltip: cancelLabel,
+            tint: Theme.dangerCoral,
+            isDisabled: store.malwareStore.isCancellingScan
           ) {
             store.malwareStore.cancelScan()
           }
           .fixedSize()
         } else {
-          GlassBubbleButton(
+          let scanLabel =
             store.malwareStore.report == nil
-              ? L10n.tr("malware.action.startScan")
-              : L10n.tr("malware.action.rescan"),
+            ? L10n.tr("malware.action.startScan")
+            : L10n.tr("malware.action.rescan")
+          GlassBubbleButton(
+            layout.narrow ? nil : scanLabel,
             systemImage: "shield.lefthalf.filled.badge.checkmark",
+            tooltip: scanLabel,
             tint: Theme.accentBlue,
             isProminent: true,
             isDisabled: store.hasActiveOperations
@@ -186,7 +177,7 @@ public struct ProtectionDashboardView: View {
     case .quarantine:
       HStack(spacing: 8) {
         GlassSearchField(
-          text: malwareSearchBinding,
+          text: quarantineSearchBinding,
           prompt: L10n.tr("malware.quarantine.searchPrompt")
         )
         .frame(width: layout.narrow ? 168 : 220)
@@ -197,7 +188,7 @@ public struct ProtectionDashboardView: View {
           tooltip: L10n.tr("protection.action.refresh"),
           isDisabled: store.hasActiveOperations
         ) {
-          store.malwareStore.refreshVaultAndStatus()
+          Task { await store.malwareStore.refreshVaultAndStatus(refreshRuleStatus: true) }
         }
         .fixedSize()
       }
@@ -232,6 +223,108 @@ public struct ProtectionDashboardView: View {
     }
   }
 
+  /// 按当前激活弹窗路由枚举渲染对应模态弹窗内容，并在闭包内显式捕获确认目标快照。
+  @ViewBuilder
+  private func sheetContent(for sheet: ProtectionSheet) -> some View {
+    switch sheet {
+    case .batchRevoke(let request):
+      PermissionRevokeConfirmSheet(
+        request: request,
+        isExecuting: store.isRevoking,
+        onOpenSystemSettings: { url in
+          store.openSystemSettings(url: url)
+        },
+        onConfirm: {
+          Task { await store.confirmBatchRevoke() }
+        },
+        onCancel: {
+          store.cancelBatchRevoke()
+        }
+      )
+
+    case .cookieWhitelist:
+      CookieWhitelistSheet(store: store.privacyStore)
+
+    case .privacyCleanConfirm:
+      PrivacyCleanConfirmSheet(store: store.privacyStore)
+
+    case .malwareQuarantineConfirm(let targets):
+      MalwareQuarantineConfirmSheet(
+        targets: targets,
+        isExecuting: store.malwareStore.isMutating,
+        onConfirm: {
+          Task { await store.malwareStore.confirmQuarantineSelected(targets: targets) }
+        },
+        onCancel: {
+          store.malwareStore.cancelQuarantineConfirmation()
+        }
+      )
+
+    case .quarantineDestroyConfirm(let entry):
+      QuarantineDestroyConfirmSheet(
+        entry: entry,
+        isExecuting: store.malwareStore.isMutating,
+        errorMessage: store.malwareStore.sheetError,
+        onConfirm: { phrase in
+          await store.malwareStore.confirmPermanentDestroy(entry: entry, typedPhrase: phrase)
+        },
+        onCancel: {
+          store.malwareStore.cancelPermanentDestroy()
+        }
+      )
+
+    case .malwareRuleUpdate:
+      MalwareRuleUpdateSheet(store: store.malwareStore)
+    }
+  }
+
+  private var activeSheetBinding: Binding<ProtectionSheet?> {
+    Binding(
+      get: {
+        if let revoke = store.pendingBatchRevoke {
+          return .batchRevoke(revoke)
+        }
+        if store.privacyStore.isWhitelistSheetPresented {
+          return .cookieWhitelist
+        }
+        if store.privacyStore.isConfirmCleanSheetPresented {
+          return .privacyCleanConfirm
+        }
+        if let targets = store.malwareStore.pendingQuarantineTargets {
+          return .malwareQuarantineConfirm(targets)
+        }
+        if let entry = store.malwareStore.pendingDestroyEntry {
+          return .quarantineDestroyConfirm(entry)
+        }
+        if store.malwareStore.isRuleUpdateSheetPresented {
+          return .malwareRuleUpdate
+        }
+        return nil
+      },
+      set: { next in
+        guard next == nil else { return }
+        if store.pendingBatchRevoke != nil {
+          store.cancelBatchRevoke()
+        }
+        if store.privacyStore.isWhitelistSheetPresented {
+          store.privacyStore.isWhitelistSheetPresented = false
+        }
+        if store.privacyStore.isConfirmCleanSheetPresented {
+          store.privacyStore.cancelCleanConfirmation()
+        }
+        if store.malwareStore.pendingQuarantineTargets != nil {
+          store.malwareStore.cancelQuarantineConfirmation()
+        }
+        if store.malwareStore.pendingDestroyEntry != nil {
+          store.malwareStore.cancelPermanentDestroy()
+        }
+        if store.malwareStore.isRuleUpdateSheetPresented {
+          store.malwareStore.closeRuleUpdateSheet()
+        }
+      }
+    )
+  }
+
   private var isCurrentModeScanning: Bool {
     switch store.workspaceMode {
     case .malware, .quarantine: return store.malwareStore.isScanning
@@ -252,55 +345,15 @@ public struct ProtectionDashboardView: View {
 
   private var malwareSearchBinding: Binding<String> {
     Binding(
-      get: { store.malwareStore.searchText },
-      set: { store.malwareStore.searchText = $0 }
+      get: { store.malwareStore.malwareSearchText },
+      set: { store.malwareStore.malwareSearchText = $0 }
     )
   }
 
-  private var whitelistSheetBinding: Binding<Bool> {
+  private var quarantineSearchBinding: Binding<String> {
     Binding(
-      get: { store.privacyStore.isWhitelistSheetPresented },
-      set: { store.privacyStore.isWhitelistSheetPresented = $0 }
-    )
-  }
-
-  private var cleanConfirmSheetBinding: Binding<Bool> {
-    Binding(
-      get: { store.privacyStore.isConfirmCleanSheetPresented },
-      set: { presented in
-        if !presented {
-          store.privacyStore.cancelCleanConfirmation()
-        }
-      }
-    )
-  }
-
-  private var quarantineConfirmSheetBinding: Binding<Bool> {
-    Binding(
-      get: { store.malwareStore.isQuarantineConfirmPresented },
-      set: { presented in
-        if !presented {
-          store.malwareStore.cancelQuarantineConfirmation()
-        }
-      }
-    )
-  }
-
-  private var pendingDestroyBinding: Binding<QuarantineEntry?> {
-    Binding(
-      get: { store.malwareStore.pendingDestroyEntry },
-      set: { next in
-        if next == nil {
-          store.malwareStore.cancelPermanentDestroy()
-        }
-      }
-    )
-  }
-
-  private var ruleUpdateSheetBinding: Binding<Bool> {
-    Binding(
-      get: { store.malwareStore.isRuleUpdateSheetPresented },
-      set: { store.malwareStore.isRuleUpdateSheetPresented = $0 }
+      get: { store.malwareStore.quarantineSearchText },
+      set: { store.malwareStore.quarantineSearchText = $0 }
     )
   }
 

@@ -11,7 +11,7 @@ use omm_domain::{
 };
 
 use crate::maintenance::build_live_speed_up_card;
-use crate::malware::{ProtectCheckOutcome, build_live_protect_card};
+use crate::smart_care_protect::{ProtectCheckOutcome, build_live_protect_card};
 use crate::smart_care_score::format_compact_bytes;
 
 const DEEP_SCAN_STALE_DAYS_CAP: u32 = 14; // 深度扫描模式下休眠项目天数上限

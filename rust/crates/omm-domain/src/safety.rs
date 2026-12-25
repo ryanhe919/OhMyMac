@@ -85,6 +85,7 @@ impl MacOsSafetyGuard {
         "library",
         "library/application scripts",
         "library/application support",
+        "library/application support/ohmymac",
         "library/caches",
         "library/containers",
         "library/cookies",
@@ -105,7 +106,8 @@ impl MacOsSafetyGuard {
     ];
 
     const PROTECTED_HOME_PREFIXES: &'static [&'static str] = &[
-        // 禁止删除的用户敏感凭据目录前缀列表
+        // 禁止删除的用户敏感凭据与自身安全配置目录前缀列表
+        "library/application support/ohmymac/",
         "library/keychains/",
         ".ssh/",
         ".gnupg/",
@@ -450,6 +452,11 @@ mod tests {
             assert!(guard.validate_removable(&mobile_docs).is_err());
             let cloud_storage = PathBuf::from(&home).join("Library/CloudStorage");
             assert!(guard.validate_removable(&cloud_storage).is_err());
+            let ohmymac_dir = PathBuf::from(&home).join("Library/Application Support/OhMyMac");
+            assert!(guard.validate_removable(&ohmymac_dir).is_err());
+            let ohmymac_rules = PathBuf::from(&home)
+                .join("Library/Application Support/OhMyMac/protection/rules-active.json");
+            assert!(guard.validate_removable(&ohmymac_rules).is_err());
             assert!(
                 guard
                     .validate_removable(

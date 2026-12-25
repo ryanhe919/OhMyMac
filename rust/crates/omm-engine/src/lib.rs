@@ -27,6 +27,7 @@ mod shredder;
 mod similar_images;
 mod smart_care;
 mod smart_care_cards;
+mod smart_care_protect;
 mod smart_care_prune;
 mod smart_care_score;
 mod software_security;

@@ -17,11 +17,15 @@ struct QuarantineView: View {
         summaryMetricsGrid
 
         if let notice = store.lastNotice {
-          noticeBanner(notice)
+          ProtectionStatusBanner(style: .notice, message: notice) {
+            store.dismissNotice()
+          }
         }
 
         if let error = store.lastError {
-          errorBanner(error)
+          ProtectionStatusBanner(style: .error, message: error) {
+            store.dismissError()
+          }
         }
 
         quarantineSection
@@ -75,7 +79,8 @@ struct QuarantineView: View {
         .foregroundStyle(Theme.ink)
 
       if store.filteredQuarantineEntries.isEmpty {
-        let hasQuery = !store.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasQuery = !store.quarantineSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+          .isEmpty
         GlassEmptyStateCard(
           title: hasQuery
             ? L10n.tr("malware.quarantine.filteredEmptyTitle")
@@ -88,7 +93,7 @@ struct QuarantineView: View {
           actionTitle: hasQuery ? L10n.tr("common.resetFilters") : nil,
           actionIcon: hasQuery ? "xmark.circle" : nil
         ) {
-          store.clearSearch()
+          store.clearQuarantineSearch()
         }
       } else {
         LazyVStack(spacing: 10) {
@@ -96,8 +101,12 @@ struct QuarantineView: View {
             QuarantineEntryCard(
               entry: entry,
               isLocked: store.hasActiveOperations,
-              onRestore: { store.restoreQuarantineEntry(entry, addToWhitelist: false) },
-              onRestoreWhitelist: { store.restoreQuarantineEntry(entry, addToWhitelist: true) },
+              onRestore: {
+                Task { await store.restoreQuarantineEntry(entry, addToWhitelist: false) }
+              },
+              onRestoreWhitelist: {
+                Task { await store.restoreQuarantineEntry(entry, addToWhitelist: true) }
+              },
               onDestroy: { store.requestPermanentDestroy(entry) }
             )
           }
@@ -142,7 +151,7 @@ struct QuarantineView: View {
                 Spacer(minLength: 6)
 
                 Button(L10n.tr("malware.whitelist.remove")) {
-                  store.removeWhitelistEntry(item)
+                  Task { await store.removeWhitelistEntry(item) }
                 }
                 .buttonStyle(MacButtonStyle(.link))
                 .disabled(store.hasActiveOperations)
@@ -150,43 +159,6 @@ struct QuarantineView: View {
             }
           }
         }
-      }
-    }
-  }
-
-  /// 渲染隔离区操作成功提示横幅。
-  private func noticeBanner(_ message: String) -> some View {
-    GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: Theme.safeEmerald) {
-      HStack(spacing: 10) {
-        Image(systemName: "checkmark.circle.fill")
-          .foregroundStyle(Theme.safeEmerald)
-        Text(message)
-          .font(.system(size: 12.5, weight: .medium))
-          .foregroundStyle(Theme.ink)
-        Spacer()
-        Button(L10n.tr("common.close")) {
-          store.dismissNotice()
-        }
-        .buttonStyle(MacButtonStyle(.link))
-      }
-    }
-  }
-
-  /// 渲染隔离区操作错误告警横幅。
-  private func errorBanner(_ message: String) -> some View {
-    GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: Theme.dangerCoral) {
-      HStack(spacing: 10) {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .foregroundStyle(Theme.dangerCoral)
-        Text(message)
-          .font(.system(size: 12.5))
-          .foregroundStyle(Theme.ink)
-          .lineLimit(2)
-        Spacer()
-        Button(L10n.tr("common.close")) {
-          store.dismissError()
-        }
-        .buttonStyle(MacButtonStyle(.link))
       }
     }
   }
@@ -288,7 +260,7 @@ public struct QuarantineDestroyConfirmSheet: View {
   private let entry: QuarantineEntry
   private let isExecuting: Bool
   private let errorMessage: String?
-  private let onConfirm: (String) -> Bool
+  private let onConfirm: (String) async -> Bool
   private let onCancel: () -> Void
   @State private var typedPhrase: String
 
@@ -298,7 +270,7 @@ public struct QuarantineDestroyConfirmSheet: View {
     isExecuting: Bool = false,
     errorMessage: String? = nil,
     initialPhrase: String = "",
-    onConfirm: @escaping (String) -> Bool,
+    onConfirm: @escaping (String) async -> Bool,
     onCancel: @escaping () -> Void
   ) {
     self.entry = entry
@@ -372,7 +344,8 @@ public struct QuarantineDestroyConfirmSheet: View {
           isProminent: true,
           isDisabled: isExecuting || !isPhraseValid
         ) {
-          _ = onConfirm(typedPhrase)
+          let phrase = typedPhrase
+          Task { _ = await onConfirm(phrase) }
         }
         .fixedSize()
       }

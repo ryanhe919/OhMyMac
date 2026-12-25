@@ -44,7 +44,7 @@ struct MacSidebarView: View {
       footerSection
     }
     .buttonStyle(.plain)
-    .padding(.horizontal, 11)
+    .padding(.horizontal, layout.narrow ? 8 : 11)
     .padding(.bottom, 12)
     .background { sidebarBackdrop }
   }
@@ -281,14 +281,16 @@ struct MacSidebarView: View {
     badge: String? = nil,
     prominentBadge: Bool = true
   ) -> some View {
-    let content = HStack(spacing: 11) {
+    let content = HStack(spacing: layout.narrow ? 7 : 11) {
       Image(systemName: symbol).font(.system(size: 15.5, weight: .medium))
         .foregroundStyle(active ? Theme.accentBlue : Theme.detail)
         .frame(width: 18).accessibilityHidden(true)
-      Text(title).font(.system(size: 13.5, weight: active ? .semibold : .medium))
+      Text(title)
+        .font(.system(size: layout.narrow ? 12.5 : 13.5, weight: active ? .semibold : .medium))
         .foregroundStyle(active ? Theme.sidebarLabel : Theme.ink)
         .lineLimit(1)
-        .fixedSize()
+        .truncationMode(.tail)
+        .minimumScaleFactor(0.85)
       if let badge {
         Spacer(minLength: 4)
         Text(badge)
@@ -301,7 +303,7 @@ struct MacSidebarView: View {
           .background(prominentBadge ? Theme.primaryButton : Theme.line, in: Capsule())
       }
     }
-    .padding(.horizontal, 12)
+    .padding(.horizontal, layout.narrow ? 8 : 12)
     .frame(maxWidth: .infinity, minHeight: layout.short ? 31 : 34, alignment: .leading)
     .contentShape(Capsule())
 

@@ -7,8 +7,11 @@ mod browser_safari;
 mod browser_sqlite;
 mod malware_archive;
 mod malware_crypto;
+mod malware_fs;
 mod malware_heuristics;
+mod malware_net;
 mod malware_rules;
+mod malware_scan_io;
 mod malware_scanner;
 mod malware_signatures;
 mod malware_targets;
@@ -46,8 +49,9 @@ pub use malware_scanner::{
     scan_smart_care_quick_malware,
 };
 pub use malware_signatures::{
-    BASELINE_KEY_ID, BASELINE_PUBLISHED_EPOCH_SECS, BASELINE_RULESET_VERSION, TrustedRulePublicKey,
-    build_baseline_ruleset_payload, compile_baseline_ruleset, default_trusted_rule_public_keys,
+    BASELINE_KEY_ID, BASELINE_PUBLISHED_EPOCH_SECS, BASELINE_RULESET_VERSION,
+    BASELINE_TRUSTED_PUBKEY_HEX, TrustedRulePublicKey, build_baseline_ruleset_payload,
+    compile_baseline_ruleset, default_trusted_rule_public_keys,
 };
 pub use malware_updater::{
     MAX_RULE_BUNDLE_BYTES, SignedRuleBundleEnvelope, apply_rule_bundle_from_file,

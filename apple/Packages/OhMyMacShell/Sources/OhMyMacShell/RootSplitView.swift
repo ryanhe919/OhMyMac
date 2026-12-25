@@ -225,6 +225,9 @@ public struct RootSplitView: View {
     }
     .onChange(of: smartCareStore.report?.scannedAtEpochSecs) { _, _ in
       cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+      Task {
+        await protectionStore.malwareStore.refreshFromEngine()
+      }
     }
     .onChange(of: smartCareStore.lastExecutionSummary) { _, _ in
       cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
@@ -448,8 +451,10 @@ public struct RootSplitView: View {
         protectionStore.workspaceMode = .permissions
       } else if normalized == "quarantine" {
         protectionStore.workspaceMode = .quarantine
+        Task { await protectionStore.malwareStore.refreshFromEngine() }
       } else if normalized == "protection" || normalized == "protect" || normalized == "malware" {
         protectionStore.workspaceMode = .malware
+        Task { await protectionStore.malwareStore.refreshFromEngine() }
       }
     }
     if reduceMotion {

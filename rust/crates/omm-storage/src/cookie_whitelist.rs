@@ -154,6 +154,13 @@ mod tests {
             assert_eq!(existing[0].id, "act:v1:1");
             let _ = migrated.add_cookie_whitelist_domain("github.com")?;
             let _ = migrated.add_cookie_whitelist_domain("apple.com")?;
+            let wl = migrated.add_malware_whitelist(
+                omm_domain::MalwareWhitelistMatchKind::Sha256,
+                &"b".repeat(64),
+                Some("v1-to-v3 migrated".to_string()),
+            )?;
+            assert_eq!(migrated.list_malware_whitelist()?.len(), 1);
+            assert!(!wl.id.is_empty());
         }
 
         {
@@ -164,6 +171,11 @@ mod tests {
                 reopened.list_cookie_whitelist()?,
                 vec!["apple.com".to_string(), "github.com".to_string()]
             );
+            let persisted_mwl = reopened.list_malware_whitelist()?;
+            assert_eq!(persisted_mwl.len(), 1);
+            assert_eq!(persisted_mwl[0].value, "b".repeat(64));
+            assert!(reopened.remove_malware_whitelist(&persisted_mwl[0].id)?);
+            assert!(reopened.list_malware_whitelist()?.is_empty());
             let raw = Connection::open(&db_path)?;
             let version: i32 = raw.query_row("PRAGMA user_version", [], |row| row.get(0))?;
             assert_eq!(version, 3);

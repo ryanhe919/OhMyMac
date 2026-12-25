@@ -1,12 +1,11 @@
-//! 提供 0700 独占安全隔离区保险库，支持去特征加密隔离、SHA-256 校验还原与不可逆销毁。
+//! 提供 0700 独占安全隔离区保险库，支持 flock 串行化、去特征加密隔离、SHA-256 校验还原与不可逆销毁。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{
-    DomainError, MacOsSafetyGuard, MalwareSeverity, QuarantineActionOutcome, QuarantineEntry,
-    SafetyGuard, validate_quarantine_id,
+    DomainError, MalwareSeverity, QuarantineActionOutcome, QuarantineEntry, validate_quarantine_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,16 +13,17 @@ use crate::malware_crypto::{
     ct_eq_bytes, hex_decode, hex_decode_32, hex_encode, sha256_bytes, sha256_hex,
     transform_quarantine_payload,
 };
+use crate::malware_fs::{AdvisoryFileLock, ensure_dir_0700_owned, verify_existing_dir_0700_owned};
 use crate::path_safety::stable_short_hash;
 use crate::quarantine_io::{
-    RESTORE_SAFE_MODE_MASK, derive_per_entry_key_and_nonce, ensure_dir_0700_owned,
-    overwrite_and_unlink, read_blob_nofollow, read_target_regular_file_strict,
-    validate_restore_destination_safe, verify_existing_dir_0700_owned, write_exclusive_0600_file,
-    write_restored_file_exclusive,
+    MAX_QUARANTINE_FILE_BYTES, MAX_VAULT_INDEX_BYTES, RESTORE_SAFE_MODE_MASK,
+    derive_per_entry_key_and_nonce, overwrite_and_unlink, read_blob_nofollow,
+    read_target_regular_file_strict, write_exclusive_0600_file, write_restored_file_exclusive,
 };
 
 const DEFAULT_QUARANTINE_REL_DIR: &str = "Library/Application Support/OhMyMac/quarantine"; // 默认隔离区相对主目录路径
 const VAULT_INDEX_FILENAME: &str = "index.json"; // 隔离区元信息索引文件名
+const VAULT_LOCK_FILENAME: &str = ".vault.lock"; // 隔离区并发写入协调独占锁文件名
 const VAULT_BLOBS_SUBDIR: &str = "blobs"; // 隔离区混淆载荷子目录名
 
 static QUARANTINE_SEQ: AtomicU64 = AtomicU64::new(1); // 进程内隔离条目编号单调递增计数器
@@ -59,7 +59,7 @@ struct VaultIndexDocument {
     records: Vec<VaultIndexRecord>,
 }
 
-/// 封装受 `0700` 权限与防符号链接校验保护的本地安全隔离区保险库。
+/// 封装受 `0700` 权限、独占文件锁与防符号链接校验保护的本地安全隔离区保险库。
 #[derive(Debug, Clone)]
 pub struct QuarantineVault {
     root_dir: PathBuf,
@@ -116,38 +116,39 @@ impl QuarantineVault {
         Ok(entries)
     }
 
-    /// 将经过安全守卫校验的常规文件去特征加密写入 0700 隔离区并移除原文件。
+    /// 在独占文件锁保护下将常规文件去特征加密写入 0700 隔离区并按 inode 校验后原子移除原文件。
     pub fn quarantine_file(
         &self,
         target_path: &Path,
         meta_input: QuarantineMetadataInput,
     ) -> Result<QuarantineEntry, DomainError> {
-        MacOsSafetyGuard.validate_removable(target_path)?;
+        let target = read_target_regular_file_strict(target_path)?;
         self.ensure_vault_dirs()?;
+        let _lock = AdvisoryFileLock::acquire(&self.root_dir.join(VAULT_LOCK_FILENAME))?;
 
-        let (plaintext, original_mode, canonical_original) =
-            read_target_regular_file_strict(target_path)?;
-        let sha256_hex_val = sha256_hex(&plaintext);
+        let sha256_hex_val = sha256_hex(&target.plaintext);
         let entry_id = next_quarantine_id(&sha256_hex_val);
-        let (key, nonce) = derive_per_entry_key_and_nonce(&entry_id, &sha256_hex_val, target_path);
-        let obfuscated = transform_quarantine_payload(&plaintext, &key, &nonce);
+        let (key, nonce) =
+            derive_per_entry_key_and_nonce(&entry_id, &sha256_hex_val, &target.resolved_path)?;
+        let obfuscated = transform_quarantine_payload(&target.plaintext, &key, &nonce);
 
         let blob_filename = format!("{entry_id}.qbin");
         let blob_path = self.root_dir.join(VAULT_BLOBS_SUBDIR).join(&blob_filename);
         write_exclusive_0600_file(&blob_path, &obfuscated)?;
 
-        let file_name = canonical_original
+        let file_name = target
+            .resolved_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("unknown")
             .to_string();
         let entry = QuarantineEntry {
             id: entry_id.clone(),
-            original_path: canonical_original.to_string_lossy().to_string(),
+            original_path: target.resolved_path.to_string_lossy().to_string(),
             file_name,
             sha256_hex: sha256_hex_val,
-            file_size_bytes: plaintext.len() as u64,
-            original_mode,
+            file_size_bytes: target.plaintext.len() as u64,
+            original_mode: target.original_mode,
             rule_id: meta_input.rule_id,
             rule_name: meta_input.rule_name,
             family: meta_input.family,
@@ -169,22 +170,21 @@ impl QuarantineVault {
             return Err(err);
         }
 
-        if let Err(source) = fs::remove_file(&canonical_original) {
+        if let Err(err) = target.unlink_verified() {
             doc.records.retain(|rec| rec.entry.id != entry_id);
             let _ = self.save_index(&doc);
             let _ = fs::remove_file(&blob_path);
-            return Err(DomainError::Io {
-                path: canonical_original,
-                source,
-            });
+            return Err(err);
         }
         Ok(entry)
     }
 
-    /// 校验载荷 SHA-256 完整性并安全还原隔离文件至原路径（拒绝覆盖既有文件或符号链接且剥离 SUID 位）。
+    /// 在独占文件锁保护下校验载荷 SHA-256 完整性并安全还原隔离文件至原路径（拒绝覆盖既有文件或符号链接且剥离 SUID 位）。
     pub fn restore_entry(&self, entry_id: &str) -> Result<QuarantineEntry, DomainError> {
         validate_quarantine_id(entry_id)?;
         self.verify_existing_vault_dirs()?;
+        let _lock = AdvisoryFileLock::acquire(&self.root_dir.join(VAULT_LOCK_FILENAME))?;
+
         let mut doc = self.load_index()?;
         let Some(pos) = doc.records.iter().position(|r| r.entry.id == entry_id) else {
             return Err(DomainError::InvalidArgument(format!(
@@ -193,7 +193,7 @@ impl QuarantineVault {
         };
         let record = doc.records[pos].clone();
         let blob_path = self.blob_path_for_id(&record.entry.id)?;
-        let obfuscated = read_blob_nofollow(&blob_path)?;
+        let obfuscated = read_blob_nofollow(&blob_path, MAX_QUARANTINE_FILE_BYTES)?;
 
         let key = hex_decode_32(&record.xor_key_hex)?;
         let nonce_vec = hex_decode(&record.nonce_hex)?;
@@ -216,7 +216,6 @@ impl QuarantineVault {
         }
 
         let destination = PathBuf::from(&record.entry.original_path);
-        validate_restore_destination_safe(&destination)?;
         let safe_mode = record.entry.original_mode & RESTORE_SAFE_MODE_MASK;
         write_restored_file_exclusive(&destination, &plaintext, safe_mode)?;
 
@@ -226,7 +225,7 @@ impl QuarantineVault {
         Ok(record.entry)
     }
 
-    /// 在显式确认后覆写并彻底销毁隔离区载荷与索引记录，未确认时严格拒绝执行。
+    /// 在显式确认与独占文件锁保护下零覆写并彻底销毁隔离区载荷与索引记录，未确认时严格拒绝执行。
     pub fn destroy_entry(
         &self,
         entry_id: &str,
@@ -240,6 +239,8 @@ impl QuarantineVault {
         }
         validate_quarantine_id(entry_id)?;
         self.verify_existing_vault_dirs()?;
+        let _lock = AdvisoryFileLock::acquire(&self.root_dir.join(VAULT_LOCK_FILENAME))?;
+
         let mut doc = self.load_index()?;
         let Some(pos) = doc.records.iter().position(|r| r.entry.id == entry_id) else {
             return Err(DomainError::InvalidArgument(format!(
@@ -262,21 +263,21 @@ impl QuarantineVault {
 
     /// 创建并严格校验隔离区根目录与 `blobs` 子目录均为非符号链接且满足当前用户 0700 权限。
     fn ensure_vault_dirs(&self) -> Result<(), DomainError> {
-        ensure_dir_0700_owned(&self.root_dir)?;
-        ensure_dir_0700_owned(&self.root_dir.join(VAULT_BLOBS_SUBDIR))
+        ensure_dir_0700_owned(&self.root_dir, "quarantine")?;
+        ensure_dir_0700_owned(&self.root_dir.join(VAULT_BLOBS_SUBDIR), "quarantine")
     }
 
-    /// 校验已存在的隔离区目录未被替换为符号链接且归属当前用户。
+    /// 校验已存在的隔离区目录未被替换为符号链接且归属当前用户并满足 0700 权限。
     fn verify_existing_vault_dirs(&self) -> Result<(), DomainError> {
-        verify_existing_dir_0700_owned(&self.root_dir)?;
+        verify_existing_dir_0700_owned(&self.root_dir, "quarantine")?;
         let blobs = self.root_dir.join(VAULT_BLOBS_SUBDIR);
         if blobs.exists() {
-            verify_existing_dir_0700_owned(&blobs)?;
+            verify_existing_dir_0700_owned(&blobs, "quarantine")?;
         }
         Ok(())
     }
 
-    /// 从隔离区根目录读取并反序列化索引文档，索引尚不存在时返回空结构。
+    /// 从隔离区根目录在体积上限内读取并反序列化索引文档，索引尚不存在时返回空结构。
     fn load_index(&self) -> Result<VaultIndexDocument, DomainError> {
         let index_path = self.root_dir.join(VAULT_INDEX_FILENAME);
         if !index_path.exists() {
@@ -285,7 +286,7 @@ impl QuarantineVault {
                 records: Vec::new(),
             });
         }
-        let raw = read_blob_nofollow(&index_path)?;
+        let raw = read_blob_nofollow(&index_path, MAX_VAULT_INDEX_BYTES)?;
         serde_json::from_slice(&raw).map_err(|err| DomainError::ProviderFailure {
             provider: "protection".to_string(),
             message: format!("failed to parse quarantine index: {err}"),
