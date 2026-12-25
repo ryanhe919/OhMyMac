@@ -185,6 +185,7 @@ public struct ScreenCleaningOverlayView: View {
           style: StrokeStyle(lineWidth: Self.ringLineWidth, lineCap: .round)
         )
         .rotationEffect(.degrees(-90))
+        .opacity(isHolding ? 1.0 : 0.0)
         .shadow(
           color: isHolding ? Self.skyAccentColor.opacity(0.55) : .clear,
           radius: 10
@@ -249,6 +250,7 @@ public struct ScreenCleaningOverlayView: View {
               )
             )
             .frame(width: max(0, proxy.size.width * progress))
+            .opacity(isHolding ? 1.0 : 0.0)
             .animation(reduceMotion ? nil : .linear(duration: 0.05), value: progress)
         }
       }

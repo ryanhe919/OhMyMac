@@ -37,7 +37,7 @@ public struct RootSplitView: View {
   @State private var protectionStore: ProtectionStore
   @State private var updateManager: AppUpdateManager
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
-  @State private var screenCleaningOverlayController: ScreenCleaningOverlayController
+  @State private var screenCleaningOverlayController: ScreenCleaningOverlayController?
   @State private var health: CoreHealthInfo
   @State private var fdaStatus: FullDiskAccessStatus
   @State private var isShowingFDAGuide = false
@@ -66,9 +66,11 @@ public struct RootSplitView: View {
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
     self.engine = engine
-    let overlayController = ScreenCleaningOverlayController()
+    let fallbackOverlayController: ScreenCleaningOverlayController? =
+      screenCleaningCoordinator == nil ? ScreenCleaningOverlayController() : nil
     let resolvedCleaningCoordinator =
-      screenCleaningCoordinator ?? ScreenCleaningCoordinator(overlayPresenter: overlayController)
+      screenCleaningCoordinator
+      ?? ScreenCleaningCoordinator(overlayPresenter: fallbackOverlayController)
     _selectedSection = State(initialValue: initialSection)
     _smartCareStore = State(initialValue: smartCareStore ?? SmartCareStore(engine: engine))
     _softwareStore = State(
@@ -80,7 +82,7 @@ public struct RootSplitView: View {
     _protectionStore = State(initialValue: protectionStore ?? ProtectionStore(engine: engine))
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _screenCleaningCoordinator = State(initialValue: resolvedCleaningCoordinator)
-    _screenCleaningOverlayController = State(initialValue: overlayController)
+    _screenCleaningOverlayController = State(initialValue: fallbackOverlayController)
     _health = State(initialValue: engine.health())
     _fdaStatus = State(initialValue: MacOSHostServices.fullDiskAccessStatus())
     self.onActiveOperationsChange = onActiveOperationsChange

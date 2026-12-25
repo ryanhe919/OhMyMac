@@ -1,4 +1,4 @@
-// 管理全部已连接显示器上的无边框全屏防反光 NSWindow 蒙层、光标平衡隐藏与热插拔实时同步。
+// 管理全部已连接显示器上的无边框全屏防反光 NSWindow 蒙层、光标平衡隐藏与主线程安全销毁。
 
 import AppKit
 import CoreGraphics
@@ -6,13 +6,12 @@ import Foundation
 import OhMyMacCore
 import SwiftUI
 
-/// 保存活跃蒙层窗口集合、光标隐藏计数与屏幕变更观察者以支持析构时安全释放。
-private final class OverlayTeardownState: @unchecked Sendable {
+/// 保存活跃蒙层窗口集合与光标隐藏计数并保证窗口始终在主线程安全关闭与释放。
+final class OverlayTeardownState: @unchecked Sendable {
   /// 受锁保护的多显示器蒙层窗口与光标隐藏深度记录。
   private struct Snapshot {
     var windowsByDisplayID: [UInt32: NSWindow] = [:]
     var cursorHideDepth: Int = 0
-    var screenObserver: NSObjectProtocol?
   }
 
   private let lock = NSLock()
@@ -33,15 +32,6 @@ private final class OverlayTeardownState: @unchecked Sendable {
     }
   }
 
-  /// 登记屏幕热插拔观察者令牌并返回被替换的旧观察者。
-  func replaceScreenObserver(_ observer: NSObjectProtocol?) -> NSObjectProtocol? {
-    lock.withLock {
-      let old = snapshot.screenObserver
-      snapshot.screenObserver = observer
-      return old
-    }
-  }
-
   /// 在光标尚未隐藏时将隐藏计数置为 1 并返回是否需要调用隐藏接口。
   func markCursorHiddenIfNeeded() -> Bool {
     lock.withLock {
@@ -51,46 +41,31 @@ private final class OverlayTeardownState: @unchecked Sendable {
     }
   }
 
-  /// 提取当前全部窗口、观察者与待平衡恢复的光标隐藏计数并清空记录。
-  func drainAll() -> (windows: [NSWindow], observer: NSObjectProtocol?, cursorUnhideCount: Int) {
+  /// 提取当前全部窗口与待平衡恢复的光标隐藏计数并清空内部状态记录。
+  func drainAll() -> (windows: [NSWindow], cursorUnhideCount: Int) {
     lock.withLock {
       let current = snapshot
       snapshot = Snapshot()
-      return (
-        Array(current.windowsByDisplayID.values),
-        current.screenObserver,
-        current.cursorHideDepth
-      )
+      return (Array(current.windowsByDisplayID.values), current.cursorHideDepth)
     }
   }
 
-  /// 立即或派发至主线程关闭全部蒙层窗口、注销热插拔监听并平衡恢复光标可见性。
+  /// 确保在主线程提取并关闭全部蒙层窗口同时平衡恢复鼠标指针可见性。
   func teardownAll() {
-    let drained = drainAll()
-    if let observer = drained.observer {
-      NotificationCenter.default.removeObserver(observer)
+    if !Thread.isMainThread {
+      DispatchQueue.main.async { [self] in
+        self.teardownAll()
+      }
+      return
     }
-    guard !drained.windows.isEmpty || drained.cursorUnhideCount > 0 else { return }
-    let cleanup: @MainActor @Sendable () -> Void = {
+    MainActor.assumeIsolated {
+      let drained = drainAll()
       for window in drained.windows {
         window.orderOut(nil)
         window.close()
       }
-      if drained.cursorUnhideCount > 0 {
-        for _ in 0..<drained.cursorUnhideCount {
-          NSCursor.unhide()
-        }
-      }
-    }
-    if Thread.isMainThread {
-      MainActor.assumeIsolated {
-        cleanup()
-      }
-    } else {
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          cleanup()
-        }
+      for _ in 0..<drained.cursorUnhideCount {
+        NSCursor.unhide()
       }
     }
   }
@@ -122,7 +97,7 @@ public final class ScreenCleaningOverlayController: ScreenCleaningOverlayPresent
     teardownState.currentWindows().count
   }
 
-  /// 为全部已连接显示器创建防反光全屏蒙层、隐藏鼠标指针并监听显示器热插拔。
+  /// 为全部已连接显示器创建防反光全屏蒙层并平衡隐藏鼠标指针。
   public func showOverlays(
     for displays: [ScreenCleaningDisplayDescriptor],
     snapshot: ScreenCleaningSessionSnapshot
@@ -130,7 +105,6 @@ public final class ScreenCleaningOverlayController: ScreenCleaningOverlayPresent
     isShowing = true
     let model = ensureOverlayModel(snapshot: snapshot)
     model.snapshot = snapshot
-    installScreenObserverIfNeeded()
     reconcileWindows(model: model)
     if teardownState.markCursorHiddenIfNeeded() {
       NSCursor.hide()
@@ -142,7 +116,7 @@ public final class ScreenCleaningOverlayController: ScreenCleaningOverlayPresent
     overlayModel?.snapshot = snapshot
   }
 
-  /// 响应显示器热插拔通知并动态增删或调整每块屏幕上的防反光全屏蒙层窗口。
+  /// 响应协调器推送的显示器热插拔变更并动态增删或调整每块屏幕上的防反光全屏蒙层窗口。
   public func reconcileOverlays(
     for displays: [ScreenCleaningDisplayDescriptor],
     snapshot: ScreenCleaningSessionSnapshot
@@ -170,28 +144,6 @@ public final class ScreenCleaningOverlayController: ScreenCleaningOverlayPresent
     let created = ScreenCleaningOverlayModel(snapshot: snapshot)
     overlayModel = created
     return created
-  }
-
-  /// 在活跃期间订阅系统显示器参数变更通知以实时跟进外接屏插拔。
-  private func installScreenObserverIfNeeded() {
-    let observer = NotificationCenter.default.addObserver(
-      forName: NSApplication.didChangeScreenParametersNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] _ in
-      MainActor.assumeIsolated {
-        self?.handleScreenParametersChanged()
-      }
-    }
-    if let previous = teardownState.replaceScreenObserver(observer) {
-      NotificationCenter.default.removeObserver(previous)
-    }
-  }
-
-  /// 在收到显示器热插拔通知时重建新增屏幕窗口并回收已断开屏幕窗口。
-  private func handleScreenParametersChanged() {
-    guard isShowing, let model = overlayModel else { return }
-    reconcileWindows(model: model)
   }
 
   /// 比对当前已连接 NSScreen 列表并同步新增、更新与移除对应全屏蒙层窗口。

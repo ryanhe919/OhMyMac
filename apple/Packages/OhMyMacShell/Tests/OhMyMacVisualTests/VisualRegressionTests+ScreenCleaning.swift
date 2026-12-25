@@ -3,9 +3,10 @@
 import CoreGraphics
 import Foundation
 import OhMyMacCore
-import OhMyMacShell
 import SwiftUI
 import Testing
+
+@testable import OhMyMacShell
 
 /// 供屏幕清洁视觉回归测试使用的无副作用权限状态桩。
 private struct VisualScreenCleaningPermissionStub: ScreenCleaningPermissionChecking {
@@ -313,6 +314,25 @@ extension VisualRegressionTests {
     )
     let diff = try VisualRegressionAnalyzer.pixelDiffRatio(lhsURL: zhRes.url, rhsURL: enRes.url)
     #expect(diff > 0.0)
+  }
+
+  /// 验证蒙层生命周期状态容器的光标隐藏与恢复计数严格平衡且 drainAll 具备幂等性。
+  @Test("OverlayTeardownState balances cursor hide/unhide and drains idempotently")
+  func overlayTeardownStateCursorBalanceAndIdempotentDrain() {
+    let state = OverlayTeardownState()
+    #expect(state.markCursorHiddenIfNeeded())
+    #expect(!state.markCursorHiddenIfNeeded())
+
+    let firstDrain = state.drainAll()
+    #expect(firstDrain.windows.isEmpty)
+    #expect(firstDrain.cursorUnhideCount == 1)
+
+    let secondDrain = state.drainAll()
+    #expect(secondDrain.windows.isEmpty)
+    #expect(secondDrain.cursorUnhideCount == 0)
+
+    #expect(state.markCursorHiddenIfNeeded())
+    #expect(state.drainAll().cursorUnhideCount == 1)
   }
 
   /// 构造确定性屏幕清洁模式启动面板视图供视觉回归渲染测试使用。

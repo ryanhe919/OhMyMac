@@ -7,7 +7,7 @@ import Testing
 @testable import OhMyMacCore
 
 /// 屏幕清洁模式核心状态机、Esc 边沿判定、看门狗兜底与防死锁销毁单元测试套件。
-@Suite("ScreenCleaningUnitTests")
+@Suite("ScreenCleaningUnitTests", .serialized)
 struct ScreenCleaningUnitTests {
   private static let primaryDisplay = ScreenCleaningDisplayDescriptor(  // 测试用内置主显示器描述符
     id: 101,
@@ -280,19 +280,25 @@ struct ScreenCleaningUnitTests {
     let displayProvider = MockScreenCleaningDisplayProvider(displays: [Self.primaryDisplay])
     let scheduler = VirtualScreenCleaningScheduler()
 
+    let deinitOverlay = SpyScreenCleaningOverlayPresenter()
     do {
       let scopedCoordinator = ScreenCleaningCoordinator(
         permissionProvider: permissions,
         interceptor: interceptor,
         displayProvider: displayProvider,
+        overlayPresenter: deinitOverlay,
         scheduler: scheduler
       )
       scopedCoordinator.startCleaning()
       #expect(interceptor.isActive)
+      #expect(displayProvider.activeObserverCount == 1)
+      #expect(deinitOverlay.showCount == 1)
     }
     #expect(!interceptor.isActive)
     #expect(interceptor.stopCallCount >= 1)
     #expect(scheduler.activeTimerCount == 0)
+    #expect(displayProvider.activeObserverCount == 0)
+    #expect(deinitOverlay.hideCount == 1)
 
     let failingInterceptor = MockScreenCleaningInterceptor()
     failingInterceptor.setShouldFailOnStart(true)
@@ -324,6 +330,85 @@ struct ScreenCleaningUnitTests {
     #expect(interruptOverlay.hideCount == 1)
 
     verifyEscapeTrackerAndEmergencyTeardown()
+  }
+
+  /// 验证旧会话 1 延迟到达的看门狗回调受代际号隔离，绝不会误停已启动的会话 2 输入拦截器。
+  @Test("Stale watchdog from Session 1 never stops Session 2 active EventTap")
+  @MainActor
+  func staleWatchdogFromSessionOneDoesNotStopSessionTwo() throws {
+    let permissions = StubScreenCleaningPermissionProvider(
+      accessibilityGranted: true,
+      inputMonitoringGranted: true
+    )
+    let interceptor = MockScreenCleaningInterceptor()
+    let displayProvider = MockScreenCleaningDisplayProvider(displays: [Self.primaryDisplay])
+    let overlay = SpyScreenCleaningOverlayPresenter()
+    let scheduler = VirtualScreenCleaningScheduler()
+
+    let coordinator = ScreenCleaningCoordinator(
+      permissionProvider: permissions,
+      interceptor: interceptor,
+      displayProvider: displayProvider,
+      overlayPresenter: overlay,
+      scheduler: scheduler
+    )
+
+    coordinator.startCleaning(preset: .oneMinute)
+    let staleWatchdog1 = try #require(scheduler.lastWatchdogHandler)
+
+    coordinator.stopCleaning(reason: .manualCancelled)
+    coordinator.startCleaning(preset: .twoMinutes)
+    let stopsBeforeStale = interceptor.stopCallCount
+    let hidesBeforeStale = overlay.hideCount
+
+    staleWatchdog1()
+
+    #expect(coordinator.isActive)
+    #expect(interceptor.isActive)
+    #expect(interceptor.stopCallCount == stopsBeforeStale)
+    #expect(overlay.hideCount == hidesBeforeStale)
+
+    scheduler.advance(by: 120.0)
+    #expect(!coordinator.isActive)
+    #expect(coordinator.state == .completed(.countdownExpired))
+    #expect(!interceptor.isActive)
+  }
+
+  /// 验证启动瞬间权限被撤销导致 tapCreate 失败时会刷新权限状态并安全落盘至 permissionRequired。
+  @Test("tapCreate failure with revoked permissions refreshes status to permissionRequired")
+  @MainActor
+  func tapCreateFailureRefreshesRevokedPermissionsToPermissionRequired() {
+    let permissions = StubScreenCleaningPermissionProvider(
+      accessibilityGranted: true,
+      inputMonitoringGranted: true
+    )
+    let interceptor = MockScreenCleaningInterceptor()
+    interceptor.setShouldFailOnStart(true)
+    interceptor.setOnStartAttempt {
+      permissions.setPermissions(accessibility: false, inputMonitoring: true)
+    }
+    let displayProvider = MockScreenCleaningDisplayProvider(displays: [Self.primaryDisplay])
+    let overlay = SpyScreenCleaningOverlayPresenter()
+    let scheduler = VirtualScreenCleaningScheduler()
+
+    let coordinator = ScreenCleaningCoordinator(
+      permissionProvider: permissions,
+      interceptor: interceptor,
+      displayProvider: displayProvider,
+      overlayPresenter: overlay,
+      scheduler: scheduler
+    )
+
+    coordinator.startCleaning()
+    let expectedStatus = ScreenCleaningPermissionStatus(
+      accessibilityGranted: false,
+      inputMonitoringGranted: true
+    )
+    #expect(!coordinator.isActive)
+    #expect(coordinator.permissionStatus == expectedStatus)
+    #expect(coordinator.state == .permissionRequired(expectedStatus))
+    #expect(!interceptor.isActive)
+    #expect(overlay.showCount == 0)
   }
 
   /// 验证 Esc 自动连发忽略、系统禁用中断判定与全局紧急销毁注册表同步释放。

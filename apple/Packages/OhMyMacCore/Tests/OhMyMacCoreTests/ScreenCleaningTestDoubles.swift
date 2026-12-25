@@ -42,6 +42,7 @@ final class VirtualScreenCleaningScheduler: ScreenCleaningTimerScheduling, @unch
   private var currentTime: TimeInterval
   private var entries: [UUID: Entry] = [:]
   private var suppressRepeatingTicks = false
+  private var latestWatchdogHandler: (@Sendable () -> Void)?
 
   /// 使用指定起始虚拟时间戳初始化确定性时钟调度器。
   init(startTime: TimeInterval = 1_000.0) {
@@ -86,6 +87,11 @@ final class VirtualScreenCleaningScheduler: ScreenCleaningTimerScheduling, @unch
     }
   }
 
+  /// 返回最近一次登记的硬兜底看门狗回调闭包供竞态回归测试手动触发。
+  var lastWatchdogHandler: (@Sendable () -> Void)? {
+    lock.withLock { latestWatchdogHandler }
+  }
+
   /// 登记独立单次硬兜底看门狗虚拟定时器。
   func scheduleWatchdog(
     delay: TimeInterval,
@@ -93,6 +99,7 @@ final class VirtualScreenCleaningScheduler: ScreenCleaningTimerScheduling, @unch
   ) -> any ScreenCleaningCancellable {
     let id = UUID()
     lock.withLock {
+      latestWatchdogHandler = handler
       entries[id] = Entry(
         id: id,
         nextFireTime: currentTime + delay,
@@ -175,6 +182,7 @@ final class MockScreenCleaningInterceptor: ScreenCleaningInputInterceptor, @unch
     var startCallCount = 0
     var stopCallCount = 0
     var shouldFailOnStart = false
+    var onStartAttempt: (@Sendable () -> Void)?
     var onEscapeHoldStateChanged: (@Sendable (Bool) -> Void)?
     var onTapInterrupted: (@Sendable (ScreenCleaningEndReason) -> Void)?
   }
@@ -207,22 +215,31 @@ final class MockScreenCleaningInterceptor: ScreenCleaningInputInterceptor, @unch
     }
   }
 
+  /// 配置每次尝试启动拦截器前触发的副作用钩子（用于模拟启动瞬间权限被撤销）。
+  func setOnStartAttempt(_ hook: (@Sendable () -> Void)?) {
+    lock.withLock {
+      state.onStartAttempt = hook
+    }
+  }
+
   /// 记录启动调用并保存 Esc 状态及系统中断回调。
   func start(
     onEscapeHoldStateChanged: @escaping @Sendable (Bool) -> Void,
     onTapInterrupted: @escaping @Sendable (ScreenCleaningEndReason) -> Void
   ) throws {
-    let fail = lock.withLock { () -> Bool in
+    let outcome: (fail: Bool, hook: (@Sendable () -> Void)?) = lock.withLock {
       state.startCallCount += 1
+      let hook = state.onStartAttempt
       if state.shouldFailOnStart {
-        return true
+        return (true, hook)
       }
       state.isActive = true
       state.onEscapeHoldStateChanged = onEscapeHoldStateChanged
       state.onTapInterrupted = onTapInterrupted
-      return false
+      return (false, hook)
     }
-    if fail {
+    outcome.hook?()
+    if outcome.fail {
       throw ScreenCleaningError.eventTapCreationFailed
     }
     onLifecycleEvent?("interceptor.start")

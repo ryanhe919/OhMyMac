@@ -1,131 +1,28 @@
 // 实现屏幕清洁模式的可观测状态机协调器、长按 Esc 2 秒解锁计时、独立硬兜底看门狗与多显示器热插拔同步。
 
-import AppKit
-import CoreGraphics
 import Foundation
 import Observation
 
-/// 封装 GCD 定时源以实现可取消的周期或看门狗调度句柄。
-private final class DispatchTimerHandle: ScreenCleaningCancellable, @unchecked Sendable {
-  private let lock = NSLock()
-  private var timer: (any DispatchSourceTimer)?
+/// 包装不可直接标记为 Sendable 的观察者令牌以支持析构阶段跨线程安全转交主线程注销。
+private final class DisplayObserverTokenBox: @unchecked Sendable {
+  let token: AnyObject
 
-  /// 使用已配置的 GCD 定时源初始化可取消句柄。
-  init(timer: any DispatchSourceTimer) {
-    self.timer = timer
-  }
-
-  deinit {
-    cancel()
-  }
-
-  /// 幂等地取消并释放底层 GCD 定时源。
-  func cancel() {
-    let activeTimer = lock.withLock { () -> (any DispatchSourceTimer)? in
-      let current = timer
-      timer = nil
-      return current
-    }
-    activeTimer?.setEventHandler {}
-    activeTimer?.cancel()
+  /// 封装显示器热插拔观察者令牌。
+  init(token: AnyObject) {
+    self.token = token
   }
 }
 
-/// 基于系统单调时钟与独立高优先级队列的生产级计时与看门狗调度器。
-public struct SystemScreenCleaningScheduler: ScreenCleaningTimerScheduling {
-  private static let watchdogQueue = DispatchQueue(  // 独立于主线程的硬兜底看门狗高优先级队列
-    label: "dev.ohmymac.screen-cleaning.watchdog",
-    qos: .userInteractive
-  )
-
-  /// 初始化生产级屏幕清洁定时器调度器。
-  public init() {}
-
-  /// 读取当前进程单调递增运行时间秒数。
-  public func now() -> TimeInterval {
-    ProcessInfo.processInfo.systemUptime
-  }
-
-  /// 在主队列按固定周期调度重复回调任务。
-  public func scheduleMainRepeating(
-    interval: TimeInterval,
-    handler: @escaping @MainActor @Sendable () -> Void
-  ) -> any ScreenCleaningCancellable {
-    let clamped = max(0.01, interval)
-    let timer = DispatchSource.makeTimerSource(flags: [], queue: .main)
-    timer.schedule(deadline: .now() + clamped, repeating: clamped, leeway: .milliseconds(10))
-    timer.setEventHandler {
-      MainActor.assumeIsolated {
-        handler()
-      }
-    }
-    timer.resume()
-    return DispatchTimerHandle(timer: timer)
-  }
-
-  /// 在独立后台高优先级队列调度单次硬兜底看门狗任务。
-  public func scheduleWatchdog(
-    delay: TimeInterval,
-    handler: @escaping @Sendable () -> Void
-  ) -> any ScreenCleaningCancellable {
-    let clamped = max(0.01, delay)
-    let timer = DispatchSource.makeTimerSource(flags: [], queue: Self.watchdogQueue)
-    timer.schedule(deadline: .now() + clamped, leeway: .milliseconds(25))
-    timer.setEventHandler {
-      handler()
-    }
-    timer.resume()
-    return DispatchTimerHandle(timer: timer)
-  }
-}
-
-/// 基于 AppKit NSScreen 枚举连接显示器并监听显示器参数变更的生产级实现。
-@MainActor
-public final class MacOSScreenCleaningDisplayProvider: ScreenCleaningDisplayProviding {
-  private static let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")  // 显示器编号键
-
-  /// 初始化原生 macOS 显示器信息提供器。
-  public init() {}
-
-  /// 枚举当前全部已连接屏幕并提取显示编号、名称与全局边界区域。
-  public func currentDisplays() -> [ScreenCleaningDisplayDescriptor] {
-    NSScreen.screens.enumerated().map { index, screen in
-      let rawID = (screen.deviceDescription[Self.screenNumberKey] as? NSNumber)?.uint32Value
-      let displayID = rawID ?? UInt32(index + 1)
-      return ScreenCleaningDisplayDescriptor(
-        id: displayID,
-        name: screen.localizedName,
-        frame: screen.frame
-      )
-    }
-  }
-
-  /// 订阅显示器参数热插拔通知并在主线程触发外部回调。
-  public func observeDisplayChanges(_ handler: @escaping @MainActor () -> Void) -> AnyObject {
-    NotificationCenter.default.addObserver(
-      forName: NSApplication.didChangeScreenParametersNotification,
-      object: nil,
-      queue: .main
-    ) { _ in
-      MainActor.assumeIsolated {
-        handler()
-      }
-    }
-  }
-
-  /// 注销已注册的显示器参数热插拔观察者令牌。
-  public func stopObserving(_ token: AnyObject) {
-    NotificationCenter.default.removeObserver(token)
-  }
-}
-
-/// 在协调器析构或紧急中断时同步释放输入拦截器与定时器的隔离安全容器。
+/// 在协调器析构、看门狗触发或紧急中断时按代际安全释放拦截器、定时器、观察者与蒙层的隔离容器。
 private final class ScreenCleaningTeardownBox: @unchecked Sendable {
-  /// 保存需随协调器销毁同步清理的定时器句柄集合。
+  /// 保存受锁保护的活跃会话代际、定时器句柄与主线程清理回调。
   private struct State {
+    var activeGeneration: UInt64?
     var countdownTimer: (any ScreenCleaningCancellable)?
     var escapeHoldTimer: (any ScreenCleaningCancellable)?
     var watchdogTimer: (any ScreenCleaningCancellable)?
+    var displayObserverCleanup: (@MainActor @Sendable () -> Void)?
+    var overlayHideCleanup: (@MainActor @Sendable () -> Void)?
   }
 
   let interceptor: any ScreenCleaningInputInterceptor
@@ -135,6 +32,29 @@ private final class ScreenCleaningTeardownBox: @unchecked Sendable {
   /// 使用底层事件拦截器初始化同步安全清理容器。
   init(interceptor: any ScreenCleaningInputInterceptor) {
     self.interceptor = interceptor
+  }
+
+  /// 登记新会话代际与蒙层隐藏回调以启用代际隔离的看门狗与析构保护。
+  func activateSession(
+    generation: UInt64,
+    overlayHideCleanup: (@MainActor @Sendable () -> Void)?
+  ) {
+    lock.withLock {
+      state.activeGeneration = generation
+      state.overlayHideCleanup = overlayHideCleanup
+    }
+  }
+
+  /// 替换当前显示器热插拔观察者注销回调并立即清理旧观察者。
+  func setDisplayObserverCleanup(_ cleanup: (@MainActor @Sendable () -> Void)?) {
+    let previous = lock.withLock { () -> (@MainActor @Sendable () -> Void)? in
+      let old = state.displayObserverCleanup
+      state.displayObserverCleanup = cleanup
+      return old
+    }
+    if let previous {
+      ScreenCleaningCoordinator.runOnMainActor(previous)
+    }
   }
 
   /// 更新当前活跃的倒计时定时器句柄并取消旧句柄。
@@ -167,20 +87,59 @@ private final class ScreenCleaningTeardownBox: @unchecked Sendable {
     previous?.cancel()
   }
 
-  /// 按先释放输入锁再取消全部定时器的固定顺序执行幂等同步清理。
-  func teardownSync() {
-    interceptor.stop()
-    let timers: [any ScreenCleaningCancellable] = lock.withLock {
-      let current: [any ScreenCleaningCancellable] = [
+  /// 仅当活跃代际号仍匹配指定看门狗代际时才同步释放输入锁并取消计时器。
+  func teardownIfCurrent(generation: UInt64) -> Bool {
+    let matchedTimers: [any ScreenCleaningCancellable]? = lock.withLock {
+      guard state.activeGeneration == generation else { return nil }
+      state.activeGeneration = nil
+      let timers: [any ScreenCleaningCancellable] = [
         state.countdownTimer,
         state.escapeHoldTimer,
         state.watchdogTimer,
       ].compactMap { $0 }
-      state = State()
-      return current
+      state.countdownTimer = nil
+      state.escapeHoldTimer = nil
+      state.watchdogTimer = nil
+      return timers
     }
-    for timer in timers {
+    guard let matchedTimers else { return false }
+    interceptor.stop()
+    for timer in matchedTimers {
       timer.cancel()
+    }
+    return true
+  }
+
+  /// 按先释放输入锁、再取消全部定时器、最后清理显示器观察者与蒙层的顺序执行幂等清理。
+  func teardownSync() {
+    let drained:
+      (
+        timers: [any ScreenCleaningCancellable],
+        displayCleanup: (@MainActor @Sendable () -> Void)?,
+        overlayCleanup: (@MainActor @Sendable () -> Void)?
+      ) = lock.withLock {
+        let timers: [any ScreenCleaningCancellable] = [
+          state.countdownTimer,
+          state.escapeHoldTimer,
+          state.watchdogTimer,
+        ].compactMap { $0 }
+        let displayCleanup = state.displayObserverCleanup
+        let overlayCleanup = state.overlayHideCleanup
+        state = State()
+        return (timers, displayCleanup, overlayCleanup)
+      }
+
+    interceptor.stop()
+    for timer in drained.timers {
+      timer.cancel()
+    }
+    if drained.displayCleanup != nil || drained.overlayCleanup != nil {
+      let displayCleanup = drained.displayCleanup
+      let overlayCleanup = drained.overlayCleanup
+      ScreenCleaningCoordinator.runOnMainActor {
+        displayCleanup?()
+        overlayCleanup?()
+      }
     }
   }
 }
@@ -204,7 +163,6 @@ public final class ScreenCleaningCoordinator {
   private let scheduler: any ScreenCleaningTimerScheduling
   private let teardownBox: ScreenCleaningTeardownBox
   private weak var overlayPresenter: (any ScreenCleaningOverlayPresenting)?
-  private var displayObserverToken: AnyObject?
   private var sessionGeneration: UInt64 = 0
   private var activeDurationSecs: Int = ScreenCleaningDurationPreset.defaultPreset.durationSecs
   private var sessionStartTime: TimeInterval?
@@ -331,7 +289,12 @@ public final class ScreenCleaningCoordinator {
       )
     } catch {
       teardownBox.teardownSync()
-      state = .completed(.permissionDenied)
+      let refreshed = permissionProvider.currentStatus()
+      permissionStatus = refreshed
+      state =
+        refreshed.canInterceptInput
+        ? .completed(.permissionDenied)
+        : .permissionRequired(refreshed)
       return
     }
 
@@ -346,6 +309,13 @@ public final class ScreenCleaningCoordinator {
       displayCount: connectedDisplayCount,
       isEventTapActive: teardownBox.interceptor.isActive
     )
+    let weakOverlay = overlayPresenter
+    teardownBox.activateSession(
+      generation: generation,
+      overlayHideCleanup: { [weak weakOverlay] in
+        weakOverlay?.hideOverlays()
+      }
+    )
     state = .active(snapshot)
     overlayPresenter?.showOverlays(for: connectedDisplays, snapshot: snapshot)
 
@@ -358,13 +328,9 @@ public final class ScreenCleaningCoordinator {
     let wasActive = isActive
     sessionGeneration &+= 1
     teardownBox.teardownSync()
-
-    if let token = displayObserverToken {
-      displayProvider.stopObserving(token)
-      displayObserverToken = nil
+    if !wasActive {
+      overlayPresenter?.hideOverlays()
     }
-
-    overlayPresenter?.hideOverlays()
     sessionStartTime = nil
     escapeHoldStartTime = nil
 
@@ -375,11 +341,13 @@ public final class ScreenCleaningCoordinator {
 
   /// 注册显示器热插拔监听器以便会话期间动态增删防反光蒙层窗口。
   private func registerDisplayHotplugObserver(generation: UInt64) {
-    if let existing = displayObserverToken {
-      displayProvider.stopObserving(existing)
-    }
-    displayObserverToken = displayProvider.observeDisplayChanges { [weak self] in
+    let token = displayProvider.observeDisplayChanges { [weak self] in
       self?.handleDisplayConfigurationChanged(generation: generation)
+    }
+    let tokenBox = DisplayObserverTokenBox(token: token)
+    let provider = displayProvider
+    teardownBox.setDisplayObserverCleanup {
+      provider.stopObserving(tokenBox.token)
     }
   }
 
@@ -392,9 +360,9 @@ public final class ScreenCleaningCoordinator {
     teardownBox.setCountdownTimer(countdownTimer)
 
     let watchdogDelay = TimeInterval(durationSecs) + Self.failsafeMarginSecs
-    let interceptor = teardownBox.interceptor
+    let box = teardownBox
     let watchdogTimer = scheduler.scheduleWatchdog(delay: watchdogDelay) { [weak self] in
-      interceptor.stop()
+      guard box.teardownIfCurrent(generation: generation) else { return }
       Self.runOnMainActor {
         self?.handleWatchdogTriggered(generation: generation)
       }
@@ -505,7 +473,7 @@ public final class ScreenCleaningCoordinator {
   }
 
   /// 在已在主线程时同步执行主隔离闭包，否则派发至主线程异步执行。
-  private nonisolated static func runOnMainActor(
+  fileprivate nonisolated static func runOnMainActor(
     _ action: @escaping @MainActor @Sendable () -> Void
   ) {
     if Thread.isMainThread {

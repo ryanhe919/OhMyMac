@@ -5,7 +5,6 @@ import ApplicationServices
 import CoreGraphics
 import Darwin
 import Foundation
-import Synchronization
 
 /// 抽象屏幕清洁模式的底层键盘与指针事件拦截生命周期，便于测试注入无副作用替身。
 public protocol ScreenCleaningInputInterceptor: AnyObject, Sendable {
@@ -113,7 +112,7 @@ final class ScreenCleaningEmergencyTeardownRegistry: @unchecked Sendable {
   func unregister(id: UUID) {
     lock.withLock {
       state.handlers.removeValue(forKey: id)
-      if state.handlers.isEmpty {
+      if state.handlers.isEmpty && hasInstalledSignalGuardsLocked() {
         restoreDefaultSignalsLocked()
       }
     }
@@ -124,12 +123,21 @@ final class ScreenCleaningEmergencyTeardownRegistry: @unchecked Sendable {
     let snapshot: [@Sendable () -> Void] = lock.withLock {
       let current = Array(state.handlers.values)
       state.handlers.removeAll()
-      restoreDefaultSignalsLocked()
       return current
     }
     for handler in snapshot {
       handler()
     }
+    lock.withLock {
+      if state.handlers.isEmpty && hasInstalledSignalGuardsLocked() {
+        restoreDefaultSignalsLocked()
+      }
+    }
+  }
+
+  /// 判断当前是否已安装进程级信号拦截源。
+  private func hasInstalledSignalGuardsLocked() -> Bool {
+    state.sigtermSource != nil || state.sigintSource != nil
   }
 
   /// 在持锁状态下为终止与中断信号安装异步安全的释放与透传监听器。
@@ -213,8 +221,10 @@ private final class EventTapCallbackBridge: @unchecked Sendable {
 
   /// 在事件拦截回调中分发 Esc 长按检测、系统禁用快速放行与常规输入屏蔽。
   func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-    let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-    let isAutoRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+    let isKeyEvent = type == .keyDown || type == .keyUp
+    let keyCode: Int64 = isKeyEvent ? event.getIntegerValueField(.keyboardEventKeycode) : 0
+    let isAutoRepeat =
+      isKeyEvent ? event.getIntegerValueField(.keyboardEventAutorepeat) != 0 : false
 
     let outcome:
       (
@@ -261,9 +271,10 @@ private final class EventTapCallbackBridge: @unchecked Sendable {
 
     if let interruptedReason = outcome.interruptedReason {
       let ownerRef = owner
+      let currentBridge = self
       let interruptedCallback = outcome.interruptedCallback
       DispatchQueue.main.async {
-        ownerRef?.stop()
+        ownerRef?.stopIfCurrent(bridge: currentBridge)
         interruptedCallback?(interruptedReason)
       }
     }
@@ -272,10 +283,24 @@ private final class EventTapCallbackBridge: @unchecked Sendable {
   }
 }
 
+/// 封装待跨线程安全释放的桥接指针以规避主运行循环在途回调悬垂访问。
+private struct DeferredBridgeReleaseBox: @unchecked Sendable {
+  let pointer: UnsafeMutableRawPointer
+  let bridge: EventTapCallbackBridge?
+
+  /// 在主队列释放与 C 回调上下文配对的桥接对象引用。
+  func release() {
+    _ = bridge
+    Unmanaged<EventTapCallbackBridge>.fromOpaque(pointer).release()
+  }
+}
+
 /// 面向 macOS 会话层事件流的防死锁 CGEventTap 输入拦截器生产实现。
 public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @unchecked Sendable {
   public static let systemDefinedEventRawType: UInt64 = 14  // 系统媒体与亮度按键事件类型位
-  public static let gestureEventRawTypes: [UInt64] = [18, 29, 30, 31, 32, 33, 34]  // 触控板手势与压感事件类型位
+  public static let gestureEventRawTypes: [UInt64] = [  // 触控板手势、压感与直触事件类型位
+    18, 19, 20, 29, 30, 31, 32, 33, 34, 37,
+  ]
 
   public static let interceptedEventMask: CGEventMask = {  // 屏幕清洁模式需拦截的全部键鼠与手势事件掩码
     let standardTypes: [CGEventType] = [
@@ -310,6 +335,8 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
   /// 保存活跃 EventTap 端口、运行循环源、回调桥接指针与通知令牌的内部状态。
   private struct RuntimeState {
     var isActive = false
+    var isStarting = false
+    var stopRequestedDuringStart = false
     var machPort: CFMachPort?
     var runLoopSource: CFRunLoopSource?
     var bridge: EventTapCallbackBridge?
@@ -337,8 +364,13 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
     onEscapeHoldStateChanged: @escaping @Sendable (Bool) -> Void,
     onTapInterrupted: @escaping @Sendable (ScreenCleaningEndReason) -> Void
   ) throws {
-    let alreadyRunning = lock.withLock { runtime.isActive }
-    if alreadyRunning {
+    let reserved = lock.withLock { () -> Bool in
+      guard !runtime.isActive && !runtime.isStarting else { return false }
+      runtime.isStarting = true
+      runtime.stopRequestedDuringStart = false
+      return true
+    }
+    guard reserved else {
       throw ScreenCleaningError.alreadyActive
     }
 
@@ -350,17 +382,23 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
     let userInfo = Unmanaged.passRetained(bridge).toOpaque()
 
     guard let port = Self.createEventTapPort(userInfo: userInfo) else {
+      clearStartingFlag()
       Unmanaged<EventTapCallbackBridge>.fromOpaque(userInfo).release()
       throw ScreenCleaningError.eventTapCreationFailed
     }
 
     guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+      clearStartingFlag()
+      CGEvent.tapEnable(tap: port, enable: false)
       CFMachPortInvalidate(port)
       Unmanaged<EventTapCallbackBridge>.fromOpaque(userInfo).release()
       throw ScreenCleaningError.eventTapCreationFailed
     }
 
     bridge.attach(port: port)
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    CGEvent.tapEnable(tap: port, enable: true)
+    CFRunLoopWakeUp(CFRunLoopGetMain())
 
     let terminationObserver = NotificationCenter.default.addObserver(
       forName: NSApplication.willTerminateNotification,
@@ -374,42 +412,76 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
       self?.stop()
     }
 
+    let candidate = RuntimeState(
+      isActive: true,
+      isStarting: false,
+      stopRequestedDuringStart: false,
+      machPort: port,
+      runLoopSource: source,
+      bridge: bridge,
+      retainedBridgePointer: userInfo,
+      terminationObserver: terminationObserver,
+      emergencyRegistryID: emergencyID
+    )
+
     let committed = lock.withLock { () -> Bool in
-      if runtime.isActive {
+      if runtime.stopRequestedDuringStart {
+        runtime = RuntimeState()
         return false
       }
-      runtime.isActive = true
-      runtime.machPort = port
-      runtime.runLoopSource = source
-      runtime.bridge = bridge
-      runtime.retainedBridgePointer = userInfo
-      runtime.terminationObserver = terminationObserver
-      runtime.emergencyRegistryID = emergencyID
+      runtime = candidate
       return true
     }
 
-    guard committed else {
-      NotificationCenter.default.removeObserver(terminationObserver)
-      ScreenCleaningEmergencyTeardownRegistry.shared.unregister(id: emergencyID)
-      bridge.invalidate()
-      CFMachPortInvalidate(port)
-      Unmanaged<EventTapCallbackBridge>.fromOpaque(userInfo).release()
-      throw ScreenCleaningError.alreadyActive
+    if !committed {
+      teardownRuntime(candidate)
     }
-
-    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-    CGEvent.tapEnable(tap: port, enable: true)
-    CFRunLoopWakeUp(CFRunLoopGetMain())
   }
 
   /// 幂等禁用事件拦截端口、移除主运行循环源、失效端口并注销全部退出保护钩子。
   public func stop() {
     let tornDown: RuntimeState = lock.withLock {
+      if runtime.isStarting {
+        runtime.stopRequestedDuringStart = true
+      }
+      let snapshot = runtime
+      runtime.isActive = false
+      runtime.machPort = nil
+      runtime.runLoopSource = nil
+      runtime.bridge = nil
+      runtime.retainedBridgePointer = nil
+      runtime.terminationObserver = nil
+      runtime.emergencyRegistryID = nil
+      return snapshot
+    }
+    teardownRuntime(tornDown)
+  }
+
+  /// 仅当当前活跃回调桥接器仍为指定实例时才执行停用，防止旧会话中断回调误杀新会话。
+  fileprivate func stopIfCurrent(bridge targetBridge: EventTapCallbackBridge) {
+    let tornDown: RuntimeState? = lock.withLock {
+      guard let activeBridge = runtime.bridge, activeBridge === targetBridge else {
+        return nil
+      }
       let snapshot = runtime
       runtime = RuntimeState()
       return snapshot
     }
+    if let tornDown {
+      teardownRuntime(tornDown)
+    }
+  }
 
+  /// 清除启动中的占位标记以允许后续重试启动。
+  private func clearStartingFlag() {
+    lock.withLock {
+      runtime.isStarting = false
+      runtime.stopRequestedDuringStart = false
+    }
+  }
+
+  /// 同步释放拦截端口与运行循环源，并在跨线程调用时将桥接上下文释放延后至主队列。
+  private func teardownRuntime(_ tornDown: RuntimeState) {
     tornDown.bridge?.invalidate()
 
     if let port = tornDown.machPort {
@@ -435,7 +507,14 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
     }
 
     if let pointer = tornDown.retainedBridgePointer {
-      Unmanaged<EventTapCallbackBridge>.fromOpaque(pointer).release()
+      let releaseBox = DeferredBridgeReleaseBox(pointer: pointer, bridge: tornDown.bridge)
+      if Thread.isMainThread {
+        releaseBox.release()
+      } else {
+        DispatchQueue.main.async {
+          releaseBox.release()
+        }
+      }
     }
   }
 
@@ -456,59 +535,5 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
       },
       userInfo: userInfo
     )
-  }
-}
-
-/// 面向真实 macOS 系统的辅助功能与输入监控权限检查及设置跳转实现。
-public struct MacOSScreenCleaningPermissionProvider: ScreenCleaningPermissionChecking {
-  private static let accessibilityPromptOptionKey = "AXTrustedCheckOptionPrompt"  // 触发辅助功能弹窗的选项键名
-
-  /// 初始化原生 macOS 屏幕清洁权限探测实现。
-  public init() {}
-
-  /// 无弹窗检查当前进程的辅助功能与输入监控授权状态。
-  public func currentStatus() -> ScreenCleaningPermissionStatus {
-    ScreenCleaningPermissionStatus(
-      accessibilityGranted: AXIsProcessTrusted(),
-      inputMonitoringGranted: CGPreflightListenEventAccess()
-    )
-  }
-
-  /// 触发系统辅助功能授权引导对话框。
-  public func requestAccessibilityPermission() {
-    let options = [Self.accessibilityPromptOptionKey: true] as CFDictionary
-    _ = AXIsProcessTrustedWithOptions(options)
-  }
-
-  /// 请求系统输入监控权限并返回当前授权结果。
-  @discardableResult
-  public func requestInputMonitoringPermission() -> Bool {
-    CGRequestListenEventAccess()
-  }
-
-  /// 打开系统设置的辅助功能隐私权限界面。
-  @MainActor
-  public func openAccessibilitySettings() {
-    if let primary = ScreenCleaningPermissionStatus.accessibilitySettingsURL,
-      NSWorkspace.shared.open(primary)
-    {
-      return
-    }
-    if let fallback = ScreenCleaningPermissionStatus.accessibilityLegacySettingsURL {
-      NSWorkspace.shared.open(fallback)
-    }
-  }
-
-  /// 打开系统设置的输入监控隐私权限界面。
-  @MainActor
-  public func openInputMonitoringSettings() {
-    if let primary = ScreenCleaningPermissionStatus.inputMonitoringSettingsURL,
-      NSWorkspace.shared.open(primary)
-    {
-      return
-    }
-    if let fallback = ScreenCleaningPermissionStatus.inputMonitoringLegacySettingsURL {
-      NSWorkspace.shared.open(fallback)
-    }
   }
 }

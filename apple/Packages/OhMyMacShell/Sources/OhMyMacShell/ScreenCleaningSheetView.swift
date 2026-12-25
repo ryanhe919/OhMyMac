@@ -42,7 +42,8 @@ public struct ScreenCleaningSheetView: View {
       .padding(.top, 18)
       .padding(.bottom, 18)
     }
-    .frame(width: 490, height: 540)
+    .frame(width: 490)
+    .frame(minHeight: 540)
     .ignoresSafeArea(.container, edges: .top)
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in
@@ -200,11 +201,15 @@ public struct ScreenCleaningSheetView: View {
 
   private var actionFooter: some View {
     let canStart = coordinator.permissionStatus.canInterceptInput
+    let isActive = coordinator.isActive
     return HStack(spacing: 10) {
       if canStart {
         Button {
-          onClose()
+          guard !coordinator.isActive else { return }
           coordinator.startCleaning()
+          if coordinator.isActive {
+            onClose()
+          }
         } label: {
           HStack(spacing: 7) {
             Image(systemName: "sparkles")
@@ -212,6 +217,7 @@ public struct ScreenCleaningSheetView: View {
           }
         }
         .buttonStyle(MacButtonStyle(.primary, wide: true))
+        .disabled(isActive)
       } else {
         Button {
           coordinator.openMissingPermissionSettings()
