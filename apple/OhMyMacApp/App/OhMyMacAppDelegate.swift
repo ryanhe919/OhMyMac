@@ -15,13 +15,14 @@ final class OhMyMacAppDelegate: NSObject, NSApplicationDelegate {
   }
   static var onDidFinishLaunching: (() -> Void)?  // 应用启动完成时触发的后台初始化回调
   static var onWillTerminate: (() -> Void)?  // 应用即将退出时触发的实时监控清理回调
+  static var notificationDelegate: DaemonNotificationCenterDelegate?  // 保持强引用的系统通知中心交互代理实例
 
   /// 应用启动完成后触发已绑定的菜单栏监控与后台保活初始化逻辑。
   func applicationDidFinishLaunching(_ notification: Notification) {
     Self.onDidFinishLaunching?()
   }
 
-  /// 应用即将退出时同步停止实时恶意软件监听流，防止原生句柄或后台线程泄漏。
+  /// 应用即将退出时同步停止实时恶意软件与废纸篓后台监听流，防止原生句柄或后台线程泄漏。
   func applicationWillTerminate(_ notification: Notification) {
     Self.onWillTerminate?()
   }

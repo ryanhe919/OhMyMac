@@ -10,6 +10,9 @@ import SwiftUI
 @main
 struct OhMyMacApp: App {
   private static let mainWindowID = "main-workspace"  // 主工作区窗口组唯一场景标识符
+  static let openMainWindowNotification = Notification.Name(  // 通知中心交互动作请求唤起主工作区窗口的内部通知名
+    "dev.ohmymac.daemon.openMainWindow"
+  )
 
   @NSApplicationDelegateAdaptor(OhMyMacAppDelegate.self) private var appDelegate
 
@@ -20,6 +23,7 @@ struct OhMyMacApp: App {
   @State private var menuBarPreferences: MenuBarPreferences
   @State private var privilegedHelperManager = PrivilegedHelperManager()
   @State private var realtimeCoordinator: RealtimeProtectionCoordinator
+  @State private var daemonCoordinator: BackgroundDaemonCoordinator
   @State private var metricsCoordinator: SystemMetricsCoordinator
   @State private var menuBarStore: MenuBarStore
   @State private var hasActiveWindowOperations = false
@@ -33,10 +37,16 @@ struct OhMyMacApp: App {
     let preferences = MenuBarPreferences()
     let realtime = RealtimeProtectionCoordinator(engine: resolvedEngine)
     let metrics = SystemMetricsCoordinator(engine: resolvedEngine)
+    let daemon = BackgroundDaemonCoordinator(
+      engine: resolvedEngine,
+      metricsCoordinator: metrics,
+      realtimeCoordinator: realtime
+    )
     let store = MenuBarStore(
       engine: resolvedEngine,
       metricsCoordinator: metrics,
-      screenCleaningCoordinator: cleaningCoordinator
+      screenCleaningCoordinator: cleaningCoordinator,
+      daemonCoordinator: daemon
     )
 
     preferences.onCompanionEnabledChanged = { [weak metrics, weak store] enabled in
@@ -50,17 +60,40 @@ struct OhMyMacApp: App {
     OhMyMacAppDelegate.activeKeepRunningPolicy = {
       preferences.shouldKeepRunningInBackground
     }
+    daemon.onOpenWorkspaceTarget = { [weak preferences] target in
+      if let target {
+        preferences?.postNavigationRequest(target: target)
+      }
+      Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+    }
+    daemon.onOpenLeftoverOffer = { [weak store] offer in
+      store?.openLeftoverConfirmSheet(for: offer)
+      Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+    }
+
     let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    OhMyMacAppDelegate.onDidFinishLaunching = { [weak metrics, weak realtime] in
+    OhMyMacAppDelegate.onDidFinishLaunching = { [weak metrics, weak realtime, weak daemon] in
       if preferences.isMenuBarCompanionEnabled {
         metrics?.start()
       }
       if !isRunningTests {
+        OhMyMacAppDelegate.notificationDelegate = DaemonNotificationCenterDelegate.installIfAllowed(
+          responseHandler: { [weak daemon] actionID, userInfo in
+            _ = await daemon?.handleNotificationResponse(
+              actionIdentifier: actionID,
+              userInfo: userInfo
+            )
+          },
+          isRunningUnderTests: false
+        )
         Task { await realtime?.startIfEnabled() }
+        Task { await daemon?.start() }
       }
     }
-    OhMyMacAppDelegate.onWillTerminate = { [weak realtime] in
+    OhMyMacAppDelegate.onWillTerminate = { [weak realtime, weak daemon] in
+      OhMyMacAppDelegate.notificationDelegate = nil
       realtime?.stopForTermination()
+      daemon?.stopForTermination()
     }
 
     self.engine = resolvedEngine
@@ -68,6 +101,7 @@ struct OhMyMacApp: App {
     _screenCleaningCoordinator = State(initialValue: cleaningCoordinator)
     _menuBarPreferences = State(initialValue: preferences)
     _realtimeCoordinator = State(initialValue: realtime)
+    _daemonCoordinator = State(initialValue: daemon)
     _metricsCoordinator = State(initialValue: metrics)
     _menuBarStore = State(initialValue: store)
   }
@@ -84,6 +118,33 @@ struct OhMyMacApp: App {
         onActiveOperationsChange: { hasActiveWindowOperations = $0 }
       )
       .environment(\.locale, localization.effectiveLocale)
+      .sheet(
+        item: Binding(
+          get: {
+            menuBarStore.isPopoverOpen ? nil : menuBarStore.pendingLeftoverOfferForSheet
+          },
+          set: { next in
+            if next == nil { menuBarStore.closeLeftoverConfirmSheet() }
+          }
+        )
+      ) { offer in
+        TrashAppLeftoversConfirmSheet(
+          offer: offer,
+          isCleaning: daemonCoordinator.cleaningOfferID == offer.id,
+          errorMessage: menuBarStore.leftoverSheetError,
+          onConfirm: { selectedIDs in
+            Task {
+              _ = await menuBarStore.confirmCleanLeftovers(
+                offer: offer,
+                selectedArtifactIDs: selectedIDs
+              )
+            }
+          },
+          onCancel: {
+            menuBarStore.closeLeftoverConfirmSheet()
+          }
+        )
+      }
       .task {
         if menuBarPreferences.isMenuBarCompanionEnabled {
           metricsCoordinator.start()
@@ -126,6 +187,7 @@ struct OhMyMacApp: App {
         menuBarPreferences: menuBarPreferences,
         privilegedHelperManager: privilegedHelperManager,
         realtimeCoordinator: realtimeCoordinator,
+        daemonCoordinator: daemonCoordinator,
         onOpenUpdateSheet: {
           NotificationCenter.default.post(
             name: RootSplitView.openUpdateSheetNotification,
@@ -135,6 +197,24 @@ struct OhMyMacApp: App {
       )
       .environment(\.locale, localization.effectiveLocale)
       .background(SettingsWindowChrome())
+    }
+  }
+
+  /// 激活应用并将现有主工作区窗口置于最前，若主窗口已关闭则发出重开主窗口内部通知。
+  @MainActor
+  private static func activateOrRequestMainWindow(mainWindowID: String) {
+    NSApp.activate(ignoringOtherApps: true)
+    if let existing = NSApp.windows.first(where: { window in
+      guard window.canBecomeMain, !(window is NSPanel) else { return false }
+      guard window.isVisible || window.isMiniaturized else { return false }
+      return (window.identifier?.rawValue ?? "").contains(mainWindowID)
+    }) {
+      if existing.isMiniaturized {
+        existing.deminiaturize(nil)
+      }
+      existing.makeKeyAndOrderFront(nil)
+    } else {
+      NotificationCenter.default.post(name: openMainWindowNotification, object: nil)
     }
   }
 }

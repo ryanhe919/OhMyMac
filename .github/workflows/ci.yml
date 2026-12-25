@@ -299,7 +299,7 @@ jobs:
         working-directory: apple/Packages/OhMyMacCore
         run: |
           swift test --enable-code-coverage \
-            --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RealtimeProtectionUnitTests|RemoteCloudAPIClientTests|MailCleanupUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+            --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RealtimeProtectionUnitTests|BackgroundDaemonUnitTests|RemoteCloudAPIClientTests|MailCleanupUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
           COV_JSON="$(swift test --show-codecov-path)"
           if [[ -f "$COV_JSON" ]]; then
             python3 - "$COV_JSON" >> "$GITHUB_STEP_SUMMARY" <<'PY'
@@ -309,7 +309,7 @@ jobs:
           print(f"- **OhMyMacCore Line Coverage**: `{totals['percent']:.2f}%` ({totals['covered']}/{totals['count']})")
           PY
           fi
-          swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RealtimeProtectionSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests|MailCleanupSecurityTests|MailCleanupProtocolAndOAuthTests"
+          swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RealtimeProtectionSecurityTests|BackgroundDaemonSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests|MailCleanupSecurityTests|MailCleanupProtocolAndOAuthTests"
           swift test --filter "CoreE2ETests"
           swift test --filter "CoreStressTests"
 

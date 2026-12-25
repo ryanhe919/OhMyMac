@@ -23,6 +23,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   public let cloudMock = MockCloudState()
   public let metricsMock = MockMetricsState()
   public let browserCareMock = MockBrowserCareState()
+  public let daemonMock = MockDaemonState()
   let mockItems: [SoftwareItem]
   let mockHealth: CoreHealthInfo
   var mockCleanupConfig: CleanupConfig
@@ -127,6 +128,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
       self.realtimeProtectionMock.configureEmpty()
       self.cloudMock.configureEmpty()
       self.browserCareMock.configureEmpty()
+      self.daemonMock.configureEmpty()
     case .longNames:
       self.init(
         items: Self.longNameItems,

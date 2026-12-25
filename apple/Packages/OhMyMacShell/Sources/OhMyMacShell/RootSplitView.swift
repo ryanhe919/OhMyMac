@@ -444,6 +444,8 @@ public struct RootSplitView: View {
       cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
     } else if section == .software && (normalized == "software" || normalized == "updates") {
       softwareStore.mode = .updates
+    } else if section == .software && normalized == "applications" {
+      softwareStore.mode = .allApps
     } else if section == .performance
       && (normalized == "browser_care" || normalized == "browsercare")
     {

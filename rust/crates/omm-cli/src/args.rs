@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::args_daemon::DaemonCommand;
 use crate::args_mail::MailCommand;
 use crate::args_protect::{ProtectCommand, QuarantineCommand};
 
@@ -125,6 +126,11 @@ pub enum Command {
     BrowserCare {
         #[command(subcommand)]
         action: BrowserCareCommand,
+    },
+    /// Background health alerts, Trash .app leftover offers, and read-only scheduled tasks
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonCommand,
     },
 }
 

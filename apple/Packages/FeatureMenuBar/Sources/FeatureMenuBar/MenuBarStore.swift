@@ -17,11 +17,14 @@ public final class MenuBarStore {
   public let engine: any OhMyMacEngineProtocol
   public let metricsCoordinator: SystemMetricsCoordinator
   public let screenCleaningCoordinator: ScreenCleaningCoordinator?
+  public let daemonCoordinator: BackgroundDaemonCoordinator?
   public let externalVolumeService: ExternalVolumeUtilityService
 
   public var selectedCard: MenuBarCardKind?
   public private(set) var isPopoverOpen = false
   public private(set) var feedbackBanner: MenuBarFeedbackBanner?
+  public private(set) var pendingLeftoverOfferForSheet: TrashAppLeftoverOffer?
+  public private(set) var leftoverSheetError: String?
 
   public private(set) var protectionSummary: MenuBarProtectionSummary
   public private(set) var isLoadingProtection = false
@@ -51,11 +54,12 @@ public final class MenuBarStore {
   private var protectionTask: Task<Void, Never>?
   private var protectionGeneration: UInt64 = 0
 
-  /// 使用核心引擎、指标协调器、外置卷服务与可选测试依赖初始化菜单栏状态容器。
+  /// 使用核心引擎、指标协调器、后台守护协调器、外置卷服务与可选测试依赖初始化菜单栏状态容器。
   public init(
     engine: any OhMyMacEngineProtocol,
     metricsCoordinator: SystemMetricsCoordinator,
     screenCleaningCoordinator: ScreenCleaningCoordinator? = nil,
+    daemonCoordinator: BackgroundDaemonCoordinator? = nil,
     externalVolumeService: ExternalVolumeUtilityService? = nil,
     initialProtectionSummary: MenuBarProtectionSummary = MenuBarProtectionSummary(),
     initialSelectedCard: MenuBarCardKind? = nil,
@@ -65,6 +69,7 @@ public final class MenuBarStore {
     self.engine = engine
     self.metricsCoordinator = metricsCoordinator
     self.screenCleaningCoordinator = screenCleaningCoordinator
+    self.daemonCoordinator = daemonCoordinator
     self.externalVolumeService =
       externalVolumeService ?? ExternalVolumeUtilityService(engine: engine)
     self.protectionSummary = initialProtectionSummary
@@ -124,15 +129,22 @@ public final class MenuBarStore {
   public var hasActiveMutation: Bool {
     isFreeingRam || isEmptyingTrash || !busyVolumePaths.isEmpty
       || metricsCoordinator.isRunningSpeedTest || isRunningBrowserCareAction
+      || daemonCoordinator?.cleaningOfferID != nil
+      || daemonCoordinator?.runningTaskKind != nil
   }
 
-  /// 结合磁盘、内存与电池实时健康度计算系统顶栏图标及轻微告警圆点指示。
+  /// 结合磁盘、内存、电池与后台守护告警健康度计算系统顶栏图标及轻微告警圆点指示。
   public var statusBarIndicator: MenuBarStatusBarIndicator {
+    let daemonWarning =
+      daemonCoordinator?.hasElevatedWarning == true
+      || (daemonCoordinator?.trashLeftoverOffers.isEmpty == false)
     guard let snapshot else {
       return MenuBarStatusBarIndicator(
-        hasWarning: false,
+        hasWarning: daemonWarning,
         symbolName: "gauge.with.dots.needle.67percent",
-        accessibilityLabel: L10n.tr("menubar.statusIcon.healthy")
+        accessibilityLabel: daemonWarning
+          ? L10n.tr("menubar.statusIcon.attention")
+          : L10n.tr("menubar.statusIcon.healthy")
       )
     }
     let ramWarning = snapshot.memory.pressure == .warning || snapshot.memory.pressure == .critical
@@ -145,7 +157,7 @@ public final class MenuBarStore {
       snapshot.battery.isAvailable
       && !snapshot.battery.isPluggedIn
       && (snapshot.battery.chargePercent ?? 100) <= Self.lowBatteryWarningPercent
-    let hasWarning = ramWarning || diskLow || smartWarning || lowBattery
+    let hasWarning = ramWarning || diskLow || smartWarning || lowBattery || daemonWarning
     return MenuBarStatusBarIndicator(
       hasWarning: hasWarning,
       symbolName: "gauge.with.dots.needle.67percent",
@@ -171,13 +183,16 @@ public final class MenuBarStore {
     return Array((snapshot?.cpu.topProcesses ?? []).prefix(Self.topProcessLimit))
   }
 
-  /// 响应菜单栏面板展开事件，切换至 1.5 秒高频采样并按需触发保护摘要刷新。
+  /// 响应菜单栏面板展开事件，切换至 1.5 秒高频采样并立即刷新后台守护告警、废纸篓提议与保护摘要。
   public func handlePopoverOpen() {
     isPopoverOpen = true
     metricsCoordinator.setSamplingMode(.activePopover)
     metricsCoordinator.start()
     if !protectionSummary.isLoaded {
       startProtectionRefresh()
+    }
+    if let daemonCoordinator {
+      Task { await daemonCoordinator.refreshState() }
     }
   }
 
@@ -222,9 +237,10 @@ public final class MenuBarStore {
     selectedCard = nil
   }
 
-  /// 手动立即刷新实时系统指标快照与当前详情页依赖数据。
+  /// 手动立即刷新实时系统指标快照、后台守护告警提议与当前详情页依赖数据。
   public func refreshAll() async {
     _ = await metricsCoordinator.refreshNow()
+    await daemonCoordinator?.refreshState()
     if snapshot?.trashTotalBytes == 0 {
       postEmptyTrashClearedAt = nil
     }
@@ -269,6 +285,72 @@ public final class MenuBarStore {
   /// 清除当前展示的顶部执行反馈横幅。
   public func dismissFeedback() {
     feedbackBanner = nil
+  }
+
+  /// 打开指定废纸篓 `.app` 卸载残留提议的二次确认清理弹窗。
+  public func openLeftoverConfirmSheet(for offer: TrashAppLeftoverOffer) {
+    leftoverSheetError = nil
+    pendingLeftoverOfferForSheet = offer
+  }
+
+  /// 关闭当前展示的废纸篓 `.app` 卸载残留确认清理弹窗。
+  public func closeLeftoverConfirmSheet() {
+    leftoverSheetError = nil
+    pendingLeftoverOfferForSheet = nil
+  }
+
+  /// 确认并将选定的废纸篓应用关联残留安全移入废纸篓；全部失败时保留弹窗并展示内联错误。
+  @discardableResult
+  public func confirmCleanLeftovers(
+    offer: TrashAppLeftoverOffer,
+    selectedArtifactIDs: Set<String>
+  ) async -> TrashLeftoverCleanupResult? {
+    guard let daemonCoordinator else { return nil }
+    leftoverSheetError = nil
+    let outcome = await daemonCoordinator.cleanTrashAppLeftovers(
+      offer: offer,
+      selectedArtifactIDs: selectedArtifactIDs
+    )
+    if outcome.removedCount == 0 && outcome.skippedOrFailedCount > 0 {
+      leftoverSheetError =
+        outcome.failureMessages.first
+        ?? daemonCoordinator.lastFeedbackMessage
+        ?? L10n.tr(
+          "daemon.trashCleanup.allFailed",
+          offer.appName,
+          Int64(outcome.skippedOrFailedCount)
+        )
+      return outcome
+    }
+    pendingLeftoverOfferForSheet = nil
+    leftoverSheetError = nil
+    if let feedback = daemonCoordinator.lastFeedbackMessage {
+      let tone: MenuBarFeedbackTone =
+        outcome.skippedOrFailedCount == 0
+        ? .success
+        : (outcome.removedCount > 0 ? .warning : .error)
+      publishFeedback(tone: tone, message: feedback)
+    }
+    return outcome
+  }
+
+  /// 忽略指定的废纸篓应用卸载残留提议。
+  public func dismissLeftoverOffer(_ offer: TrashAppLeftoverOffer) async {
+    await daemonCoordinator?.dismissTrashAppLeftoverOffer(id: offer.id)
+  }
+
+  /// 对无响应应用健康告警执行快捷强制退出并同步发布菜单栏反馈横幅。
+  public func forceQuitHungAlert(_ alert: HealthAlertEvent) async {
+    guard let daemonCoordinator else { return }
+    let ok = await daemonCoordinator.forceQuitHungApp(alert: alert)
+    if let feedback = daemonCoordinator.lastFeedbackMessage {
+      publishFeedback(tone: ok ? .success : .error, message: feedback)
+    }
+  }
+
+  /// 确认并忽略指定的后台健康告警。
+  public func dismissHealthAlert(_ alert: HealthAlertEvent) async {
+    await daemonCoordinator?.acknowledgeHealthAlert(id: alert.id)
   }
 
   /// 取消当前详情页懒加载任务并推进代际号，确保句柄及时释放且旧结果不回写。

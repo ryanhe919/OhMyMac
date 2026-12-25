@@ -377,7 +377,7 @@ extension RustOhMyMacEngine {
   }
 
   /// 将 FFI 关联文件条目映射为领域关联文件模型
-  private static func mapArtifact(_ raw: FfiAssociatedArtifact) -> AssociatedArtifact {
+  static func mapArtifact(_ raw: FfiAssociatedArtifact) -> AssociatedArtifact {
     AssociatedArtifact(
       id: raw.id,
       path: raw.path,

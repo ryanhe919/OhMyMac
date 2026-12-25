@@ -5,6 +5,9 @@ mod launch_items;
 mod orphan_scanner;
 mod path_matching;
 mod storage_inspector;
+mod trash_fsevents_macos;
+mod trash_watcher;
+mod trash_watcher_pipeline;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -16,6 +19,14 @@ use omm_domain::{
 use serde::{Deserialize, Serialize};
 
 use crate::path_matching::home_dir;
+
+pub use trash_watcher::{
+    inspect_trashed_app_leftovers, inspect_trashed_app_leftovers_in_trash,
+    scan_live_installed_apps_in_dir,
+};
+pub use trash_watcher_pipeline::{
+    InstalledPeersProvider, TrashAppWatcherConfig, TrashAppWatcherHandle, TrashOfferCallback,
+};
 
 /// 待卸载目标软件及其可清理关联文件与受保护跳过路径清单。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +97,23 @@ impl UninstallerService {
             self.guard.as_ref(),
             item,
             installed_peers,
+        )
+    }
+
+    /// 在显式指定主目录与系统资源库开关的前提下分析目标应用的关联文件与存储占用。
+    pub fn inspect_app_storage_with_peers_in_home(
+        &self,
+        item: &SoftwareItem,
+        installed_peers: &[SoftwareItem],
+        home_dir: &Path,
+        include_system_library: bool,
+    ) -> AppStorageBreakdown {
+        storage_inspector::inspect_app_storage_with_peers_in_home(
+            self.guard.as_ref(),
+            item,
+            installed_peers,
+            Some(home_dir),
+            include_system_library,
         )
     }
 

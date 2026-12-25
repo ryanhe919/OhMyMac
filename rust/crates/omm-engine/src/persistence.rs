@@ -10,7 +10,7 @@ use omm_domain::{
 
 use crate::OhMyMacEngine;
 
-const SNAPSHOT_KEY_SOFTWARE: &str = "software_inventory"; // 已安装软件扫描结果持久化缓存键名
+pub(crate) const SNAPSHOT_KEY_SOFTWARE: &str = "software_inventory"; // 已安装软件扫描结果持久化缓存键名
 const SNAPSHOT_KEY_DEEP_CLEANUP: &str = "deep_cleanup_report"; // 深度清理扫描报告持久化缓存键名
 
 impl OhMyMacEngine {

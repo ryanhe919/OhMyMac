@@ -20,6 +20,7 @@ public struct MacSettingsView: View {
   @State private var menuBarPreferences: MenuBarPreferences
   @State private var privilegedHelperManager: PrivilegedHelperManager
   @State private var realtimeCoordinator: RealtimeProtectionCoordinator?
+  @State private var daemonCoordinator: BackgroundDaemonCoordinator?
   private let engine: (any OhMyMacEngineProtocol)?
   private let health: CoreHealthInfo?
   private let hasActiveOperations: @MainActor () -> Bool
@@ -36,11 +37,15 @@ public struct MacSettingsView: View {
     menuBarPreferences: MenuBarPreferences? = nil,
     privilegedHelperManager: PrivilegedHelperManager? = nil,
     realtimeCoordinator: RealtimeProtectionCoordinator? = nil,
+    daemonCoordinator: BackgroundDaemonCoordinator? = nil,
     onOpenUpdateSheet: (() -> Void)? = nil
   ) {
     self.engine = engine
     _realtimeCoordinator = State(
       initialValue: realtimeCoordinator ?? engine.map { RealtimeProtectionCoordinator(engine: $0) }
+    )
+    _daemonCoordinator = State(
+      initialValue: daemonCoordinator ?? engine.map { BackgroundDaemonCoordinator(engine: $0) }
     )
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
@@ -98,6 +103,10 @@ public struct MacSettingsView: View {
           SettingsPrivilegedHelperSection(manager: privilegedHelperManager)
           if let realtimeCoordinator {
             SettingsRealtimeProtectionSection(coordinator: realtimeCoordinator)
+          }
+          if let daemonCoordinator {
+            SettingsHealthAlertsSection(coordinator: daemonCoordinator)
+            SettingsScheduledTasksSection(coordinator: daemonCoordinator)
           }
           if let engine {
             SettingsSmartCareSection(engine: engine)
