@@ -18,6 +18,7 @@ struct OhMyMacApp: App {
   @State private var screenCleaningOverlayController: ScreenCleaningOverlayController
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
   @State private var menuBarPreferences: MenuBarPreferences
+  @State private var privilegedHelperManager = PrivilegedHelperManager()
   @State private var metricsCoordinator: SystemMetricsCoordinator
   @State private var menuBarStore: MenuBarStore
   @State private var hasActiveWindowOperations = false
@@ -112,6 +113,7 @@ struct OhMyMacApp: App {
         health: engine.health(),
         hasActiveOperations: { hasActiveWindowOperations || menuBarStore.hasActiveMutation },
         menuBarPreferences: menuBarPreferences,
+        privilegedHelperManager: privilegedHelperManager,
         onOpenUpdateSheet: {
           NotificationCenter.default.post(
             name: RootSplitView.openUpdateSheetNotification,

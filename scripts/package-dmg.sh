@@ -5,6 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" # 仓库根目录路径
 ENTITLEMENTS_PATH="$ROOT_DIR/apple/OhMyMacApp/Resources/OhMyMac.entitlements" # 应用签名权限文件路径
+HELPER_ENTITLEMENTS_PATH="$ROOT_DIR/apple/OhMyMacPrivilegedHelper/Resources/OhMyMacPrivilegedHelper.entitlements" # 特权 XPC 助手签名权限文件路径
 
 # 输出脚本使用帮助与环境变量说明
 usage() {
@@ -33,23 +34,69 @@ validate_semver() {
   fi
 }
 
-# 对构建完成的 OhMyMac.app 执行签名与完整性验证
+# 按 Developer ID 或 Ad-hoc 模式对单个内嵌二进制执行代码签名
+sign_single_binary() {
+  local target_path="$1"
+  local identity="$2"
+  local identifier="${3:-}"
+  local entitlements="${4:-}"
+  local args=(--force)
+
+  if [[ "$identity" != "-" ]]; then
+    args+=(--options runtime --timestamp)
+  fi
+  if [[ -n "$identifier" ]]; then
+    args+=(--identifier "$identifier")
+  fi
+  if [[ -n "$entitlements" ]]; then
+    args+=(--entitlements "$entitlements")
+  fi
+  args+=(--sign "$identity" "$target_path")
+  codesign "${args[@]}"
+}
+
+# 自内而外对内嵌特权助手、辅助命令行工具与动态库执行独立代码签名
+sign_nested_binaries() {
+  local app_path="$1"
+  local identity="$2"
+  local helper_bin="$app_path/Contents/Library/HelperTools/OhMyMacPrivilegedHelper"
+  local omm_bin="$app_path/Contents/Helpers/omm"
+  local frameworks_dir="$app_path/Contents/Frameworks"
+
+  if [[ -f "$helper_bin" ]]; then
+    sign_single_binary "$helper_bin" "$identity" "dev.ohmymac.app.helper" "$HELPER_ENTITLEMENTS_PATH"
+  fi
+  if [[ -f "$omm_bin" ]]; then
+    sign_single_binary "$omm_bin" "$identity"
+  fi
+  if [[ -d "$frameworks_dir" ]]; then
+    local nested_item
+    while IFS= read -r -d '' nested_item; do
+      sign_single_binary "$nested_item" "$identity"
+    done < <(find "$frameworks_dir" -maxdepth 2 \( -name '*.dylib' -o -name '*.framework' \) -print0)
+  fi
+}
+
+# 对构建完成的 OhMyMac.app 及内嵌特权助手执行自内而外代码签名与严格验证
 sign_app_bundle() {
   local app_path="$1"
+  local helper_bin="$app_path/Contents/Library/HelperTools/OhMyMacPrivilegedHelper"
+  local identity="-"
+
   if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
-    echo "==> Signing OhMyMac.app with Developer ID: $DEVELOPER_ID_APPLICATION"
-    codesign --force --deep --options runtime --timestamp \
-      --entitlements "$ENTITLEMENTS_PATH" \
-      --sign "$DEVELOPER_ID_APPLICATION" \
-      "$app_path"
+    identity="$DEVELOPER_ID_APPLICATION"
+    echo "==> Signing OhMyMac.app inside-out with Developer ID: $identity"
   else
-    echo "==> Signing OhMyMac.app with Ad-hoc signature"
-    codesign --force --deep \
-      --entitlements "$ENTITLEMENTS_PATH" \
-      --sign - \
-      "$app_path"
+    echo "==> Signing OhMyMac.app inside-out with Ad-hoc signature"
   fi
-  codesign --verify --deep --strict --verbose=2 "$app_path"
+
+  sign_nested_binaries "$app_path" "$identity"
+  sign_single_binary "$app_path" "$identity" "" "$ENTITLEMENTS_PATH"
+
+  if [[ -f "$helper_bin" ]]; then
+    codesign --verify --strict --verbose=2 "$helper_bin"
+  fi
+  codesign --verify --strict --verbose=2 "$app_path"
 }
 
 # 对 DMG 安装包执行可选的 Developer ID 签名与 Apple 公证装订

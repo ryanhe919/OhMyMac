@@ -56,18 +56,32 @@ def _check_swift_unsafe_ops(errors: list[str]) -> None:
 
 
 def _check_apple_security_manifests(errors: list[str]) -> None:
-  """校验 macOS Entitlements 与 Info.plist 满足最小权限及传输安全基线。"""
-  entitlements = REPO_ROOT / "apple/OhMyMacApp/Resources/OhMyMac.entitlements"
-  if entitlements.exists():
-    content = entitlements.read_text(encoding="utf-8")
+  """校验主应用与特权助手的 Entitlements 与 Info.plist 满足最小权限及传输安全基线。"""
+  entitlement_paths = (
+      REPO_ROOT / "apple/OhMyMacApp/Resources/OhMyMac.entitlements",
+      REPO_ROOT / "apple/OhMyMacPrivilegedHelper/Resources/OhMyMacPrivilegedHelper.entitlements",
+  )
+  for ent_path in entitlement_paths:
+    if not ent_path.exists():
+      continue
+    rel = ent_path.relative_to(REPO_ROOT)
+    content = ent_path.read_text(encoding="utf-8")
     for key in FORBIDDEN_ENTITLEMENTS:
       if key in content:
-        errors.append(f"apple/OhMyMacApp/Resources/OhMyMac.entitlements: 禁止启用高危权限 '{key}'")
-  info_plist = REPO_ROOT / "apple/OhMyMacApp/Resources/Info.plist"
-  if info_plist.exists():
-    content = info_plist.read_text(encoding="utf-8")
-    if "NSAllowsArbitraryLoads" in content:
-      errors.append("apple/OhMyMacApp/Resources/Info.plist: 禁止全局禁用 ATS (NSAllowsArbitraryLoads)")
+        errors.append(f"{rel}: 禁止启用高危权限 '{key}'")
+    if ent_path.name == "OhMyMacPrivilegedHelper.entitlements":
+      if "com.apple.security.get-task-allow" in content:
+        errors.append(f"{rel}: 特权 XPC 助手禁止启用调试权限 'com.apple.security.get-task-allow'")
+  info_plist_paths = (
+      REPO_ROOT / "apple/OhMyMacApp/Resources/Info.plist",
+      REPO_ROOT / "apple/OhMyMacPrivilegedHelper/Resources/Info.plist",
+  )
+  for plist_path in info_plist_paths:
+    if not plist_path.exists():
+      continue
+    rel = plist_path.relative_to(REPO_ROOT)
+    if "NSAllowsArbitraryLoads" in plist_path.read_text(encoding="utf-8"):
+      errors.append(f"{rel}: 禁止全局禁用 ATS (NSAllowsArbitraryLoads)")
 
 
 def _check_workflow_permissions(errors: list[str]) -> None:

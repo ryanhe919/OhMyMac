@@ -18,6 +18,7 @@ public struct MacSettingsView: View {
   @State private var isShowingFDAGuide = false
   @State private var localization: LocalizationStore
   @State private var menuBarPreferences: MenuBarPreferences
+  @State private var privilegedHelperManager: PrivilegedHelperManager
   private let engine: (any OhMyMacEngineProtocol)?
   private let health: CoreHealthInfo?
   private let hasActiveOperations: @MainActor () -> Bool
@@ -32,6 +33,7 @@ public struct MacSettingsView: View {
     hasActiveOperations: @escaping @MainActor () -> Bool = { false },
     localization: LocalizationStore = .shared,
     menuBarPreferences: MenuBarPreferences? = nil,
+    privilegedHelperManager: PrivilegedHelperManager? = nil,
     onOpenUpdateSheet: (() -> Void)? = nil
   ) {
     self.engine = engine
@@ -39,6 +41,9 @@ public struct MacSettingsView: View {
     _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
     _localization = State(initialValue: localization)
     _menuBarPreferences = State(initialValue: menuBarPreferences ?? MenuBarPreferences())
+    _privilegedHelperManager = State(
+      initialValue: privilegedHelperManager ?? PrivilegedHelperManager()
+    )
     self.health = health ?? engine?.health()
     self.hasActiveOperations = hasActiveOperations
     self.onOpenUpdateSheet = onOpenUpdateSheet
@@ -85,6 +90,7 @@ public struct MacSettingsView: View {
           SettingsMenuBarSection(preferences: menuBarPreferences)
           updateSection
           permissionSection
+          SettingsPrivilegedHelperSection(manager: privilegedHelperManager)
           if let engine {
             SettingsSmartCareSection(engine: engine)
             SettingsIgnoreListSection(engine: engine)
