@@ -661,6 +661,7 @@ dependencies = [
  "omm-cloud",
  "omm-domain",
  "omm-extensions",
+ "omm-mail",
  "omm-maintenance",
  "omm-protection",
  "omm-providers",
@@ -698,6 +699,16 @@ dependencies = [
  "thiserror",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "omm-mail"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "omm-domain",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

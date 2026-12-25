@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::args_mail::MailCommand;
 use crate::args_protect::{ProtectCommand, QuarantineCommand};
 
 /// OhMyMac 命令行工具顶层参数定义。
@@ -114,6 +115,11 @@ pub enum Command {
     Cloud {
         #[command(subcommand)]
         action: CloudCommand,
+    },
+    /// Universal IMAPS email cleanup presets, header-only local analysis, and RFC 8058 unsubscribe validation
+    Mail {
+        #[command(subcommand)]
+        action: MailCommand,
     },
     /// Chromium Browser Care Native Messaging host, manifest setup, telemetry status, and tab cleanup actions
     BrowserCare {

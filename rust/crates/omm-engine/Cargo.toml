@@ -11,6 +11,7 @@ omm-cleanup.workspace = true
 omm-cloud.workspace = true
 omm-domain.workspace = true
 omm-extensions.workspace = true
+omm-mail.workspace = true
 omm-maintenance.workspace = true
 omm-protection.workspace = true
 omm-providers.workspace = true

@@ -6,6 +6,7 @@ mod cloud;
 mod clutter;
 mod error;
 mod extensions;
+mod mail;
 mod maintenance;
 mod malware;
 mod metrics;
@@ -44,6 +45,13 @@ pub use clutter::{
 pub use error::DomainError;
 pub use extensions::{
     ExtensionCategory, ExtensionInventory, ExtensionItem, ExtensionScope, ExtensionToggleResult,
+};
+pub use mail::{
+    DEFAULT_MAIL_FORGOTTEN_MIN_AGE_DAYS, DEFAULT_MAIL_LARGE_ATTACHMENT_MIN_BYTES,
+    DEFAULT_MAIL_MAX_MESSAGES, DEFAULT_MAIL_PROMOTION_MIN_AGE_DAYS, HARD_MAIL_MAX_MESSAGES,
+    MailAnalysisReport, MailAttachmentMeta, MailAuthKind, MailCategory, MailCategorySummary,
+    MailClassifiedMessage, MailCleanupActionKind, MailHeaderEnvelope, MailProviderPresetKind,
+    MailScanConfig, MailSenderGroup, MailServerConfig, MailServerPreset, MailUnsubscribeTarget,
 };
 pub use maintenance::{
     MaintenanceLogEvent, MaintenanceOverview, MaintenanceRiskLevel, MaintenanceRunReport,

@@ -5,6 +5,7 @@ mod conversions_cleanup;
 mod conversions_cloud;
 mod conversions_clutter;
 mod conversions_extensions;
+mod conversions_mail;
 mod conversions_maintenance;
 mod conversions_malware;
 mod conversions_metrics;
@@ -23,6 +24,7 @@ mod handle_browser_care;
 mod handle_cloud;
 mod handle_clutter;
 mod handle_extensions;
+mod handle_mail;
 mod handle_malware;
 mod handle_metrics;
 mod handle_privacy;
@@ -37,6 +39,7 @@ mod models_cleanup;
 mod models_cloud;
 mod models_clutter;
 mod models_extensions;
+mod models_mail;
 mod models_maintenance;
 mod models_malware;
 mod models_metrics;
@@ -75,6 +78,12 @@ pub use models_clutter::{
 pub use models_extensions::{
     FfiExtensionCategory, FfiExtensionInventory, FfiExtensionItem, FfiExtensionScope,
     FfiExtensionToggleResult,
+};
+pub use models_mail::{
+    FfiMailAnalysisReport, FfiMailAttachmentMeta, FfiMailAuthKind, FfiMailCategory,
+    FfiMailCategorySummary, FfiMailClassifiedMessage, FfiMailCleanupActionKind,
+    FfiMailHeaderEnvelope, FfiMailProviderPresetKind, FfiMailScanConfig, FfiMailSenderGroup,
+    FfiMailServerConfig, FfiMailServerPreset, FfiMailUnsubscribeTarget,
 };
 pub use models_maintenance::{
     FfiMaintenanceLogEvent, FfiMaintenanceOverview, FfiMaintenanceRiskLevel,

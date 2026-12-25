@@ -64,6 +64,7 @@ public struct RootSplitView: View {
     clutterStore: ClutterStore? = nil,
     spaceLensStore: SpaceLensStore? = nil,
     cloudStore: CloudCleanupStore? = nil,
+    mailStore: MailCleanupStore? = nil,
     performanceStore: PerformanceStore? = nil,
     protectionStore: ProtectionStore? = nil,
     realtimeCoordinator: RealtimeProtectionCoordinator? = nil,
@@ -88,7 +89,9 @@ public struct RootSplitView: View {
     _cleanupStore = State(initialValue: cleanupStore ?? CleanupStore(engine: engine))
     _clutterStore = State(initialValue: clutterStore ?? ClutterStore(engine: engine))
     _spaceLensStore = State(initialValue: spaceLensStore ?? SpaceLensStore(engine: engine))
-    _cloudStore = State(initialValue: cloudStore ?? CloudCleanupStore(engine: engine))
+    _cloudStore = State(
+      initialValue: cloudStore ?? CloudCleanupStore(engine: engine, mailStore: mailStore)
+    )
     _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
     _protectionStore = State(
       initialValue: protectionStore

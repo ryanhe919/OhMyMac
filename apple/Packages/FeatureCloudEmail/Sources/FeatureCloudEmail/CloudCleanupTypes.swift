@@ -5,18 +5,20 @@ import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
-/// 标识云盘工作台顶部的本地云盘分析与第三方云端直连双工作区切换模式。
+/// 标识云盘与邮箱工作台顶部的本地云盘、云端直连与邮箱清理三工作区切换模式。
 public enum CloudWorkspaceMode: String, CaseIterable, Identifiable, Sendable, Hashable {
   case localDrives
   case cloudDirect
+  case emailCleanup
 
   public var id: String { rawValue }
 
-  /// 返回云盘工作区模式的本地化分段导航标题。
+  /// 返回云盘与邮箱工作区模式的本地化分段导航标题。
   public var displayName: String {
     switch self {
     case .localDrives: L10n.tr("cloud.mode.localDrives")
     case .cloudDirect: L10n.tr("cloud.mode.cloudDirect")
+    case .emailCleanup: L10n.tr("cloud.mode.emailCleanup")
     }
   }
 }
@@ -248,6 +250,21 @@ extension CloudProviderKind {
     case .dropbox: OhMyMacTheme.caskViolet
     case .box: OhMyMacTheme.brewAmber
     case .otherFileProvider: OhMyMacTheme.detail
+    }
+  }
+}
+
+extension MailProviderPresetKind {
+  /// 返回邮箱服务商预设在卡片与发件人列表中统一使用的主题强调色。
+  public var mailThemeTint: Color {
+    switch self {
+    case .iCloud: OhMyMacTheme.accentBlue
+    case .outlook: OhMyMacTheme.storeIndigo
+    case .qqMail: OhMyMacTheme.safeEmerald
+    case .netEase163: OhMyMacTheme.dangerCoral
+    case .gmailAppPassword: OhMyMacTheme.brewAmber
+    case .gmailOAuthByo: OhMyMacTheme.caskViolet
+    case .customImap: OhMyMacTheme.detail
     }
   }
 }
