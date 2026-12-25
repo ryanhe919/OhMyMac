@@ -5,6 +5,22 @@ import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
+/// 标识云盘工作台顶部的本地云盘分析与第三方云端直连双工作区切换模式。
+public enum CloudWorkspaceMode: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case localDrives
+  case cloudDirect
+
+  public var id: String { rawValue }
+
+  /// 返回云盘工作区模式的本地化分段导航标题。
+  public var displayName: String {
+    switch self {
+    case .localDrives: L10n.tr("cloud.mode.localDrives")
+    case .cloudDirect: L10n.tr("cloud.mode.cloudDirect")
+    }
+  }
+}
+
 /// 定义按云盘提供方筛选列表条目的过滤选项。
 public enum CloudProviderFilter: String, CaseIterable, Identifiable, Sendable, Hashable {
   case all
@@ -208,6 +224,17 @@ public enum CloudFormatting {
       return L10n.tr("cloud.age.today")
     }
     return L10n.tr("cloud.age.days", Int64(days))
+  }
+}
+
+extension RemoteCloudProvider {
+  /// 返回第三方云盘直连提供方在工作台卡片与文件列表中统一使用的主题强调色。
+  public var remoteThemeTint: Color {
+    switch self {
+    case .googleDrive: OhMyMacTheme.safeEmerald
+    case .oneDrive: OhMyMacTheme.storeIndigo
+    case .dropbox: OhMyMacTheme.caskViolet
+    }
   }
 }
 

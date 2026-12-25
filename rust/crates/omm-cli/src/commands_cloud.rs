@@ -6,15 +6,18 @@ use omm_domain::{CloudProviderKind, CloudScanReport, CloudScanRequest};
 use omm_engine::OhMyMacEngine;
 
 use crate::args::{CloudCommand, CloudScanArgs};
+use crate::commands_remote_cloud::{run_cloud_analyze_remote, run_cloud_oauth_providers};
 use crate::output::{format_bytes, print_json_result, truncate};
 
 const CLOUD_TABLE_WIDTH: usize = 112; // 云盘扫描结果表格分隔线宽度
 const BYTES_PER_MIB: u64 = 1024 * 1024; // 兆字节换算为字节的乘数
 
-/// 路由执行 `omm cloud scan` 子命令。
+/// 路由执行 `omm cloud` 各类本地扫描与第三方云盘直连分析子命令。
 pub async fn run_cloud(engine: &OhMyMacEngine, action: CloudCommand, json: bool) -> ExitCode {
     match action {
         CloudCommand::Scan(args) => run_cloud_scan(engine, args, json).await,
+        CloudCommand::OauthProviders => run_cloud_oauth_providers(engine, json),
+        CloudCommand::AnalyzeRemote(args) => run_cloud_analyze_remote(engine, args, json).await,
     }
 }
 

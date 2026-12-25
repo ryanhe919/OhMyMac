@@ -23,6 +23,7 @@ mod metrics;
 mod persistence;
 mod privacy;
 mod process_exec;
+mod remote_cloud;
 mod shredder;
 mod similar_images;
 mod smart_care;

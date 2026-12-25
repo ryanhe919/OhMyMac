@@ -2,6 +2,10 @@
 
 mod metadata;
 mod providers;
+mod remote_analysis;
+mod remote_oauth;
+mod remote_parsers;
+mod remote_parsers_dto;
 mod walker;
 
 use std::path::{Path, PathBuf};
@@ -16,6 +20,16 @@ use omm_scanner::now_epoch_secs;
 
 pub use metadata::{clean_icloud_placeholder_name, is_icloud_placeholder_name};
 pub use providers::classify_file_provider_mount;
+pub use remote_analysis::analyze_remote_cloud_files;
+pub use remote_oauth::{
+    all_oauth_provider_descriptors, oauth_provider_descriptor, redact_sensitive_text,
+    validate_oauth_client_id, validate_pkce_verifier, validate_provider_endpoint_url,
+    validate_redirect_uri, validate_remote_file_id,
+};
+pub use remote_parsers::{
+    MAX_REMOTE_JSON_BYTES, parse_remote_cloud_files_page_json, parse_remote_cloud_quota_json,
+};
+pub use remote_parsers_dto::{compute_age_days, parse_rfc3339_epoch_secs};
 
 /// 使用当前系统用户主目录执行零回拉云盘只读元数据扫描。
 pub fn scan_cloud_storage_default(

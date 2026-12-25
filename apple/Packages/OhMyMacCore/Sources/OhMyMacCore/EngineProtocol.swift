@@ -284,6 +284,45 @@ public protocol OhMyMacEngineProtocol: Sendable {
     _ request: CloudScanRequest,
     operationID: String?
   ) async throws -> CloudScanReport
+  /// 返回指定第三方云盘提供方的官方 OAuth 2.0 PKCE 端点描述符
+  func remoteCloudOAuthDescriptor(
+    provider: RemoteCloudProvider
+  ) -> OAuthProviderDescriptor
+  /// 校验目标 URL 是否符合指定第三方云盘提供方的 HTTPS 与精确主机白名单约束
+  func validateRemoteCloudURL(
+    provider: RemoteCloudProvider,
+    rawURL: String
+  ) throws -> String
+  /// 校验用户配置的第三方云盘公开 OAuth Client ID 格式合法性
+  func validateRemoteCloudClientID(
+    provider: RemoteCloudProvider,
+    clientID: String
+  ) throws -> String
+  /// 校验远端云盘文件标识不含路径穿越或查询参数注入
+  func validateRemoteCloudFileID(
+    provider: RemoteCloudProvider,
+    remoteID: String
+  ) throws -> String
+  /// 对错误或诊断文本中的敏感 OAuth 令牌与指定密钥执行全量脱敏
+  func redactRemoteCloudText(_ input: String, extraSecrets: [String]) -> String
+  /// 解析第三方云盘账号存储配额 JSON 响应
+  func parseRemoteCloudQuotaJSON(
+    provider: RemoteCloudProvider,
+    rawJSON: String
+  ) throws -> RemoteCloudQuota
+  /// 解析第三方云盘单页文件列表 JSON 响应并校验下一页链接安全性
+  func parseRemoteCloudFilesPageJSON(
+    provider: RemoteCloudProvider,
+    rawJSON: String,
+    nowEpochSecs: Int64
+  ) throws -> RemoteCloudPageParseResult
+  /// 异步执行第三方云盘文件去重、大文件/陈旧/重复分析与回收站分离统计
+  func analyzeRemoteCloudFiles(
+    provider: RemoteCloudProvider,
+    quota: RemoteCloudQuota,
+    files: [RemoteCloudFile],
+    config: RemoteCloudScanConfig
+  ) async throws -> RemoteCloudAnalysisReport
   /// 读取当前全机 Chromium 浏览器管家实时标签负载与 Native Messaging 宿主注册总览
   func browserCareOverview() -> BrowserCareOverview
   /// 异步向已连接的 Chromium 扩展宿主派发标签页治理动作并返回执行回执

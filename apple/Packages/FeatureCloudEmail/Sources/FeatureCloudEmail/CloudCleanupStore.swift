@@ -8,6 +8,8 @@ import OhMyMacCore
 @Observable
 @MainActor
 public final class CloudCleanupStore {
+  public var workspaceMode: CloudWorkspaceMode = .localDrives
+  public let remoteStore: RemoteCloudStore
   public private(set) var report: CloudScanReport?
   public private(set) var isScanning = false
   public private(set) var isProbingEviction = false
@@ -36,10 +38,12 @@ public final class CloudCleanupStore {
   private var activeScanOperationID: String?
   private var hasStartedInitialScan = false
 
-  /// 初始化云盘清理状态容器并允许注入自定义引擎、驱逐服务、预览器与预置测试报告。
+  /// 初始化云盘清理状态容器并允许注入自定义引擎、驱逐服务、云端直连状态与预置测试报告。
   public init(
     engine: any OhMyMacEngineProtocol,
     evictionService: ICloudEvictionService? = nil,
+    remoteStore: RemoteCloudStore? = nil,
+    initialWorkspaceMode: CloudWorkspaceMode = .localDrives,
     initialReport: CloudScanReport? = nil,
     initialSafetyChecks: [String: CloudEvictionSafetyCheck] = [:],
     initialAvailabilityFilter: CloudAvailabilityFilter = .downloadedOnly,
@@ -48,6 +52,8 @@ public final class CloudCleanupStore {
   ) {
     self.engine = engine
     self.evictionService = evictionService ?? ICloudEvictionService(engine: engine)
+    self.remoteStore = remoteStore ?? RemoteCloudStore(engine: engine)
+    self.workspaceMode = initialWorkspaceMode
     self.report = initialReport
     self.safetyChecksByPath = initialSafetyChecks
     self.availabilityFilter = initialAvailabilityFilter
@@ -56,7 +62,7 @@ public final class CloudCleanupStore {
   }
 
   public var hasActiveOperations: Bool {
-    isScanning || isProbingEviction || isMutating
+    isScanning || isProbingEviction || isMutating || remoteStore.hasActiveOperations
   }
 
   public var isMutationLocked: Bool {

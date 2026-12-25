@@ -20,58 +20,25 @@ public struct CloudCleanupDashboardView: View {
   public var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       toolbarHeader
+      modeStrip
+        .padding(.bottom, 10)
 
-      OhMyMacScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          summaryMetricsGrid
-
-          if store.hasThirdPartyProviders || store.report != nil {
-            nonHydrationBanner
-          }
-
-          if store.restrictedDirCount > 0 {
-            restrictedDirsBanner
-          }
-
-          if let notice = store.lastNotice {
-            noticeBanner(notice)
-          }
-
-          if let error = store.lastError {
-            errorBanner(error)
-          }
-
-          if !store.providers.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-              MacSectionTitle(L10n.tr("cloud.section.providers"))
-              CloudProviderCardsView(
-                providers: store.providers,
-                selectedFilter: store.providerFilter,
-                onSelectProvider: { provider in
-                  let target = CloudProviderFilter.from(provider)
-                  store.providerFilter = store.providerFilter == target ? .all : target
-                },
-                onRevealMount: { path in
-                  store.revealInFinder(path: path)
-                }
-              )
-            }
-          }
-
-          controlsBar
-          fileContentSection
-        }
-        .padding(.vertical, 6)
-        .padding(.bottom, 16)
+      if store.workspaceMode == .cloudDirect {
+        RemoteCloudDirectView(store: store.remoteStore)
+      } else {
+        localDrivesBody
       }
     }
     .onAppear {
-      store.loadIfNeeded()
+      if store.workspaceMode == .localDrives {
+        store.loadIfNeeded()
+      }
     }
     .focusable()
     .focusEffectDisabled()
     .onKeyPress(.space) {
-      store.quickLookFocusedItem() ? .handled : .ignored
+      guard store.workspaceMode == .localDrives else { return .ignored }
+      return store.quickLookFocusedItem() ? .handled : .ignored
     }
     .sheet(item: $store.pendingEvictConfirmation) { confirmation in
       CloudEvictConfirmSheet(
@@ -101,11 +68,79 @@ public struct CloudCleanupDashboardView: View {
     }
   }
 
+  private var modeStrip: some View {
+    let connectedCount = store.remoteStore.connectedAccounts.count
+    return HStack(spacing: 0) {
+      MacFloatingGlassBar(
+        selection: $store.workspaceMode,
+        options: CloudWorkspaceMode.allCases,
+        title: { $0.displayName },
+        badge: { mode in
+          if mode == .cloudDirect && connectedCount > 0 {
+            return "\(connectedCount)"
+          }
+          return nil
+        }
+      )
+      Spacer(minLength: 0)
+    }
+  }
+
+  private var localDrivesBody: some View {
+    OhMyMacScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        summaryMetricsGrid
+
+        if store.hasThirdPartyProviders || store.report != nil {
+          nonHydrationBanner
+        }
+
+        if store.restrictedDirCount > 0 {
+          restrictedDirsBanner
+        }
+
+        if let notice = store.lastNotice {
+          noticeBanner(notice)
+        }
+
+        if let error = store.lastError {
+          errorBanner(error)
+        }
+
+        if !store.providers.isEmpty {
+          VStack(alignment: .leading, spacing: 8) {
+            MacSectionTitle(L10n.tr("cloud.section.providers"))
+            CloudProviderCardsView(
+              providers: store.providers,
+              selectedFilter: store.providerFilter,
+              onSelectProvider: { provider in
+                let target = CloudProviderFilter.from(provider)
+                store.providerFilter = store.providerFilter == target ? .all : target
+              },
+              onRevealMount: { path in
+                store.revealInFinder(path: path)
+              }
+            )
+          }
+        }
+
+        controlsBar
+        fileContentSection
+      }
+      .padding(.vertical, 6)
+      .padding(.bottom, 16)
+    }
+  }
+
   private var toolbarHeader: some View {
     MacToolbar(L10n.tr("cloud.title")) {
-      FixedStatusPill(mode: statusPillMode)
+      FixedStatusPill(
+        mode: store.workspaceMode == .cloudDirect ? remoteStatusPillMode : statusPillMode
+      )
       Spacer(minLength: 8)
-      if store.isScanning {
+      if store.workspaceMode == .cloudDirect {
+        remoteToolbarTrailing
+      } else if store.isScanning {
         GlassBubbleButton(
           L10n.tr("common.cancel"),
           systemImage: "xmark.circle",
@@ -129,6 +164,67 @@ public struct CloudCleanupDashboardView: View {
         .fixedSize()
       }
     }
+  }
+
+  @ViewBuilder
+  private var remoteToolbarTrailing: some View {
+    let remote = store.remoteStore
+    HStack(spacing: 8) {
+      GlassBubbleButton(
+        layout.narrow ? nil : L10n.tr("cloud.direct.action.configureBYO"),
+        systemImage: "key.horizontal.fill",
+        tooltip: L10n.tr("cloud.direct.action.configureBYO"),
+        isDisabled: remote.isMutationLocked
+      ) {
+        remote.openOAuthSetup(for: .googleDrive)
+      }
+      .fixedSize()
+
+      if !remote.connectedAccounts.isEmpty {
+        GlassBubbleButton(
+          layout.narrow ? nil : L10n.tr("cloud.direct.action.scanAll"),
+          systemImage: "arrow.clockwise",
+          tooltip: L10n.tr("cloud.direct.action.scanAll"),
+          tint: Theme.accentBlue,
+          isProminent: !remote.hasAnyReport,
+          isSpinning: remote.isScanning,
+          isDisabled: remote.isMutationLocked || remote.isScanning
+        ) {
+          Task { await remote.scanAllConnectedProviders() }
+        }
+        .fixedSize()
+      }
+    }
+  }
+
+  private var remoteStatusPillMode: FixedStatusPill.Mode {
+    let remote = store.remoteStore
+    if let connecting = remote.connectingProvider {
+      return .busy(
+        message: L10n.tr("cloud.direct.status.connecting", connecting.displayName),
+        fraction: 0.45
+      )
+    }
+    if remote.isScanning {
+      return .busy(message: L10n.tr("cloud.direct.status.scanning"), fraction: 0.65)
+    }
+    if remote.isMutating {
+      return .busy(message: L10n.tr("cloud.direct.status.mutating"), fraction: 0.85)
+    }
+    if let err = remote.lastError {
+      return .error(message: err)
+    }
+    if !remote.connectedAccounts.isEmpty {
+      return .idle(
+        text: L10n.tr(
+          "cloud.direct.status.summary",
+          Int64(remote.connectedAccounts.count),
+          CloudFormatting.formatBytes(remote.totalReclaimableDuplicateBytes)
+        ),
+        tint: Theme.safeEmerald
+      )
+    }
+    return .idle(text: L10n.tr("cloud.direct.status.idle"), tint: Theme.accentBlue)
   }
 
   private var statusPillMode: FixedStatusPill.Mode {

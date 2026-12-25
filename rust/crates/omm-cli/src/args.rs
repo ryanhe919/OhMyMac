@@ -385,11 +385,32 @@ pub enum PrivacyWhitelistCommand {
     },
 }
 
-/// 云盘存储只读元数据扫描子命令集合。
+/// 云盘存储只读元数据扫描与第三方云盘直连分析子命令集合。
 #[derive(Debug, Subcommand)]
 pub enum CloudCommand {
     /// Read-only metadata scan of iCloud Drive and ~/Library/CloudStorage/* (zero hydration)
     Scan(CloudScanArgs),
+    /// List official OAuth 2.0 PKCE provider descriptors, scopes, and redirect URIs (zero secrets)
+    OauthProviders,
+    /// Analyze a local JSON fixture or provider export for remote cloud large, stale, duplicate, and trash items
+    AnalyzeRemote(CloudAnalyzeRemoteArgs),
+}
+
+/// 第三方云盘本地 JSON 导出分析子命令参数集合。
+#[derive(Debug, Args)]
+pub struct CloudAnalyzeRemoteArgs {
+    /// Target remote cloud provider: google-drive, onedrive, or dropbox
+    #[arg(long)]
+    pub provider: String,
+    /// Path to a local JSON fixture or provider API export file (symlinks rejected)
+    #[arg(long)]
+    pub input: PathBuf,
+    /// Minimum size in MB for large remote files (default: 100)
+    #[arg(long, default_value_t = 100)]
+    pub min_size_mb: u64,
+    /// Minimum inactivity age in days for stale remote files (default: 180)
+    #[arg(long, default_value_t = 180)]
+    pub min_age_days: u32,
 }
 
 /// 云盘只读元数据扫描子命令参数集合。
