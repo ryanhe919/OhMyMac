@@ -1869,7 +1869,7 @@
 "privacy.category.browserSession" = "Session Data";
 "privacy.category.systemRecentItems" = "System Recent Items";
 "privacy.category.wifiHistory" = "Wi-Fi History";
-"privacy.search.prompt" = "Search privacy traces…";
+"privacy.search.prompt" = "Search traces…";
 "privacy.status.idle" = "Ready · Scan privacy traces";
 "privacy.status.scanning" = "Scanning privacy traces…";
 "privacy.status.cleaning" = "Cleaning privacy traces…";
@@ -1904,6 +1904,7 @@
 "privacy.group.wifiHistory" = "Wi-Fi Network History";
 "privacy.group.wifiHistorySub" = "Remembered preferred wireless network SSIDs";
 "privacy.group.browserSub" = "%lld categories · %@";
+"privacy.group.browserSubSingle" = "1 category · %@";
 "privacy.empty.title" = "No Privacy Traces Found";
 "privacy.empty.subtitle" = "No browser traces, system recent items, or preferred Wi-Fi entries were found.";
 "privacy.empty.filteredTitle" = "No Matching Privacy Traces";
@@ -1924,7 +1925,8 @@
 "privacy.whitelist.empty" = "No whitelisted domains yet. Add frequently used sites to keep their logins intact during cookie cleanup.";
 "privacy.whitelist.count" = "%lld protected domain(s)";
 "privacy.confirm.title" = "Confirm Privacy Trace Cleanup";
-"privacy.confirm.subtitle" = "About to clean %lld locked privacy trace item(s) (~%@). Running browsers are automatically excluded.";
+"privacy.confirm.subtitle" = "About to clean %lld selected privacy trace item(s) in this fixed snapshot (~%@). Running browsers are automatically excluded.";
+"privacy.confirm.irreversibleWarning" = "This permanently clears the selected browser databases, recent items, or Wi-Fi records and cannot be undone from Trash.";
 "privacy.confirm.whitelistGuarantee" = "Cookie Whitelist active: %lld protected domain(s) preserving %lld login cookie(s).";
 "privacy.confirm.execute" = "Clean Now (%lld)";
 "privacy.confirm.executing" = "Cleaning…";

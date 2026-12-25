@@ -3,7 +3,7 @@
 use omm_domain::{DomainError, PrivacyCategory, PrivacyCleanOutcome, PrivacyFinding};
 
 const MAX_WIFI_INTERFACE_LEN: usize = 8; // Wi-Fi 网络接口名称的最大允许长度
-const MAX_WIFI_SSID_LEN: usize = 64; // Wi-Fi 网络名称 SSID 的最大允许字符长度
+const MAX_WIFI_SSID_BYTES: usize = 32; // IEEE 802.11 规范定义的 Wi-Fi SSID 最大 UTF-8 字节长度
 #[cfg(target_os = "macos")]
 const NETWORKSETUP_TIMEOUT_SECS: u64 = 8; // 调用 networksetup 命令行工具的超时秒数
 
@@ -27,11 +27,11 @@ pub fn validate_wifi_interface(interface: &str) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// 严格校验 Wi-Fi SSID 名称，拒绝空值、控制字符、前导连字符参数注入与壳元字符。
+/// 严格校验 Wi-Fi SSID 合法性：支持 argv 安全的 `&`/`$` 字符，拒绝超长、前导 `-` 及控制/注入字符。
 pub fn validate_wifi_ssid(ssid: &str) -> Result<(), DomainError> {
-    if ssid.is_empty() || ssid.len() > MAX_WIFI_SSID_LEN {
+    if ssid.is_empty() || ssid.len() > MAX_WIFI_SSID_BYTES {
         return Err(DomainError::InvalidArgument(
-            "Wi-Fi SSID cannot be empty or exceed maximum length".to_string(),
+            "Wi-Fi SSID cannot be empty or exceed 32 UTF-8 bytes".to_string(),
         ));
     }
     if ssid.starts_with('-') {
@@ -39,17 +39,17 @@ pub fn validate_wifi_ssid(ssid: &str) -> Result<(), DomainError> {
             "Wi-Fi SSID cannot start with '-' (flag injection blocked)".to_string(),
         ));
     }
-    if ssid.chars().any(|ch| ch.is_control() || ch == '\0') {
-        return Err(DomainError::InvalidArgument(
-            "Wi-Fi SSID cannot contain control or NUL characters".to_string(),
-        ));
-    }
     if ssid
         .chars()
-        .any(|ch| matches!(ch, ';' | '|' | '&' | '`' | '$'))
+        .any(|ch| ch.is_control() || matches!(ch, '\0' | '\r' | '\n'))
     {
         return Err(DomainError::InvalidArgument(
-            "Wi-Fi SSID contains disallowed command metacharacters".to_string(),
+            "Wi-Fi SSID cannot contain control, newline, or NUL characters".to_string(),
+        ));
+    }
+    if ssid.chars().any(|ch| matches!(ch, ';' | '|' | '`')) {
+        return Err(DomainError::InvalidArgument(
+            "Wi-Fi SSID contains disallowed command separator characters".to_string(),
         ));
     }
     Ok(())
@@ -77,19 +77,24 @@ pub fn parse_wifi_hardware_port(output: &str) -> Option<String> {
     None
 }
 
-/// 从 `networksetup -listpreferredwirelessnetworks <dev>` 输出文本中解析历史 SSID 列表。
+/// 从 `networksetup -listpreferredwirelessnetworks <dev>` 输出解析历史 SSID，仅剥离制表缩进并保留有效空格。
 pub fn parse_preferred_wireless_networks(output: &str) -> Vec<String> {
     let mut ssids = Vec::new();
     for raw_line in output.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("Preferred networks on ")
-            || trimmed.starts_with("There are no preferred networks")
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let header_check = line.trim();
+        if header_check.is_empty()
+            || header_check.starts_with("Preferred networks on ")
+            || header_check.starts_with("There are no preferred networks")
         {
             continue;
         }
-        if !ssids.iter().any(|existing| existing == trimmed) {
-            ssids.push(trimmed.to_string());
+        let ssid = line.strip_prefix('\t').unwrap_or(line);
+        if ssid.is_empty() {
+            continue;
+        }
+        if !ssids.iter().any(|existing| existing == ssid) {
+            ssids.push(ssid.to_string());
         }
     }
     ssids

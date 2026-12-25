@@ -1869,7 +1869,7 @@
 "privacy.category.browserSession" = "标签与会话";
 "privacy.category.systemRecentItems" = "系统最近记录";
 "privacy.category.wifiHistory" = "Wi-Fi 历史";
-"privacy.search.prompt" = "搜索浏览器、记录或 Wi-Fi…";
+"privacy.search.prompt" = "搜索隐私痕迹…";
 "privacy.status.idle" = "就绪 · 点击扫描隐私痕迹";
 "privacy.status.scanning" = "正在扫描浏览器与系统隐私痕迹…";
 "privacy.status.cleaning" = "正在安全清理隐私痕迹…";
@@ -1904,6 +1904,7 @@
 "privacy.group.wifiHistory" = "Wi-Fi 历史记录";
 "privacy.group.wifiHistorySub" = "已记住的首选无线网络 SSID 配置";
 "privacy.group.browserSub" = "%lld 项隐私类别 · %@";
+"privacy.group.browserSubSingle" = "1 项隐私类别 · %@";
 "privacy.empty.title" = "未发现待清理的隐私痕迹";
 "privacy.empty.subtitle" = "当前扫描范围内未检出浏览器痕迹、系统最近记录或历史 Wi-Fi 配置。";
 "privacy.empty.filteredTitle" = "没有匹配的隐私条目";
@@ -1924,7 +1925,8 @@
 "privacy.whitelist.empty" = "暂未配置 Cookie 白名单域名。添加常用站点后，清理 Cookies 时不会退出这些网站的登录状态。";
 "privacy.whitelist.count" = "共保护 %lld 个域名";
 "privacy.confirm.title" = "确认清理选中的隐私痕迹";
-"privacy.confirm.subtitle" = "即将清理已锁定的 %lld 项隐私痕迹（预计释放 %@）。运行中浏览器已被自动排除。";
+"privacy.confirm.subtitle" = "即将清理本次快照中选定的 %lld 项隐私痕迹（预计释放 %@）。运行中浏览器已被自动排除。";
+"privacy.confirm.irreversibleWarning" = "此操作会直接清理选定的浏览器数据库、最近记录或 Wi-Fi 配置，无法从废纸篓撤销，请核对后再继续。";
 "privacy.confirm.whitelistGuarantee" = "已开启 Cookie 白名单保护：将完整保留 %lld 个受保护站点的 %lld 条登录态记录。";
 "privacy.confirm.execute" = "确认清理 (%lld 项)";
 "privacy.confirm.executing" = "正在清理…";

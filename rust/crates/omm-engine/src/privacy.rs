@@ -1,4 +1,4 @@
-//! 编排隐私痕迹异步只读扫描、选择性清理、RAII 取消守卫、Cookie 白名单持久化与操作历史落盘。
+//! 编排隐私痕迹异步扫描、串行化清理锁、RAII 取消守卫、白名单持久化与操作历史落盘。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -60,6 +60,7 @@ impl OhMyMacEngine {
             _ = cancel_signal.cancelled() => {
                 binding.cancel_flag.store(true, Ordering::SeqCst);
                 let _ = handle.await;
+                self.invalidate_privacy_scan_cache();
                 return Err(DomainError::ProviderFailure {
                     provider: "protection".to_string(),
                     message: "Privacy trace scan cancelled".to_string(),
@@ -73,7 +74,7 @@ impl OhMyMacEngine {
         Ok(report)
     }
 
-    /// 异步执行选定隐私条目的清理或预演，实时复核白名单与运行态并落盘活动历史记录。
+    /// 串行化异步执行选定隐私条目清理或预演，取消竞态下不丢弃已完成结果并准确落盘活动历史。
     pub async fn clean_privacy_traces(
         &self,
         finding_ids: Vec<String>,
@@ -85,6 +86,7 @@ impl OhMyMacEngine {
                 "at least one privacy finding id is required".to_string(),
             ));
         }
+        let _clean_guard = self.privacy_clean_lock.lock().await;
         let op_id = operation_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| next_privacy_op_id("clean"));
@@ -113,27 +115,33 @@ impl OhMyMacEngine {
             )
         });
 
-        let report = tokio::select! {
-            result = &mut handle => flatten_privacy_join(result)?,
+        let outcome = tokio::select! {
+            result = &mut handle => flatten_privacy_join(result),
             _ = cancel_signal.cancelled() => {
                 binding.cancel_flag.store(true, Ordering::SeqCst);
-                let _ = handle.await;
-                return Err(DomainError::ProviderFailure {
-                    provider: "protection".to_string(),
-                    message: "Privacy trace cleanup cancelled".to_string(),
-                });
+                match handle.await {
+                    Ok(Ok(completed)) => Ok(completed),
+                    Ok(Err(err)) => Err(err),
+                    Err(join_err) => Err(DomainError::ProviderFailure {
+                        provider: "protection".to_string(),
+                        message: format!("Privacy trace cleanup cancelled ({join_err})"),
+                    }),
+                }
             }
         };
 
         if !dry_run {
-            if let Ok(mut guard) = self.last_privacy_scan.write() {
-                *guard = None;
-            }
-            if report.cleaned_count > 0 || report.failed_count > 0 {
-                self.record_privacy_clean_activity(&report);
-            }
+            self.invalidate_privacy_scan_cache();
         }
-        Ok(report)
+        match outcome {
+            Ok(report) => {
+                if !dry_run && (report.cleaned_count > 0 || report.failed_count > 0) {
+                    self.record_privacy_clean_activity(&report);
+                }
+                Ok(report)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// 返回当前持久化保存的 Cookie 站点白名单域名有序列表。
@@ -141,18 +149,27 @@ impl OhMyMacEngine {
         self.persistent_store.list_cookie_whitelist()
     }
 
-    /// 规范化并幂等添加一条 Cookie 站点白名单域名，返回更新后的完整有序列表。
+    /// 规范化并幂等添加一条 Cookie 白名单域名，同步失效扫描缓存并返回最新完整列表。
     pub fn add_cookie_whitelist_domain(&self, domain: &str) -> Result<Vec<String>, DomainError> {
         let _ = self.persistent_store.add_cookie_whitelist_domain(domain)?;
+        self.invalidate_privacy_scan_cache();
         self.persistent_store.list_cookie_whitelist()
     }
 
-    /// 从持久化存储中移除一条 Cookie 站点白名单域名，返回更新后的完整有序列表。
+    /// 从持久化存储移除一条 Cookie 白名单域名，同步失效扫描缓存并返回最新完整列表。
     pub fn remove_cookie_whitelist_domain(&self, domain: &str) -> Result<Vec<String>, DomainError> {
         let _ = self
             .persistent_store
             .remove_cookie_whitelist_domain(domain)?;
+        self.invalidate_privacy_scan_cache();
         self.persistent_store.list_cookie_whitelist()
+    }
+
+    /// 清除内存中的隐私扫描缓存快照，避免清理或白名单变更后复用过期数据。
+    fn invalidate_privacy_scan_cache(&self) {
+        if let Ok(mut guard) = self.last_privacy_scan.write() {
+            *guard = None;
+        }
     }
 
     /// 为单次隐私任务注册取消信号、启动桥接任务并返回自动清理 RAII 绑定。

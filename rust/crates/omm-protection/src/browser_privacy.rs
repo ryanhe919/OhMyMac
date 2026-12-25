@@ -1,4 +1,4 @@
-//! 实现 Safari、Chrome、Arc、Edge、Firefox 与 Brave 六大主流浏览器的隐私只读扫描与配置发现。
+//! 实现 Safari、Chrome、Arc、Edge、Firefox 与 Brave 六大主流浏览器的无锁只读扫描与配置发现。
 
 use std::collections::HashSet;
 use std::fs;
@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 use omm_domain::{BrowserKind, PrivacyCategory, PrivacyFinding};
 
+use crate::browser_firefox::scan_firefox;
 use crate::browser_safari::scan_safari;
 use crate::browser_sqlite::{
     CookieTableKind, SqliteTraceKind, inspect_sqlite_cookies, inspect_sqlite_trace_count,
 };
+use crate::path_safety::{sqlite_total_size_bytes, stable_short_hash};
 
 pub const RUNNING_BROWSER_SKIP_REASON: &str = // 运行中浏览器强制跳过清理的标准说明文案
     "Browser is currently running; quit it before cleaning to prevent profile corruption";
@@ -40,6 +42,18 @@ pub(crate) struct FindingSpec<'a> {
     pub whitelisted_cookie_count: u64,
     pub browser_running: bool,
     pub requires_fda: bool,
+    pub id_discriminator: Option<&'a str>,
+}
+
+/// 封装单条非 Cookie SQLite 浏览器隐私发现的具名构造参数。
+pub(crate) struct SqliteFindingSpec<'a> {
+    pub browser: BrowserKind,
+    pub profile_name: &'a str,
+    pub category: PrivacyCategory,
+    pub db_path: &'a Path,
+    pub reported_size_bytes: u64,
+    pub underlying_db_bytes: u64,
+    pub trace_kind: SqliteTraceKind,
 }
 
 pub(crate) const CHROMIUM_LAYOUTS: [ChromiumBrowserLayout; 4] = [
@@ -123,34 +137,7 @@ fn scan_chromium_profile(
     profile_dir: &Path,
     cache_root: &Path,
 ) {
-    let history_db = profile_dir.join("History");
-    if is_regular_non_symlink(&history_db) {
-        let size = omm_scanner::calculate_path_size_bytes(&history_db);
-        append_sqlite_finding(
-            ctx,
-            browser,
-            profile_name,
-            PrivacyCategory::BrowserHistory,
-            &history_db,
-            (size, SqliteTraceKind::ChromiumHistory),
-        );
-        append_sqlite_finding(
-            ctx,
-            browser,
-            profile_name,
-            PrivacyCategory::BrowserDownloads,
-            &history_db,
-            (0, SqliteTraceKind::ChromiumDownloads),
-        );
-        append_sqlite_finding(
-            ctx,
-            browser,
-            profile_name,
-            PrivacyCategory::BrowserSearchHistory,
-            &history_db,
-            (0, SqliteTraceKind::ChromiumSearchHistory),
-        );
-    }
+    scan_chromium_history_db(ctx, browser, profile_name, profile_dir);
     for cookie_db in [
         profile_dir.join("Network/Cookies"),
         profile_dir.join("Cookies"),
@@ -168,14 +155,18 @@ fn scan_chromium_profile(
     }
     let web_data = profile_dir.join("Web Data");
     if is_regular_non_symlink(&web_data) {
-        let size = omm_scanner::calculate_path_size_bytes(&web_data);
+        let size = sqlite_total_size_bytes(&web_data);
         append_sqlite_finding(
             ctx,
-            browser,
-            profile_name,
-            PrivacyCategory::BrowserAutofill,
-            &web_data,
-            (size, SqliteTraceKind::ChromiumAutofill),
+            SqliteFindingSpec {
+                browser,
+                profile_name,
+                category: PrivacyCategory::BrowserAutofill,
+                db_path: &web_data,
+                reported_size_bytes: size,
+                underlying_db_bytes: size,
+                trace_kind: SqliteTraceKind::ChromiumAutofill,
+            },
         );
     }
     let external_cache = cache_root.join(profile_name).join("Cache");
@@ -190,7 +181,7 @@ fn scan_chromium_profile(
         profile_name,
         PrivacyCategory::BrowserCache,
         &cache_target,
-        false,
+        None,
     );
     let sessions_dir = profile_dir.join("Sessions");
     append_directory_finding(
@@ -199,119 +190,57 @@ fn scan_chromium_profile(
         profile_name,
         PrivacyCategory::BrowserSession,
         &sessions_dir,
-        false,
+        None,
     );
 }
 
-/// 扫描 Firefox 全部配置文件中的历史、下载、搜索、Cookies、自动填充、缓存与会话。
-fn scan_firefox(ctx: &mut BrowserScanContext<'_>) {
-    let profiles_root = ctx
-        .home_dir
-        .join("Library/Application Support/Firefox/Profiles");
-    if !is_dir_non_symlink(&profiles_root) {
-        return;
-    }
-    let cache_root = ctx.home_dir.join("Library/Caches/Firefox/Profiles");
-    let Ok(entries) = fs::read_dir(&profiles_root) else {
-        return;
-    };
-    let mut profile_dirs: Vec<(String, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            if is_dir_non_symlink(&path) {
-                Some((entry.file_name().to_string_lossy().to_string(), path))
-            } else {
-                None
-            }
-        })
-        .collect();
-    profile_dirs.sort_by(|a, b| a.0.cmp(&b.0));
-
-    for (profile_name, profile_dir) in profile_dirs {
-        scan_firefox_profile(ctx, &profile_name, &profile_dir, &cache_root);
-    }
-}
-
-/// 扫描单个 Firefox 配置文件目录内的各类数据库与缓存会话路径。
-fn scan_firefox_profile(
+/// 扫描单个 Chromium 配置文件中的 `History` 数据库（浏览历史、下载历史与搜索记录）。
+fn scan_chromium_history_db(
     ctx: &mut BrowserScanContext<'_>,
+    browser: BrowserKind,
     profile_name: &str,
     profile_dir: &Path,
-    cache_root: &Path,
 ) {
-    let places_db = profile_dir.join("places.sqlite");
-    if is_regular_non_symlink(&places_db) {
-        let size = omm_scanner::calculate_path_size_bytes(&places_db);
-        append_sqlite_finding(
-            ctx,
-            BrowserKind::Firefox,
-            profile_name,
-            PrivacyCategory::BrowserHistory,
-            &places_db,
-            (size, SqliteTraceKind::FirefoxHistory),
-        );
-        append_sqlite_finding(
-            ctx,
-            BrowserKind::Firefox,
-            profile_name,
-            PrivacyCategory::BrowserDownloads,
-            &places_db,
-            (0, SqliteTraceKind::FirefoxDownloads),
-        );
+    let history_db = profile_dir.join("History");
+    if !is_regular_non_symlink(&history_db) {
+        return;
     }
-    let cookies_db = profile_dir.join("cookies.sqlite");
-    if is_regular_non_symlink(&cookies_db) {
-        append_cookie_sqlite_finding(
-            ctx,
-            BrowserKind::Firefox,
-            profile_name,
-            &cookies_db,
-            CookieTableKind::Firefox,
-        );
-    }
-    let form_db = profile_dir.join("formhistory.sqlite");
-    if is_regular_non_symlink(&form_db) {
-        let size = omm_scanner::calculate_path_size_bytes(&form_db);
-        append_sqlite_finding(
-            ctx,
-            BrowserKind::Firefox,
-            profile_name,
-            PrivacyCategory::BrowserSearchHistory,
-            &form_db,
-            (0, SqliteTraceKind::FirefoxSearchHistory),
-        );
-        append_sqlite_finding(
-            ctx,
-            BrowserKind::Firefox,
-            profile_name,
-            PrivacyCategory::BrowserAutofill,
-            &form_db,
-            (size, SqliteTraceKind::FirefoxAutofill),
-        );
-    }
-    let external_cache = cache_root.join(profile_name).join("cache2");
-    let cache_dir = if is_dir_non_symlink(&external_cache) {
-        external_cache
-    } else {
-        profile_dir.join("cache2")
-    };
-    append_directory_finding(
+    let size = sqlite_total_size_bytes(&history_db);
+    append_sqlite_finding(
         ctx,
-        BrowserKind::Firefox,
-        profile_name,
-        PrivacyCategory::BrowserCache,
-        &cache_dir,
-        false,
+        SqliteFindingSpec {
+            browser,
+            profile_name,
+            category: PrivacyCategory::BrowserHistory,
+            db_path: &history_db,
+            reported_size_bytes: size,
+            underlying_db_bytes: size,
+            trace_kind: SqliteTraceKind::ChromiumHistory,
+        },
     );
-    let session_dir = profile_dir.join("sessionstore-backups");
-    append_directory_finding(
+    append_sqlite_finding(
         ctx,
-        BrowserKind::Firefox,
-        profile_name,
-        PrivacyCategory::BrowserSession,
-        &session_dir,
-        false,
+        SqliteFindingSpec {
+            browser,
+            profile_name,
+            category: PrivacyCategory::BrowserDownloads,
+            db_path: &history_db,
+            reported_size_bytes: 0,
+            underlying_db_bytes: size,
+            trace_kind: SqliteTraceKind::ChromiumDownloads,
+        },
+    );
+    append_sqlite_finding(
+        ctx,
+        SqliteFindingSpec {
+            browser,
+            profile_name,
+            category: PrivacyCategory::BrowserSearchHistory,
+            db_path: &history_db,
+            reported_size_bytes: 0,
+            underlying_db_bytes: size,
+            trace_kind: SqliteTraceKind::ChromiumSearchHistory,
+        },
     );
 }
 
@@ -335,36 +264,34 @@ fn discover_chromium_profiles(data_root: &Path) -> Vec<(String, PathBuf)> {
     profiles
 }
 
-/// 追加单个非 Cookie SQLite 隐私类别的扫描发现条目。
-fn append_sqlite_finding(
-    ctx: &mut BrowserScanContext<'_>,
-    browser: BrowserKind,
-    profile_name: &str,
-    category: PrivacyCategory,
-    db_path: &Path,
-    meta: (u64, SqliteTraceKind),
-) {
-    let (size_bytes, kind) = meta;
-    let is_running = ctx.running_browsers.contains(&browser);
-    let count = inspect_sqlite_trace_count(db_path, kind).unwrap_or(0);
-    if count == 0 && !(is_running && size_bytes > 0) {
+/// 追加单个非 Cookie SQLite 隐私类别发现；运行态浏览器读取受阻时仍保留受锁占位条目。
+pub(crate) fn append_sqlite_finding(ctx: &mut BrowserScanContext<'_>, spec: SqliteFindingSpec<'_>) {
+    let is_running = ctx.running_browsers.contains(&spec.browser);
+    let count_res = inspect_sqlite_trace_count(spec.db_path, spec.trace_kind, is_running);
+    let count = match count_res {
+        Ok(n) => n,
+        Err(_) if is_running && spec.underlying_db_bytes > 0 => 0,
+        Err(_) => return,
+    };
+    if count == 0 && !(is_running && spec.underlying_db_bytes > 0 && count_res.is_err()) {
         return;
     }
     ctx.out.findings.push(build_browser_finding(FindingSpec {
-        browser,
-        profile_name,
-        category,
-        target_path: db_path,
-        size_bytes,
+        browser: spec.browser,
+        profile_name: spec.profile_name,
+        category: spec.category,
+        target_path: spec.db_path,
+        size_bytes: spec.reported_size_bytes,
         item_count: count,
         whitelisted_cookie_count: 0,
         browser_running: is_running,
         requires_fda: false,
+        id_discriminator: None,
     }));
 }
 
 /// 追加单个 SQLite Cookie 数据库的扫描发现条目与白名单受保护计数。
-fn append_cookie_sqlite_finding(
+pub(crate) fn append_cookie_sqlite_finding(
     ctx: &mut BrowserScanContext<'_>,
     browser: BrowserKind,
     profile_name: &str,
@@ -372,9 +299,14 @@ fn append_cookie_sqlite_finding(
     kind: CookieTableKind,
 ) {
     let is_running = ctx.running_browsers.contains(&browser);
-    let size = omm_scanner::calculate_path_size_bytes(cookie_db);
-    let stats = inspect_sqlite_cookies(cookie_db, kind, ctx.cookie_whitelist).unwrap_or_default();
-    if stats.total_count == 0 && !(is_running && size > 0) {
+    let size = sqlite_total_size_bytes(cookie_db);
+    let stats_res = inspect_sqlite_cookies(cookie_db, kind, ctx.cookie_whitelist, is_running);
+    let stats = match stats_res {
+        Ok(s) => s,
+        Err(_) if is_running && size > 0 => Default::default(),
+        Err(_) => return,
+    };
+    if stats.total_count == 0 && !(is_running && size > 0 && stats_res.is_err()) {
         return;
     }
     ctx.out.findings.push(build_browser_finding(FindingSpec {
@@ -387,6 +319,7 @@ fn append_cookie_sqlite_finding(
         whitelisted_cookie_count: stats.whitelisted_count,
         browser_running: is_running,
         requires_fda: false,
+        id_discriminator: None,
     }));
 }
 
@@ -397,7 +330,7 @@ pub(crate) fn append_directory_finding(
     profile_name: &str,
     category: PrivacyCategory,
     dir_path: &Path,
-    requires_fda: bool,
+    id_discriminator: Option<&str>,
 ) {
     if !is_dir_non_symlink(dir_path) {
         return;
@@ -417,18 +350,27 @@ pub(crate) fn append_directory_finding(
         item_count: file_count,
         whitelisted_cookie_count: 0,
         browser_running: is_running,
-        requires_fda,
+        requires_fda: false,
+        id_discriminator,
     }));
 }
 
-/// 按统一命名规范构造单条浏览器隐私发现记录。
+/// 按统一命名规范与 8 位确定性短哈希后缀构造无冲突的浏览器隐私发现记录。
 pub(crate) fn build_browser_finding(spec: FindingSpec<'_>) -> PrivacyFinding {
     let slug = sanitize_id_segment(spec.profile_name);
-    let id = format!(
-        "privacy:browser:{}:{slug}:{}",
-        spec.browser.id(),
-        spec.category.id()
-    );
+    let profile_hash = stable_short_hash(spec.profile_name);
+    let id = match spec.id_discriminator {
+        Some(disc) => format!(
+            "privacy:browser:{}:{slug}_{profile_hash}:{}:{disc}",
+            spec.browser.id(),
+            spec.category.id()
+        ),
+        None => format!(
+            "privacy:browser:{}:{slug}_{profile_hash}:{}",
+            spec.browser.id(),
+            spec.category.id()
+        ),
+    };
     let title = format!(
         "{} · {}",
         spec.browser.display_name(),
@@ -460,7 +402,7 @@ pub(crate) fn is_regular_non_symlink(path: &Path) -> bool {
 }
 
 /// 判断目标路径是否为非符号链接的真实目录。
-fn is_dir_non_symlink(path: &Path) -> bool {
+pub(crate) fn is_dir_non_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
 }
 

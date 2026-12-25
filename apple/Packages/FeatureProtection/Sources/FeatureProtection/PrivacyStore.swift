@@ -4,6 +4,13 @@ import Foundation
 import Observation
 import OhMyMacCore
 
+/// 标识隐私痕迹工作区操作反馈横幅的视觉严重度级别。
+public enum PrivacyNoticeSeverity: Equatable, Sendable {
+  case info
+  case warning
+  case error
+}
+
 /// 封装单个浏览器的隐私痕迹分组视图数据。
 public struct PrivacyBrowserGroup: Identifiable, Equatable, Sendable {
   public var id: String { browser.id }
@@ -48,6 +55,7 @@ public final class PrivacyStore {
   public internal(set) var frozenCleanFindings: [PrivacyFinding] = []
   public internal(set) var lastCleanReport: PrivacyCleanReport?
   public internal(set) var lastNotice: String?
+  public internal(set) var noticeSeverity: PrivacyNoticeSeverity = .info
   public internal(set) var lastError: String?
   public internal(set) var whitelistError: String?
 
@@ -119,6 +127,17 @@ public final class PrivacyStore {
   public var cleanableFindings: [PrivacyFinding] {
     guard let report else { return [] }
     return report.findings.filter { $0.isSelectable && !$0.browserRunning }
+  }
+
+  /// 返回当前筛选结果中允许安全勾选清理的非运行态条目列表。
+  public var filteredCleanableFindings: [PrivacyFinding] {
+    filteredFindings.filter { $0.isSelectable && !$0.browserRunning }
+  }
+
+  /// 判断当前筛选结果中所有可清理条目是否均已被勾选。
+  public var areAllFilteredCleanableSelected: Bool {
+    let cleanable = filteredCleanableFindings
+    return !cleanable.isEmpty && cleanable.allSatisfy { selectedFindingIDs.contains($0.id) }
   }
 
   /// 返回应用当前分类筛选与搜索词过滤后的隐私发现列表。
@@ -194,13 +213,13 @@ public final class PrivacyStore {
 
   /// 首次进入隐私清理页且尚未存在扫描结果时执行一次只读扫描。
   public func loadIfNeeded() async {
-    guard autoScanOnAppear, report == nil, !isScanning, !isCleaning else { return }
+    guard autoScanOnAppear, report == nil, !isScanning, !isMutationLocked else { return }
     await refresh()
   }
 
-  /// 使用单调递增代际护栏重新执行全量隐私只读扫描，并自动丢弃过期扫描结果。
+  /// 使用单调递增代际护栏重新执行全量隐私只读扫描，并在确认弹窗或清理锁定期间拒绝并发扫描。
   public func refresh() async {
-    guard !isCleaning else { return }
+    guard !isMutationLocked else { return }
     if let prevOp = activeOperationID {
       _ = engine.cancelOperation(operationID: prevOp)
     }
@@ -215,13 +234,12 @@ public final class PrivacyStore {
     let engineRef = engine
     let task = Task {
       do {
-        let whitelist = (try? engineRef.listCookieWhitelist()) ?? []
         let latest = try await engineRef.scanPrivacyTraces(operationID: opID)
         guard !Task.isCancelled else { return }
         await MainActor.run {
-          guard self.scanGeneration == generation else { return }
+          guard self.scanGeneration == generation, !self.isMutationLocked else { return }
           self.report = latest
-          self.cookieWhitelist = latest.cookieWhitelist.isEmpty ? whitelist : latest.cookieWhitelist
+          self.cookieWhitelist = latest.cookieWhitelist
           self.pruneInvalidSelections(using: latest)
           self.isScanning = false
           self.activeOperationID = nil
@@ -262,11 +280,12 @@ public final class PrivacyStore {
     isScanning = false
   }
 
-  /// 切换单条隐私条目的勾选状态；严格拦截运行中浏览器或不可选条目并弹出提示。
+  /// 切换单条隐私条目的勾选状态；严格拦截运行中浏览器或不可选条目并弹出告警提示。
   public func toggleSelection(for finding: PrivacyFinding) {
     guard !isMutationLocked else { return }
     if finding.browserRunning || !finding.isSelectable {
       let label = finding.browser?.displayName ?? finding.title
+      noticeSeverity = .warning
       lastNotice = L10n.tr("privacy.notice.browserRunningBlocked", label)
       return
     }
@@ -280,7 +299,7 @@ public final class PrivacyStore {
   /// 全选当前筛选结果中所有可安全清理的非运行态隐私条目。
   public func selectAllCleanable() {
     guard !isMutationLocked else { return }
-    for finding in filteredFindings where finding.isSelectable && !finding.browserRunning {
+    for finding in filteredCleanableFindings {
       selectedFindingIDs.insert(finding.id)
     }
   }
@@ -291,9 +310,10 @@ public final class PrivacyStore {
     selectedFindingIDs.removeAll()
   }
 
-  /// 冻结当前有效选中条目快照并打开清理二次确认表单。
+  /// 取消在途扫描、冻结当前有效选中条目快照并打开清理二次确认表单。
   public func requestCleanConfirmation() {
     guard !isCleaning else { return }
+    cancelScan()
     let snapshot = selectedFindings
     guard !snapshot.isEmpty else { return }
     frozenCleanFindings = snapshot
@@ -306,11 +326,19 @@ public final class PrivacyStore {
     guard !isCleaning else { return }
     isConfirmCleanSheetPresented = false
     frozenCleanFindings = []
+    lastError = nil
   }
 
-  /// 执行已冻结待清理隐私条目快照的真实清理，并在完成后刷新扫描视图。
+  /// 确保在途扫描已完全停止后执行已冻结隐私条目快照清理，并在成功后刷新扫描视图。
   public func confirmClean() async {
     guard !isCleaning, !frozenCleanFindings.isEmpty else { return }
+    let inFlightScan = activeScanTask
+    cancelScan()
+    if let inFlightScan {
+      await inFlightScan.value
+    }
+    guard !isScanning else { return }
+
     let targetIDs = frozenCleanFindings.map(\.id)
     isCleaning = true
     lastError = nil
@@ -328,7 +356,7 @@ public final class PrivacyStore {
       frozenCleanFindings = []
       isConfirmCleanSheetPresented = false
       isCleaning = false
-      lastNotice = buildCleanFeedbackNotice(cleanReport)
+      applyCleanFeedback(cleanReport)
       await refresh()
     } catch {
       isCleaning = false
@@ -336,9 +364,9 @@ public final class PrivacyStore {
     }
   }
 
-  /// 打开 Cookie 站点白名单编辑器表单。
+  /// 在非清理锁定状态下打开 Cookie 站点白名单编辑器表单。
   public func openWhitelistEditor() {
-    guard !isCleaning else { return }
+    guard !isMutationLocked else { return }
     whitelistError = nil
     if let persisted = try? engine.listCookieWhitelist() {
       cookieWhitelist = persisted
@@ -349,7 +377,7 @@ public final class PrivacyStore {
   /// 校验并持久化添加一条 Cookie 白名单域名，成功后刷新白名单计数。
   @discardableResult
   public func addWhitelistDomain(_ rawDomain: String) async -> Bool {
-    guard !isCleaning, !isSavingWhitelist else { return false }
+    guard !isMutationLocked, !isSavingWhitelist else { return false }
     whitelistError = nil
     isSavingWhitelist = true
     defer { isSavingWhitelist = false }
@@ -361,6 +389,7 @@ public final class PrivacyStore {
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .lowercased()
         .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+      noticeSeverity = .info
       lastNotice = L10n.tr("privacy.notice.whitelistAdded", normalized)
       if report != nil {
         await refresh()
@@ -374,13 +403,14 @@ public final class PrivacyStore {
 
   /// 从持久化白名单中移除指定域名并在必要时刷新扫描白名单计数。
   public func removeWhitelistDomain(_ domain: String) async {
-    guard !isCleaning, !isSavingWhitelist else { return }
+    guard !isMutationLocked, !isSavingWhitelist else { return }
     whitelistError = nil
     isSavingWhitelist = true
     defer { isSavingWhitelist = false }
     do {
       let updated = try engine.removeCookieWhitelistDomain(domain)
       cookieWhitelist = updated
+      noticeSeverity = .info
       lastNotice = L10n.tr("privacy.notice.whitelistRemoved", domain)
       if report != nil {
         await refresh()
@@ -435,23 +465,37 @@ public final class PrivacyStore {
     selectedFindingIDs.formIntersection(validIDs)
   }
 
-  /// 根据清理回执生成准确描述成功、部分完成及白名单保留数量的反馈文案。
-  private func buildCleanFeedbackNotice(_ report: PrivacyCleanReport) -> String {
+  /// 根据清理回执设置准确的横幅严重度级别与结果反馈文案。
+  private func applyCleanFeedback(_ report: PrivacyCleanReport) {
     let preserved = report.totalPreservedWhitelistedCookies
     let suffix =
       preserved > 0 ? L10n.tr("privacy.notice.preservedSuffix", Int64(preserved)) : ""
-    if report.skippedCount > 0 || report.failedCount > 0 {
-      return L10n.tr(
-        "privacy.notice.cleanPartial",
-        Int64(report.cleanedCount),
-        Int64(report.skippedCount),
-        Int64(report.failedCount)
-      ) + suffix
+    if report.cleanedCount == 0 && report.failedCount > 0 {
+      noticeSeverity = .error
+      lastNotice =
+        L10n.tr(
+          "privacy.notice.cleanPartial",
+          Int64(report.cleanedCount),
+          Int64(report.skippedCount),
+          Int64(report.failedCount)
+        ) + suffix
+    } else if report.skippedCount > 0 || report.failedCount > 0 || report.cleanedCount == 0 {
+      noticeSeverity = .warning
+      lastNotice =
+        L10n.tr(
+          "privacy.notice.cleanPartial",
+          Int64(report.cleanedCount),
+          Int64(report.skippedCount),
+          Int64(report.failedCount)
+        ) + suffix
+    } else {
+      noticeSeverity = .info
+      lastNotice =
+        L10n.tr(
+          "privacy.notice.cleanSucceeded",
+          Int64(report.cleanedCount),
+          ProtectionFormatting.formatBytes(report.totalReclaimedBytes)
+        ) + suffix
     }
-    return L10n.tr(
-      "privacy.notice.cleanSucceeded",
-      Int64(report.cleanedCount),
-      ProtectionFormatting.formatBytes(report.totalReclaimedBytes)
-    ) + suffix
   }
 }

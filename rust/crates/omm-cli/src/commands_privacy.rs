@@ -129,8 +129,8 @@ fn print_scan_table(report: &PrivacyScanReport) {
         println!("Cookie whitelist: {}", report.cookie_whitelist.join(", "));
     }
     println!(
-        "\n{:<10} {:<10} {:<8} {:<10} {:<42} TITLE",
-        "STATUS", "SIZE", "ITEMS", "PROTECTED", "ID"
+        "\n{:<10} {:<10} {:<8} {:<10} {:<32} ID",
+        "STATUS", "SIZE", "ITEMS", "PROTECTED", "TITLE"
     );
     println!("{}", "-".repeat(PRIVACY_TABLE_WIDTH));
     for item in &report.findings {
@@ -142,13 +142,13 @@ fn print_scan_table(report: &PrivacyScanReport) {
             "LOCKED"
         };
         println!(
-            "{:<10} {:<10} {:<8} {:<10} {:<42} {}",
+            "{:<10} {:<10} {:<8} {:<10} {:<32} {}",
             status,
             format_bytes(item.size_bytes),
             item.item_count,
             item.whitelisted_cookie_count,
-            truncate(&item.id, 42),
-            truncate(&item.title, 34)
+            truncate(&item.title, 32),
+            item.id
         );
     }
 }

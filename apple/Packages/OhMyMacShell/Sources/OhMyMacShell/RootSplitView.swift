@@ -455,6 +455,11 @@ public struct RootSplitView: View {
         await protectionStore.refresh()
       }
     }
+    if protectionStore.privacyStore.report != nil {
+      Task {
+        await protectionStore.privacyStore.refresh()
+      }
+    }
   }
 
   /// 将可回收字节数格式化为紧凑的侧边栏徽章文本。

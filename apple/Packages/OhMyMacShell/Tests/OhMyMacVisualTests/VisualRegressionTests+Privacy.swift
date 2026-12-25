@@ -71,6 +71,34 @@ extension VisualRegressionTests {
         language: .chineseSimplified
       )
     }
+
+    try verifyLightDarkPair(
+      pairID: "contrast_protection_privacy_recent_items",
+      lightSpec: VisualCaptureSpec(
+        id: "core_protection_privacy_recent_light",
+        category: "integrity",
+        filename: "reg_132_protection_privacy_recent_light.png",
+        size: Self.standardWindowSize,
+        dark: false,
+        language: .chineseSimplified
+      ),
+      darkSpec: VisualCaptureSpec(
+        id: "core_protection_privacy_recent_dark",
+        category: "integrity",
+        filename: "reg_133_protection_privacy_recent_dark.png",
+        size: Self.standardWindowSize,
+        dark: true,
+        language: .chineseSimplified
+      ),
+      in: outDir
+    ) {
+      makePrivacyRootView(
+        engine: engine,
+        safariRestricted: false,
+        language: .chineseSimplified,
+        filter: .recentItems
+      )
+    }
   }
 
   /// 校验隐私痕迹清理工作台在中英双语切换下产生可度量的真实界面像素差异。
@@ -213,7 +241,8 @@ extension VisualRegressionTests {
   private func makePrivacyRootView(
     engine: MockOhMyMacEngine,
     safariRestricted: Bool,
-    language: AppLanguage
+    language: AppLanguage,
+    filter: PrivacyFilterMode = .all
   ) -> RootSplitView {
     let fixedDate = Date(timeIntervalSince1970: 1_766_550_000)
     let (auditReport, privacyReport) = LocalizationStore.shared.withTemporaryLanguage(language) {
@@ -246,6 +275,7 @@ extension VisualRegressionTests {
     )
     let privacyStore = PrivacyStore(
       engine: engine,
+      initialFilter: filter,
       initialReport: privacyReport,
       autoScanOnAppear: false
     )

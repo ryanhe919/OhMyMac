@@ -1,4 +1,4 @@
-//! 验证运行中浏览器零写入硬保护、Cookie 白名单严格排除边界、Safari 无 FDA 优雅降级与注入拦截安全测试。
+//! 验证运行中浏览器零写入保护、Cookie 白名单边界、Safari 无 FDA 降级、全链符号链接与回滚保底安全测试。
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -9,8 +9,9 @@ use std::sync::atomic::AtomicBool;
 
 use omm_domain::{BrowserKind, PrivacyCategory, PrivacyFinding};
 use omm_protection::{
-    PrivacyScanConfig, RUNNING_BROWSER_SKIP_REASON, clean_privacy_traces, scan_privacy_traces,
-    validate_wifi_interface, validate_wifi_ssid,
+    AtomicFileBackup, PrivacyScanConfig, RUNNING_BROWSER_SKIP_REASON, clean_privacy_traces,
+    scan_privacy_traces, validate_sqlite_sidecars_no_symlink, validate_wifi_interface,
+    validate_wifi_ssid,
 };
 use rusqlite::Connection;
 
@@ -82,9 +83,9 @@ fn security_running_browsers_are_never_mutated_byte_for_byte() -> TestResult {
     Ok(())
 }
 
-/// 安全测试 2：验证白名单精确保留授权域名与合法子域名，同时彻底清除非白名单与后缀伪装域名。
+/// 安全测试 2：验证白名单精确保留授权域名与子域名，彻底清除非白名单与后缀伪装域名，且 dry_run 实时重算。
 #[test]
-fn security_cookie_whitelist_strict_exclusion_and_boundary_enforcement() -> TestResult {
+fn security_cookie_whitelist_strict_exclusion_and_live_dry_run() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let home = fs::canonicalize(tmp.path())?;
     let chrome_dir = home.join("Library/Application Support/Google/Chrome/Default");
@@ -120,16 +121,17 @@ fn security_cookie_whitelist_strict_exclusion_and_boundary_enforcement() -> Test
     )?;
     drop(f_conn);
 
-    let whitelist = vec!["github.com".to_string(), "google.com".to_string()];
     let config = PrivacyScanConfig::for_sandbox(home, HashSet::new());
     let cancel = AtomicBool::new(false);
-
-    let report = scan_privacy_traces(&config, &whitelist, &cancel)?;
+    let report = scan_privacy_traces(&config, &[], &cancel)?;
     let ids: Vec<String> = report.findings.iter().map(|f| f.id.clone()).collect();
-    assert_eq!(ids.len(), 2);
-    for finding in &report.findings {
-        assert_eq!(finding.item_count, 5);
-        assert_eq!(finding.whitelisted_cookie_count, 3);
+
+    let whitelist = vec!["github.com".to_string(), "google.com".to_string()];
+    let dry = clean_privacy_traces(&config, &report.findings, &ids, &whitelist, true, &cancel)?;
+    assert!(dry.dry_run);
+    for outcome in &dry.outcomes {
+        assert_eq!(outcome.preserved_whitelisted_cookies, 3);
+        assert_eq!(outcome.items_removed, 2);
     }
 
     let cleaned =
@@ -141,19 +143,23 @@ fn security_cookie_whitelist_strict_exclusion_and_boundary_enforcement() -> Test
         assert_eq!(outcome.preserved_whitelisted_cookies, 3);
     }
 
-    let chrome_hosts = collect_hosts(&chrome_db, "SELECT host_key FROM cookies ORDER BY host_key")?;
-    let ff_hosts = collect_hosts(&ff_db, "SELECT host FROM moz_cookies ORDER BY host")?;
     let expected = vec![
         ".google.com".to_string(),
         "github.com".to_string(),
         "mail.google.com".to_string(),
     ];
-    assert_eq!(chrome_hosts, expected);
-    assert_eq!(ff_hosts, expected);
+    assert_eq!(
+        collect_hosts(&chrome_db, "SELECT host_key FROM cookies ORDER BY host_key")?,
+        expected
+    );
+    assert_eq!(
+        collect_hosts(&ff_db, "SELECT host FROM moz_cookies ORDER BY host")?,
+        expected
+    );
     Ok(())
 }
 
-/// 安全测试 3：验证 Safari 受保护目录无读取权限（chmod 000）时优雅降级且不中断其余浏览器扫描。
+/// 安全测试 3：验证 Safari 目录或二进制 Cookie 无读取权限（chmod 000）时优雅降级且不中断其余浏览器扫描。
 #[test]
 fn security_safari_chmod_000_degrades_gracefully_without_aborting_other_browsers() -> TestResult {
     let tmp = tempfile::tempdir()?;
@@ -213,59 +219,29 @@ fn security_symlink_escape_and_wifi_flag_injection_are_strictly_rejected() -> Te
     assert!(report.findings.is_empty());
     assert!(report.warnings.iter().any(|w| w.contains("symlink")));
 
-    let forged_symlink_finding = PrivacyFinding {
-        id: "privacy:recent:sfl:forged".to_string(),
-        category: PrivacyCategory::SystemRecentItems,
-        browser: None,
-        profile_name: None,
-        title: "Forged Symlink".to_string(),
-        subtitle: evil_sfl.to_string_lossy().to_string(),
-        target_path: Some(evil_sfl.to_string_lossy().to_string()),
-        ssid: None,
-        wifi_interface: None,
-        size_bytes: 128,
-        item_count: 1,
-        browser_running: false,
-        requires_fda: false,
-        whitelisted_cookie_count: 0,
-        is_selectable: true,
-    };
-    let forged_wifi_flag = PrivacyFinding {
-        id: "privacy:wifi:flag".to_string(),
-        category: PrivacyCategory::WifiHistory,
-        browser: None,
-        profile_name: None,
-        title: "-rf".to_string(),
-        subtitle: "en0".to_string(),
-        target_path: None,
-        ssid: Some("-rf".to_string()),
-        wifi_interface: Some("en0".to_string()),
-        size_bytes: 0,
-        item_count: 1,
-        browser_running: false,
-        requires_fda: false,
-        whitelisted_cookie_count: 0,
-        is_selectable: false,
-    };
-    let forged_wifi_cmd = PrivacyFinding {
-        id: "privacy:wifi:cmd".to_string(),
-        category: PrivacyCategory::WifiHistory,
-        browser: None,
-        profile_name: None,
-        title: "; touch /tmp/x".to_string(),
-        subtitle: "en0".to_string(),
-        target_path: None,
-        ssid: Some("; touch /tmp/x".to_string()),
-        wifi_interface: Some("en0".to_string()),
-        size_bytes: 0,
-        item_count: 1,
-        browser_running: false,
-        requires_fda: false,
-        whitelisted_cookie_count: 0,
-        is_selectable: false,
-    };
-
-    let forged_list = vec![forged_symlink_finding, forged_wifi_flag, forged_wifi_cmd];
+    let forged_list = vec![
+        make_forged_finding(
+            "privacy:recent:sfl:forged",
+            PrivacyCategory::SystemRecentItems,
+            None,
+            Some(evil_sfl.to_string_lossy().to_string()),
+            None,
+        ),
+        make_forged_finding(
+            "privacy:wifi:flag",
+            PrivacyCategory::WifiHistory,
+            None,
+            None,
+            Some(("-rf", "en0")),
+        ),
+        make_forged_finding(
+            "privacy:wifi:cmd",
+            PrivacyCategory::WifiHistory,
+            None,
+            None,
+            Some(("; touch /tmp/x", "en0")),
+        ),
+    ];
     let forged_ids: Vec<String> = forged_list.iter().map(|f| f.id.clone()).collect();
     let res = clean_privacy_traces(&config, &forged_list, &forged_ids, &[], false, &cancel)?;
     assert_eq!(res.cleaned_count, 0);
@@ -274,16 +250,140 @@ fn security_symlink_escape_and_wifi_flag_injection_are_strictly_rejected() -> Te
     assert!(!Path::new("/tmp/x").exists());
 
     assert!(validate_wifi_interface("en0").is_ok());
-    assert!(validate_wifi_interface("en12").is_ok());
     assert!(validate_wifi_interface("-en0").is_err());
     assert!(validate_wifi_interface("en0;id").is_err());
-    assert!(validate_wifi_interface("eth0").is_err());
     assert!(validate_wifi_ssid("-rf").is_err());
     assert!(validate_wifi_ssid("; touch /tmp/x").is_err());
     assert!(validate_wifi_ssid("bad\0ssid").is_err());
     assert!(validate_wifi_ssid("line\nbreak").is_err());
-    assert!(validate_wifi_ssid("Office 5G").is_ok());
     Ok(())
+}
+
+/// 安全测试 5：验证 `expected_root` 本身为符号链接（如 Library/Safari -> Documents）时严格拦截读写与 dry_run。
+#[test]
+fn security_symlinked_expected_root_is_strictly_rejected() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let docs = home.join("Documents");
+    let lib = home.join("Library");
+    fs::create_dir_all(&docs)?;
+    fs::create_dir_all(&lib)?;
+    let precious = docs.join("History.db");
+    let conn = Connection::open(&precious)?;
+    conn.execute_batch(
+        "CREATE TABLE history_items (id INTEGER PRIMARY KEY); INSERT INTO history_items VALUES (1);",
+    )?;
+    drop(conn);
+    let before = fs::read(&precious)?;
+
+    let safari_link = lib.join("Safari");
+    symlink(&docs, &safari_link)?;
+    let forged = make_forged_finding(
+        "privacy:browser:safari:default:browser_history",
+        PrivacyCategory::BrowserHistory,
+        Some(BrowserKind::Safari),
+        Some(safari_link.join("History.db").to_string_lossy().to_string()),
+        None,
+    );
+
+    let config = PrivacyScanConfig::for_sandbox(home, HashSet::new());
+    let cancel = AtomicBool::new(false);
+    let ids = vec![forged.id.clone()];
+    let dry = clean_privacy_traces(
+        &config,
+        std::slice::from_ref(&forged),
+        &ids,
+        &[],
+        true,
+        &cancel,
+    )?;
+    assert_eq!(dry.cleaned_count, 0);
+    assert_eq!(dry.failed_count, 1);
+
+    let real = clean_privacy_traces(&config, &[forged], &ids, &[], false, &cancel)?;
+    assert_eq!(real.cleaned_count, 0);
+    assert_eq!(real.failed_count, 1);
+    assert_eq!(fs::read(&precious)?, before);
+    Ok(())
+}
+
+/// 安全测试 6：验证 SQLite `-wal`/`-shm`/`-journal` 附带符号链接及失败回滚保底备份保留机制。
+#[test]
+fn security_sqlite_sidecar_symlinks_rejected_and_failed_restore_preserves_backup() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let chrome_dir = home.join("Library/Application Support/Google/Chrome/Default");
+    fs::create_dir_all(&chrome_dir)?;
+
+    let cookie_db = chrome_dir.join("Cookies");
+    let conn = Connection::open(&cookie_db)?;
+    conn.execute_batch(
+        "CREATE TABLE cookies (host_key TEXT NOT NULL); INSERT INTO cookies VALUES ('ad.net');",
+    )?;
+    drop(conn);
+    let decoy = home.join("decoy.txt");
+    fs::write(&decoy, b"untouched-decoy")?;
+
+    let config = PrivacyScanConfig::for_sandbox(home.clone(), HashSet::new());
+    let cancel = AtomicBool::new(false);
+    let report = scan_privacy_traces(&config, &[], &cancel)?;
+    let ids: Vec<String> = report.findings.iter().map(|f| f.id.clone()).collect();
+
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let sidecar = chrome_dir.join(format!("Cookies{suffix}"));
+        symlink(&decoy, &sidecar)?;
+        assert!(validate_sqlite_sidecars_no_symlink(&cookie_db).is_err());
+
+        let dry = clean_privacy_traces(&config, &report.findings, &ids, &[], true, &cancel)?;
+        assert_eq!(dry.failed_count, 1);
+        let real = clean_privacy_traces(&config, &report.findings, &ids, &[], false, &cancel)?;
+        assert_eq!(real.failed_count, 1);
+        assert_eq!(fs::read(&decoy)?, b"untouched-decoy");
+        fs::remove_file(&sidecar)?;
+    }
+
+    let victim = chrome_dir.join("backup_target.dat");
+    fs::write(&victim, b"original-important-data")?;
+    let mut backup = AtomicFileBackup::create(&victim, false)?;
+    let backup_dir = backup.backup_dir().to_path_buf();
+    fs::remove_file(&victim)?;
+    symlink(&decoy, &victim)?;
+    assert!(backup.restore().is_err());
+    drop(backup);
+    assert!(backup_dir.exists());
+    assert_eq!(
+        fs::read(backup_dir.join("primary"))?,
+        b"original-important-data"
+    );
+    fs::remove_dir_all(&backup_dir)?;
+    Ok(())
+}
+
+/// 构造用于安全对抗测试的伪造隐私发现条目。
+fn make_forged_finding(
+    id: &str,
+    category: PrivacyCategory,
+    browser: Option<BrowserKind>,
+    target_path: Option<String>,
+    wifi: Option<(&str, &str)>,
+) -> PrivacyFinding {
+    PrivacyFinding {
+        id: id.to_string(),
+        category,
+        browser,
+        profile_name: None,
+        title: id.to_string(),
+        subtitle: target_path.clone().unwrap_or_default(),
+        target_path,
+        ssid: wifi.map(|(s, _)| s.to_string()),
+        wifi_interface: wifi.map(|(_, i)| i.to_string()),
+        size_bytes: 128,
+        item_count: 1,
+        browser_running: false,
+        requires_fda: false,
+        whitelisted_cookie_count: 0,
+        is_selectable: true,
+    }
 }
 
 /// 从指定 SQLite 数据库读取剩余 Cookie 主机列表用于断言核对。

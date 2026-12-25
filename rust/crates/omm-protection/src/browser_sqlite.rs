@@ -1,13 +1,15 @@
-//! 提供 Chromium、Firefox 与 Safari 浏览器 SQLite 数据库的只读统计与事务化选择性清理能力。
+//! 提供 Chromium、Firefox 与 Safari SQLite 数据库的无锁只读扫描、附带文件校验、WAL 整理与事务回滚清理。
 
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
 use omm_domain::{DomainError, cookie_host_matches_whitelist};
 use rusqlite::{Connection, OpenFlags, params};
 
-use crate::path_safety::{AtomicFileBackup, ensure_safe_regular_file};
+use crate::path_safety::{
+    AtomicFileBackup, ensure_safe_regular_file, sqlite_total_size_bytes,
+    validate_sqlite_sidecars_no_symlink,
+};
 
 const READ_BUSY_TIMEOUT_MS: u64 = 150; // 扫描阶段打开只读 SQLite 数据库的锁等待超时毫秒数
 const WRITE_BUSY_TIMEOUT_MS: u64 = 3_000; // 清理阶段打开可写 SQLite 数据库的锁等待超时毫秒数
@@ -24,15 +26,15 @@ pub enum CookieTableKind {
 /// 标识受支持的非 Cookie 类浏览器 SQLite 清理目标类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqliteTraceKind {
-    /// Chromium 浏览历史表集合。
+    /// Chromium 浏览历史、聚类与搜索词表集合。
     ChromiumHistory,
     /// Chromium 下载历史表集合。
     ChromiumDownloads,
     /// Chromium 搜索历史表集合。
     ChromiumSearchHistory,
-    /// Chromium 自动填充与地址表集合。
+    /// Chromium 自动填充、联系人与地址令牌表集合。
     ChromiumAutofill,
-    /// Firefox 浏览历史表集合（保留书签关联记录）。
+    /// Firefox 浏览历史表集合（保留书签并重置访问计数与时间）。
     FirefoxHistory,
     /// Firefox 下载记录注解表。
     FirefoxDownloads,
@@ -60,17 +62,18 @@ pub struct SqliteCleanStats {
     pub items_removed: u64,
     /// 受白名单保护而完整保留的 Cookie 行数。
     pub preserved_whitelisted: u64,
-    /// 清理及整理后实际释放的磁盘字节数。
+    /// 清理及 WAL/VACUUM 整理后实际释放的磁盘字节数。
     pub bytes_reclaimed: u64,
 }
 
-/// 只读统计浏览器 Cookie 数据库中的总数及命中白名单的受保护数量。
+/// 只读统计浏览器 Cookie 数据库中的总数及命中白名单数；运行态浏览器强制以 `immutable=1` 无锁只读打开。
 pub fn inspect_sqlite_cookies(
     db_path: &Path,
     kind: CookieTableKind,
     whitelist: &[String],
+    use_immutable_uri: bool,
 ) -> Result<CookieStats, DomainError> {
-    let conn = open_readonly(db_path)?;
+    let conn = open_readonly(db_path, use_immutable_uri)?;
     let (table_name, select_sql) = match kind {
         CookieTableKind::Chromium => ("cookies", "SELECT host_key FROM cookies"),
         CookieTableKind::Firefox => ("moz_cookies", "SELECT host FROM moz_cookies"),
@@ -93,21 +96,22 @@ pub fn inspect_sqlite_cookies(
     Ok(stats)
 }
 
-/// 在同目录 0700 备份与事务保护下选择性清理未命中白名单的浏览器 Cookie 记录。
+/// 在全链路径校验、附带文件校验、0700 原子备份与 WAL/VACUUM 错误回滚保护下选择性清理 Cookie。
 pub fn clean_sqlite_cookies(
-    db_path: &Path,
+    home_dir: &Path,
     expected_root: &Path,
+    db_path: &Path,
     kind: CookieTableKind,
     whitelist: &[String],
 ) -> Result<SqliteCleanStats, DomainError> {
-    let canonical = ensure_safe_regular_file(db_path, expected_root)?;
-    let size_before = file_size_bytes(&canonical);
+    let canonical = ensure_safe_regular_file(home_dir, expected_root, db_path)?;
+    validate_sqlite_sidecars_no_symlink(&canonical)?;
+    let size_before = sqlite_total_size_bytes(&canonical);
     let backup = AtomicFileBackup::create(&canonical, true)?;
 
-    let exec_result = execute_cookie_deletion(&canonical, kind, whitelist);
-    match exec_result {
+    match execute_cookie_deletion(&canonical, kind, whitelist) {
         Ok((removed, preserved)) => {
-            let size_after = file_size_bytes(&canonical);
+            let size_after = sqlite_total_size_bytes(&canonical);
             backup.cleanup();
             Ok(SqliteCleanStats {
                 items_removed: removed,
@@ -115,11 +119,7 @@ pub fn clean_sqlite_cookies(
                 bytes_reclaimed: size_before.saturating_sub(size_after),
             })
         }
-        Err(err) => {
-            let _ = backup.restore();
-            backup.cleanup();
-            Err(err)
-        }
+        Err(err) => Err(backup.rollback_with_primary_error(err)),
     }
 }
 
@@ -127,8 +127,9 @@ pub fn clean_sqlite_cookies(
 pub fn inspect_sqlite_trace_count(
     db_path: &Path,
     kind: SqliteTraceKind,
+    use_immutable_uri: bool,
 ) -> Result<u64, DomainError> {
-    let conn = open_readonly(db_path)?;
+    let conn = open_readonly(db_path, use_immutable_uri)?;
     match kind {
         SqliteTraceKind::ChromiumHistory => {
             count_if_exists(&conn, "urls", "SELECT COUNT(*) FROM urls")
@@ -141,20 +142,7 @@ pub fn inspect_sqlite_trace_count(
             "keyword_search_terms",
             "SELECT COUNT(*) FROM keyword_search_terms",
         ),
-        SqliteTraceKind::ChromiumAutofill => {
-            let autofill = count_if_exists(&conn, "autofill", "SELECT COUNT(*) FROM autofill")?;
-            let profiles = count_if_exists(
-                &conn,
-                "autofill_profiles",
-                "SELECT COUNT(*) FROM autofill_profiles",
-            )?;
-            let local = count_if_exists(
-                &conn,
-                "local_addresses",
-                "SELECT COUNT(*) FROM local_addresses",
-            )?;
-            Ok(autofill.saturating_add(profiles).saturating_add(local))
-        }
+        SqliteTraceKind::ChromiumAutofill => count_chromium_autofill(&conn),
         SqliteTraceKind::FirefoxHistory => count_if_exists(
             &conn,
             "moz_historyvisits",
@@ -177,20 +165,21 @@ pub fn inspect_sqlite_trace_count(
     }
 }
 
-/// 在同目录 0700 备份与事务保护下清理指定非 Cookie 浏览器 SQLite 隐私表。
+/// 在全链路径校验、附带文件校验、0700 原子备份与 WAL/VACUUM 错误回滚保护下清理非 Cookie 隐私表。
 pub fn clean_sqlite_trace(
-    db_path: &Path,
+    home_dir: &Path,
     expected_root: &Path,
+    db_path: &Path,
     kind: SqliteTraceKind,
 ) -> Result<SqliteCleanStats, DomainError> {
-    let canonical = ensure_safe_regular_file(db_path, expected_root)?;
-    let size_before = file_size_bytes(&canonical);
+    let canonical = ensure_safe_regular_file(home_dir, expected_root, db_path)?;
+    validate_sqlite_sidecars_no_symlink(&canonical)?;
+    let size_before = sqlite_total_size_bytes(&canonical);
     let backup = AtomicFileBackup::create(&canonical, true)?;
 
-    let exec_result = execute_trace_deletion(&canonical, kind);
-    match exec_result {
+    match execute_trace_deletion(&canonical, kind) {
         Ok(removed) => {
-            let size_after = file_size_bytes(&canonical);
+            let size_after = sqlite_total_size_bytes(&canonical);
             backup.cleanup();
             Ok(SqliteCleanStats {
                 items_removed: removed,
@@ -198,15 +187,11 @@ pub fn clean_sqlite_trace(
                 bytes_reclaimed: size_before.saturating_sub(size_after),
             })
         }
-        Err(err) => {
-            let _ = backup.restore();
-            backup.cleanup();
-            Err(err)
-        }
+        Err(err) => Err(backup.rollback_with_primary_error(err)),
     }
 }
 
-/// 在单个 SQLite 事务内按 Rust 端白名单过滤结果逐行删除非白名单 Cookie。
+/// 在单个 SQLite 事务内按 Rust 端白名单过滤删除非白名单 Cookie，并执行强制校验的 WAL 截断与 VACUUM。
 fn execute_cookie_deletion(
     db_path: &Path,
     kind: CookieTableKind,
@@ -256,11 +241,11 @@ fn execute_cookie_deletion(
         }
     }
     tx.commit().map_err(map_db_err)?;
-    let _ = conn.execute_batch("VACUUM;");
+    finalize_sqlite_compaction(&conn)?;
     Ok((removed, preserved))
 }
 
-/// 在单个 SQLite 事务内清理非 Cookie 类别对应的已存在数据表并返回移除行数。
+/// 在单个 SQLite 事务内清理非 Cookie 类别对应的已存在数据表，并执行强制校验的 WAL 截断与 VACUUM。
 fn execute_trace_deletion(db_path: &Path, kind: SqliteTraceKind) -> Result<u64, DomainError> {
     let mut conn = open_readwrite(db_path)?;
     let tx = conn.transaction().map_err(map_db_err)?;
@@ -272,6 +257,9 @@ fn execute_trace_deletion(db_path: &Path, kind: SqliteTraceKind) -> Result<u64, 
                 ("visits", "DELETE FROM visits"),
                 ("context_annotations", "DELETE FROM context_annotations"),
                 ("content_annotations", "DELETE FROM content_annotations"),
+                ("clusters_and_visits", "DELETE FROM clusters_and_visits"),
+                ("clusters", "DELETE FROM clusters"),
+                ("keyword_search_terms", "DELETE FROM keyword_search_terms"),
                 ("segment_usage", "DELETE FROM segment_usage"),
                 ("segments", "DELETE FROM segments"),
                 ("urls", "DELETE FROM urls"),
@@ -297,8 +285,25 @@ fn execute_trace_deletion(db_path: &Path, kind: SqliteTraceKind) -> Result<u64, 
                     "autofill_profile_names",
                     "DELETE FROM autofill_profile_names",
                 ),
+                (
+                    "autofill_profile_emails",
+                    "DELETE FROM autofill_profile_emails",
+                ),
+                (
+                    "autofill_profile_phones",
+                    "DELETE FROM autofill_profile_phones",
+                ),
                 ("autofill_profiles", "DELETE FROM autofill_profiles"),
+                (
+                    "local_addresses_type_tokens",
+                    "DELETE FROM local_addresses_type_tokens",
+                ),
                 ("local_addresses", "DELETE FROM local_addresses"),
+                (
+                    "contact_info_type_tokens",
+                    "DELETE FROM contact_info_type_tokens",
+                ),
+                ("contact_info", "DELETE FROM contact_info"),
             ],
         )?,
         SqliteTraceKind::FirefoxHistory => delete_firefox_history(&tx)?,
@@ -327,22 +332,84 @@ fn execute_trace_deletion(db_path: &Path, kind: SqliteTraceKind) -> Result<u64, 
         )?,
     };
     tx.commit().map_err(map_db_err)?;
-    let _ = conn.execute_batch("VACUUM;");
+    finalize_sqlite_compaction(&conn)?;
     Ok(removed)
 }
 
-/// 清理 Firefox 访问历史表且仅移除无书签引用的地点记录。
+/// 统计 Chromium `Web Data` 中各类自动填充、联系人与地址表的累计记录数。
+fn count_chromium_autofill(conn: &Connection) -> Result<u64, DomainError> {
+    let queries = [
+        ("autofill", "SELECT COUNT(*) FROM autofill"),
+        (
+            "autofill_profiles",
+            "SELECT COUNT(*) FROM autofill_profiles",
+        ),
+        (
+            "autofill_profile_emails",
+            "SELECT COUNT(*) FROM autofill_profile_emails",
+        ),
+        (
+            "autofill_profile_phones",
+            "SELECT COUNT(*) FROM autofill_profile_phones",
+        ),
+        ("local_addresses", "SELECT COUNT(*) FROM local_addresses"),
+        ("contact_info", "SELECT COUNT(*) FROM contact_info"),
+    ];
+    let mut total = 0u64;
+    for (table, sql) in queries {
+        total = total.saturating_add(count_if_exists(conn, table, sql)?);
+    }
+    Ok(total)
+}
+
+/// 清理 Firefox 访问历史，同时通过 `moz_bookmarks` 防护保留全部书签并清零书签访问计数与时间戳。
 fn delete_firefox_history(tx: &rusqlite::Transaction<'_>) -> Result<u64, DomainError> {
     let visits = delete_existing_tables(
         tx,
         &[("moz_historyvisits", "DELETE FROM moz_historyvisits")],
     )?;
-    if table_exists(tx, "moz_places")? {
+    if !table_exists(tx, "moz_places")? {
+        return Ok(visits);
+    }
+    if table_exists(tx, "moz_bookmarks")? {
+        let _ = tx
+            .execute(
+                "DELETE FROM moz_places
+                 WHERE foreign_count = 0
+                   AND id NOT IN (SELECT fk FROM moz_bookmarks WHERE fk IS NOT NULL)",
+                [],
+            )
+            .map_err(map_db_err)?;
+        if column_exists(tx, "moz_places", "visit_count")? {
+            let _ = tx
+                .execute(
+                    "UPDATE moz_places SET visit_count = 0
+                     WHERE id IN (SELECT fk FROM moz_bookmarks WHERE fk IS NOT NULL)",
+                    [],
+                )
+                .map_err(map_db_err)?;
+        }
+        if column_exists(tx, "moz_places", "last_visit_date")? {
+            let _ = tx
+                .execute(
+                    "UPDATE moz_places SET last_visit_date = NULL
+                     WHERE id IN (SELECT fk FROM moz_bookmarks WHERE fk IS NOT NULL)",
+                    [],
+                )
+                .map_err(map_db_err)?;
+        }
+    } else {
         let _ = tx
             .execute("DELETE FROM moz_places WHERE foreign_count = 0", [])
             .map_err(map_db_err)?;
     }
     Ok(visits)
+}
+
+/// 在事务提交后强制执行 WAL 截断检查点与 VACUUM 整理以彻底擦除空闲页痕迹。
+fn finalize_sqlite_compaction(conn: &Connection) -> Result<(), DomainError> {
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+        .map_err(map_db_err)
 }
 
 /// 统计 Firefox 数据库中归属于下载历史注解的记录行数。
@@ -422,12 +489,58 @@ fn table_exists(conn: &Connection, table_name: &str) -> Result<bool, DomainError
     Ok(exists > 0)
 }
 
-/// 以只读且短锁超时模式打开 SQLite 数据库用于扫描统计。
-fn open_readonly(path: &Path) -> Result<Connection, DomainError> {
+/// 检查指定数据表是否包含给定列名以兼容不同版本的浏览器数据库结构。
+fn column_exists(
+    conn: &Connection,
+    table_name: &str,
+    column_name: &str,
+) -> Result<bool, DomainError> {
+    let sql = match table_name {
+        "moz_places" => "PRAGMA table_info(moz_places)",
+        _ => return Ok(false),
+    };
+    let mut stmt = conn.prepare(sql).map_err(map_db_err)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(map_db_err)?;
+    for col in rows {
+        if col.map_err(map_db_err)? == column_name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 以只读模式打开 SQLite 数据库；面对运行态浏览器使用 `immutable=1` URI 杜绝 `-shm` 创建与文件锁冲突。
+fn open_readonly(path: &Path, use_immutable_uri: bool) -> Result<Connection, DomainError> {
+    if use_immutable_uri {
+        let uri = build_immutable_sqlite_uri(path);
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        return Connection::open_with_flags(uri, flags).map_err(map_db_err);
+    }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(map_db_err)?;
     let _ = conn.busy_timeout(Duration::from_millis(READ_BUSY_TIMEOUT_MS));
     Ok(conn)
+}
+
+/// 构造转义 `?`/`#`/`%` 特殊字符后的 SQLite `immutable=1` 只读文件 URI。
+fn build_immutable_sqlite_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut encoded = String::with_capacity(raw.len() + 24);
+    encoded.push_str("file:");
+    for ch in raw.chars() {
+        match ch {
+            '%' => encoded.push_str("%25"),
+            '?' => encoded.push_str("%3F"),
+            '#' => encoded.push_str("%23"),
+            other => encoded.push(other),
+        }
+    }
+    encoded.push_str("?immutable=1");
+    encoded
 }
 
 /// 以可写模式打开 SQLite 数据库并设置合理锁超时。
@@ -437,11 +550,6 @@ fn open_readwrite(path: &Path) -> Result<Connection, DomainError> {
     conn.busy_timeout(Duration::from_millis(WRITE_BUSY_TIMEOUT_MS))
         .map_err(map_db_err)?;
     Ok(conn)
-}
-
-/// 获取指定文件的当前磁盘逻辑字节大小。
-fn file_size_bytes(path: &Path) -> u64 {
-    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
 /// 将底层 SQLite 错误映射为隐私保护模块领域错误。

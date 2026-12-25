@@ -74,11 +74,16 @@ struct PrivacyBrowserGroupCard: View {
           }
 
           Text(
-            L10n.tr(
-              "privacy.group.browserSub",
-              Int64(group.findings.count),
-              ProtectionFormatting.formatBytes(group.totalBytes)
-            )
+            group.findings.count == 1
+              ? L10n.tr(
+                "privacy.group.browserSubSingle",
+                ProtectionFormatting.formatBytes(group.totalBytes)
+              )
+              : L10n.tr(
+                "privacy.group.browserSub",
+                Int64(group.findings.count),
+                ProtectionFormatting.formatBytes(group.totalBytes)
+              )
           )
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
@@ -197,10 +202,14 @@ struct PrivacyFindingRow: View {
 
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 6) {
-          Text(finding.category == .wifiHistory ? finding.title : finding.category.displayName)
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(blockedByRunning ? Theme.detail : Theme.ink)
-            .lineLimit(1)
+          Text(
+            finding.category.isBrowserCategory
+              ? finding.category.displayName
+              : finding.title
+          )
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(blockedByRunning ? Theme.detail : Theme.ink)
+          .lineLimit(1)
 
           if finding.whitelistedCookieCount > 0 {
             StatusBadge(

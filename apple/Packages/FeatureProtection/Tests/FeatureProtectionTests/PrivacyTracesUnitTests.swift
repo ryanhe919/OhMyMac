@@ -370,4 +370,91 @@ struct PrivacyTracesUnitTests {
     store.searchText = "firefox"
     #expect(store.browserGroups.map(\.browser) == [.firefox])
   }
+
+  /// 验证确认弹窗打开期锁定并发刷新、取消在途扫描、空白名单不回退旧值以及失败清理严重度与内联错误。
+  @Test(
+    "Mutation lock blocks refresh, confirmation cancels scan, empty whitelist stays empty, and failure sets error severity"
+  )
+  func scanCleanRaceEmptyWhitelistAndErrorSeverity() async {
+    let base = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let scanStarted = PrivacySignalGate()
+    let scanRelease = PrivacySignalGate()
+    let emptyWhitelistReport = PrivacyScanReport(
+      findings: MockOhMyMacEngine.makeSamplePrivacyReport(runningBrowsers: []).findings,
+      cookieWhitelist: [],
+      runningBrowsers: []
+    )
+    let gated = GatedPrivacyEngine(
+      base: base,
+      scanGates: [scanRelease],
+      scanStartedSignals: [scanStarted],
+      scanReports: [emptyWhitelistReport, emptyWhitelistReport]
+    )
+    let store = PrivacyStore(
+      engine: gated,
+      initialReport: MockOhMyMacEngine.makeSamplePrivacyReport(
+        runningBrowsers: [],
+        cookieWhitelist: ["github.com"]
+      ),
+      autoScanOnAppear: false
+    )
+
+    let inFlightScan = Task { @MainActor in
+      await store.refresh()
+    }
+    await scanStarted.wait()
+    #expect(store.isScanning)
+
+    if let first = store.cleanableFindings.first {
+      store.toggleSelection(for: first)
+      store.requestCleanConfirmation()
+    }
+    #expect(!store.isScanning)
+    #expect(store.isConfirmCleanSheetPresented)
+
+    store.openWhitelistEditor()
+    #expect(!store.isWhitelistSheetPresented)
+    await store.refresh()
+    #expect(store.isConfirmCleanSheetPresented)
+
+    await scanRelease.open()
+    await inFlightScan.value
+
+    store.cancelCleanConfirmation()
+    await store.refresh()
+    #expect(store.cookieWhitelist.isEmpty)
+
+    let failEngine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let initial = MockOhMyMacEngine.makeSamplePrivacyReport(runningBrowsers: [])
+    let target = initial.findings.first { $0.category == .systemRecentItems }
+    #expect(target != nil)
+    if let target {
+      failEngine.privacyMock.setForcedFailure(findingID: target.id, reason: "EACCES")
+      let failStore = PrivacyStore(
+        engine: failEngine,
+        initialReport: initial,
+        autoScanOnAppear: false
+      )
+      failStore.toggleSelection(for: target)
+      failStore.requestCleanConfirmation()
+      await failStore.confirmClean()
+      #expect(failStore.noticeSeverity == .error)
+      #expect(failStore.lastCleanReport?.failedCount == 1)
+    }
+
+    let throwEngine = MockOhMyMacEngine(scenario: .error("disk full"), simulatedDelayMs: 0)
+    let throwStore = PrivacyStore(
+      engine: throwEngine,
+      initialReport: initial,
+      autoScanOnAppear: false
+    )
+    if let first = throwStore.cleanableFindings.first {
+      throwStore.toggleSelection(for: first)
+      throwStore.requestCleanConfirmation()
+      await throwStore.confirmClean()
+      #expect(throwStore.isConfirmCleanSheetPresented)
+      #expect(throwStore.lastError != nil)
+      #expect(!throwStore.isCleaning)
+    }
+  }
 }

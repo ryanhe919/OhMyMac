@@ -192,12 +192,29 @@ struct PrivacyTracesView: View {
       }
       .fixedSize()
 
-      if !layout.narrow {
-        let allSelected =
-          !store.selectedFindings.isEmpty
-          && store.selectedFindings.count >= store.cleanableFindingCount
+      if layout.narrow {
+        let allSelected = store.areAllFilteredCleanableSelected
+        GlassBubbleButton(
+          nil,
+          systemImage: allSelected ? "checklist.unchecked" : "checklist.checked",
+          tooltip: allSelected
+            ? L10n.tr("privacy.action.deselectAll")
+            : L10n.tr("privacy.action.selectAll"),
+          isDisabled: store.isMutationLocked || store.filteredCleanableFindings.isEmpty
+        ) {
+          if allSelected {
+            store.deselectAll()
+          } else {
+            store.selectAllCleanable()
+          }
+        }
+        .fixedSize()
+      } else {
+        let allSelected = store.areAllFilteredCleanableSelected
         Button(
-          allSelected ? L10n.tr("privacy.action.deselectAll") : L10n.tr("privacy.action.selectAll")
+          allSelected
+            ? L10n.tr("privacy.action.deselectAll")
+            : L10n.tr("privacy.action.selectAll")
         ) {
           if allSelected {
             store.deselectAll()
@@ -206,7 +223,7 @@ struct PrivacyTracesView: View {
           }
         }
         .buttonStyle(MacButtonStyle(.secondary))
-        .disabled(store.isMutationLocked || store.cleanableFindingCount == 0)
+        .disabled(store.isMutationLocked || store.filteredCleanableFindings.isEmpty)
         .fixedSize()
       }
 
@@ -310,12 +327,18 @@ struct PrivacyTracesView: View {
     }
   }
 
-  /// 渲染隐私清理成功或白名单更新后的绿色提示横幅。
+  /// 按操作结果严重度渲染成功、部分跳过警告或失败提示横幅。
   private func noticeBanner(_ message: String) -> some View {
-    GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: Theme.safeEmerald) {
+    let style: (tint: Color, icon: String) =
+      switch store.noticeSeverity {
+      case .info: (Theme.safeEmerald, "checkmark.circle.fill")
+      case .warning: (Theme.brewAmber, "exclamationmark.triangle.fill")
+      case .error: (Theme.dangerCoral, "xmark.octagon.fill")
+      }
+    return GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: style.tint) {
       HStack(spacing: 10) {
-        Image(systemName: "checkmark.circle.fill")
-          .foregroundStyle(Theme.safeEmerald)
+        Image(systemName: style.icon)
+          .foregroundStyle(style.tint)
         Text(message)
           .font(.system(size: 12.5, weight: .medium))
           .foregroundStyle(Theme.ink)

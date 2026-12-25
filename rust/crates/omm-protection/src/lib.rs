@@ -1,6 +1,7 @@
 //! 提供隐私痕迹清理核心引擎，整合六大主流浏览器选择性清理、系统最近记录与 Wi-Fi 历史治理。
 
 mod browser_clean;
+mod browser_firefox;
 mod browser_privacy;
 mod browser_safari;
 mod browser_sqlite;
@@ -20,9 +21,16 @@ use omm_domain::{
     PrivacyFinding, PrivacyScanReport,
 };
 
+pub use browser_clean::PROCESS_GUARD_UNAVAILABLE_SKIP_REASON;
 pub use browser_privacy::RUNNING_BROWSER_SKIP_REASON;
-pub use process_guard::{detect_running_browsers, parse_running_browsers_from_ps_output};
-pub use safari_cookies::{build_binary_cookies_bytes, inspect_binary_cookies};
+pub use path_safety::{AtomicFileBackup, is_real_login_home, validate_sqlite_sidecars_no_symlink};
+pub use process_guard::{
+    detect_running_browsers_strict, parse_running_browsers_from_ps_output,
+    resolve_running_browsers_from_ps_result,
+};
+pub use safari_cookies::{
+    build_binary_cookies_bytes, inspect_binary_cookies, verify_binary_cookies_checksum,
+};
 pub use wifi_history::{
     build_wifi_findings, parse_preferred_wireless_networks, parse_wifi_hardware_port,
     validate_wifi_interface, validate_wifi_ssid,
@@ -33,12 +41,47 @@ pub use wifi_history::{
 pub struct PrivacyScanConfig {
     /// 目标用户主目录绝对路径。
     pub home_dir: PathBuf,
-    /// 可选测试注入的运行中浏览器集合，为空时实时查询宿主进程表。
+    /// 可选测试注入的运行中浏览器集合，为空时实时失败闭环查询宿主进程表。
     pub running_browsers_override: Option<HashSet<BrowserKind>>,
     /// 是否包含系统首选 Wi-Fi 历史记录扫描。
     pub include_wifi: bool,
-    /// 清理 `.sfl3` 后是否向 `sharedfilelistd` 发送刷新信号。
+    /// 清理 `.sfl3` 或访达偏好后是否向真实登录用户会话的系统守护进程发送刷新信号。
     pub refresh_daemons: bool,
+}
+
+/// 聚合批量隐私清理逐项回执计数、释放体积、告警与批尾守护进程刷新标记的具名累加器。
+#[derive(Debug, Default)]
+struct CleanAccumulator {
+    outcomes: Vec<PrivacyCleanOutcome>,
+    warnings: Vec<String>,
+    cleaned_count: u32,
+    skipped_count: u32,
+    failed_count: u32,
+    total_reclaimed_bytes: u64,
+    needs_sfl_refresh: bool,
+    needs_cfprefsd_flush: bool,
+}
+
+impl CleanAccumulator {
+    /// 合并单条清理回执并更新成功、跳过、失败统计与告警集合。
+    fn record(&mut self, outcome: PrivacyCleanOutcome) {
+        if outcome.succeeded {
+            self.cleaned_count = self.cleaned_count.saturating_add(1);
+            self.total_reclaimed_bytes = self
+                .total_reclaimed_bytes
+                .saturating_add(outcome.bytes_reclaimed);
+        } else if let Some(ref reason) = outcome.skipped_reason {
+            self.skipped_count = self.skipped_count.saturating_add(1);
+            self.warnings
+                .push(format!("{}: {reason}", outcome.finding_id));
+        } else {
+            self.failed_count = self.failed_count.saturating_add(1);
+            if let Some(ref err) = outcome.error {
+                self.warnings.push(format!("{}: {err}", outcome.finding_id));
+            }
+        }
+        self.outcomes.push(outcome);
+    }
 }
 
 impl PrivacyScanConfig {
@@ -66,11 +109,25 @@ impl PrivacyScanConfig {
         }
     }
 
-    /// 解析当前生效的运行中浏览器集合。
-    fn resolve_running_browsers(&self) -> HashSet<BrowserKind> {
-        self.running_browsers_override
-            .clone()
-            .unwrap_or_else(detect_running_browsers)
+    /// 面向只读扫描阶段解析运行中浏览器集合（进程查询异常时保守锁定全部浏览器并告警）。
+    pub(crate) fn resolve_running_browsers_for_scan(
+        &self,
+        warnings: &mut Vec<String>,
+    ) -> HashSet<BrowserKind> {
+        match &self.running_browsers_override {
+            Some(overridden) => overridden.clone(),
+            None => process_guard::detect_running_browsers_for_scan(warnings),
+        }
+    }
+
+    /// 面向写入清理路径严格解析运行中浏览器集合（进程查询异常时失败闭环返回错误）。
+    pub(crate) fn resolve_running_browsers_strict(
+        &self,
+    ) -> Result<HashSet<BrowserKind>, DomainError> {
+        match &self.running_browsers_override {
+            Some(overridden) => Ok(overridden.clone()),
+            None => process_guard::detect_running_browsers_strict(),
+        }
     }
 }
 
@@ -92,7 +149,8 @@ pub fn scan_privacy_traces(
     let started = Instant::now();
     check_cancelled(cancel_flag)?;
 
-    let running_set = config.resolve_running_browsers();
+    let mut warnings = Vec::new();
+    let running_set = config.resolve_running_browsers_for_scan(&mut warnings);
     let mut running_browsers: Vec<BrowserKind> = running_set.iter().copied().collect();
     running_browsers.sort();
 
@@ -100,7 +158,7 @@ pub fn scan_privacy_traces(
         browser_privacy::scan_all_browsers(&config.home_dir, &running_set, cookie_whitelist);
     check_cancelled(cancel_flag)?;
 
-    let mut warnings = browser_out.warnings;
+    warnings.extend(browser_out.warnings);
     let mut findings = browser_out.findings;
 
     let mut recent = recent_items::scan_recent_items(&config.home_dir, &mut warnings);
@@ -152,7 +210,7 @@ pub fn clean_privacy_traces_default(
     )
 }
 
-/// 按给定发现快照与目标标识列表执行隐私清理，清理前实时复核浏览器运行态与白名单。
+/// 按给定发现快照与目标标识列表执行隐私清理，逐项实时失败闭环复核浏览器运行态并在批尾统一刷新守护进程。
 pub fn clean_privacy_traces(
     config: &PrivacyScanConfig,
     cached_findings: &[PrivacyFinding],
@@ -169,19 +227,13 @@ pub fn clean_privacy_traces(
     let started = Instant::now();
     check_cancelled(cancel_flag)?;
 
-    let running_now = config.resolve_running_browsers();
     let index: HashMap<&str, &PrivacyFinding> = cached_findings
         .iter()
         .map(|item| (item.id.as_str(), item))
         .collect();
 
     let mut seen = HashSet::new();
-    let mut outcomes = Vec::new();
-    let mut warnings = Vec::new();
-    let mut cleaned_count = 0u32;
-    let mut skipped_count = 0u32;
-    let mut failed_count = 0u32;
-    let mut total_reclaimed_bytes = 0u64;
+    let mut acc = CleanAccumulator::default();
 
     for raw_id in finding_ids {
         check_cancelled(cancel_flag)?;
@@ -189,11 +241,11 @@ pub fn clean_privacy_traces(
         if id.is_empty() || !seen.insert(id.to_string()) {
             continue;
         }
-        let outcome = match index.get(id) {
+        match index.get(id) {
             Some(finding) => {
-                clean_single_finding(config, finding, &running_now, cookie_whitelist, dry_run)
+                clean_single_finding(config, finding, cookie_whitelist, dry_run, &mut acc);
             }
-            None => PrivacyCleanOutcome {
+            None => acc.record(PrivacyCleanOutcome {
                 finding_id: id.to_string(),
                 succeeded: false,
                 items_removed: 0,
@@ -201,76 +253,60 @@ pub fn clean_privacy_traces(
                 preserved_whitelisted_cookies: 0,
                 skipped_reason: None,
                 error: Some(format!("unknown privacy finding id: {id}")),
-            },
-        };
-        tally_outcome(
-            &outcome,
-            &mut cleaned_count,
-            &mut skipped_count,
-            &mut failed_count,
-            &mut total_reclaimed_bytes,
-            &mut warnings,
-        );
-        outcomes.push(outcome);
+            }),
+        }
+    }
+
+    if !dry_run && config.refresh_daemons && is_real_login_home(&config.home_dir) {
+        if acc.needs_sfl_refresh {
+            recent_items::refresh_sharedfilelist_daemon();
+        }
+        if acc.needs_cfprefsd_flush {
+            recent_items::flush_finder_preferences_daemon();
+        }
     }
 
     Ok(PrivacyCleanReport {
         dry_run,
-        outcomes,
-        cleaned_count,
-        skipped_count,
-        failed_count,
-        total_reclaimed_bytes,
-        warnings,
+        outcomes: acc.outcomes,
+        cleaned_count: acc.cleaned_count,
+        skipped_count: acc.skipped_count,
+        failed_count: acc.failed_count,
+        total_reclaimed_bytes: acc.total_reclaimed_bytes,
+        warnings: acc.warnings,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }
 
-/// 按条目隐私类别路由至对应的浏览器、系统最近记录或无线网络清理处理器。
+/// 按条目隐私类别路由至对应的浏览器、系统最近记录或无线网络清理处理器并更新累加状态。
 fn clean_single_finding(
     config: &PrivacyScanConfig,
     finding: &PrivacyFinding,
-    running_now: &HashSet<BrowserKind>,
     cookie_whitelist: &[String],
     dry_run: bool,
-) -> PrivacyCleanOutcome {
-    match finding.category {
-        PrivacyCategory::SystemRecentItems => recent_items::clean_recent_item(
-            &config.home_dir,
-            finding,
-            dry_run,
-            config.refresh_daemons,
-        ),
-        PrivacyCategory::WifiHistory => wifi_history::clean_wifi_finding(finding, dry_run),
-        _ => browser_clean::clean_browser_finding(
-            &config.home_dir,
-            finding,
-            running_now,
-            cookie_whitelist,
-            dry_run,
-        ),
-    }
-}
-
-/// 累计单条清理回执的成功、跳过、失败统计及告警文本。
-fn tally_outcome(
-    outcome: &PrivacyCleanOutcome,
-    cleaned_count: &mut u32,
-    skipped_count: &mut u32,
-    failed_count: &mut u32,
-    total_reclaimed_bytes: &mut u64,
-    warnings: &mut Vec<String>,
+    acc: &mut CleanAccumulator,
 ) {
-    if outcome.succeeded {
-        *cleaned_count = cleaned_count.saturating_add(1);
-        *total_reclaimed_bytes = total_reclaimed_bytes.saturating_add(outcome.bytes_reclaimed);
-    } else if let Some(ref reason) = outcome.skipped_reason {
-        *skipped_count = skipped_count.saturating_add(1);
-        warnings.push(format!("{}: {reason}", outcome.finding_id));
-    } else {
-        *failed_count = failed_count.saturating_add(1);
-        if let Some(ref err) = outcome.error {
-            warnings.push(format!("{}: {err}", outcome.finding_id));
+    match finding.category {
+        PrivacyCategory::SystemRecentItems => {
+            let effect = recent_items::clean_recent_item(&config.home_dir, finding, dry_run);
+            if effect.sfl_cleaned {
+                acc.needs_sfl_refresh = true;
+            }
+            if effect.finder_plist_cleaned {
+                acc.needs_cfprefsd_flush = true;
+            }
+            acc.record(effect.outcome);
+        }
+        PrivacyCategory::WifiHistory => {
+            acc.record(wifi_history::clean_wifi_finding(finding, dry_run));
+        }
+        _ => {
+            acc.record(browser_clean::clean_browser_finding(
+                config,
+                finding,
+                cookie_whitelist,
+                dry_run,
+            ));
         }
     }
 }

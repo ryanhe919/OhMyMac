@@ -1,31 +1,107 @@
-//! 提供隐私清理专用的路径边界校验、反符号链接逃逸检查与同目录 0700 原子备份回滚封装。
+//! 提供全链路反符号链接校验、0700 原子备份与失败保底回滚、0600 原子落盘及真实主目录判定能力。
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{DomainError, MacOsSafetyGuard, SafetyGuard};
 
 static BACKUP_SEQ: AtomicU64 = AtomicU64::new(1); // 进程内临时备份目录序号计数器
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1); // 进程内原子暂存文件序号计数器
 const BACKUP_DIR_MODE: u32 = 0o700; // 同目录原子备份目录的独占权限位
+const SENSITIVE_FILE_MODE: u32 = 0o600; // 敏感隐私文件原子重写后的独占权限位
+const FNV_OFFSET_BASIS: u32 = 0x811c_9dc5; // FNV-1a 32 位哈希初始偏置常量
+const FNV_PRIME: u32 = 0x0100_0193; // FNV-1a 32 位哈希乘法素数常量
+pub const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"]; // 需协同校验备份的 SQLite 附带文件后缀集合
 
-/// 校验目标路径不含符号链接逃逸、通过系统安全护栏且位于允许根目录内的常规文件。
-pub fn ensure_safe_regular_file(path: &Path, expected_root: &Path) -> Result<PathBuf, DomainError> {
-    validate_path_containment(path, expected_root, false)
+/// 描述备份目录内单个原始文件与备份副本路径映射的具名结构体。
+#[derive(Debug, Clone)]
+pub struct BackupEntry {
+    /// 目标原始文件规范路径。
+    pub original: PathBuf,
+    /// 同目录备份子目录中的副本路径。
+    pub backup_copy: PathBuf,
 }
 
-/// 校验目标路径不含符号链接逃逸、通过系统安全护栏且严格位于允许根目录内的子目录。
-pub fn ensure_safe_directory(path: &Path, expected_root: &Path) -> Result<PathBuf, DomainError> {
-    validate_path_containment(path, expected_root, true)
-}
-
-/// 校验路径通过安全护栏、不存在符号链接且规范化后被严格约束在允许根目录内。
-fn validate_path_containment(
-    path: &Path,
+/// 校验目标文件从主目录经允许根目录至末端的每一级均不含符号链接且通过安全护栏。
+pub fn ensure_safe_regular_file(
+    home_dir: &Path,
     expected_root: &Path,
+    path: &Path,
+) -> Result<PathBuf, DomainError> {
+    validate_path_containment(home_dir, expected_root, path, false)
+}
+
+/// 校验目标目录从主目录经允许根目录至末端的每一级均不含符号链接且通过安全护栏。
+pub fn ensure_safe_directory(
+    home_dir: &Path,
+    expected_root: &Path,
+    path: &Path,
+) -> Result<PathBuf, DomainError> {
+    validate_path_containment(home_dir, expected_root, path, true)
+}
+
+/// 校验现有 SQLite 附带文件（`-wal`/`-shm`/`-journal`）均为非符号链接的常规文件。
+pub fn validate_sqlite_sidecars_no_symlink(primary: &Path) -> Result<(), DomainError> {
+    for suffix in SQLITE_SIDECAR_SUFFIXES {
+        let sidecar = append_filename_suffix(primary, suffix);
+        let Ok(meta) = fs::symlink_metadata(&sidecar) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(DomainError::ProtectedPath {
+                path: sidecar,
+                reason: format!("SQLite sidecar ({suffix}) is a symlink or non-regular file"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// 计算主数据库文件及其所有存在的非符号链接 SQLite 附带文件总逻辑字节大小。
+pub fn sqlite_total_size_bytes(primary: &Path) -> u64 {
+    let mut total = fs::symlink_metadata(primary)
+        .ok()
+        .filter(|m| !m.file_type().is_symlink() && m.is_file())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    for suffix in SQLITE_SIDECAR_SUFFIXES {
+        let sidecar = append_filename_suffix(primary, suffix);
+        if let Ok(meta) = fs::symlink_metadata(&sidecar)
+            && !meta.file_type().is_symlink()
+            && meta.is_file()
+        {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// 校验路径通过安全护栏、从主目录至目标末端全链无符号链接且规范化后被约束在根目录内。
+fn validate_path_containment(
+    home_dir: &Path,
+    expected_root: &Path,
+    path: &Path,
     expect_dir: bool,
 ) -> Result<PathBuf, DomainError> {
     MacOsSafetyGuard.validate_removable(path)?;
+    let canonical_home = fs::canonicalize(home_dir).map_err(|source| DomainError::Io {
+        path: home_dir.to_path_buf(),
+        source,
+    })?;
+    verify_relative_chain_no_symlinks(&canonical_home, home_dir, expected_root)?;
+    let canonical_root = fs::canonicalize(expected_root).map_err(|source| DomainError::Io {
+        path: expected_root.to_path_buf(),
+        source,
+    })?;
+    if !canonical_root.starts_with(&canonical_home) {
+        return Err(DomainError::ProtectedPath {
+            path: expected_root.to_path_buf(),
+            reason: "privacy root directory resolves outside user home".to_string(),
+        });
+    }
+    verify_relative_chain_no_symlinks(&canonical_home, home_dir, path)?;
     let meta = fs::symlink_metadata(path).map_err(|source| DomainError::Io {
         path: path.to_path_buf(),
         source,
@@ -48,10 +124,6 @@ fn validate_path_containment(
             path.display()
         )));
     }
-    let canonical_root = fs::canonicalize(expected_root).map_err(|source| DomainError::Io {
-        path: expected_root.to_path_buf(),
-        source,
-    })?;
     let canonical_target = fs::canonicalize(path).map_err(|source| DomainError::Io {
         path: path.to_path_buf(),
         source,
@@ -62,39 +134,59 @@ fn validate_path_containment(
             reason: "target resolves outside allowed privacy root directory".to_string(),
         });
     }
-    verify_no_intermediate_symlinks(&canonical_root, path)?;
     Ok(canonical_target)
 }
 
-/// 逐级核查根目录至目标路径之间是否存在符号链接组件。
-fn verify_no_intermediate_symlinks(
-    canonical_root: &Path,
+/// 从主目录起始逐级检查至目标路径的每一个路径分量，拦截任意中间或末端符号链接。
+fn verify_relative_chain_no_symlinks(
+    canonical_home: &Path,
+    raw_home: &Path,
     target: &Path,
 ) -> Result<(), DomainError> {
-    let mut cursor = target.parent();
-    while let Some(dir) = cursor {
-        if let Ok(canon_dir) = fs::canonicalize(dir)
-            && canon_dir == canonical_root
-        {
-            break;
-        }
-        let meta = fs::symlink_metadata(dir).map_err(|source| DomainError::Io {
-            path: dir.to_path_buf(),
-            source,
+    let rel = target
+        .strip_prefix(raw_home)
+        .or_else(|_| target.strip_prefix(canonical_home))
+        .map_err(|_| DomainError::ProtectedPath {
+            path: target.to_path_buf(),
+            reason: "target path is outside configured user home directory".to_string(),
         })?;
-        if meta.file_type().is_symlink() {
-            return Err(DomainError::ProtectedPath {
-                path: target.to_path_buf(),
-                reason: "parent component is a symlink".to_string(),
-            });
+    let mut cursor = canonical_home.to_path_buf();
+    for component in rel.components() {
+        match component {
+            Component::Normal(seg) => {
+                cursor.push(seg);
+                let meta = fs::symlink_metadata(&cursor).map_err(|source| DomainError::Io {
+                    path: cursor.clone(),
+                    source,
+                })?;
+                if meta.file_type().is_symlink() {
+                    return Err(DomainError::ProtectedPath {
+                        path: target.to_path_buf(),
+                        reason: format!(
+                            "path component '{}' is a symlink and is strictly rejected",
+                            cursor.display()
+                        ),
+                    });
+                }
+            }
+            Component::CurDir => {}
+            _ => {
+                return Err(DomainError::ProtectedPath {
+                    path: target.to_path_buf(),
+                    reason: "illegal path traversal component".to_string(),
+                });
+            }
         }
-        cursor = dir.parent();
     }
     Ok(())
 }
 
-/// 在不跟随任何符号链接的前提下安全移除经过校验的目标文件或目录内容。
-pub fn remove_safe_target(path: &Path, expected_root: &Path) -> Result<(u64, u64), DomainError> {
+/// 在不跟随任何符号链接的前提下安全移除经过全链路校验的目标文件或目录内容。
+pub fn remove_safe_target(
+    home_dir: &Path,
+    expected_root: &Path,
+    path: &Path,
+) -> Result<(u64, u64), DomainError> {
     MacOsSafetyGuard.validate_removable(path)?;
     let meta = fs::symlink_metadata(path).map_err(|source| DomainError::Io {
         path: path.to_path_buf(),
@@ -107,10 +199,10 @@ pub fn remove_safe_target(path: &Path, expected_root: &Path) -> Result<(u64, u64
         });
     }
     if meta.is_dir() {
-        let canonical = ensure_safe_directory(path, expected_root)?;
+        let canonical = ensure_safe_directory(home_dir, expected_root, path)?;
         remove_directory_contents_safely(&canonical)
     } else {
-        let canonical = ensure_safe_regular_file(path, expected_root)?;
+        let canonical = ensure_safe_regular_file(home_dir, expected_root, path)?;
         let size = omm_scanner::calculate_path_size_bytes(&canonical);
         fs::remove_file(&canonical).map_err(|source| DomainError::Io {
             path: canonical,
@@ -120,7 +212,7 @@ pub fn remove_safe_target(path: &Path, expected_root: &Path) -> Result<(u64, u64
     }
 }
 
-/// 递归清理目录内所有常规子项并跳过符号链接，返回移除项数与回收字节数。
+/// 递归清理目录内常规子项并跳过符号链接，返回移除项数与回收字节数。
 fn remove_directory_contents_safely(dir: &Path) -> Result<(u64, u64), DomainError> {
     let entries = fs::read_dir(dir).map_err(|source| DomainError::Io {
         path: dir.to_path_buf(),
@@ -159,16 +251,84 @@ fn remove_directory_contents_safely(dir: &Path) -> Result<(u64, u64), DomainErro
     Ok((removed_items, reclaimed_bytes))
 }
 
-/// 管理单次原地数据库或配置文件修改前的同目录 0700 原子备份与失败回滚。
+/// 使用 0700 备份、0600 `O_EXCL|O_NOFOLLOW` 暂存文件落盘与原子重命名替换单个敏感文件。
+pub fn atomic_replace_with_backup(
+    home_dir: &Path,
+    expected_root: &Path,
+    target: &Path,
+    payload: &[u8],
+) -> Result<u64, DomainError> {
+    let canonical = ensure_safe_regular_file(home_dir, expected_root, target)?;
+    let size_before = fs::symlink_metadata(&canonical)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let parent = canonical.parent().ok_or_else(|| {
+        DomainError::InvalidArgument(format!("invalid file path: {}", canonical.display()))
+    })?;
+    let backup = AtomicFileBackup::create(&canonical, false)?;
+    let temp = match write_secure_temp_file(parent, ".omm-privacy-tmp", payload) {
+        Ok(path) => path,
+        Err(err) => return Err(backup.rollback_with_primary_error(err)),
+    };
+    if let Err(source) = fs::rename(&temp, &canonical) {
+        let _ = fs::remove_file(&temp);
+        let primary_err = DomainError::Io {
+            path: canonical,
+            source,
+        };
+        return Err(backup.rollback_with_primary_error(primary_err));
+    }
+    backup.cleanup();
+    Ok(size_before.saturating_sub(payload.len() as u64))
+}
+
+/// 以 0600 权限、`O_EXCL|O_NOFOLLOW` 与显式 `sync_all` 在同目录创建独占暂存文件。
+fn write_secure_temp_file(
+    parent: &Path,
+    prefix: &str,
+    payload: &[u8],
+) -> Result<PathBuf, DomainError> {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!("{prefix}-{}-{seq}", std::process::id()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options
+            .mode(SENSITIVE_FILE_MODE)
+            .custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&temp_path).map_err(|source| DomainError::Io {
+        path: temp_path.clone(),
+        source,
+    })?;
+    if let Err(source) = file.write_all(payload).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&temp_path);
+        return Err(DomainError::Io {
+            path: temp_path,
+            source,
+        });
+    }
+    Ok(temp_path)
+}
+
+/// 管理单次原地数据库或配置文件修改前的同目录 0700 原子备份与失败保底保留。
 pub struct AtomicFileBackup {
     backup_dir: PathBuf,
-    originals: Vec<(PathBuf, PathBuf)>,
+    entries: Vec<BackupEntry>,
     sidecars: Vec<PathBuf>,
+    preserve_on_drop: bool,
 }
 
 impl AtomicFileBackup {
-    /// 在目标文件同目录下创建 0700 备份目录并复制主文件及可选 SQLite 日志附带文件。
+    /// 在目标文件同目录下创建 0700 备份目录并复制主文件及合法 SQLite 附带文件；中途失败自动清理残留目录。
     pub fn create(primary: &Path, include_sqlite_sidecars: bool) -> Result<Self, DomainError> {
+        if include_sqlite_sidecars {
+            validate_sqlite_sidecars_no_symlink(primary)?;
+        }
         let parent = primary.parent().ok_or_else(|| {
             DomainError::InvalidArgument(format!(
                 "backup target has no parent directory: {}",
@@ -179,57 +339,146 @@ impl AtomicFileBackup {
         let backup_dir = parent.join(format!(".omm-privacy-backup-{}-{seq}", std::process::id()));
         create_restricted_dir(&backup_dir)?;
 
-        let mut originals = Vec::new();
-        let mut sidecars = Vec::new();
-        copy_into_backup(primary, &backup_dir, "primary", &mut originals)?;
+        match populate_backup_entries(primary, &backup_dir, include_sqlite_sidecars) {
+            Ok((entries, sidecars)) => Ok(Self {
+                backup_dir,
+                entries,
+                sidecars,
+                preserve_on_drop: false,
+            }),
+            Err(err) => {
+                let _ = fs::remove_dir_all(&backup_dir);
+                Err(err)
+            }
+        }
+    }
 
-        if include_sqlite_sidecars {
-            for suffix in ["-wal", "-shm"] {
-                let sidecar = append_filename_suffix(primary, suffix);
-                sidecars.push(sidecar.clone());
-                if sidecar.exists() {
-                    let backup_name = format!("sidecar{suffix}");
-                    copy_into_backup(&sidecar, &backup_dir, &backup_name, &mut originals)?;
+    /// 返回同目录备份目录路径以便测试或失败错误消息引用。
+    pub fn backup_dir(&self) -> &Path {
+        &self.backup_dir
+    }
+
+    /// 以非符号链接校验和同目录原子 `rename` 恢复全部备份文件；失败时保留备份目录并返回错误。
+    pub fn restore(&mut self) -> Result<(), DomainError> {
+        for sidecar in &self.sidecars {
+            if self.entries.iter().any(|entry| &entry.original == sidecar) {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(sidecar) {
+                if meta.file_type().is_symlink() {
+                    self.preserve_on_drop = true;
+                    return Err(DomainError::ProtectedPath {
+                        path: sidecar.clone(),
+                        reason: "refusing to remove symlink sidecar during rollback".to_string(),
+                    });
+                }
+                if let Err(source) = fs::remove_file(sidecar) {
+                    self.preserve_on_drop = true;
+                    return Err(DomainError::Io {
+                        path: sidecar.clone(),
+                        source,
+                    });
                 }
             }
         }
-
-        Ok(Self {
-            backup_dir,
-            originals,
-            sidecars,
-        })
-    }
-
-    /// 发生写入错误时从备份目录恢复原始文件并清理临时产生的附带文件。
-    pub fn restore(&self) -> Result<(), DomainError> {
-        for sidecar in &self.sidecars {
-            if !self.originals.iter().any(|(orig, _)| orig == sidecar) && sidecar.exists() {
-                let _ = fs::remove_file(sidecar);
+        for entry in &self.entries {
+            if let Ok(meta) = fs::symlink_metadata(&entry.original)
+                && meta.file_type().is_symlink()
+            {
+                self.preserve_on_drop = true;
+                return Err(DomainError::ProtectedPath {
+                    path: entry.original.clone(),
+                    reason: "refusing to overwrite symlink during atomic backup restore"
+                        .to_string(),
+                });
             }
-        }
-        for (original, backup_copy) in &self.originals {
-            fs::copy(backup_copy, original).map_err(|source| DomainError::Io {
-                path: original.clone(),
-                source,
-            })?;
+            if let Err(source) = fs::rename(&entry.backup_copy, &entry.original) {
+                self.preserve_on_drop = true;
+                return Err(DomainError::Io {
+                    path: entry.original.clone(),
+                    source,
+                });
+            }
         }
         Ok(())
     }
 
-    /// 清理并移除本次修改产生的临时备份目录。
-    pub fn cleanup(self) {
+    /// 尝试原子回滚；回滚成功时清理备份目录并返回原始错误，回滚失败时保留备份目录并在错误中报告路径。
+    pub fn rollback_with_primary_error(mut self, primary_err: DomainError) -> DomainError {
+        match self.restore() {
+            Ok(()) => {
+                self.cleanup();
+                primary_err
+            }
+            Err(restore_err) => {
+                self.preserve_on_drop = true;
+                DomainError::ProviderFailure {
+                    provider: "protection".to_string(),
+                    message: format!(
+                        "primary error: {primary_err}; rollback failed: {restore_err}; backup preserved at {}",
+                        self.backup_dir.display()
+                    ),
+                }
+            }
+        }
+    }
+
+    /// 在主操作或回滚确认成功后显式解除保护并删除临时备份目录。
+    pub fn cleanup(mut self) {
+        self.preserve_on_drop = false;
         let _ = fs::remove_dir_all(&self.backup_dir);
     }
 }
 
 impl Drop for AtomicFileBackup {
-    /// 在作用域异常退出时兜底移除临时备份目录。
+    /// 仅在未标记失败保底保留时移除临时备份目录，防止回滚失败后销毁用户唯一备份。
     fn drop(&mut self) {
-        if self.backup_dir.exists() {
+        if !self.preserve_on_drop && self.backup_dir.exists() {
             let _ = fs::remove_dir_all(&self.backup_dir);
         }
     }
+}
+
+/// 判断给定目录是否与当前有效 Unix 用户的真实登录主目录一致，用于保护沙盒测试不向宿主发信号。
+pub fn is_real_login_home(home_dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::ffi::CStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let Ok(canon_given) = fs::canonicalize(home_dir) else {
+            return false;
+        };
+        let pw_ptr = unsafe { libc::getpwuid(libc::geteuid()) };
+        if pw_ptr.is_null() {
+            return false;
+        }
+        let dir_ptr = unsafe { (*pw_ptr).pw_dir };
+        if dir_ptr.is_null() {
+            return false;
+        }
+        let dir_bytes = unsafe { CStr::from_ptr(dir_ptr) }.to_bytes();
+        let login_path = Path::new(std::ffi::OsStr::from_bytes(dir_bytes));
+        let Ok(canon_login) = fs::canonicalize(login_path) else {
+            return false;
+        };
+        canon_given == canon_login
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = home_dir;
+        false
+    }
+}
+
+/// 计算任意原始标识字符串的确定性 8 位十六进制短哈希后缀以消除规范化后命名冲突。
+pub fn stable_short_hash(raw: &str) -> String {
+    let mut hash = FNV_OFFSET_BASIS;
+    for byte in raw.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    format!("{hash:08x}")
 }
 
 /// 为给定路径文件名末尾追加指定后缀。
@@ -239,19 +488,52 @@ pub fn append_filename_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// 将单个源文件复制到备份目录并登记原始映射关系。
+/// 复制主文件与全部非符号链接 SQLite 附带文件到备份目录并返回登记列表。
+fn populate_backup_entries(
+    primary: &Path,
+    backup_dir: &Path,
+    include_sqlite_sidecars: bool,
+) -> Result<(Vec<BackupEntry>, Vec<PathBuf>), DomainError> {
+    let mut entries = Vec::new();
+    let mut sidecars = Vec::new();
+    copy_into_backup(primary, backup_dir, "primary", &mut entries)?;
+
+    if include_sqlite_sidecars {
+        for suffix in SQLITE_SIDECAR_SUFFIXES {
+            let sidecar = append_filename_suffix(primary, suffix);
+            sidecars.push(sidecar.clone());
+            let Ok(meta) = fs::symlink_metadata(&sidecar) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(DomainError::ProtectedPath {
+                    path: sidecar,
+                    reason: format!("SQLite sidecar ({suffix}) is not a safe regular file"),
+                });
+            }
+            let backup_name = format!("sidecar{suffix}");
+            copy_into_backup(&sidecar, backup_dir, &backup_name, &mut entries)?;
+        }
+    }
+    Ok((entries, sidecars))
+}
+
+/// 将单个常规源文件复制到备份目录并登记具名映射记录。
 fn copy_into_backup(
     source: &Path,
     backup_dir: &Path,
     backup_name: &str,
-    originals: &mut Vec<(PathBuf, PathBuf)>,
+    entries: &mut Vec<BackupEntry>,
 ) -> Result<(), DomainError> {
     let destination = backup_dir.join(backup_name);
     fs::copy(source, &destination).map_err(|err| DomainError::Io {
         path: source.to_path_buf(),
         source: err,
     })?;
-    originals.push((source.to_path_buf(), destination));
+    entries.push(BackupEntry {
+        original: source.to_path_buf(),
+        backup_copy: destination,
+    });
     Ok(())
 }
 
@@ -270,7 +552,7 @@ fn create_restricted_dir(dir: &Path) -> Result<(), DomainError> {
     }
     #[cfg(not(unix))]
     {
-        let _ = BACKUP_DIR_MODE;
+        let _ = (BACKUP_DIR_MODE, SENSITIVE_FILE_MODE);
         fs::create_dir(dir).map_err(|source| DomainError::Io {
             path: dir.to_path_buf(),
             source,

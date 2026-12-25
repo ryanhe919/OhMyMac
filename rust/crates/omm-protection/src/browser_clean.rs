@@ -1,62 +1,62 @@
-//! 实现浏览器隐私条目的运行态二次复核、根路径约束校验及各引擎选择性清理执行。
+//! 实现浏览器隐私条目的逐项失败闭环运行态复核、dry-run 路径与实时白名单校验及各引擎清理执行。
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{BrowserKind, DomainError, PrivacyCategory, PrivacyCleanOutcome, PrivacyFinding};
 
+use crate::PrivacyScanConfig;
 use crate::browser_privacy::{CHROMIUM_LAYOUTS, RUNNING_BROWSER_SKIP_REASON};
 use crate::browser_sqlite::{
     CookieTableKind, SqliteTraceKind, clean_sqlite_cookies, clean_sqlite_trace,
+    inspect_sqlite_cookies,
 };
-use crate::path_safety::{AtomicFileBackup, ensure_safe_regular_file, remove_safe_target};
-use crate::safari_cookies::clean_binary_cookies;
+use crate::path_safety::{
+    atomic_replace_with_backup, ensure_safe_directory, ensure_safe_regular_file,
+    remove_safe_target, validate_sqlite_sidecars_no_symlink,
+};
+use crate::safari_cookies::{clean_binary_cookies, inspect_binary_cookies};
 
-static PLIST_TMP_SEQ: AtomicU64 = AtomicU64::new(1); // 属性列表原子写入临时文件序号
+pub const PROCESS_GUARD_UNAVAILABLE_SKIP_REASON: &str =
+    // 无法确认浏览器是否运行时执行失败闭环跳过的说明文案
+    "Unable to verify whether browser is running; skipped to prevent profile corruption";
 
-/// 执行单条浏览器隐私条目的清理或预演，并在操作前二次校验运行态与路径安全边界。
+/// 执行单条浏览器隐私条目的清理或预演；每次操作前均失败闭环复核运行态、全链路径安全与实时白名单。
 pub fn clean_browser_finding(
-    home_dir: &Path,
+    config: &PrivacyScanConfig,
     finding: &PrivacyFinding,
-    running_browsers: &HashSet<BrowserKind>,
     cookie_whitelist: &[String],
     dry_run: bool,
 ) -> PrivacyCleanOutcome {
     let Some(browser) = finding.browser else {
         return failed_outcome(&finding.id, "finding is missing browser metadata");
     };
-    if running_browsers.contains(&browser) {
-        return PrivacyCleanOutcome {
-            finding_id: finding.id.clone(),
-            succeeded: false,
-            items_removed: 0,
-            bytes_reclaimed: 0,
-            preserved_whitelisted_cookies: finding.whitelisted_cookie_count,
-            skipped_reason: Some(RUNNING_BROWSER_SKIP_REASON.to_string()),
-            error: None,
-        };
+    if let Some(skip_outcome) = check_browser_running_guard(config, browser, finding) {
+        return skip_outcome;
     }
     let Some(raw_path) = finding.target_path.as_deref() else {
         return failed_outcome(&finding.id, "finding has no target file path");
     };
     let target = Path::new(raw_path);
+    let expected_root = expected_browser_root(&config.home_dir, browser, finding.category, target);
+
     if dry_run {
-        return PrivacyCleanOutcome {
-            finding_id: finding.id.clone(),
-            succeeded: true,
-            items_removed: finding
-                .item_count
-                .saturating_sub(finding.whitelisted_cookie_count),
-            bytes_reclaimed: finding.size_bytes,
-            preserved_whitelisted_cookies: finding.whitelisted_cookie_count,
-            skipped_reason: None,
-            error: None,
-        };
+        return evaluate_browser_dry_run(
+            &config.home_dir,
+            &expected_root,
+            browser,
+            finding,
+            target,
+            cookie_whitelist,
+        );
     }
-    let expected_root = expected_browser_root(home_dir, browser, finding.category, target);
+
+    if let Some(skip_outcome) = check_browser_running_guard(config, browser, finding) {
+        return skip_outcome;
+    }
+
     match execute_browser_clean(
+        config,
         browser,
         finding.category,
         target,
@@ -71,8 +71,141 @@ pub fn clean_browser_finding(
     }
 }
 
+/// 以失败闭环语义实时校验目标浏览器是否处于运行态；进程查询失败或运行中均立即返回跳过回执。
+fn check_browser_running_guard(
+    config: &PrivacyScanConfig,
+    browser: BrowserKind,
+    finding: &PrivacyFinding,
+) -> Option<PrivacyCleanOutcome> {
+    match config.resolve_running_browsers_strict() {
+        Ok(running_now) if running_now.contains(&browser) => Some(PrivacyCleanOutcome {
+            finding_id: finding.id.clone(),
+            succeeded: false,
+            items_removed: 0,
+            bytes_reclaimed: 0,
+            preserved_whitelisted_cookies: finding.whitelisted_cookie_count,
+            skipped_reason: Some(RUNNING_BROWSER_SKIP_REASON.to_string()),
+            error: None,
+        }),
+        Ok(_) => None,
+        Err(_) => Some(PrivacyCleanOutcome {
+            finding_id: finding.id.clone(),
+            succeeded: false,
+            items_removed: 0,
+            bytes_reclaimed: 0,
+            preserved_whitelisted_cookies: finding.whitelisted_cookie_count,
+            skipped_reason: Some(PROCESS_GUARD_UNAVAILABLE_SKIP_REASON.to_string()),
+            error: None,
+        }),
+    }
+}
+
+/// 在 `dry_run` 预演模式下严格校验路径边界与符号链接，并按当前实时白名单重新统计受保护 Cookie 数量。
+fn evaluate_browser_dry_run(
+    home_dir: &Path,
+    expected_root: &Path,
+    browser: BrowserKind,
+    finding: &PrivacyFinding,
+    target: &Path,
+    cookie_whitelist: &[String],
+) -> PrivacyCleanOutcome {
+    let canonical = match validate_browser_target_for_dry_run(
+        home_dir,
+        expected_root,
+        finding.category,
+        target,
+    ) {
+        Ok(path) => path,
+        Err(err) => return failed_outcome(&finding.id, &err.to_string()),
+    };
+
+    if finding.category == PrivacyCategory::BrowserCookies {
+        let (total, preserved) =
+            match inspect_live_cookie_stats(browser, &canonical, cookie_whitelist) {
+                Ok(pair) => pair,
+                Err(err) => return failed_outcome(&finding.id, &err.to_string()),
+            };
+        return PrivacyCleanOutcome {
+            finding_id: finding.id.clone(),
+            succeeded: true,
+            items_removed: total.saturating_sub(preserved),
+            bytes_reclaimed: finding.size_bytes,
+            preserved_whitelisted_cookies: preserved,
+            skipped_reason: None,
+            error: None,
+        };
+    }
+
+    PrivacyCleanOutcome {
+        finding_id: finding.id.clone(),
+        succeeded: true,
+        items_removed: finding.item_count,
+        bytes_reclaimed: finding.size_bytes,
+        preserved_whitelisted_cookies: 0,
+        skipped_reason: None,
+        error: None,
+    }
+}
+
+/// 按目标文件或目录形态校验预演目标的全链路径合法性与 SQLite 附带文件安全边界。
+fn validate_browser_target_for_dry_run(
+    home_dir: &Path,
+    expected_root: &Path,
+    category: PrivacyCategory,
+    target: &Path,
+) -> Result<PathBuf, DomainError> {
+    let meta = fs::symlink_metadata(target).map_err(|source| DomainError::Io {
+        path: target.to_path_buf(),
+        source,
+    })?;
+    if meta.is_dir() {
+        return ensure_safe_directory(home_dir, expected_root, target);
+    }
+    let canonical = ensure_safe_regular_file(home_dir, expected_root, target)?;
+    if !matches!(
+        category,
+        PrivacyCategory::BrowserCache | PrivacyCategory::BrowserSession
+    ) {
+        validate_sqlite_sidecars_no_symlink(&canonical)?;
+    }
+    Ok(canonical)
+}
+
+/// 针对 `dry_run` 预演实时读取最新 Cookie 数据库或 binarycookies 并对照当前白名单计算保留条数。
+fn inspect_live_cookie_stats(
+    browser: BrowserKind,
+    canonical: &Path,
+    cookie_whitelist: &[String],
+) -> Result<(u64, u64), DomainError> {
+    match browser {
+        BrowserKind::Safari => match inspect_binary_cookies(canonical, cookie_whitelist)? {
+            Some(stats) => Ok((stats.total_count, stats.whitelisted_count)),
+            None => Ok((0, 0)),
+        },
+        BrowserKind::Firefox => {
+            let stats = inspect_sqlite_cookies(
+                canonical,
+                CookieTableKind::Firefox,
+                cookie_whitelist,
+                false,
+            )?;
+            Ok((stats.total_count, stats.whitelisted_count))
+        }
+        _ => {
+            let stats = inspect_sqlite_cookies(
+                canonical,
+                CookieTableKind::Chromium,
+                cookie_whitelist,
+                false,
+            )?;
+            Ok((stats.total_count, stats.whitelisted_count))
+        }
+    }
+}
+
 /// 根据浏览器类型与隐私类别分派具体的数据库选择性清理或安全目录移除动作。
 fn execute_browser_clean(
+    config: &PrivacyScanConfig,
     browser: BrowserKind,
     category: PrivacyCategory,
     target: &Path,
@@ -80,18 +213,24 @@ fn execute_browser_clean(
     cookie_whitelist: &[String],
 ) -> Result<PrivacyCleanOutcome, DomainError> {
     if category == PrivacyCategory::BrowserCookies {
-        return clean_browser_cookies(browser, target, expected_root, cookie_whitelist);
+        return clean_browser_cookies(
+            &config.home_dir,
+            browser,
+            target,
+            expected_root,
+            cookie_whitelist,
+        );
     }
     if category == PrivacyCategory::BrowserCache || category == PrivacyCategory::BrowserSession {
-        let (items, bytes) = remove_safe_target(target, expected_root)?;
+        let (items, bytes) = remove_safe_target(&config.home_dir, expected_root, target)?;
         return Ok(succeeded_outcome(items, bytes, 0));
     }
     if browser == BrowserKind::Safari && category == PrivacyCategory::BrowserDownloads {
-        let (items, bytes) = clean_safari_downloads_plist(target, expected_root)?;
+        let (items, bytes) = clean_safari_downloads_plist(&config.home_dir, expected_root, target)?;
         return Ok(succeeded_outcome(items, bytes, 0));
     }
     let kind = resolve_sqlite_trace_kind(browser, category)?;
-    let stats = clean_sqlite_trace(target, expected_root, kind)?;
+    let stats = clean_sqlite_trace(&config.home_dir, expected_root, target, kind)?;
     Ok(succeeded_outcome(
         stats.items_removed,
         stats.bytes_reclaimed,
@@ -101,6 +240,7 @@ fn execute_browser_clean(
 
 /// 分派不同浏览器引擎的带白名单 Cookie 选择性清理实现。
 fn clean_browser_cookies(
+    home_dir: &Path,
     browser: BrowserKind,
     target: &Path,
     expected_root: &Path,
@@ -108,7 +248,7 @@ fn clean_browser_cookies(
 ) -> Result<PrivacyCleanOutcome, DomainError> {
     match browser {
         BrowserKind::Safari => {
-            let outcome = clean_binary_cookies(target, expected_root, cookie_whitelist)?;
+            let outcome = clean_binary_cookies(home_dir, expected_root, target, cookie_whitelist)?;
             Ok(PrivacyCleanOutcome {
                 finding_id: String::new(),
                 succeeded: outcome.skipped_reason.is_none(),
@@ -121,8 +261,9 @@ fn clean_browser_cookies(
         }
         BrowserKind::Firefox => {
             let stats = clean_sqlite_cookies(
-                target,
+                home_dir,
                 expected_root,
+                target,
                 CookieTableKind::Firefox,
                 cookie_whitelist,
             )?;
@@ -134,8 +275,9 @@ fn clean_browser_cookies(
         }
         _ => {
             let stats = clean_sqlite_cookies(
-                target,
+                home_dir,
                 expected_root,
+                target,
                 CookieTableKind::Chromium,
                 cookie_whitelist,
             )?;
@@ -148,13 +290,13 @@ fn clean_browser_cookies(
     }
 }
 
-/// 清空 Safari `Downloads.plist` 中的下载历史数组并保持同目录备份回滚保护。
+/// 清空 Safari `Downloads.plist` 中的下载历史数组并通过共享 0700/0600 原子替换落盘。
 fn clean_safari_downloads_plist(
-    plist_path: &Path,
+    home_dir: &Path,
     expected_root: &Path,
+    plist_path: &Path,
 ) -> Result<(u64, u64), DomainError> {
-    let canonical = ensure_safe_regular_file(plist_path, expected_root)?;
-    let size_before = omm_scanner::calculate_path_size_bytes(&canonical);
+    let canonical = ensure_safe_regular_file(home_dir, expected_root, plist_path)?;
     let mut value =
         plist::Value::from_file(&canonical).map_err(|err| DomainError::ProviderFailure {
             provider: "protection".to_string(),
@@ -174,36 +316,18 @@ fn clean_safari_downloads_plist(
     } else {
         0
     };
-    let backup = AtomicFileBackup::create(&canonical, false)?;
-    let seq = PLIST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = canonical
-        .parent()
-        .unwrap_or(expected_root)
-        .join(format!(".omm-safari-dl-{}-{seq}", std::process::id()));
-    if let Err(err) = value.to_file_binary(&temp) {
-        let _ = fs::remove_file(&temp);
-        let _ = backup.restore();
-        backup.cleanup();
-        return Err(DomainError::ProviderFailure {
+    let mut encoded = Vec::new();
+    value
+        .to_writer_binary(&mut encoded)
+        .map_err(|err| DomainError::ProviderFailure {
             provider: "protection".to_string(),
             message: format!("failed to serialize Safari Downloads.plist: {err}"),
-        });
-    }
-    if let Err(source) = fs::rename(&temp, &canonical) {
-        let _ = fs::remove_file(&temp);
-        let _ = backup.restore();
-        backup.cleanup();
-        return Err(DomainError::Io {
-            path: canonical,
-            source,
-        });
-    }
-    let size_after = omm_scanner::calculate_path_size_bytes(&canonical);
-    backup.cleanup();
-    Ok((removed, size_before.saturating_sub(size_after)))
+        })?;
+    let reclaimed = atomic_replace_with_backup(home_dir, expected_root, &canonical, &encoded)?;
+    Ok((removed, reclaimed))
 }
 
-/// 解析清理某浏览器目标文件时应约束的合法根目录范围。
+/// 解析清理某浏览器目标文件时应约束的合法根目录范围（含现代沙盒 Safari 缓存目录）。
 fn expected_browser_root(
     home_dir: &Path,
     browser: BrowserKind,
@@ -212,11 +336,16 @@ fn expected_browser_root(
 ) -> PathBuf {
     match browser {
         BrowserKind::Safari => {
+            let safari_container = home_dir.join("Library/Containers/com.apple.Safari");
             if category == PrivacyCategory::BrowserCache {
-                home_dir.join("Library/Caches")
+                if target.starts_with(&safari_container) {
+                    safari_container
+                } else {
+                    home_dir.join("Library/Caches")
+                }
             } else if category == PrivacyCategory::BrowserCookies {
-                if target.starts_with(home_dir.join("Library/Containers")) {
-                    home_dir.join("Library/Containers/com.apple.Safari")
+                if target.starts_with(&safari_container) {
+                    safari_container
                 } else {
                     home_dir.join("Library/Cookies")
                 }

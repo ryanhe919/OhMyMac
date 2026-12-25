@@ -1,4 +1,4 @@
-// 提供持久化 Cookie 站点白名单管理器弹窗与隐私痕迹批量清理二次确认表单。
+// 提供持久化 Cookie 站点白名单管理器弹窗与隐私痕迹不可逆清理二次确认表单。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -39,6 +39,7 @@ struct CookieWhitelistSheet: View {
     .padding(22)
     .frame(width: 500)
     .macSheetSurface()
+    .interactiveDismissDisabled(store.isSavingWhitelist)
   }
 
   private var headerSection: some View {
@@ -130,14 +131,15 @@ struct CookieWhitelistSheet: View {
   }
 }
 
-/// 展示冻结选中隐私条目明细与白名单保留承诺的二次确认弹窗视图。
+/// 展示固定清理快照明细、不可撤销提示、白名单保留承诺与内联错误反馈的二次确认弹窗视图。
 struct PrivacyCleanConfirmSheet: View {
   @Bindable var store: PrivacyStore
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: 14) {
       headerSection
       frozenItemsSection
+      irreversibleWarningCard
 
       if store.frozenPreservedCookies > 0 && !store.cookieWhitelist.isEmpty {
         GlassSurfaceCard(padding: 12, cornerRadius: 14, tint: Theme.safeEmerald) {
@@ -154,6 +156,19 @@ struct PrivacyCleanConfirmSheet: View {
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Theme.ink)
             .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+
+      if let error = store.lastError {
+        GlassSurfaceCard(padding: 11, cornerRadius: 12, tint: Theme.dangerCoral) {
+          HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(Theme.dangerCoral)
+            Text(error)
+              .font(.system(size: 12))
+              .foregroundStyle(Theme.ink)
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
       }
@@ -208,6 +223,20 @@ struct PrivacyCleanConfirmSheet: View {
         .font(.system(size: 12.5))
         .foregroundStyle(Theme.detail)
         .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  private var irreversibleWarningCard: some View {
+    GlassSurfaceCard(padding: 11, cornerRadius: 12, tint: Theme.brewAmber) {
+      HStack(alignment: .top, spacing: 8) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .font(.system(size: 13))
+          .foregroundStyle(Theme.brewAmber)
+        Text(L10n.tr("privacy.confirm.irreversibleWarning"))
+          .font(.system(size: 12))
+          .foregroundStyle(Theme.ink)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
   }

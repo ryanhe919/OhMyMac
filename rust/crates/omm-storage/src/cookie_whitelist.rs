@@ -91,4 +91,83 @@ mod tests {
         );
         Ok(())
     }
+
+    /// 验证旧版 `user_version = 1` 磁盘数据库可幂等迁移至 v2、保留既有记录并跨重开持久化白名单。
+    #[test]
+    fn v1_file_database_migrates_idempotently_to_v2_and_persists_whitelist()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let db_path = root.join("ohmymac_v1.db");
+
+        {
+            let conn = Connection::open(&db_path)?;
+            conn.execute_batch(
+                "
+                CREATE TABLE activity_events (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    module TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT,
+                    reclaimed_bytes INTEGER NOT NULL DEFAULT 0,
+                    item_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL,
+                    created_at_epoch_secs INTEGER NOT NULL
+                );
+                CREATE TABLE ignore_rules (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    scope TEXT NOT NULL,
+                    match_kind TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    note TEXT,
+                    created_at_epoch_secs INTEGER NOT NULL,
+                    UNIQUE(scope, match_kind, target)
+                );
+                CREATE TABLE smart_care_preferences (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    include_cleanup INTEGER NOT NULL DEFAULT 1,
+                    include_protection INTEGER NOT NULL DEFAULT 1,
+                    include_performance INTEGER NOT NULL DEFAULT 1,
+                    include_updates INTEGER NOT NULL DEFAULT 1,
+                    include_clutter INTEGER NOT NULL DEFAULT 1,
+                    deep_scan_enabled INTEGER NOT NULL DEFAULT 0,
+                    updated_at_epoch_secs INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE scan_snapshots (
+                    snapshot_key TEXT PRIMARY KEY NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at_epoch_secs INTEGER NOT NULL
+                );
+                INSERT INTO activity_events VALUES (
+                    'act:v1:1', 'cleanup', 'trash', 'v1 activity', NULL, 4096, 1, 'succeeded', 1700000000
+                );
+                PRAGMA user_version = 1;
+                ",
+            )?;
+        }
+
+        {
+            let migrated = SqliteStorage::open(&db_path)?;
+            let existing = migrated.list_activities(10, None)?;
+            assert_eq!(existing.len(), 1);
+            assert_eq!(existing[0].id, "act:v1:1");
+            let _ = migrated.add_cookie_whitelist_domain("github.com")?;
+            let _ = migrated.add_cookie_whitelist_domain("apple.com")?;
+        }
+
+        {
+            let reopened = SqliteStorage::open(&db_path)?;
+            let existing = reopened.list_activities(10, None)?;
+            assert_eq!(existing.len(), 1);
+            assert_eq!(
+                reopened.list_cookie_whitelist()?,
+                vec!["apple.com".to_string(), "github.com".to_string()]
+            );
+            let raw = Connection::open(&db_path)?;
+            let version: i32 = raw.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            assert_eq!(version, 2);
+        }
+        Ok(())
+    }
 }
