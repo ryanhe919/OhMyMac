@@ -13,11 +13,22 @@ public enum PrivilegedHelperConstants {
   public static let daemonPlistRelativePath =  // 应用包内 LaunchDaemon 清单相对路径
     "Contents/Library/LaunchDaemons/dev.ohmymac.app.helper.plist"
   public static let protocolVersion = 1  // 当前白名单 XPC 协议版本号
-  public static let helperVersion = "0.1.0"  // 特权助手内置构建版本号
+  public static let fallbackHelperVersion = "0.1.0"  // 无法读取内嵌 Info.plist 时的回退构建版本号
   public static let minThinSnapshotBytes: UInt64 = 1_048_576  // 快照瘦身允许的最小回收字节数（1 MiB）
   public static let maxThinSnapshotBytes: UInt64 = 1_099_511_627_776  // 快照瘦身允许的最大回收字节数（1 TiB）
   public static let minThinSnapshotUrgency = 1  // 快照瘦身允许的最小紧急度级别
   public static let maxThinSnapshotUrgency = 4  // 快照瘦身允许的最大紧急度级别
+
+  /// 从当前二进制内嵌 Info.plist 动态读取助手版本号并在缺失时回退至默认版本。
+  public static var helperVersion: String {
+    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+      as? String,
+      !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      return version
+    }
+    return fallbackHelperVersion
+  }
 }
 
 /// 枚举经安全审计并严格白名单化的五项离散特权操作能力。
@@ -90,6 +101,10 @@ public enum PrivilegedHelperValidationFailure: String, Error, Sendable, Equatabl
   case invalidLaunchctlAction
   case invalidDaemonLabel
   case protectedDaemonLabel
+  case daemonPlistLabelMismatch
+  case daemonPlistProgramProtected
+  case daemonPlistInvalidFormat
+  case daemonPlistTooLarge
   case invalidPathSyntax
   case nonAbsolutePath
   case pathTraversalDetected
@@ -100,6 +115,9 @@ public enum PrivilegedHelperValidationFailure: String, Error, Sendable, Equatabl
   case protectedSelfResource
   case daemonPlistDepthInvalid
   case daemonPlistNotRegularFile
+  case nonRootOwnedPath
+  case writableParentDirectory
+  case sipRestrictedPath
   case targetPathNotFound
   case externalSafetyGuardRejected
 }
@@ -225,7 +243,7 @@ public protocol PrivilegedHelperXPCProtocol {
     plistPath: String,
     reply: @escaping @Sendable (PrivilegedHelperReply) -> Void
   )
-  /// 将经严格路径与符号链接校验的 root 属主目标安全移入废纸篓或隔离回收目录。
+  /// 将经严格路径与符号链接校验的 root 属主目标安全移入隔离回收目录。
   func trashRootOwnedPath(
     _ path: String,
     reply: @escaping @Sendable (PrivilegedHelperReply) -> Void
@@ -237,15 +255,13 @@ public enum PrivilegedHelperXPCInterfaceFactory {
   /// 生成绑定 PrivilegedHelperXPCProtocol 且声明允许解码类的 XPC 接口描述。
   public static func makeInterface() -> NSXPCInterface {
     let interface = NSXPCInterface(with: PrivilegedHelperXPCProtocol.self)
-    let stringArrayClasses = NSSet(objects: NSArray.self, NSString.self)
-    if let allowedSet = stringArrayClasses as? Set<AnyHashable> {
-      interface.setClasses(
-        allowedSet,
-        for: #selector(PrivilegedHelperXPCProtocol.queryHealth(reply:)),
-        argumentIndex: 2,
-        ofReply: true
-      )
-    }
+    let allowedClasses = NSSet(objects: NSArray.self, NSString.self) as Set
+    interface.setClasses(
+      allowedClasses,
+      for: #selector(PrivilegedHelperXPCProtocol.queryHealth(reply:)),
+      argumentIndex: 2,
+      ofReply: true
+    )
     return interface
   }
 }

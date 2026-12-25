@@ -1,11 +1,49 @@
-// 偏好设置页特权 XPC 助手配置分区，展示当前签名就绪度、执行通道模式、五项白名单能力胶囊与安装卸载操作。
+// 偏好设置页特权 XPC 助手配置分区，展示当前签名就绪度、执行通道模式、五项白名单能力胶囊与异步安装卸载操作。
 
-import AppKit
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
 private typealias Theme = OhMyMacTheme
+
+/// 汇总特权助手单次状态派生的徽章文案、系统图标、主题色与说明描述。
+private struct HelperStatePresentation {
+  let badgeTitle: String
+  let badgeSymbol: String
+  let heroSymbol: String
+  let accentColor: Color
+  let description: String
+
+  /// 根据特权助手当前生命周期状态构造完整界面视觉呈现配置。
+  init(state: PrivilegedHelperState) {
+    switch state {
+    case .active:
+      badgeTitle = L10n.tr("settings.helper.badge.active")
+      badgeSymbol = "checkmark.shield"
+      heroSymbol = "checkmark.shield.fill"
+      accentColor = Theme.safeEmerald
+      description = L10n.tr("settings.helper.desc.active")
+    case .requiresApproval:
+      badgeTitle = L10n.tr("settings.helper.badge.requiresApproval")
+      badgeSymbol = "exclamationmark.shield"
+      heroSymbol = "exclamationmark.shield.fill"
+      accentColor = Theme.brewAmber
+      description = L10n.tr("settings.helper.desc.requiresApproval")
+    case .notRegistered:
+      badgeTitle = L10n.tr("settings.helper.badge.notRegistered")
+      badgeSymbol = "shield.lefthalf.filled"
+      heroSymbol = "shield.fill"
+      accentColor = Theme.accentBlue
+      description = L10n.tr("settings.helper.desc.notRegistered")
+    case .unsignedFallback(let reason):
+      badgeTitle = L10n.tr("settings.helper.badge.askpassFallback")
+      badgeSymbol = "key"
+      heroSymbol = "key.fill"
+      accentColor = Theme.brewAmber
+      description = L10n.tr("settings.helper.desc.fallback", reason.localizedSummary)
+    }
+  }
+}
 
 /// 偏好设置中的 SMAppService 特权 XPC 助手状态、白名单能力与 askpass 回退配置视图。
 public struct SettingsPrivilegedHelperSection: View {
@@ -23,18 +61,19 @@ public struct SettingsPrivilegedHelperSection: View {
   }
 
   public var body: some View {
+    let presentation = HelperStatePresentation(state: manager.helperState)
     VStack(alignment: .leading, spacing: 7) {
       HStack {
         MacSectionTitle(L10n.tr("settings.helper.sectionTitle"))
         Spacer()
-        Label(statusBadgeTitle, systemImage: statusBadgeSymbol)
+        Label(presentation.badgeTitle, systemImage: presentation.badgeSymbol)
           .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(statusBadgeColor)
+          .foregroundStyle(presentation.accentColor)
       }
 
       MacGroup {
         VStack(alignment: .leading, spacing: 10) {
-          headerSummaryRow
+          headerSummaryRow(presentation: presentation)
           readinessMetadataStrip
           MacRule()
           capabilitiesBlock
@@ -51,32 +90,29 @@ public struct SettingsPrivilegedHelperSection: View {
         .padding(.vertical, 10)
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
-    { _ in
-      manager.refreshStatus()
-    }
   }
 
-  private var headerSummaryRow: some View {
+  /// 渲染带状态图标、主标题与当前通道上下文说明的头部概览行。
+  private func headerSummaryRow(presentation: HelperStatePresentation) -> some View {
     HStack(alignment: .top, spacing: 12) {
-      Image(systemName: heroIconSymbol)
+      Image(systemName: presentation.heroSymbol)
         .font(.system(size: 17, weight: .semibold))
-        .foregroundStyle(statusBadgeColor)
+        .foregroundStyle(presentation.accentColor)
         .frame(width: 38, height: 38)
         .background(
-          statusBadgeColor.opacity(0.14),
+          presentation.accentColor.opacity(0.14),
           in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .overlay {
           RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(statusBadgeColor.opacity(0.24), lineWidth: 0.6)
+            .strokeBorder(presentation.accentColor.opacity(0.24), lineWidth: 0.6)
         }
         .accessibilityHidden(true)
 
       VStack(alignment: .leading, spacing: 3) {
         Text(L10n.tr("settings.helper.title"))
           .fontWeight(.medium)
-        Text(helperDescription)
+        Text(presentation.description)
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
           .fixedSize(horizontal: false, vertical: true)
@@ -135,40 +171,49 @@ public struct SettingsPrivilegedHelperSection: View {
   private var actionBarRow: some View {
     HStack(spacing: 8) {
       Button {
-        manager.refreshStatus()
+        Task { await manager.refreshStatusAsync() }
       } label: {
         HStack(spacing: 4) {
-          Image(systemName: "arrow.clockwise")
+          if manager.isBusy {
+            ProgressView().controlSize(.small)
+          } else {
+            Image(systemName: "arrow.clockwise")
+          }
           Text(L10n.tr("settings.helper.action.refresh"))
         }
       }
       .buttonStyle(MacButtonStyle(.link))
+      .disabled(manager.isBusy)
 
       Spacer(minLength: 8)
 
       switch manager.helperState {
       case .active:
         Button(L10n.tr("settings.helper.action.uninstall")) {
-          manager.unregisterHelper()
+          Task { _ = await manager.unregisterHelperAsync() }
         }
         .buttonStyle(MacButtonStyle(.secondary))
+        .disabled(!manager.canUninstallHelper)
       case .requiresApproval:
         Button(L10n.tr("settings.helper.action.uninstall")) {
-          manager.unregisterHelper()
+          Task { _ = await manager.unregisterHelperAsync() }
         }
         .buttonStyle(MacButtonStyle(.secondary))
+        .disabled(!manager.canUninstallHelper)
         Button(L10n.tr("settings.helper.action.openLoginItems")) {
           manager.openLoginItemsSettings()
         }
         .buttonStyle(MacButtonStyle(.primary))
+        .disabled(manager.isBusy)
       case .notRegistered:
         Button(L10n.tr("settings.helper.action.install")) {
-          manager.registerHelper()
+          Task { _ = await manager.registerHelperAsync() }
         }
         .buttonStyle(MacButtonStyle(.primary))
+        .disabled(!manager.canInstallHelper)
       case .unsignedFallback:
         Button(L10n.tr("settings.helper.action.install")) {
-          manager.registerHelper()
+          Task { _ = await manager.registerHelperAsync() }
         }
         .buttonStyle(MacButtonStyle(.secondary))
         .disabled(!manager.canInstallHelper)
@@ -214,69 +259,6 @@ public struct SettingsPrivilegedHelperSection: View {
         .strokeBorder(Theme.line, lineWidth: 0.6)
     }
     .help(capability.localizedTitle)
-  }
-
-  private var statusBadgeTitle: String {
-    switch manager.helperState {
-    case .active:
-      return L10n.tr("settings.helper.badge.active")
-    case .requiresApproval:
-      return L10n.tr("settings.helper.badge.requiresApproval")
-    case .notRegistered:
-      return L10n.tr("settings.helper.badge.notRegistered")
-    case .unsignedFallback:
-      return L10n.tr("settings.helper.badge.askpassFallback")
-    }
-  }
-
-  private var statusBadgeSymbol: String {
-    switch manager.helperState {
-    case .active:
-      return "checkmark.shield"
-    case .requiresApproval:
-      return "exclamationmark.shield"
-    case .notRegistered:
-      return "shield.lefthalf.filled"
-    case .unsignedFallback:
-      return "key"
-    }
-  }
-
-  private var heroIconSymbol: String {
-    switch manager.helperState {
-    case .active:
-      return "checkmark.shield.fill"
-    case .requiresApproval:
-      return "exclamationmark.shield.fill"
-    case .notRegistered:
-      return "shield.fill"
-    case .unsignedFallback:
-      return "key.fill"
-    }
-  }
-
-  private var statusBadgeColor: Color {
-    switch manager.helperState {
-    case .active:
-      return Theme.safeEmerald
-    case .requiresApproval, .unsignedFallback:
-      return Theme.brewAmber
-    case .notRegistered:
-      return Theme.accentBlue
-    }
-  }
-
-  private var helperDescription: String {
-    switch manager.helperState {
-    case .active:
-      return L10n.tr("settings.helper.desc.active")
-    case .requiresApproval:
-      return L10n.tr("settings.helper.desc.requiresApproval")
-    case .notRegistered:
-      return L10n.tr("settings.helper.desc.notRegistered")
-    case .unsignedFallback(let reason):
-      return L10n.tr("settings.helper.desc.fallback", reason.localizedSummary)
-    }
   }
 
   private var signingSummaryText: String {

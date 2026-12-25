@@ -2299,6 +2299,7 @@
 "settings.helper.tooltip.unsignedInstall" = "本地未签名或开源开发构建已自动启用 askpass 无感回退；使用 Apple Developer ID 签名打包后即可安装 SMAppService 特权 XPC 助手。";
 "settings.helper.fallback.unsigned" = "检测到本地未签名或 Ad-hoc 签名构建。";
 "settings.helper.fallback.missingPlist" = "当前应用包中未检测到内置 LaunchDaemon 清单文件。";
+"settings.helper.fallback.missingBinary" = "当前应用包中未检测到内置特权助手可执行文件。";
 "settings.helper.fallback.notInstalled" = "尚未安装特权 XPC 助手。";
 "settings.helper.fallback.requiresApproval" = "特权 XPC 助手正在等待系统设置批准启用。";
 "settings.helper.fallback.connectionUnavailable" = "特权 XPC 助手连接暂时不可用。";

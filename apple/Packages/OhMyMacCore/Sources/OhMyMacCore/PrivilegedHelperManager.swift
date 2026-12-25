@@ -1,9 +1,11 @@
-// 管理主应用代码签名探测、SMAppService 守护进程生命周期状态机与特权执行模式自动降级决策。
+// 管理主应用代码签名探测、SMAppService 守护进程生命周期状态机、异步状态刷新与特权执行模式自动降级决策。
 
+import AppKit
 import Foundation
 import Observation
 import Security
 import ServiceManagement
+import Synchronization
 
 /// 描述主应用当前代码签名就绪状态与内置特权助手资源完整性快照。
 public struct AppCodeSigningSnapshot: Sendable, Equatable {
@@ -31,11 +33,12 @@ public struct AppCodeSigningSnapshot: Sendable, Equatable {
     self.hasEmbeddedHelperBinary = hasEmbeddedHelperBinary
   }
 
-  /// 当前构建是否同时满足 Developer ID 签名与内置守护进程清单就绪条件。
+  /// 当前构建是否同时满足 Developer ID 签名、内置守护进程清单与助手可执行文件就绪条件。
   public var isHelperRegistrationEligible: Bool {
     isSignedWithDeveloperID
       && PrivilegedHelperAuditValidator.isValidTeamIdentifier(teamID)
       && hasEmbeddedDaemonPlist
+      && hasEmbeddedHelperBinary
   }
 }
 
@@ -54,7 +57,7 @@ public struct AppCodeSigningProbe: AppCodeSigningProbing, Sendable {
     self.bundleURL = bundleURL
   }
 
-  /// 通过 SecCodeCopySelf 与 SecCodeCopySigningInformation 检测当前是否具备有效 Developer ID 签名。
+  /// 复用共享 SecCodeCopySelf 能力检测当前应用是否具备合规 Developer ID 与内置特权助手资源。
   public func probeCurrentApp() -> AppCodeSigningSnapshot {
     let daemonPlistURL = bundleURL.appendingPathComponent(
       PrivilegedHelperConstants.daemonPlistRelativePath
@@ -65,21 +68,7 @@ public struct AppCodeSigningProbe: AppCodeSigningProbing, Sendable {
     let hasDaemonPlist = FileManager.default.fileExists(atPath: daemonPlistURL.path)
     let hasHelperBinary = FileManager.default.isExecutableFile(atPath: helperBinaryURL.path)
 
-    var selfCode: SecCode?
-    guard SecCodeCopySelf([], &selfCode) == errSecSuccess, let resolvedSelf = selfCode else {
-      return AppCodeSigningSnapshot(
-        isSignedWithDeveloperID: false,
-        isAdHocSigned: false,
-        teamID: nil,
-        bundleIdentifier: Bundle.main.bundleIdentifier,
-        hasEmbeddedDaemonPlist: hasDaemonPlist,
-        hasEmbeddedHelperBinary: hasHelperBinary
-      )
-    }
-
-    var staticCode: SecStaticCode?
-    guard SecCodeCopyStaticCode(resolvedSelf, [], &staticCode) == errSecSuccess,
-      let resolvedStatic = staticCode
+    guard let (selfCode, info) = PrivilegedHelperAuditValidator.copyCurrentProcessSigningInfo()
     else {
       return AppCodeSigningSnapshot(
         isSignedWithDeveloperID: false,
@@ -91,53 +80,28 @@ public struct AppCodeSigningProbe: AppCodeSigningProbing, Sendable {
       )
     }
 
-    var infoDict: CFDictionary?
-    let infoFlags = SecCSFlags(rawValue: kSecCSSigningInformation)
-    guard SecCodeCopySigningInformation(resolvedStatic, infoFlags, &infoDict) == errSecSuccess,
-      let dictionary = infoDict as? [String: Any]
-    else {
-      return AppCodeSigningSnapshot(
-        isSignedWithDeveloperID: false,
-        isAdHocSigned: false,
-        teamID: nil,
-        bundleIdentifier: Bundle.main.bundleIdentifier,
-        hasEmbeddedDaemonPlist: hasDaemonPlist,
-        hasEmbeddedHelperBinary: hasHelperBinary
-      )
-    }
-
-    let bundleID = dictionary[kSecCodeInfoIdentifier as String] as? String
-    let teamID = dictionary[kSecCodeInfoTeamIdentifier as String] as? String
-    let rawFlags = (dictionary[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
-    let isAdHoc = (rawFlags & SecCodeSignatureFlags.adhoc.rawValue) != 0
-    let isDevID = verifyDeveloperIDSignature(
-      code: resolvedSelf,
-      bundleID: bundleID,
-      teamID: teamID,
-      isAdHoc: isAdHoc
-    )
-
+    let isDevID = verifyDeveloperIDSignature(code: selfCode, info: info)
     return AppCodeSigningSnapshot(
       isSignedWithDeveloperID: isDevID,
-      isAdHocSigned: isAdHoc,
-      teamID: PrivilegedHelperAuditValidator.isValidTeamIdentifier(teamID) ? teamID : nil,
-      bundleIdentifier: bundleID,
+      isAdHocSigned: info.isAdHocSigned,
+      teamID: info.teamIdentifier,
+      bundleIdentifier: info.bundleIdentifier,
       hasEmbeddedDaemonPlist: hasDaemonPlist,
       hasEmbeddedHelperBinary: hasHelperBinary
     )
   }
 
-  /// 验证当前进程动态签名是否通过严格的 Apple Developer ID Designated Requirement。
+  /// 验证当前主应用满足 Bundle ID 精确匹配、Hardened Runtime、动态有效位与 Apple Developer ID 要求。
   private func verifyDeveloperIDSignature(
     code: SecCode,
-    bundleID: String?,
-    teamID: String?,
-    isAdHoc: Bool
+    info: CurrentProcessCodeSigningInfo
   ) -> Bool {
-    guard !isAdHoc,
-      let bundleID,
-      let teamID,
-      PrivilegedHelperAuditValidator.isValidTeamIdentifier(teamID),
+    guard !info.isAdHocSigned,
+      info.hasHardenedRuntime,
+      info.isDynamicallyValid,
+      let bundleID = info.bundleIdentifier,
+      bundleID == PrivilegedHelperConstants.appBundleIdentifier,
+      let teamID = info.teamIdentifier,
       let requirementString = try? PrivilegedHelperAuditValidator.buildDesignatedRequirement(
         bundleIdentifier: bundleID,
         teamIdentifier: teamID
@@ -180,9 +144,6 @@ public protocol PrivilegedDaemonServiceControlling: Sendable {
 
 /// 基于 ServiceManagement.SMAppService.daemon 的生产级守护进程控制器。
 public struct SMAppServicePrivilegedDaemonController: PrivilegedDaemonServiceControlling, Sendable {
-  private static let loginItemsSettingsURLString =  // 系统设置登录项与扩展面板深度链接地址
-    "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
-
   private let plistName: String
 
   /// 使用指定 LaunchDaemon plist 文件名初始化 SMAppService 控制器。
@@ -205,11 +166,10 @@ public struct SMAppServicePrivilegedDaemonController: PrivilegedDaemonServiceCon
     try SMAppService.daemon(plistName: plistName).unregister()
   }
 
-  /// 在 macOS 系统设置中打开“登录项与扩展”页面以便用户启用已注册的守护进程。
+  /// 调用官方 SMAppService.openSystemSettingsLoginItems 打开系统登录项审批页面。
   @MainActor
   public func openLoginItemsSettings() {
-    guard let url = URL(string: Self.loginItemsSettingsURLString) else { return }
-    _ = MacOSHostServices.openExternalURL(url)
+    SMAppService.openSystemSettingsLoginItems()
   }
 
   /// 将 ServiceManagement 原生状态映射为可测试领域状态枚举。
@@ -233,6 +193,7 @@ public struct SMAppServicePrivilegedDaemonController: PrivilegedDaemonServiceCon
 public enum PrivilegedFallbackReason: String, Sendable, Equatable, CaseIterable {
   case unsignedOrAdHocBuild
   case missingEmbeddedDaemonPlist
+  case missingEmbeddedHelperBinary
   case helperNotInstalled
   case helperRequiresApproval
   case helperConnectionUnavailable
@@ -245,6 +206,8 @@ public enum PrivilegedFallbackReason: String, Sendable, Equatable, CaseIterable 
       return L10n.tr("settings.helper.fallback.unsigned")
     case .missingEmbeddedDaemonPlist:
       return L10n.tr("settings.helper.fallback.missingPlist")
+    case .missingEmbeddedHelperBinary:
+      return L10n.tr("settings.helper.fallback.missingBinary")
     case .helperNotInstalled:
       return L10n.tr("settings.helper.fallback.notInstalled")
     case .helperRequiresApproval:
@@ -294,6 +257,29 @@ extension PrivilegedCapability {
   }
 }
 
+/// 在严格并发下安全持有并释放应用激活通知令牌的内部封装盒。
+private final class NotificationTokenBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var token: (any NSObjectProtocol)?
+
+  /// 保存新注册的通知中心观察者令牌。
+  func store(_ observer: any NSObjectProtocol) {
+    lock.withLock { token = observer }
+  }
+
+  /// 释放已保存的通知观察者以防生命周期泄漏。
+  func removeAll() {
+    let existing = lock.withLock { () -> (any NSObjectProtocol)? in
+      let old = token
+      token = nil
+      return old
+    }
+    if let existing {
+      NotificationCenter.default.removeObserver(existing)
+    }
+  }
+}
+
 /// 供界面与执行路由共享的可观测特权助手生命周期状态管理器。
 @Observable
 @MainActor
@@ -302,16 +288,18 @@ public final class PrivilegedHelperManager {
   public private(set) var daemonStatus: PrivilegedDaemonServiceStatus
   public private(set) var helperState: PrivilegedHelperState
   public private(set) var lastActionError: String?
-  public private(set) var isRefreshing = false
+  public private(set) var isBusy = false
 
   private let codeSigningProbe: any AppCodeSigningProbing
   private let daemonController: any PrivilegedDaemonServiceControlling
+  private let activationObserver = NotificationTokenBox()
 
-  /// 使用可注入的代码签名探测器与守护进程控制器初始化特权助手管理器。
+  /// 使用可注入的代码签名探测器、守护进程控制器及激活刷新策略初始化特权助手管理器。
   public init(
     codeSigningProbe: any AppCodeSigningProbing = AppCodeSigningProbe(),
     daemonController: any PrivilegedDaemonServiceControlling =
-      SMAppServicePrivilegedDaemonController()
+      SMAppServicePrivilegedDaemonController(),
+    observeAppActivation: Bool = true
   ) {
     self.codeSigningProbe = codeSigningProbe
     self.daemonController = daemonController
@@ -320,9 +308,26 @@ public final class PrivilegedHelperManager {
     self.signingSnapshot = initialSigning
     self.daemonStatus = initialDaemon
     self.helperState = Self.resolveState(signing: initialSigning, daemon: initialDaemon)
+    if observeAppActivation {
+      let observer = NotificationCenter.default.addObserver(
+        forName: NSApplication.didBecomeActiveNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor [weak self] in
+          await self?.refreshStatusAsync()
+        }
+      }
+      activationObserver.store(observer)
+    }
   }
 
-  /// 计算当前实际生效的特权执行模式（仅在已签名且助手已启用时走 XPC 通道）。
+  /// 销毁管理器时取消订阅应用激活通知避免悬垂回调。
+  deinit {
+    activationObserver.removeAll()
+  }
+
+  /// 计算当前实际生效的特权执行模式（仅在已签名、资源完备且助手已启用时走 XPC 通道）。
   public var effectiveExecutionMode: PrivilegedExecutionMode {
     switch helperState {
     case .active:
@@ -338,30 +343,37 @@ public final class PrivilegedHelperManager {
 
   /// 当前构建与状态是否允许执行注册安装特权助手操作。
   public var canInstallHelper: Bool {
-    signingSnapshot.isHelperRegistrationEligible && helperState != .active
+    !isBusy && signingSnapshot.isHelperRegistrationEligible && helperState != .active
   }
 
   /// 当前构建与状态是否允许执行注销卸载特权助手操作。
   public var canUninstallHelper: Bool {
-    signingSnapshot.isHelperRegistrationEligible
+    !isBusy && signingSnapshot.isHelperRegistrationEligible
       && (daemonStatus == .enabled || daemonStatus == .requiresApproval)
   }
 
-  /// 重新探测主应用签名状态与 SMAppService 守护进程状态并刷新生效执行模式。
+  /// 同步刷新签名探测与守护进程状态（用于单元测试与轻量即刻更新）。
   public func refreshStatus() {
-    isRefreshing = true
-    let latestSigning = codeSigningProbe.probeCurrentApp()
-    let latestDaemon = daemonController.currentStatus()
-    signingSnapshot = latestSigning
-    daemonStatus = latestDaemon
-    helperState = Self.resolveState(signing: latestSigning, daemon: latestDaemon)
-    if helperState == .active {
-      lastActionError = nil
-    }
-    isRefreshing = false
+    applySnapshot(
+      signing: codeSigningProbe.probeCurrentApp(),
+      daemon: daemonController.currentStatus()
+    )
   }
 
-  /// 注册特权 XPC LaunchDaemon 并在未签名构建或系统拒绝时安全保留 askpass 回退链路。
+  /// 在后台线程执行代码签名与 SMAppService 状态探测，避免阻塞主线程界面渲染。
+  public func refreshStatusAsync() async {
+    guard !isBusy else { return }
+    isBusy = true
+    let probe = codeSigningProbe
+    let controller = daemonController
+    let result = await Task.detached(priority: .userInitiated) {
+      (probe.probeCurrentApp(), controller.currentStatus())
+    }.value
+    applySnapshot(signing: result.0, daemon: result.1)
+    isBusy = false
+  }
+
+  /// 同步注册特权 XPC LaunchDaemon 并在未签名构建或系统拒绝时安全保留 askpass 回退链路。
   @discardableResult
   public func registerHelper() -> Bool {
     refreshStatus()
@@ -381,7 +393,39 @@ public final class PrivilegedHelperManager {
     }
   }
 
-  /// 注销已注册的特权 XPC LaunchDaemon 并同步刷新状态。
+  /// 在后台线程异步注册特权 XPC LaunchDaemon 并在执行期间锁定按钮交互状态。
+  @discardableResult
+  public func registerHelperAsync() async -> Bool {
+    guard !isBusy else { return false }
+    isBusy = true
+    let probe = codeSigningProbe
+    let controller = daemonController
+    let outcome = await Task.detached(priority: .userInitiated) {
+      () -> (AppCodeSigningSnapshot, PrivilegedDaemonServiceStatus, String?, Bool) in
+      let signing = probe.probeCurrentApp()
+      guard signing.isHelperRegistrationEligible else {
+        return (signing, controller.currentStatus(), nil, false)
+      }
+      do {
+        try controller.register()
+        return (probe.probeCurrentApp(), controller.currentStatus(), nil, true)
+      } catch {
+        return (
+          probe.probeCurrentApp(), controller.currentStatus(), error.localizedDescription, false
+        )
+      }
+    }.value
+    applySnapshot(signing: outcome.0, daemon: outcome.1)
+    if !outcome.0.isHelperRegistrationEligible {
+      lastActionError = L10n.tr("settings.helper.error.unsignedNotEligible")
+    } else {
+      lastActionError = outcome.2
+    }
+    isBusy = false
+    return outcome.3
+  }
+
+  /// 同步注销已注册的特权 XPC LaunchDaemon 并刷新状态。
   @discardableResult
   public func unregisterHelper() -> Bool {
     do {
@@ -394,6 +438,30 @@ public final class PrivilegedHelperManager {
       refreshStatus()
       return false
     }
+  }
+
+  /// 在后台线程异步注销特权 XPC LaunchDaemon 并在完成后刷新界面状态。
+  @discardableResult
+  public func unregisterHelperAsync() async -> Bool {
+    guard !isBusy else { return false }
+    isBusy = true
+    let probe = codeSigningProbe
+    let controller = daemonController
+    let outcome = await Task.detached(priority: .userInitiated) {
+      () -> (AppCodeSigningSnapshot, PrivilegedDaemonServiceStatus, String?, Bool) in
+      do {
+        try controller.unregister()
+        return (probe.probeCurrentApp(), controller.currentStatus(), nil, true)
+      } catch {
+        return (
+          probe.probeCurrentApp(), controller.currentStatus(), error.localizedDescription, false
+        )
+      }
+    }.value
+    applySnapshot(signing: outcome.0, daemon: outcome.1)
+    lastActionError = outcome.2
+    isBusy = false
+    return outcome.3
   }
 
   /// 打开 macOS 系统设置中的“登录项与扩展”面板引导用户批准后台守护进程。
@@ -414,6 +482,9 @@ public final class PrivilegedHelperManager {
     guard signing.hasEmbeddedDaemonPlist else {
       return .unsignedFallback(reason: .missingEmbeddedDaemonPlist)
     }
+    guard signing.hasEmbeddedHelperBinary else {
+      return .unsignedFallback(reason: .missingEmbeddedHelperBinary)
+    }
     switch daemon {
     case .enabled:
       return .active
@@ -423,6 +494,19 @@ public final class PrivilegedHelperManager {
       return .notRegistered
     case .notFound, .unavailable:
       return .unsignedFallback(reason: .serviceNotFound)
+    }
+  }
+
+  /// 在主线程原子更新代码签名、守护进程状态、高阶状态并在生效后清除历史错误信息。
+  private func applySnapshot(
+    signing: AppCodeSigningSnapshot,
+    daemon: PrivilegedDaemonServiceStatus
+  ) {
+    signingSnapshot = signing
+    daemonStatus = daemon
+    helperState = Self.resolveState(signing: signing, daemon: daemon)
+    if helperState == .active {
+      lastActionError = nil
     }
   }
 }

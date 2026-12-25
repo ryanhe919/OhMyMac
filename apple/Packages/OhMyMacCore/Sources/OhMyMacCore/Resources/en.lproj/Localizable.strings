@@ -2299,6 +2299,7 @@
 "settings.helper.tooltip.unsignedInstall" = "Automatic askpass fallback is active on unsigned/local dev builds. Sign with an Apple Developer ID to enable the SMAppService XPC helper.";
 "settings.helper.fallback.unsigned" = "Local unsigned or ad-hoc build detected.";
 "settings.helper.fallback.missingPlist" = "Embedded LaunchDaemon plist was not found in this app bundle.";
+"settings.helper.fallback.missingBinary" = "Embedded privileged helper executable was not found in this app bundle.";
 "settings.helper.fallback.notInstalled" = "Privileged XPC helper is not installed yet.";
 "settings.helper.fallback.requiresApproval" = "Privileged XPC helper is awaiting approval in System Settings.";
 "settings.helper.fallback.connectionUnavailable" = "Privileged XPC helper connection was temporarily unavailable.";

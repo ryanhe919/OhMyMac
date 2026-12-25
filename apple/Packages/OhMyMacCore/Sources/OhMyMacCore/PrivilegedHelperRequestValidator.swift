@@ -1,43 +1,90 @@
-// 实现特权 XPC 助手客户端与服务端共享的强闭环参数、标签、路径与逐级符号链接安全校验器。
+// 实现特权 XPC 助手客户端与服务端共享的强闭环参数、标签、root 归属、FD 边界读取与逐级符号链接安全校验器。
 
 import Darwin
 import Foundation
 
-/// 描述对单个文件系统路径执行 lstat 检测后的元信息快照。
+/// 描述对单个文件系统路径执行 lstat 检测后的元信息、属主 UID、权限位与文件标志快照。
 public struct PrivilegedPathStat: Sendable, Equatable {
   public let exists: Bool
   public let isSymlink: Bool
   public let isRegularFile: Bool
   public let isDirectory: Bool
+  public let uid: uid_t
+  public let mode: mode_t
+  public let flags: UInt32
+  public let size: Int64
 
-  /// 初始化路径元数据快照。
+  /// 初始化路径元数据快照，默认模拟 root 属主且无组或其他用户写权限。
   public init(
     exists: Bool,
     isSymlink: Bool = false,
     isRegularFile: Bool = false,
-    isDirectory: Bool = false
+    isDirectory: Bool = false,
+    uid: uid_t = 0,
+    mode: mode_t = 0o755,
+    flags: UInt32 = 0,
+    size: Int64 = 0
   ) {
     self.exists = exists
     self.isSymlink = isSymlink
     self.isRegularFile = isRegularFile
     self.isDirectory = isDirectory
+    self.uid = uid
+    self.mode = mode
+    self.flags = flags
+    self.size = size
+  }
+
+  /// 判断路径权限位是否对用户组或其他用户开放写入权限。
+  public var isGroupOrWorldWritable: Bool {
+    (mode & 0o022) != 0
+  }
+
+  /// 判断路径是否带有 macOS 系统完整性保护（SF_RESTRICTED）标记。
+  public var isSIPRestricted: Bool {
+    (flags & UInt32(SF_RESTRICTED)) != 0
   }
 }
 
-/// 抽象文件系统不跟随符号链接的 lstat 探测协议以便安全测试注入确定性夹具。
+/// 描述经有界读取并反序列化后的 LaunchDaemon plist 内部关键审计字段。
+public struct PrivilegedDaemonPlistMetadata: Sendable, Equatable {
+  public let label: String?
+  public let programPaths: [String]
+  public let fileSize: Int64
+  public let isValidFormat: Bool
+
+  /// 初始化 LaunchDaemon plist 审计元数据模型。
+  public init(
+    label: String?,
+    programPaths: [String] = [],
+    fileSize: Int64 = 128,
+    isValidFormat: Bool = true
+  ) {
+    self.label = label
+    self.programPaths = programPaths
+    self.fileSize = fileSize
+    self.isValidFormat = isValidFormat
+  }
+}
+
+/// 抽象文件系统不跟随符号链接的 lstat 与有界 plist 探测协议以便安全测试注入确定性夹具。
 public protocol PrivilegedPathInspecting: Sendable {
   /// 对指定路径执行不跟随符号链接的元数据探测。
   func lstatPath(_ path: String) -> PrivilegedPathStat
   /// 读取指定应用程序包 Info.plist 中的 CFBundleIdentifier（若存在）。
   func appBundleIdentifier(at appPath: String) -> String?
+  /// 读取并解析指定 LaunchDaemon plist 的内部 Label 与 Program 路径元数据。
+  func inspectDaemonPlist(at plistPath: String) -> PrivilegedDaemonPlistMetadata?
 }
 
-/// 基于 POSIX lstat 系统调用的生产级路径元数据探测器。
+/// 基于 POSIX lstat 与 openat(O_NOFOLLOW) 有界文件描述符读取的生产级路径元数据探测器。
 public struct POSIXPrivilegedPathInspector: PrivilegedPathInspecting, Sendable {
-  /// 初始化基于 POSIX lstat 的真实路径探测器。
+  public static let maxPlistBytes = 1_048_576  // 允许读取的 plist 最大字节数（1 MiB）
+
+  /// 初始化基于 POSIX 系统调用的真实路径探测器。
   public init() {}
 
-  /// 调用 Darwin.lstat 检查路径存在性、符号链接标记、常规文件及目录类型。
+  /// 调用 Darwin.lstat 检查路径存在性、符号链接、文件类型、属主 UID、权限位与 SIP 标志。
   public func lstatPath(_ path: String) -> PrivilegedPathStat {
     var statBuffer = stat()
     let status = path.withCString { pointer in
@@ -51,129 +98,163 @@ public struct POSIXPrivilegedPathInspector: PrivilegedPathInspecting, Sendable {
       exists: true,
       isSymlink: fileType == S_IFLNK,
       isRegularFile: fileType == S_IFREG,
-      isDirectory: fileType == S_IFDIR
+      isDirectory: fileType == S_IFDIR,
+      uid: statBuffer.st_uid,
+      mode: statBuffer.st_mode,
+      flags: statBuffer.st_flags,
+      size: statBuffer.st_size
     )
   }
 
-  /// 读取目标 .app 包内 Info.plist 的 CFBundleIdentifier 字段以识别受保护系统应用。
+  /// 以 O_NOFOLLOW 有界方式读取目标 .app 包内 Contents/Info.plist 的 CFBundleIdentifier。
   public func appBundleIdentifier(at appPath: String) -> String? {
     let infoPlistPath = "\(appPath)/Contents/Info.plist"
-    guard lstatPath(infoPlistPath).isRegularFile,
-      let dict = NSDictionary(contentsOfFile: infoPlistPath) as? [String: Any],
-      let bundleID = dict["CFBundleIdentifier"] as? String
+    guard
+      let payload = Self.readBoundedRegularFile(at: infoPlistPath, maxBytes: Self.maxPlistBytes),
+      let plist = try? PropertyListSerialization.propertyList(
+        from: payload.data,
+        options: [],
+        format: nil
+      ) as? [String: Any],
+      let bundleID = plist["CFBundleIdentifier"] as? String
     else {
       return nil
     }
     return bundleID
   }
+
+  /// 以 O_NOFOLLOW 有界方式读取并解析 LaunchDaemon plist 内的 Label 与 Program 目标路径。
+  public func inspectDaemonPlist(at plistPath: String) -> PrivilegedDaemonPlistMetadata? {
+    guard let payload = Self.readBoundedRegularFile(at: plistPath, maxBytes: Self.maxPlistBytes)
+    else {
+      return nil
+    }
+    guard
+      let plist = try? PropertyListSerialization.propertyList(
+        from: payload.data,
+        options: [],
+        format: nil
+      ) as? [String: Any]
+    else {
+      return PrivilegedDaemonPlistMetadata(
+        label: nil,
+        programPaths: [],
+        fileSize: payload.fileSize,
+        isValidFormat: false
+      )
+    }
+    var programs: [String] = []
+    if let program = plist["Program"] as? String, !program.isEmpty {
+      programs.append(program)
+    }
+    if let programArgs = plist["ProgramArguments"] as? [String],
+      let firstArg = programArgs.first,
+      !firstArg.isEmpty
+    {
+      programs.append(firstArg)
+    }
+    return PrivilegedDaemonPlistMetadata(
+      label: plist["Label"] as? String,
+      programPaths: programs,
+      fileSize: payload.fileSize,
+      isValidFormat: true
+    )
+  }
+
+  /// 逐级以 openat(O_NOFOLLOW | O_CLOEXEC) 锚定打开常规文件并读取受字节上限保护的内容。
+  static func readBoundedRegularFile(
+    at path: String,
+    maxBytes: Int
+  ) -> (data: Data, fileSize: Int64)? {
+    let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    guard path.hasPrefix("/"), let leaf = components.last else {
+      return nil
+    }
+    var dirFD = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard dirFD >= 0 else { return nil }
+    for component in components.dropLast() {
+      let nextFD = component.withCString { pointer in
+        Darwin.openat(dirFD, pointer, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+      }
+      Darwin.close(dirFD)
+      guard nextFD >= 0 else { return nil }
+      dirFD = nextFD
+    }
+    let fileFD = leaf.withCString { pointer in
+      Darwin.openat(dirFD, pointer, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    }
+    Darwin.close(dirFD)
+    guard fileFD >= 0 else { return nil }
+    defer { Darwin.close(fileFD) }
+
+    var st = stat()
+    guard Darwin.fstat(fileFD, &st) == 0,
+      (st.st_mode & S_IFMT) == S_IFREG,
+      st.st_size >= 0,
+      st.st_size <= Int64(maxBytes)
+    else {
+      return nil
+    }
+    return readAllBytesBounded(fd: fileFD, maxBytes: maxBytes, declaredSize: st.st_size)
+  }
+
+  /// 从已校验文件描述符按固定缓冲区上限读取完整字节流并在超限时中止。
+  private static func readAllBytesBounded(
+    fd: Int32,
+    maxBytes: Int,
+    declaredSize: Int64
+  ) -> (data: Data, fileSize: Int64)? {
+    var result = Data()
+    result.reserveCapacity(min(Int(declaredSize), maxBytes))
+    var buffer = [UInt8](repeating: 0, count: 16_384)
+    while true {
+      let count = buffer.withUnsafeMutableBytes { raw -> ssize_t in
+        guard let base = raw.baseAddress else { return -1 }
+        return Darwin.read(fd, base, raw.count)
+      }
+      if count < 0 {
+        if errno == EINTR { continue }
+        return nil
+      }
+      if count == 0 { break }
+      if result.count + count > maxBytes {
+        return nil
+      }
+      result.append(contentsOf: buffer.prefix(count))
+    }
+    return (result, max(declaredSize, Int64(result.count)))
+  }
 }
 
 /// 客户端预检与特权助手服务端共同执行的默认拒绝（fail-closed）命令参数校验器。
 public struct PrivilegedHelperRequestValidator: Sendable {
-  private static let maxLabelLength = 128  // LaunchDaemon 标签允许的最大字符长度
-  private static let minLabelLength = 3  // LaunchDaemon 标签允许的最小字符长度
-  private static let maxPathLength = 1_024  // 单条文件路径允许的最大字符长度
-  private static let labelAllowedCharacters = CharacterSet(  // LaunchDaemon 标签白名单字符集
-    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
-  )
-  private static let blockedExactPaths: Set<String> = [  // 绝对禁止触碰的系统关键根路径集合
-    "/",
-    "/applications",
-    "/library",
-    "/library/caches",
-    "/library/logs",
-    "/library/application support",
-    "/library/preferences",
-    "/library/launchdaemons",
-    "/library/launchagents",
-  ]
-  private static let blockedPrefixes: [String] = [  // 绝对禁止进入的系统与内核受保护前缀列表
-    "/system",
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/etc",
-    "/var",
-    "/private",
-    "/dev",
-    "/cores",
-    "/volumes",
-    "/library/apple",
-    "/library/extensions",
-    "/library/privilegedhelpertools",
-    "/library/systemextensions",
-  ]
-  private static let protectedAppleApps: Set<String> = [  // 禁止移入废纸篓的 Apple 内置应用名称集合
-    "app store.app",
-    "automator.app",
-    "books.app",
-    "calculator.app",
-    "calendar.app",
-    "chess.app",
-    "clock.app",
-    "contacts.app",
-    "dictionary.app",
-    "facetime.app",
-    "finder.app",
-    "findmy.app",
-    "font book.app",
-    "freeform.app",
-    "home.app",
-    "image capture.app",
-    "iphone mirroring.app",
-    "journal.app",
-    "launchpad.app",
-    "mail.app",
-    "maps.app",
-    "messages.app",
-    "mission control.app",
-    "music.app",
-    "news.app",
-    "notes.app",
-    "passwords.app",
-    "photo booth.app",
-    "photos.app",
-    "podcasts.app",
-    "preview.app",
-    "quicktime player.app",
-    "reminders.app",
-    "safari.app",
-    "shortcuts.app",
-    "siri.app",
-    "stickies.app",
-    "stocks.app",
-    "system preferences.app",
-    "system settings.app",
-    "textedit.app",
-    "time machine.app",
-    "tips.app",
-    "tv.app",
-    "utilities",
-    "voicememos.app",
-    "weather.app",
-  ]
-  private static let protectedSupportEntries: Set<String> = [  // 禁止移除的系统级 Application Support 一级目录名
-    "apple",
-    "crashreporter",
-    "ohmymac",
-  ]
+  static let maxLabelLength = 128  // LaunchDaemon 标签允许的最大字符长度
+  static let minLabelLength = 3  // LaunchDaemon 标签允许的最小字符长度
+  static let maxPathLength = 1_024  // 单条文件路径允许的最大字符长度
+  static let maxPlistSize: Int64 = 1_048_576  // 允许校验的 LaunchDaemon plist 最大字节数（1 MiB）
 
-  private let inspector: any PrivilegedPathInspecting
-  private let requireTargetExists: Bool
-  private let filesystemRootPrefix: String
-  private let protectedBundlePaths: [String]
+  let inspector: any PrivilegedPathInspecting
+  let requireTargetExists: Bool
+  let filesystemRootPrefix: String
+  let protectedBundlePaths: [String]
+  let enforceRootOwnership: Bool
+  let expectedOwnerUID: uid_t
 
-  /// 使用可注入的路径探测器、目标存在性约束与自保护路径集合初始化校验器。
+  /// 使用可注入路径探测器、存在性约束、root 归属检查与自保护路径集合初始化校验器。
   public init(
     inspector: any PrivilegedPathInspecting = POSIXPrivilegedPathInspector(),
     requireTargetExists: Bool = false,
     filesystemRootPrefix: String = "",
-    protectedBundlePaths: [String] = []
+    protectedBundlePaths: [String] = [],
+    enforceRootOwnership: Bool = true,
+    expectedOwnerUID: uid_t = 0
   ) {
     self.inspector = inspector
     self.requireTargetExists = requireTargetExists
     self.filesystemRootPrefix = Self.normalizeRootPrefix(filesystemRootPrefix)
     self.protectedBundlePaths = Self.buildProtectedBundlePaths(extra: protectedBundlePaths)
+    self.enforceRootOwnership = enforceRootOwnership
+    self.expectedOwnerUID = expectedOwnerUID
   }
 
   /// 对单条白名单特权命令执行完整闭环校验并在违例时抛出明确安全拒绝错误。
@@ -209,7 +290,7 @@ public struct PrivilegedHelperRequestValidator: Sendable {
     }
   }
 
-  /// 校验 launchctl 守护进程控制的标签格式、受保护前缀与清单文件深度和符号链接状态。
+  /// 校验 launchctl 守护进程控制的标签、root 归属、权限位、内部 Label 一致性与可执行目标安全性。
   public func validateLaunchctlDaemon(
     action: PrivilegedLaunchctlAction,
     label: String,
@@ -218,26 +299,26 @@ public struct PrivilegedHelperRequestValidator: Sendable {
     _ = action
     try validateDaemonLabel(label)
     let components = try parseStrictAbsoluteComponents(plistPath)
-    guard
-      components.count == 3,
-      components[0] == "Library",
-      components[1] == "LaunchDaemons"
-    else {
+    guard components.count == 3, components[0] == "Library", components[1] == "LaunchDaemons" else {
       throw PrivilegedHelperValidationFailure.daemonPlistDepthInvalid
     }
-    let filename = components[2]
-    try validateThirdPartyPlistFilename(filename, isLaunchDaemon: true)
-    let targetStat = try walkComponentsRejectingSymlinks(components)
+    try validateThirdPartyPlistFilename(components[2], isLaunchDaemon: true)
+    let targetStat = try walkComponentsForDaemon(components)
     if targetStat.exists {
       guard targetStat.isRegularFile && !targetStat.isSymlink else {
         throw PrivilegedHelperValidationFailure.daemonPlistNotRegularFile
       }
+      guard targetStat.size <= Self.maxPlistSize else {
+        throw PrivilegedHelperValidationFailure.daemonPlistTooLarge
+      }
+      let normalized = "/" + components.joined(separator: "/")
+      try validateDaemonPlistContent(at: prefixedFilesystemPath(normalized), expectedLabel: label)
     } else if requireTargetExists {
       throw PrivilegedHelperValidationFailure.targetPathNotFound
     }
   }
 
-  /// 校验 root 属主废纸篓清理目标路径是否满足语法、无符号链接、黑名单与正向白名单不变量。
+  /// 校验 root 属主废纸篓清理路径：先完成阻断列表与逐级符号链接/归属校验，再校验白名单与外部守卫。
   public func validateTrashRootOwnedPath(
     _ path: String,
     externalPathValidator: (@Sendable (String) throws -> Bool)? = nil
@@ -245,252 +326,37 @@ public struct PrivilegedHelperRequestValidator: Sendable {
     let components = try parseStrictAbsoluteComponents(path)
     let normalized = "/" + components.joined(separator: "/")
     let lower = normalized.lowercased()
-    try enforceHardBlocklistAndSelfProtection(normalized: normalized, lowercased: lower)
-    try enforcePositiveTrashAllowlist(components: components, normalized: normalized)
-    let targetStat = try walkComponentsRejectingSymlinks(components)
+    try enforceHardBlocklistAndSelfProtection(lowercased: lower)
+    let targetStat = try walkComponentsForTrash(components)
+    try enforcePositiveTrashAllowlist(
+      components: components,
+      normalized: normalized,
+      inspectBundleInfo: false
+    )
     if requireTargetExists && !targetStat.exists {
       throw PrivilegedHelperValidationFailure.targetPathNotFound
     }
+    if targetStat.exists && components[0] == "Applications" {
+      try verifyApplicationBundleIdentifier(normalized: normalized)
+    }
     if let externalPathValidator {
-      do {
-        guard try externalPathValidator(normalized) else {
-          throw PrivilegedHelperValidationFailure.externalSafetyGuardRejected
-        }
-      } catch let failure as PrivilegedHelperValidationFailure {
-        throw failure
-      } catch {
+      try invokeExternalPathValidator(externalPathValidator, path: normalized)
+    }
+  }
+
+  /// 执行外部安全守卫闭包并将任何 false 返回或错误统一转换为安全拒绝错误。
+  private func invokeExternalPathValidator(
+    _ validator: @Sendable (String) throws -> Bool,
+    path: String
+  ) throws {
+    do {
+      guard try validator(path) else {
         throw PrivilegedHelperValidationFailure.externalSafetyGuardRejected
       }
+    } catch let failure as PrivilegedHelperValidationFailure {
+      throw failure
+    } catch {
+      throw PrivilegedHelperValidationFailure.externalSafetyGuardRejected
     }
-  }
-
-  /// 校验 LaunchDaemon 标签字符集、长度并拦截 Apple 系统与 OhMyMac 自身守护进程标签。
-  private func validateDaemonLabel(_ label: String) throws {
-    guard
-      label.count >= Self.minLabelLength,
-      label.count <= Self.maxLabelLength,
-      !label.hasPrefix("-"),
-      !label.hasPrefix("."),
-      !label.contains(".."),
-      label.unicodeScalars.allSatisfy({ Self.labelAllowedCharacters.contains($0) })
-    else {
-      throw PrivilegedHelperValidationFailure.invalidDaemonLabel
-    }
-    let lower = label.lowercased()
-    if lower == "com.apple" || lower.hasPrefix("com.apple.")
-      || lower == PrivilegedHelperConstants.helperBundleIdentifier
-    {
-      throw PrivilegedHelperValidationFailure.protectedDaemonLabel
-    }
-  }
-
-  /// 解析并严格校验绝对路径语法，拒绝控制字符、空字节、重复斜杠与点号穿越段。
-  private func parseStrictAbsoluteComponents(_ path: String) throws -> [String] {
-    guard !path.isEmpty, path.count <= Self.maxPathLength else {
-      throw PrivilegedHelperValidationFailure.invalidPathSyntax
-    }
-    for scalar in path.unicodeScalars where scalar.value < 0x20 || scalar.value == 0x7F {
-      throw PrivilegedHelperValidationFailure.invalidPathSyntax
-    }
-    guard path.hasPrefix("/") else {
-      throw PrivilegedHelperValidationFailure.nonAbsolutePath
-    }
-    if path == "/" {
-      throw PrivilegedHelperValidationFailure.blockedSystemPath
-    }
-    if path.hasSuffix("/") || path.contains("//") {
-      throw PrivilegedHelperValidationFailure.invalidPathSyntax
-    }
-    let rawSegments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-    var components: [String] = []
-    components.reserveCapacity(rawSegments.count)
-    for segment in rawSegments {
-      let value = String(segment)
-      if value.isEmpty {
-        throw PrivilegedHelperValidationFailure.invalidPathSyntax
-      }
-      if value == "." || value == ".." {
-        throw PrivilegedHelperValidationFailure.pathTraversalDetected
-      }
-      components.append(value)
-    }
-    guard !components.isEmpty else {
-      throw PrivilegedHelperValidationFailure.blockedSystemPath
-    }
-    return components
-  }
-
-  /// 执行硬阻断前缀黑名单与 OhMyMac 自身程序包及助手资源防误删检查。
-  private func enforceHardBlocklistAndSelfProtection(
-    normalized: String,
-    lowercased: String
-  ) throws {
-    if Self.blockedExactPaths.contains(lowercased) {
-      throw PrivilegedHelperValidationFailure.blockedSystemPath
-    }
-    for prefix in Self.blockedPrefixes {
-      if lowercased == prefix || lowercased.hasPrefix(prefix + "/") {
-        throw PrivilegedHelperValidationFailure.blockedSystemPath
-      }
-    }
-    if isSelfProtectedPath(lowercased: lowercased) {
-      throw PrivilegedHelperValidationFailure.protectedSelfResource
-    }
-    _ = normalized
-  }
-
-  /// 判断给定小写绝对路径是否命中 OhMyMac 主应用包、特权助手或守护进程清单。
-  private func isSelfProtectedPath(lowercased: String) -> Bool {
-    if lowercased.contains("ohmymacprivilegedhelper")
-      || lowercased == "/library/launchdaemons/\(PrivilegedHelperConstants.daemonPlistName)"
-    {
-      return true
-    }
-    for protectedPath in protectedBundlePaths {
-      if lowercased == protectedPath || lowercased.hasPrefix(protectedPath + "/") {
-        return true
-      }
-    }
-    return false
-  }
-
-  /// 按正向白名单规则校验废纸篓清理路径所属目录前缀、层级深度及系统组件豁免。
-  private func enforcePositiveTrashAllowlist(
-    components: [String],
-    normalized: String
-  ) throws {
-    if components[0] == "Applications" {
-      try validateAllowlistedApplication(components: components, normalized: normalized)
-      return
-    }
-    guard components[0] == "Library", components.count >= 3 else {
-      throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
-    }
-    try validateAllowlistedLibrarySubpath(components: components)
-  }
-
-  /// 校验 /Applications 下的第三方应用包路径并拦截 Apple 系统应用与自身应用包。
-  private func validateAllowlistedApplication(
-    components: [String],
-    normalized: String
-  ) throws {
-    guard components.count == 2 else {
-      throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
-    }
-    let appName = components[1]
-    let lowerName = appName.lowercased()
-    guard lowerName.hasSuffix(".app"), appName.count > 4, !appName.hasPrefix(".") else {
-      throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
-    }
-    if lowerName == "ohmymac.app" {
-      throw PrivilegedHelperValidationFailure.protectedSelfResource
-    }
-    if Self.protectedAppleApps.contains(lowerName) {
-      throw PrivilegedHelperValidationFailure.protectedAppleApplication
-    }
-    let inspectedPath = prefixedFilesystemPath(normalized)
-    if let bundleID = inspector.appBundleIdentifier(at: inspectedPath)?.lowercased(),
-      bundleID.hasPrefix("com.apple.")
-    {
-      throw PrivilegedHelperValidationFailure.protectedAppleApplication
-    }
-  }
-
-  /// 校验 /Library 旗下白名单二级目录的子路径深度、命名规范与第三方归属约束。
-  private func validateAllowlistedLibrarySubpath(components: [String]) throws {
-    let domain = components[1]
-    let entry = components[2]
-    let lowerEntry = entry.lowercased()
-    switch domain {
-    case "Caches", "Logs":
-      if lowerEntry.hasPrefix("com.apple.") || lowerEntry == "apple" {
-        throw PrivilegedHelperValidationFailure.blockedSystemPath
-      }
-    case "Application Support":
-      if lowerEntry.hasPrefix("com.apple.") || Self.protectedSupportEntries.contains(lowerEntry) {
-        throw PrivilegedHelperValidationFailure.blockedSystemPath
-      }
-    case "Preferences":
-      guard components.count == 3 else {
-        throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
-      }
-      try validateThirdPartyPlistFilename(entry, isLaunchDaemon: false)
-    case "LaunchDaemons":
-      guard components.count == 3 else {
-        throw PrivilegedHelperValidationFailure.daemonPlistDepthInvalid
-      }
-      try validateThirdPartyPlistFilename(entry, isLaunchDaemon: true)
-    case "LaunchAgents":
-      guard components.count == 3 else {
-        throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
-      }
-      try validateThirdPartyPlistFilename(entry, isLaunchDaemon: false)
-    default:
-      throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
-    }
-  }
-
-  /// 校验 plist 文件名格式并拦截 Apple 系统前缀与 OhMyMac 自身配置或守护进程清单。
-  private func validateThirdPartyPlistFilename(
-    _ filename: String,
-    isLaunchDaemon: Bool
-  ) throws {
-    let lower = filename.lowercased()
-    guard filename.hasSuffix(".plist"), filename.count > 6, !filename.hasPrefix(".") else {
-      throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
-    }
-    if lower == PrivilegedHelperConstants.daemonPlistName
-      || lower.hasPrefix("dev.ohmymac.")
-    {
-      throw PrivilegedHelperValidationFailure.protectedSelfResource
-    }
-    if lower.hasPrefix("com.apple.") || lower == ".globalpreferences.plist" {
-      throw isLaunchDaemon
-        ? PrivilegedHelperValidationFailure.protectedDaemonLabel
-        : PrivilegedHelperValidationFailure.blockedSystemPath
-    }
-  }
-
-  /// 自根目录逐级执行 lstat 探测，任一父目录或目标路径为符号链接时立即拒绝。
-  private func walkComponentsRejectingSymlinks(_ components: [String]) throws -> PrivilegedPathStat
-  {
-    var current = ""
-    var finalStat = PrivilegedPathStat(exists: false)
-    for component in components {
-      current += "/\(component)"
-      let inspected = inspector.lstatPath(prefixedFilesystemPath(current))
-      if inspected.isSymlink {
-        throw PrivilegedHelperValidationFailure.symlinkDetected
-      }
-      finalStat = inspected
-    }
-    return finalStat
-  }
-
-  /// 将逻辑绝对路径映射到可选沙盒根目录前缀下的真实探测路径。
-  private func prefixedFilesystemPath(_ logicalPath: String) -> String {
-    filesystemRootPrefix.isEmpty ? logicalPath : filesystemRootPrefix + logicalPath
-  }
-
-  /// 规范化可选测试沙盒根目录前缀，去除末尾多余斜杠。
-  private static func normalizeRootPrefix(_ prefix: String) -> String {
-    guard !prefix.isEmpty, prefix != "/" else { return "" }
-    var cleaned = prefix
-    while cleaned.hasSuffix("/") {
-      cleaned.removeLast()
-    }
-    return cleaned
-  }
-
-  /// 组装默认与应用运行时自保护的小写绝对路径集合。
-  private static func buildProtectedBundlePaths(extra: [String]) -> [String] {
-    var paths: [String] = [
-      "/applications/ohmymac.app",
-      Bundle.main.bundleURL.standardizedFileURL.path.lowercased(),
-    ]
-    for item in extra where !item.isEmpty {
-      paths.append(item.lowercased())
-    }
-    return paths
   }
 }

@@ -82,6 +82,18 @@ verify_privileged_helper() {
   fi
   otool -L "$helper_bin" >/dev/null
 
+  local helper_info_tmp
+  helper_info_tmp="$(mktemp)"
+  otool -P "$helper_bin" | awk '/^<\?xml/,0' > "$helper_info_tmp"
+  plutil -lint "$helper_info_tmp" >/dev/null
+  local helper_bundle_id
+  helper_bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$helper_info_tmp")"
+  rm -f "$helper_info_tmp"
+  if [[ "$helper_bundle_id" != "dev.ohmymac.app.helper" ]]; then
+    echo "ERROR: Invalid embedded __TEXT,__info_plist CFBundleIdentifier '$helper_bundle_id' in $helper_bin" >&2
+    exit 1
+  fi
+
   if [[ ! -f "$daemon_plist" ]]; then
     echo "ERROR: Embedded LaunchDaemon plist missing at $daemon_plist" >&2
     exit 1

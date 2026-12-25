@@ -25,7 +25,8 @@ let package = Package(
       name: "OhMyMacCore",
       dependencies: ["OhMyMacCoreBindings"],
       path: "Sources/OhMyMacCore",
-      resources: [.process("Resources")]
+      resources: [.process("Resources")],
+      linkerSettings: [.linkedLibrary("bsm")]
     ),
     .testTarget(
       name: "OhMyMacCoreTests",

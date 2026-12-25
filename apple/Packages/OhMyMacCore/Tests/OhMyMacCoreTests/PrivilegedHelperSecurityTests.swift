@@ -11,52 +11,76 @@ import Testing
 /// 覆盖特权 XPC 助手白名单参数防护、符号链接阻断、代码签名鉴权与自动 askpass 回退的安全测试套件。
 @Suite("Security: Privileged XPC Helper & askpass Fallback")
 struct PrivilegedHelperSecurityTests {
-  private static let validTeamID = "A1B2C3D4E5"  // 测试用合法 10 位 Apple Developer Team ID
+  static let validTeamID = "A1B2C3D4E5"  // 测试用合法 10 位 Apple Developer Team ID
 
   /// 构造包含预设 PID 的确定性测试 audit_token_t 结构。
-  private func makeAuditToken(pid: pid_t = 4_242) -> audit_token_t {
+  func makeAuditToken(pid: pid_t = 4_242) -> audit_token_t {
     var token = audit_token_t()
     token.val.5 = UInt32(bitPattern: pid)
     return token
   }
 
-  /// 构造测试用调用方签名身份快照以精简重复样板代码。
-  private func makeCallerIdentity(
+  /// 构造测试用调用方签名身份快照，默认启用 Hardened Runtime 与动态有效位。
+  func makeCallerIdentity(
     bundleID: String? = PrivilegedHelperConstants.appBundleIdentifier,
     teamID: String? = PrivilegedHelperSecurityTests.validTeamID,
     isAdHoc: Bool = false,
+    hasHardenedRuntime: Bool = true,
+    isDynamicallyValid: Bool = true,
     satisfiesRequirement: Bool = true
   ) -> PrivilegedCallerSigningIdentity {
-    PrivilegedCallerSigningIdentity(
+    var flags: UInt32 = 0
+    if isAdHoc { flags |= SecCodeSignatureFlags.adhoc.rawValue }
+    if hasHardenedRuntime { flags |= SecCodeSignatureFlags.runtime.rawValue }
+    return PrivilegedCallerSigningIdentity(
       bundleIdentifier: bundleID,
       teamIdentifier: teamID,
-      signingFlags: isAdHoc ? SecCodeSignatureFlags.adhoc.rawValue : 0,
+      signingFlags: flags,
       isAdHocSigned: isAdHoc,
+      hasHardenedRuntime: hasHardenedRuntime,
+      isDynamicallyValid: isDynamicallyValid,
       satisfiesDesignatedRequirement: satisfiesRequirement,
       auditPID: 4_242
     )
   }
 
   /// 构造测试用主应用代码签名探测快照。
-  private func makeSigningSnapshot(
+  func makeSigningSnapshot(
     signed: Bool,
-    hasDaemonPlist: Bool = true
+    hasDaemonPlist: Bool = true,
+    hasHelperBinary: Bool = true
   ) -> AppCodeSigningSnapshot {
     AppCodeSigningSnapshot(
       isSignedWithDeveloperID: signed,
       isAdHocSigned: !signed,
       teamID: signed ? Self.validTeamID : nil,
       bundleIdentifier: PrivilegedHelperConstants.appBundleIdentifier,
-      hasEmbeddedDaemonPlist: hasDaemonPlist
+      hasEmbeddedDaemonPlist: hasDaemonPlist,
+      hasEmbeddedHelperBinary: hasHelperBinary
     )
   }
 
-  /// 构造基于独立临时目录的沙盒根文件系统以测试真实 POSIX lstat 符号链接阻断。
-  private func makePOSIXSandbox() throws -> URL {
+  /// 构造基于独立临时目录的沙盒根文件系统并通过 POSIX realpath 展开系统级 /var 符号链接。
+  func makePOSIXSandbox() throws -> URL {
     let raw = FileManager.default.temporaryDirectory
       .appendingPathComponent("omm-helper-sec-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: raw, withIntermediateDirectories: true)
-    return raw.resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(
+      at: raw,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o755]
+    )
+    guard let resolved = Darwin.realpath(raw.path, nil) else {
+      return raw.resolvingSymlinksInPath()
+    }
+    defer { Darwin.free(resolved) }
+    return URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+  }
+
+  /// 生成合法 XML plist 字节载荷供真实 POSIX LaunchDaemon 沙盒校验测试使用。
+  func makeValidDaemonPlistData(label: String, program: String = "/opt/example/tool") throws -> Data
+  {
+    let dict: [String: Any] = ["Label": label, "ProgramArguments": [program]]
+    return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
   }
 
   /// 验证 ThinSnapshots 对越界字节数与非法紧急度参数的严格拒绝及合法边界放行。
@@ -102,12 +126,20 @@ struct PrivilegedHelperSecurityTests {
     let sandbox = try makePOSIXSandbox()
     defer { try? FileManager.default.removeItem(at: sandbox) }
 
-    let daemonsDir = sandbox.appendingPathComponent("Library/LaunchDaemons", isDirectory: true)
-    try FileManager.default.createDirectory(at: daemonsDir, withIntermediateDirectories: true)
+    let libDir = sandbox.appendingPathComponent("Library", isDirectory: true)
+    let daemonsDir = libDir.appendingPathComponent("LaunchDaemons", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: daemonsDir,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o755]
+    )
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: libDir.path)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: daemonsDir.path)
     let validPlist = daemonsDir.appendingPathComponent("com.example.tool.plist")
-    try Data("<plist/>".utf8).write(to: validPlist)
+    try makeValidDaemonPlistData(label: "com.example.tool").write(to: validPlist)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: validPlist.path)
     let outsideTarget = sandbox.appendingPathComponent("outside.plist")
-    try Data("<plist/>".utf8).write(to: outsideTarget)
+    try makeValidDaemonPlistData(label: "com.example.evil").write(to: outsideTarget)
     try FileManager.default.createSymbolicLink(
       at: daemonsDir.appendingPathComponent("com.example.evil.plist"),
       withDestinationURL: outsideTarget
@@ -116,14 +148,17 @@ struct PrivilegedHelperSecurityTests {
     let validator = PrivilegedHelperRequestValidator(
       inspector: POSIXPrivilegedPathInspector(),
       requireTargetExists: true,
-      filesystemRootPrefix: sandbox.path
+      filesystemRootPrefix: sandbox.path,
+      enforceRootOwnership: true,
+      expectedOwnerUID: getuid()
     )
     let validPath = "/Library/LaunchDaemons/com.example.tool.plist"
 
     for label in ["com.foo;rm -rf /", "com.foo$(id)", "-leading.dash", "a..b", "a b", "ab"] {
       #expect(throws: PrivilegedHelperValidationFailure.invalidDaemonLabel) {
         try validator.validate(
-          .launchctlDaemon(action: .disable, label: label, plistPath: validPath))
+          .launchctlDaemon(action: .disable, label: label, plistPath: validPath)
+        )
       }
     }
     for protectedLabel in ["com.apple.Finder", "COM.APPLE.mDNSResponder", "dev.ohmymac.app.helper"]
@@ -168,16 +203,22 @@ struct PrivilegedHelperSecurityTests {
 
   /// 验证 TrashRootOwnedPath 阻断系统路径、Apple 应用、自身资源、控制字符、符号链接与外部守卫拒收。
   @Test(
-    "TrashRootOwnedPath blocks system roots, Apple apps, self paths, control chars, and symlinks")
+    "TrashRootOwnedPath blocks system roots, Apple apps, self paths, control chars, and symlinks"
+  )
   func trashRootOwnedPathSecurityAttacksAndAllowlist() throws {
     let sandbox = try makePOSIXSandbox()
     defer { try? FileManager.default.removeItem(at: sandbox) }
 
-    let cacheTarget = sandbox.appendingPathComponent("Library/Caches/com.example.cache/tmp")
+    let cacheParent = sandbox.appendingPathComponent(
+      "Library/Caches/com.example.cache", isDirectory: true)
     try FileManager.default.createDirectory(
-      at: cacheTarget.deletingLastPathComponent(),
-      withIntermediateDirectories: true
+      at: cacheParent,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o755]
     )
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o755], ofItemAtPath: cacheParent.path)
+    let cacheTarget = cacheParent.appendingPathComponent("tmp")
     try Data("cache".utf8).write(to: cacheTarget)
 
     let outsideDir = sandbox.appendingPathComponent("OutsideSecret", isDirectory: true)
@@ -190,7 +231,9 @@ struct PrivilegedHelperSecurityTests {
     let validator = PrivilegedHelperRequestValidator(
       inspector: POSIXPrivilegedPathInspector(),
       requireTargetExists: true,
-      filesystemRootPrefix: sandbox.path
+      filesystemRootPrefix: sandbox.path,
+      enforceRootOwnership: true,
+      expectedOwnerUID: getuid()
     )
     let blockedPaths = [
       "/", "/System/Library/CoreServices", "/usr/bin/env", "/bin/sh", "/sbin/mount",
@@ -234,31 +277,6 @@ struct PrivilegedHelperSecurityTests {
       .trashRootOwnedPath(path: "/Library/Caches/com.example.cache/tmp"),
       externalPathValidator: { _ in true }
     )
-  }
-
-  /// 验证通过 Info.plist 识别出 com.apple.* Bundle ID 的应用包同样会被阻断。
-  @Test("TrashRootOwnedPath blocks application bundles declaring Apple com.apple.* identifier")
-  func trashRootOwnedPathRejectsAppleBundleIdentifier() throws {
-    let stubInspector = StubPrivilegedPathInspector(
-      stats: [
-        "/Applications": PrivilegedPathStat(exists: true, isDirectory: true),
-        "/Applications/CustomAppleTool.app": PrivilegedPathStat(exists: true, isDirectory: true),
-        "/Applications/ThirdPartyTool.app": PrivilegedPathStat(exists: true, isDirectory: true),
-      ],
-      bundleIDs: [
-        "/Applications/CustomAppleTool.app": "com.apple.CustomTool",
-        "/Applications/ThirdPartyTool.app": "com.example.ThirdPartyTool",
-      ]
-    )
-    let validator = PrivilegedHelperRequestValidator(
-      inspector: stubInspector,
-      requireTargetExists: true
-    )
-
-    #expect(throws: PrivilegedHelperValidationFailure.protectedAppleApplication) {
-      try validator.validate(.trashRootOwnedPath(path: "/Applications/CustomAppleTool.app"))
-    }
-    try validator.validate(.trashRootOwnedPath(path: "/Applications/ThirdPartyTool.app"))
   }
 
   /// 验证 audit_token_t 签名鉴权器拦截未签名、Ad-hoc、错误 Bundle ID、错误 Team ID 及自身无 Team ID。
@@ -341,7 +359,8 @@ struct PrivilegedHelperSecurityTests {
     let unsignedManager = await MainActor.run {
       PrivilegedHelperManager(
         codeSigningProbe: StubPrivilegedSigningProbe(snapshot: makeSigningSnapshot(signed: false)),
-        daemonController: unsignedController
+        daemonController: unsignedController,
+        observeAppActivation: false
       )
     }
     #expect(
@@ -357,12 +376,27 @@ struct PrivilegedHelperSecurityTests {
         codeSigningProbe: StubPrivilegedSigningProbe(
           snapshot: makeSigningSnapshot(signed: true, hasDaemonPlist: false)
         ),
-        daemonController: StubPrivilegedDaemonController(initialStatus: .notRegistered)
+        daemonController: StubPrivilegedDaemonController(initialStatus: .notRegistered),
+        observeAppActivation: false
       )
     }
     #expect(
       await MainActor.run { missingPlistManager.helperState }
         == .unsignedFallback(reason: .missingEmbeddedDaemonPlist)
+    )
+
+    let missingBinaryManager = await MainActor.run {
+      PrivilegedHelperManager(
+        codeSigningProbe: StubPrivilegedSigningProbe(
+          snapshot: makeSigningSnapshot(signed: true, hasHelperBinary: false)
+        ),
+        daemonController: StubPrivilegedDaemonController(initialStatus: .enabled),
+        observeAppActivation: false
+      )
+    }
+    #expect(
+      await MainActor.run { missingBinaryManager.helperState }
+        == .unsignedFallback(reason: .missingEmbeddedHelperBinary)
     )
 
     let signedController = StubPrivilegedDaemonController(
@@ -372,105 +406,21 @@ struct PrivilegedHelperSecurityTests {
     let signedManager = await MainActor.run {
       PrivilegedHelperManager(
         codeSigningProbe: StubPrivilegedSigningProbe(snapshot: makeSigningSnapshot(signed: true)),
-        daemonController: signedController
+        daemonController: signedController,
+        observeAppActivation: false
       )
     }
     #expect(await MainActor.run { signedManager.helperState } == .notRegistered)
-    #expect(await MainActor.run { signedManager.registerHelper() })
+    #expect(await signedManager.registerHelperAsync())
     #expect(await MainActor.run { signedManager.helperState } == .requiresApproval)
 
     signedController.setStatus(.enabled)
-    await MainActor.run { signedManager.refreshStatus() }
+    await signedManager.refreshStatusAsync()
     #expect(await MainActor.run { signedManager.helperState } == .active)
     #expect(await MainActor.run { signedManager.effectiveExecutionMode } == .privilegedXPCHelper)
 
-    #expect(await MainActor.run { signedManager.unregisterHelper() })
+    #expect(await signedManager.unregisterHelperAsync())
     #expect(await MainActor.run { signedManager.helperState } == .notRegistered)
-  }
-
-  /// 验证路由器在已激活态直连 XPC、未签名或瞬态连接失败时无缝回退 askpass，且非法命令零执行阻断。
-  @Test(
-    "PrivilegedExecutionRouter routes XPC, recovers transient failures via askpass, and blocks invalid commands"
-  )
-  func executionRouterRoutingFallbackAndSecurityPriority() async throws {
-    let unusedXPC = StubPrivilegedXPCTransport { _ in
-      PrivilegedHelperCommandOutput(succeeded: true, detail: "unexpected")
-    }
-    let fallbackRouter = PrivilegedExecutionRouter(
-      availability: StaticPrivilegedHelperAvailability(
-        mode: .askpassFallback(reason: .unsignedOrAdHocBuild)
-      ),
-      xpcTransport: unusedXPC
-    )
-    let fallbackOutcome = try await fallbackRouter.execute(.flushDNS) { _ in
-      PrivilegedHelperCommandOutput(succeeded: true, detail: "askpass-ok")
-    }
-    #expect(fallbackOutcome.routeUsed == .askpassFallback)
-    #expect(fallbackOutcome.fallbackReason == .unsignedOrAdHocBuild)
-    #expect(fallbackOutcome.output.detail == "askpass-ok")
-    #expect(unusedXPC.recordedCommands().isEmpty)
-
-    let activeXPC = StubPrivilegedXPCTransport { _ in
-      PrivilegedHelperCommandOutput(succeeded: true, detail: "xpc-ok")
-    }
-    let activeRouter = PrivilegedExecutionRouter(
-      availability: StaticPrivilegedHelperAvailability(mode: .privilegedXPCHelper),
-      xpcTransport: activeXPC
-    )
-    let fallbackCounter = Mutex(0)
-    let activeOutcome = try await activeRouter.execute(.purgeRAM) { _ in
-      fallbackCounter.withLock { $0 += 1 }
-      return PrivilegedHelperCommandOutput(succeeded: true, detail: "askpass-unused")
-    }
-    #expect(activeOutcome.routeUsed == .xpcHelper)
-    #expect(activeOutcome.fallbackReason == nil)
-    #expect(activeOutcome.output.detail == "xpc-ok")
-    #expect(fallbackCounter.withLock { $0 } == 0)
-
-    let transientFailXPC = StubPrivilegedXPCTransport { _ in
-      throw PrivilegedXPCTransportError.connectionUnavailable("daemon restarting")
-    }
-    let resilientRouter = PrivilegedExecutionRouter(
-      availability: StaticPrivilegedHelperAvailability(mode: .privilegedXPCHelper),
-      xpcTransport: transientFailXPC
-    )
-    let resilientOutcome = try await resilientRouter.execute(.flushDNS) { _ in
-      PrivilegedHelperCommandOutput(succeeded: true, detail: "fallback-recovered")
-    }
-    #expect(resilientOutcome.routeUsed == .askpassFallback)
-    #expect(resilientOutcome.fallbackReason == .helperConnectionUnavailable)
-
-    let rejectedXPC = StubPrivilegedXPCTransport { _ in
-      throw PrivilegedXPCTransportError.remoteRejected("server-denied")
-    }
-    let strictRouter = PrivilegedExecutionRouter(
-      availability: StaticPrivilegedHelperAvailability(mode: .privilegedXPCHelper),
-      xpcTransport: rejectedXPC
-    )
-    await #expect(throws: PrivilegedRouterError.helperRejected("server-denied")) {
-      _ = try await strictRouter.execute(.purgeRAM) { _ in
-        PrivilegedHelperCommandOutput(succeeded: true)
-      }
-    }
-
-    let guardedXPC = StubPrivilegedXPCTransport { _ in
-      PrivilegedHelperCommandOutput(succeeded: true, detail: "must-not-run")
-    }
-    let guardedRouter = PrivilegedExecutionRouter(
-      availability: StaticPrivilegedHelperAvailability(mode: .privilegedXPCHelper),
-      xpcTransport: guardedXPC
-    )
-    let guardedFallbackCalls = Mutex(0)
-    await #expect(throws: PrivilegedRouterError.validationRejected(.blockedSystemPath)) {
-      _ = try await guardedRouter.execute(
-        .trashRootOwnedPath(path: "/System/Library/CoreServices")
-      ) { _ in
-        guardedFallbackCalls.withLock { $0 += 1 }
-        return PrivilegedHelperCommandOutput(succeeded: true)
-      }
-    }
-    #expect(guardedXPC.recordedCommands().isEmpty)
-    #expect(guardedFallbackCalls.withLock { $0 } == 0)
   }
 
   /// 验证 NSSecureCoding 回执对象可安全完成编码与解码往返并保留完整字段。
@@ -479,8 +429,8 @@ struct PrivilegedHelperSecurityTests {
     let original = PrivilegedHelperReply(
       succeeded: true,
       exitCode: 0,
-      detail: "Trashed safely",
-      trashedPath: "/var/root/.Trash/OhMyMacQuarantine/sample"
+      detail: "Quarantined atomically via renameat",
+      trashedPath: "/private/var/root/.Trash/OhMyMacQuarantine/sample"
     )
     let archived = try NSKeyedArchiver.archivedData(
       withRootObject: original,

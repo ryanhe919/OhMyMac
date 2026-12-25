@@ -106,9 +106,10 @@ extension VisualRegressionTests {
     )
   }
 
-  /// 校验已签名激活态、系统设置待批准态及 MacSettingsView 完整挂载视图的视觉回归（reg_204、reg_205、reg_207）。
+  /// 校验已签名激活态、系统设置待批准态及 MacSettingsView 完整挂载视图的独立视觉回归（reg_204、reg_205、reg_207）。
   @Test(
-    "SettingsPrivilegedHelperSection active, approval-required, and mounted MacSettingsView states")
+    "SettingsPrivilegedHelperSection active, approval-required, and mounted MacSettingsView states"
+  )
   func privilegedHelperActiveApprovalAndSettingsMount() throws {
     let outDir = try prepareOutputDirectory()
     let activeManager = makeVisualHelperManager(signed: true, daemonStatus: .enabled)
@@ -127,16 +128,7 @@ extension VisualRegressionTests {
       in: outDir
     )
 
-    let fallbackURL = outDir.appendingPathComponent("reg_202_privileged_helper_fallback_light.png")
-    if FileManager.default.fileExists(atPath: fallbackURL.path) {
-      let stateDiff = try VisualRegressionAnalyzer.pixelDiffRatio(
-        lhsURL: fallbackURL,
-        rhsURL: activeResult.url
-      )
-      #expect(stateDiff > 0.01)
-    }
-
-    _ = try captureAndVerify(
+    let approvalResult = try captureAndVerify(
       makeFramedHelperSection(manager: approvalManager),
       spec: VisualCaptureSpec(
         id: "privileged_helper_approval_dark",
@@ -148,6 +140,11 @@ extension VisualRegressionTests {
       ),
       in: outDir
     )
+    let stateDiff = try VisualRegressionAnalyzer.pixelDiffRatio(
+      lhsURL: activeResult.url,
+      rhsURL: approvalResult.url
+    )
+    #expect(stateDiff > 0.1)
 
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let fdaStatus = FullDiskAccessStatus(
@@ -204,7 +201,8 @@ extension VisualRegressionTests {
     )
     return PrivilegedHelperManager(
       codeSigningProbe: VisualSigningProbeStub(snapshot: snapshot),
-      daemonController: VisualDaemonControllerStub(status: daemonStatus)
+      daemonController: VisualDaemonControllerStub(status: daemonStatus),
+      observeAppActivation: false
     )
   }
 }

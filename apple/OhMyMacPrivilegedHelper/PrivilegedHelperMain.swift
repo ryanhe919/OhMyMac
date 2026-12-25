@@ -6,7 +6,7 @@ import Foundation
 /// 特权 XPC 守护进程主入口，装配默认拒绝签名鉴权器与白名单命令执行器。
 @main
 enum OhMyMacPrivilegedHelperMain {
-  /// 初始化并启动常驻 Mach XPC 服务监听器（永不返回）。
+  /// 初始化并启动常驻 Mach XPC 服务监听器，并在整个生命周期内保活监听器引用。
   static func main() {
     let auditValidator = PrivilegedHelperAuditValidator.forCurrentProcess()
     let executor = PrivilegedHelperExecutor()
@@ -16,6 +16,8 @@ enum OhMyMacPrivilegedHelperMain {
       executor: executor
     )
     listener.startAndRun()
-    dispatchMain()
+    withExtendedLifetime(listener) {
+      dispatchMain()
+    }
   }
 }
