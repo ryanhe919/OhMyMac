@@ -223,6 +223,10 @@ public protocol OhMyMacEngineProtocol: Sendable {
     operationID: String?,
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> SimilarImagesReport
+  /// 异步采样实时硬件与系统监控指标快照
+  func sampleSystemMetrics(mode: MetricsSamplingMode) async -> SystemMetricsSnapshot
+  /// 异步执行按需网络测速并返回吞吐与响应度结果
+  func runNetworkSpeedTest(operationID: String?) async throws -> NetworkSpeedTestResult
 }
 
 extension OhMyMacEngineProtocol {

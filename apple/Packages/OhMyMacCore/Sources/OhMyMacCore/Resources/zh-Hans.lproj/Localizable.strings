@@ -1807,3 +1807,6 @@
 "protection.confirm.settingsOnlyNotice" = "另有 %lld 项受系统保护权限（如完全磁盘访问）无法通过 tccutil 自动撤销，请在系统设置中手动关闭。";
 "protection.confirm.execute" = "确认撤销 (%lld 项)";
 "protection.confirm.executing" = "正在撤销…";
+
+/* MARK: - System Metrics */
+"metrics.error.speedTestUnsupported" = "当前引擎实例不支持按需网络测速。";

@@ -8,6 +8,11 @@ mod login_background_items;
 mod mail_backup;
 mod mail_vacuum;
 mod memory_disk;
+mod metrics;
+mod metrics_iokit;
+mod metrics_network;
+mod metrics_parsers;
+mod metrics_sensors;
 mod process_control;
 mod process_guard;
 mod process_monitor;
@@ -48,6 +53,16 @@ pub use memory_disk::{
     ApfsContainerCapacity, DiskSpaceSnapshot, MemorySnapshot, format_bytes_compact,
     parse_diskutil_apfs_list, parse_proc_meminfo_output, parse_tmutil_local_snapshot_count,
     parse_vm_stat_output, read_host_memory_snapshot, read_volume_space_snapshot,
+};
+pub use metrics::{
+    SystemMetricsSampler, calculate_trash_size_in, discover_external_disk_metrics,
+    discover_external_disk_metrics_in, run_network_speed_test, sample_system_metrics_async,
+};
+pub use metrics_parsers::{
+    CpuCoreTicks, RawBatteryDictionary, ThermalSensorReadings, classify_macos_pressure_level,
+    classify_thermal_sensors, compute_cpu_delta_percent, compute_network_rate_bytes_per_sec,
+    compute_per_core_cpu_usage, normalize_battery_snapshot, parse_diskutil_smart_status,
+    parse_network_quality_json, parse_proc_net_dev, parse_proc_stat_ticks, select_top_consumers,
 };
 pub use process_control::{terminate_process, verify_expected_identity};
 pub use process_guard::{

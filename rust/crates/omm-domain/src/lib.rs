@@ -5,6 +5,7 @@ mod clutter;
 mod error;
 mod extensions;
 mod maintenance;
+mod metrics;
 mod processes;
 mod safety;
 mod shredder;
@@ -32,6 +33,11 @@ pub use maintenance::{
     MaintenanceLogEvent, MaintenanceOverview, MaintenanceRiskLevel, MaintenanceRunReport,
     MaintenanceRunRequest, MaintenanceTaskDescriptor, MaintenanceTaskId, MaintenanceTaskResult,
     MaintenanceTaskStatus, MaintenanceVolumeOption,
+};
+pub use metrics::{
+    BatteryMetricsSnapshot, CpuMetricsSnapshot, DiskMetricsSnapshot, ExternalDeviceMetric,
+    MemoryMetricsSnapshot, MemoryPressureLevel, MetricsSamplingMode, NetworkMetricsSnapshot,
+    NetworkSpeedTestResult, SmartHealthStatus, SystemMetricsSnapshot, TopConsumerEntry,
 };
 pub use processes::{
     BackgroundItemKind, GlobalStartupInventory, GlobalStartupItem, ProcessActionResult,

@@ -4,6 +4,7 @@ mod conversions_cleanup;
 mod conversions_clutter;
 mod conversions_extensions;
 mod conversions_maintenance;
+mod conversions_metrics;
 mod conversions_processes;
 mod conversions_shredder;
 mod conversions_similar_images;
@@ -14,6 +15,7 @@ mod conversions_storage;
 mod handle;
 mod handle_clutter;
 mod handle_extensions;
+mod handle_metrics;
 mod handle_processes;
 mod handle_shredder;
 mod handle_similar_images;
@@ -22,6 +24,7 @@ mod models_cleanup;
 mod models_clutter;
 mod models_extensions;
 mod models_maintenance;
+mod models_metrics;
 mod models_processes;
 mod models_shredder;
 mod models_similar_images;
@@ -51,6 +54,12 @@ pub use models_maintenance::{
     FfiMaintenanceRunReport, FfiMaintenanceRunRequest, FfiMaintenanceTaskDescriptor,
     FfiMaintenanceTaskId, FfiMaintenanceTaskResult, FfiMaintenanceTaskStatus,
     FfiMaintenanceVolumeOption, MaintenanceLogListener,
+};
+pub use models_metrics::{
+    FfiBatteryMetricsSnapshot, FfiCpuMetricsSnapshot, FfiDiskMetricsSnapshot,
+    FfiExternalDeviceMetric, FfiMemoryMetricsSnapshot, FfiMemoryPressureLevel,
+    FfiMetricsSamplingMode, FfiNetworkMetricsSnapshot, FfiNetworkSpeedTestResult,
+    FfiSmartHealthStatus, FfiSystemMetricsSnapshot, FfiTopConsumerEntry,
 };
 pub use models_processes::{
     FfiBackgroundItemKind, FfiGlobalStartupInventory, FfiGlobalStartupItem, FfiProcessActionResult,

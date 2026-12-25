@@ -673,6 +673,7 @@ dependencies = [
  "plist",
  "rayon",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
