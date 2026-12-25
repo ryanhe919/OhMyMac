@@ -161,7 +161,8 @@ struct ShredderUnitTests {
     )
 
     store.pickFilesAndFolders()
-    try? await Task.sleep(for: .milliseconds(30))
+    let loaded = await waitUntil { store.targets.count == 1 && !store.isInspecting }
+    #expect(loaded)
     #expect(store.targets.count == 1)
     #expect(store.previewInQuickLook(path: "/Users/demo/Documents/picked.dat"))
     #expect(quickLooked == "/Users/demo/Documents/picked.dat")
@@ -236,7 +237,7 @@ struct ShredderUnitTests {
   /// 验证运行中调用 `cancelShred()` 可安全中止粉碎并显示中止提示而非红字异常。
   @Test("Cancelling active shred stops execution cleanly with cancelled notice")
   func cancelShredStopsExecutionCleanly() async {
-    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 80)
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 300)
     let store = ShredderStore(
       engine: engine,
       initialTargets: Array(MockOhMyMacEngine.sampleShredTargets.prefix(1))
@@ -248,7 +249,8 @@ struct ShredderUnitTests {
     let runTask = Task { @MainActor in
       await store.executeConfirmedShred()
     }
-    try? await Task.sleep(for: .milliseconds(15))
+    let started = await waitUntil(pollInterval: .milliseconds(5)) { store.isShredding }
+    #expect(started)
     #expect(store.isShredding)
     store.cancelShred()
     await runTask.value
@@ -263,5 +265,22 @@ struct ShredderUnitTests {
   @Test("Zero byte formatting renders 0 B consistently")
   func zeroByteFormattingReturnsZeroBytes() {
     #expect(SpaceLensFormatting.formatBytes(0) == "0 B")
+  }
+
+  /// 使用单调时钟轮询等待条件满足，避免在并发代码覆盖率负载下依赖固定休眠时长。
+  private func waitUntil(
+    timeout: Duration = .seconds(5),
+    pollInterval: Duration = .milliseconds(10),
+    condition: @MainActor () -> Bool
+  ) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    while !condition() {
+      if clock.now >= deadline {
+        return false
+      }
+      try? await Task.sleep(for: pollInterval)
+    }
+    return true
   }
 }

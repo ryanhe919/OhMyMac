@@ -118,7 +118,7 @@ extension MockOhMyMacEngine {
       throw OhMyMacEngineError.invalidArgument("at least one target path is required")
     }
     if smartCareSimulatedDelayMs > 0 {
-      try await Task.sleep(for: .milliseconds(min(smartCareSimulatedDelayMs, 60)))
+      try await Task.sleep(for: .milliseconds(min(smartCareSimulatedDelayMs, 500)))
     }
     if let opID = operationID,
       stateLock.withLock({ mockCancelledOperationIDs.contains(opID) })
