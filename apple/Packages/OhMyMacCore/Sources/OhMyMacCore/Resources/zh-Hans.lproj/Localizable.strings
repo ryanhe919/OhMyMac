@@ -1810,3 +1810,46 @@
 
 /* MARK: - System Metrics */
 "metrics.error.speedTestUnsupported" = "当前引擎实例不支持按需网络测速。";
+
+/* MARK: - Screen Cleaning Mode */
+"menu.screenCleaning" = "屏幕清洁模式…";
+"sidebar.screenCleaningTooltip" = "屏幕清洁模式（锁定键鼠，安心擦拭）";
+"screenCleaning.duration.oneMinute" = "1 分钟";
+"screenCleaning.duration.twoMinutes" = "2 分钟";
+"screenCleaning.duration.fiveMinutes" = "5 分钟";
+"screenCleaning.endReason.countdownExpired" = "倒计时已结束，键盘与指针输入已自动恢复。";
+"screenCleaning.endReason.holdEscapeUnlocked" = "已通过长按 Esc 键 2 秒提前解锁。";
+"screenCleaning.endReason.failsafeTriggered" = "已触发安全看门狗超时保护并自动释放输入锁。";
+"screenCleaning.endReason.tapDisabledBySystem" = "系统已中断输入拦截，已安全退出屏幕清洁模式。";
+"screenCleaning.endReason.manualCancelled" = "已退出屏幕清洁模式并恢复输入。";
+"screenCleaning.endReason.permissionDenied" = "缺少系统权限或无法创建事件拦截器，未启用锁屏。";
+"screenCleaning.error.permissionDenied" = "请先授予辅助功能与输入监控权限后再启动屏幕清洁模式。";
+"screenCleaning.error.eventTapCreationFailed" = "无法创建系统输入拦截通道，请检查隐私与安全性权限设置。";
+"screenCleaning.error.alreadyActive" = "屏幕清洁模式已在运行中。";
+"screenCleaning.overlay.title" = "屏幕清洁模式已开启";
+"screenCleaning.overlay.subtitle" = "键盘、触控板与鼠标输入已安全锁定，可放心擦拭屏幕";
+"screenCleaning.overlay.remaining" = "剩余倒计时";
+"screenCleaning.overlay.unlocking" = "正在解锁 %lld%%";
+"screenCleaning.overlay.holdEscHint" = "长按 Esc 键 2 秒即可提前解锁";
+"screenCleaning.overlay.displaysLocked" = "已锁定 %lld 块显示器";
+"screenCleaning.overlay.inputLocked" = "输入拦截生效中";
+"screenCleaning.overlay.failsafeCaption" = "倒计时结束或程序退出时将自动释放输入锁";
+"screenCleaning.sheet.title" = "屏幕清洁模式";
+"screenCleaning.sheet.subtitle" = "防反光暗幕全屏锁定，放心擦拭屏幕与键盘";
+"screenCleaning.sheet.durationTitle" = "锁定时长";
+"screenCleaning.sheet.displayCount" = "%lld 块显示器";
+"screenCleaning.sheet.permissionsTitle" = "安全输入锁定权限";
+"screenCleaning.sheet.permissionsReady" = "全部就绪";
+"screenCleaning.sheet.permissionsMissing" = "需系统授权";
+"screenCleaning.sheet.refreshPermissions" = "重新检测";
+"screenCleaning.sheet.accessibilityTitle" = "辅助功能";
+"screenCleaning.sheet.accessibilityDesc" = "用于安全拦截并屏蔽擦拭期间的误触按键与点击";
+"screenCleaning.sheet.inputMonitoringTitle" = "输入监控";
+"screenCleaning.sheet.inputMonitoringDesc" = "用于监听长按 Esc 键 2 秒的提前解锁信号";
+"screenCleaning.sheet.permissionGranted" = "已授权";
+"screenCleaning.sheet.permissionDenied" = "未授权";
+"screenCleaning.sheet.grantAction" = "前往授权";
+"screenCleaning.sheet.permissionNotice" = "未完成上述两项授权前不会启用屏幕锁屏，避免出现无法响应解锁键的风险。";
+"screenCleaning.sheet.safetyNote" = "开启后将在全部已连接显示器铺设防反光暗幕；随时长按 Esc 键 2 秒可提前退出，倒计时结束或程序退出时自动释放输入锁。";
+"screenCleaning.sheet.startAction" = "开启屏幕清洁模式";
+"screenCleaning.sheet.openSettingsAction" = "前往系统设置授权";

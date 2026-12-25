@@ -51,7 +51,7 @@ test-rust:
 test-unit: build-core
     cd rust && cargo test --workspace --lib && cargo test --workspace --test 'unit_*'
     cd apple/Packages/OhMyMacUI && swift test
-    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
     cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests"
     cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests"
     cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests|SimilarImagesUnitTests"

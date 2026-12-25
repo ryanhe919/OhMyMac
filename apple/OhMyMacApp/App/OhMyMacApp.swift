@@ -57,13 +57,20 @@ struct OhMyMacApp: App {
   }
 }
 
-/// 应用菜单栏中的检查更新命令组。
+/// 应用菜单栏中的检查更新与屏幕清洁模式命令组。
 private struct AppUpdateCommands: Commands {
   var body: some Commands {
     CommandGroup(after: .appInfo) {
       Button(L10n.tr("menu.checkForUpdates")) {
         NotificationCenter.default.post(
           name: RootSplitView.checkForUpdatesNotification,
+          object: nil
+        )
+      }
+      Divider()
+      Button(L10n.tr("menu.screenCleaning")) {
+        NotificationCenter.default.post(
+          name: RootSplitView.openScreenCleaningNotification,
           object: nil
         )
       }
