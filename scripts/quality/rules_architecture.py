@@ -132,6 +132,23 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
     },
     "OhMyMacShell": {"OhMyMacCoreBindings"},
     "OhMyMacApp": {"OhMyMacCoreBindings"},
+    "OhMyMacPrivilegedHelper": {
+        "OhMyMacCore",
+        "OhMyMacCoreBindings",
+        "OhMyMacUI",
+        "OhMyMacShell",
+        "AppKit",
+        "SwiftUI",
+        "FeatureSoftware",
+        "FeatureCleanup",
+        "FeatureClutter",
+        "FeatureSmartCare",
+        "FeaturePerformance",
+        "FeatureProtection",
+        "FeatureSpaceLens",
+        "FeatureCloudEmail",
+        "FeatureMenuBar",
+    },
 }
 
 RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的内部单向依赖白名单
@@ -170,12 +187,12 @@ L10N_KEY_RE = re.compile(r'^\s*"([^"]+)"\s*=')  # Localizable.strings 键名匹�
 def _check_swift_layering(errors: list[str]) -> None:
   """校验 Swift 各模块仅按架构分层方向导入依赖。"""
   pkg_root = REPO_ROOT / "apple/Packages"
+  standalone_dirs = {
+      "OhMyMacApp": REPO_ROOT / "apple/OhMyMacApp",
+      "OhMyMacPrivilegedHelper": REPO_ROOT / "apple/OhMyMacPrivilegedHelper",
+  }
   for pkg_name, forbidden in SWIFT_FORBIDDEN_IMPORTS.items():
-    src_dir = (
-        REPO_ROOT / "apple/OhMyMacApp"
-        if pkg_name == "OhMyMacApp"
-        else pkg_root / pkg_name / "Sources"
-    )
+    src_dir = standalone_dirs.get(pkg_name, pkg_root / pkg_name / "Sources")
     if not src_dir.exists():
       continue
     for path in sorted(src_dir.rglob("*.swift")):

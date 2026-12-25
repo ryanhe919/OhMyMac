@@ -63,7 +63,17 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
           ],
           "apple/Packages/OhMyMacCore",
       ),
-      SuiteSpec("Security (Swift)", "OhMyMacCore 安全对抗测试", ["swift", "test", "--filter", "CoreSecurityTests|ICloudEvictionSecurityTests"], "apple/Packages/OhMyMacCore"),
+      SuiteSpec(
+          "Security (Swift)",
+          "OhMyMacCore 安全对抗测试",
+          [
+              "swift",
+              "test",
+              "--filter",
+              "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests",
+          ],
+          "apple/Packages/OhMyMacCore",
+      ),
       SuiteSpec("E2E (Swift)", "OhMyMacCore UniFFI E2E 测试", ["swift", "test", "--filter", "CoreE2ETests"], "apple/Packages/OhMyMacCore"),
       SuiteSpec("Stress (Swift)", "OhMyMacCore 压力与并发测试", ["swift", "test", "--filter", "CoreStressTests"], "apple/Packages/OhMyMacCore"),
       SuiteSpec("Unit (Swift)", "FeatureSoftware 单元测试", ["swift", "test", "--filter", "SoftwareStoreUnitTests"], "apple/Packages/FeatureSoftware"),

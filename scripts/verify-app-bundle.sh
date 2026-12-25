@@ -64,11 +64,54 @@ verify_bundle_resources() {
   echo "Verified localization bundles and Mach-O linkage for $app_path"
 }
 
+# 验证内置 SMAppService 特权 XPC 助手二进制架构与 LaunchDaemon 清单合法性
+verify_privileged_helper() {
+  local app_path="$1"
+  local helper_bin="$app_path/Contents/Library/HelperTools/OhMyMacPrivilegedHelper"
+  local daemon_plist="$app_path/Contents/Library/LaunchDaemons/dev.ohmymac.app.helper.plist"
+
+  if [[ ! -x "$helper_bin" ]]; then
+    echo "ERROR: Embedded privileged helper missing or non-executable at $helper_bin" >&2
+    exit 1
+  fi
+  local helper_arch
+  helper_arch="$(lipo -archs "$helper_bin")"
+  if [[ "$helper_arch" != *"arm64"* ]]; then
+    echo "ERROR: Expected arm64 architecture in $helper_bin, got '$helper_arch'" >&2
+    exit 1
+  fi
+  otool -L "$helper_bin" >/dev/null
+
+  if [[ ! -f "$daemon_plist" ]]; then
+    echo "ERROR: Embedded LaunchDaemon plist missing at $daemon_plist" >&2
+    exit 1
+  fi
+  plutil -lint "$daemon_plist" >/dev/null
+
+  local label
+  label="$(/usr/libexec/PlistBuddy -c 'Print :Label' "$daemon_plist")"
+  local bundle_program
+  bundle_program="$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$daemon_plist")"
+  local mach_service
+  mach_service="$(/usr/libexec/PlistBuddy -c 'Print :MachServices:dev.ohmymac.app.helper' "$daemon_plist")"
+  local assoc_bundle
+  assoc_bundle="$(/usr/libexec/PlistBuddy -c 'Print :AssociatedBundleIdentifiers:0' "$daemon_plist")"
+  if [[ "$label" != "dev.ohmymac.app.helper" \
+    || "$bundle_program" != "Contents/Library/HelperTools/OhMyMacPrivilegedHelper" \
+    || "$mach_service" != "true" \
+    || "$assoc_bundle" != "dev.ohmymac.app" ]]; then
+    echo "ERROR: Invalid LaunchDaemon plist metadata (label=$label, program=$bundle_program, mach=$mach_service, assoc=$assoc_bundle)" >&2
+    exit 1
+  fi
+  echo "Verified Privileged Helper: $label ($helper_arch), program=$bundle_program"
+}
+
 # 定位并验证指定路径的 OhMyMac.app 应用包
 main() {
   local app_path="${1:-$ROOT_DIR/build/DerivedData/Build/Products/Debug/OhMyMac.app}"
   verify_bundle_structure "$app_path"
   verify_bundle_resources "$app_path"
+  verify_privileged_helper "$app_path"
 }
 
 main "$@"

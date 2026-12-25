@@ -40,7 +40,17 @@ targets:
         excludes:
           - Resources/Info.plist
           - Resources/OhMyMac.entitlements
+      - path: apple/OhMyMacPrivilegedHelper/Resources/dev.ohmymac.app.helper.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchDaemons
     dependencies:
+      - target: OhMyMacPrivilegedHelper
+        link: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Library/HelperTools
       - package: OhMyMacCore
       - package: OhMyMacUI
       - package: FeatureSoftware
@@ -72,11 +82,39 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         COMBINE_HIDPI_IMAGES: YES
 
+  OhMyMacPrivilegedHelper:
+    type: tool
+    platform: macOS
+    sources:
+      - path: apple/OhMyMacPrivilegedHelper
+        excludes:
+          - Resources/Info.plist
+          - Resources/OhMyMacPrivilegedHelper.entitlements
+          - Resources/dev.ohmymac.app.helper.plist
+      - path: apple/Packages/OhMyMacCore/Sources/OhMyMacCore/PrivilegedHelperProtocol.swift
+      - path: apple/Packages/OhMyMacCore/Sources/OhMyMacCore/PrivilegedHelperRequestValidator.swift
+      - path: apple/Packages/OhMyMacCore/Sources/OhMyMacCore/PrivilegedHelperAuditValidator.swift
+    settings:
+      base:
+        PRODUCT_NAME: OhMyMacPrivilegedHelper
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ohmymac.app.helper
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: apple/OhMyMacPrivilegedHelper/Resources/Info.plist
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        ARCHS: arm64
+        ONLY_ACTIVE_ARCH: YES
+        CODE_SIGN_ENTITLEMENTS: apple/OhMyMacPrivilegedHelper/Resources/OhMyMacPrivilegedHelper.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+
 schemes:
   OhMyMac:
     build:
       targets:
         OhMyMac: all
+        OhMyMacPrivilegedHelper: all
     run:
       config: Debug
     test:
