@@ -10,6 +10,7 @@ mod conversions_malware;
 mod conversions_metrics;
 mod conversions_privacy;
 mod conversions_processes;
+mod conversions_realtime_protection;
 mod conversions_remote_cloud;
 mod conversions_shredder;
 mod conversions_similar_images;
@@ -26,6 +27,7 @@ mod handle_malware;
 mod handle_metrics;
 mod handle_privacy;
 mod handle_processes;
+mod handle_realtime_protection;
 mod handle_remote_cloud;
 mod handle_shredder;
 mod handle_similar_images;
@@ -40,6 +42,7 @@ mod models_malware;
 mod models_metrics;
 mod models_privacy;
 mod models_processes;
+mod models_realtime_protection;
 mod models_remote_cloud;
 mod models_shredder;
 mod models_similar_images;
@@ -98,6 +101,11 @@ pub use models_privacy::{
 pub use models_processes::{
     FfiBackgroundItemKind, FfiGlobalStartupInventory, FfiGlobalStartupItem, FfiProcessActionResult,
     FfiProcessSample, FfiProcessSignalKind, FfiProcessSnapshot,
+};
+pub use models_realtime_protection::{
+    FfiIncrementalScanReport, FfiIncrementalScanRequest, FfiPeriodicScanFrequency,
+    FfiRealtimeAlertSource, FfiRealtimeMalwareAlert, FfiRealtimeProtectionConfig,
+    FfiRealtimeProtectionStatus,
 };
 pub use models_remote_cloud::{
     FfiOAuthProviderDescriptor, FfiRemoteCloudAnalysisReport, FfiRemoteCloudDuplicateGroup,

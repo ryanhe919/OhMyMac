@@ -13,6 +13,13 @@ pub enum ProtectCommand {
     Status,
     /// Verify Ed25519 + SHA-256 signature and apply a signed malware rule bundle from file or HTTPS URL
     UpdateRules(ProtectUpdateRulesArgs),
+    /// Inspect or update real-time malware monitor status and periodic scan configuration
+    Realtime {
+        #[command(subcommand)]
+        action: ProtectRealtimeCommand,
+    },
+    /// Run an incremental malware scan skipping clean files unmodified since the previous scan
+    ScanIncremental(ProtectIncrementalScanArgs),
 }
 
 /// 恶意软件查杀子命令参数集合。
@@ -35,6 +42,43 @@ pub struct ProtectUpdateRulesArgs {
     /// Public HTTPS URL hosting an Ed25519-signed malware rule bundle JSON
     #[arg(long, conflicts_with = "bundle_file")]
     pub url: Option<String>,
+}
+
+/// 实时恶意软件监控状态与配置管理子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum ProtectRealtimeCommand {
+    /// Print current real-time monitor status, watched paths count, alert count, and last incremental scan summary
+    Status,
+    /// View or update persisted real-time monitor and periodic incremental scan configuration
+    Config(ProtectRealtimeConfigArgs),
+}
+
+/// 实时恶意软件监控持久化配置更新参数集合。
+#[derive(Debug, Args)]
+pub struct ProtectRealtimeConfigArgs {
+    /// Enable or disable real-time malware monitoring (true or false)
+    #[arg(long)]
+    pub enabled: Option<bool>,
+    /// Periodic background incremental scan frequency: off, 6h, daily, or weekly
+    #[arg(long)]
+    pub frequency: Option<String>,
+    /// Event coalescing debounce window in milliseconds (clamped to 50..=10000)
+    #[arg(long)]
+    pub debounce_ms: Option<u64>,
+    /// Token-bucket IO/CPU rate limit in files per second (clamped to 1..=500)
+    #[arg(long)]
+    pub max_files_per_sec: Option<u32>,
+    /// Enable or disable threat alert auto-notifications (true or false)
+    #[arg(long)]
+    pub auto_notify: Option<bool>,
+}
+
+/// 后台静默增量恶意软件扫描子命令参数集合。
+#[derive(Debug, Args)]
+pub struct ProtectIncrementalScanArgs {
+    /// Optional custom directory or file path to scan incrementally (repeatable; skips host defaults when specified)
+    #[arg(long = "path")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// 0700 安全隔离区与误报白名单子命令集合。

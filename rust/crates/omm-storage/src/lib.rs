@@ -4,6 +4,7 @@ mod activity;
 mod cookie_whitelist;
 mod ignore_list;
 mod malware_store;
+mod realtime_protection_store;
 mod schema;
 mod snapshots;
 
@@ -14,13 +15,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use omm_domain::{
     ActivityEvent, ActivityModule, ActivitySummary, DomainError, IgnoreRule, IgnoreScope,
-    MalwareWhitelistEntry, MalwareWhitelistMatchKind, NewActivityEvent, NewIgnoreRule,
-    ScanSnapshotRecord, SmartCarePreferences, SoftwareItem,
+    IncrementalCacheEntry, MalwareWhitelistEntry, MalwareWhitelistMatchKind, NewActivityEvent,
+    NewIgnoreRule, RealtimeMalwareAlert, RealtimeProtectionConfig, ScanSnapshotRecord,
+    SmartCarePreferences, SoftwareItem,
 };
 use rusqlite::Connection;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use realtime_protection_store::{MAX_INCREMENTAL_CACHE_ENTRIES, MAX_REALTIME_ALERTS};
 pub use schema::default_db_path;
 
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1); // 进程内单调递增记录编号计数器
@@ -270,6 +273,107 @@ impl SqliteStorage {
     /// 按唯一标识从持久化白名单中移除对应恶意软件白名单记录。
     pub fn remove_malware_whitelist(&self, id: &str) -> Result<bool, DomainError> {
         self.with_conn(|conn| malware_store::remove_malware_whitelist(conn, id))
+    }
+
+    /// 读取持久化的实时恶意软件监控与后台定期增量查杀配置。
+    pub fn load_realtime_protection_config(&self) -> Result<RealtimeProtectionConfig, DomainError> {
+        self.with_conn(realtime_protection_store::load_realtime_protection_config)
+    }
+
+    /// 校验并持久化保存实时恶意软件监控与后台定期增量查杀配置。
+    pub fn save_realtime_protection_config(
+        &self,
+        config: RealtimeProtectionConfig,
+    ) -> Result<RealtimeProtectionConfig, DomainError> {
+        self.with_conn(|conn| {
+            realtime_protection_store::save_realtime_protection_config(conn, &config)
+        })
+    }
+
+    /// 读取全部持久化的增量扫描洁净文件缓存映射表。
+    pub fn load_incremental_cache(
+        &self,
+    ) -> Result<std::collections::HashMap<String, IncrementalCacheEntry>, DomainError> {
+        self.with_conn(realtime_protection_store::load_incremental_cache)
+    }
+
+    /// 批量幂等更新增量扫描洁净文件缓存并按 50,000 上限裁剪最旧记录。
+    pub fn upsert_incremental_cache_batch(
+        &self,
+        entries: &[IncrementalCacheEntry],
+    ) -> Result<u64, DomainError> {
+        self.with_conn(|conn| {
+            realtime_protection_store::upsert_incremental_cache_batch(
+                conn,
+                entries,
+                MAX_INCREMENTAL_CACHE_ENTRIES,
+            )
+        })
+    }
+
+    /// 清空增量扫描洁净文件缓存并返回清除条目数。
+    pub fn clear_incremental_cache(&self) -> Result<u64, DomainError> {
+        self.with_conn(realtime_protection_store::clear_incremental_cache)
+    }
+
+    /// 查询持久化保存的增量扫描洁净文件缓存总条数。
+    pub fn count_incremental_cache(&self) -> Result<u64, DomainError> {
+        self.with_conn(realtime_protection_store::count_incremental_cache)
+    }
+
+    /// 按检出时间倒序查询持久化实时恶意软件告警列表。
+    pub fn list_realtime_alerts(
+        &self,
+        limit: u32,
+        active_only: bool,
+    ) -> Result<Vec<RealtimeMalwareAlert>, DomainError> {
+        self.with_conn(|conn| {
+            realtime_protection_store::list_realtime_alerts(conn, limit, active_only)
+        })
+    }
+
+    /// 幂等写入或刷新单条实时恶意软件告警并按 500 条上限裁剪最旧记录。
+    pub fn upsert_realtime_alert(
+        &self,
+        alert: &RealtimeMalwareAlert,
+    ) -> Result<RealtimeMalwareAlert, DomainError> {
+        self.with_conn(|conn| {
+            realtime_protection_store::upsert_realtime_alert(conn, alert, MAX_REALTIME_ALERTS)
+        })
+    }
+
+    /// 将指定实时恶意软件告警标记为已确认忽略。
+    pub fn acknowledge_realtime_alert(&self, alert_id: &str) -> Result<bool, DomainError> {
+        self.with_conn(|conn| realtime_protection_store::acknowledge_realtime_alert(conn, alert_id))
+    }
+
+    /// 将指定实时恶意软件告警标记为已隔离并确认。
+    pub fn mark_realtime_alert_quarantined(&self, alert_id: &str) -> Result<bool, DomainError> {
+        self.with_conn(|conn| {
+            realtime_protection_store::mark_realtime_alert_quarantined(conn, alert_id)
+        })
+    }
+
+    /// 将匹配指定文件路径或 SHA-256 摘要的未处置实时告警标记为已解决。
+    pub fn mark_realtime_alerts_resolved_for_target(
+        &self,
+        file_path: &str,
+        sha256_hex: &str,
+        quarantined: bool,
+    ) -> Result<u32, DomainError> {
+        self.with_conn(|conn| {
+            realtime_protection_store::mark_realtime_alerts_resolved_for_target(
+                conn,
+                file_path,
+                sha256_hex,
+                quarantined,
+            )
+        })
+    }
+
+    /// 统计当前未确认且未隔离的活跃实时恶意软件告警条数。
+    pub fn count_active_realtime_alerts(&self) -> Result<u32, DomainError> {
+        self.with_conn(realtime_protection_store::count_active_realtime_alerts)
     }
 
     /// 获取底层数据库连接锁并执行闭包操作。

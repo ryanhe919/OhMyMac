@@ -97,9 +97,9 @@ public final class ProtectionStore {
     isScanning || isRevoking || privacyStore.hasActiveOperations || malwareStore.hasActiveOperations
   }
 
-  /// 返回供侧边栏展示的综合安全告警徽章数（高危权限应用数与活跃恶意威胁数之和）。
+  /// 返回供侧边栏展示的综合安全告警徽章数（高危权限应用数与活跃恶意威胁/实时告警数之和）。
   public var totalProtectionBadgeCount: Int {
-    highRiskAppCount + malwareStore.threatCount
+    highRiskAppCount + max(malwareStore.threatCount, malwareStore.activeRealtimeAlerts.count)
   }
 
   /// 返回全机已生效授权条目总数。

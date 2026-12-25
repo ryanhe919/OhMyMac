@@ -19,6 +19,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   public let protectionMock = MockProtectionState()
   public let privacyMock = MockPrivacyState()
   public let malwareMock = MockMalwareState()
+  public let realtimeProtectionMock = MockRealtimeProtectionState()
   public let cloudMock = MockCloudState()
   public let metricsMock = MockMetricsState()
   public let browserCareMock = MockBrowserCareState()
@@ -123,6 +124,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
       self.protectionMock.configureEmpty()
       self.privacyMock.configureEmpty()
       self.malwareMock.configureEmpty()
+      self.realtimeProtectionMock.configureEmpty()
       self.cloudMock.configureEmpty()
       self.browserCareMock.configureEmpty()
     case .longNames:

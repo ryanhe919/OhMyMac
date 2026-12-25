@@ -279,6 +279,34 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func updateMalwareRulesFromURL(_ url: String) async throws -> MalwareRuleUpdateResult
   /// 从本地签名规则包文件严格验签并热更新恶意软件规则库
   func importMalwareRuleBundleFile(path: String) throws -> MalwareRuleUpdateResult
+  /// 读取持久化保存的实时恶意软件监控与后台定期增量查杀配置
+  func realtimeProtectionConfig() throws -> RealtimeProtectionConfig
+  /// 严格校验并持久化保存实时恶意软件监控配置
+  func saveRealtimeProtectionConfig(
+    _ config: RealtimeProtectionConfig
+  ) throws -> RealtimeProtectionConfig
+  /// 启动实时恶意软件监控后端并返回当前运行态统计快照
+  func startRealtimeProtection() throws -> RealtimeProtectionStatus
+  /// 优雅停止实时恶意软件监控后端并返回最新运行态统计快照
+  func stopRealtimeProtection() throws -> RealtimeProtectionStatus
+  /// 查询实时监控运行状态、事件过滤去抖统计、活跃告警数与最近增量扫描摘要
+  func realtimeProtectionStatus() throws -> RealtimeProtectionStatus
+  /// 按检出时间倒序查询持久化的实时恶意威胁告警列表
+  func listRealtimeAlerts(
+    limit: UInt32,
+    activeOnly: Bool
+  ) throws -> [RealtimeMalwareAlert]
+  /// 将指定实时恶意威胁告警标记为已确认忽略
+  func acknowledgeRealtimeAlert(alertID: String) throws -> Bool
+  /// 对指定实时告警指向的威胁文件执行安全守卫校验与一键 0700 隔离
+  func quarantineRealtimeAlert(alertID: String) throws -> QuarantineEntry
+  /// 异步执行后台静默增量恶意软件扫描并跳过未修改洁净文件
+  func scanMalwareIncremental(
+    _ request: IncrementalScanRequest,
+    operationID: String?
+  ) async throws -> IncrementalScanReport
+  /// 清空持久化增量扫描洁净文件缓存并返回移除记录条数
+  func clearIncrementalScanCache() throws -> UInt64
   /// 异步执行 iCloud Drive 与本地 FileProvider 云盘的零回拉只读元数据扫描
   func scanCloudStorage(
     _ request: CloudScanRequest,

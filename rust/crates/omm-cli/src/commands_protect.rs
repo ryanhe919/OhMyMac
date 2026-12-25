@@ -13,6 +13,7 @@ use crate::args_protect::{
     ProtectCommand, ProtectScanArgs, ProtectUpdateRulesArgs, QuarantineCommand,
     QuarantineDeleteArgs, QuarantineIsolateArgs, QuarantineRestoreArgs, QuarantineWhitelistCommand,
 };
+use crate::commands_protect_realtime::{run_protect_realtime, run_protect_scan_incremental};
 use crate::output::{format_bytes, print_json_result, truncate};
 
 const PROTECT_TABLE_WIDTH: usize = 112; // 查杀与隔离区表格分隔线宽度
@@ -24,12 +25,16 @@ struct WhitelistRemovePayload {
     removed: bool,
 }
 
-/// 路由执行 `omm protect scan|status|update-rules` 子命令。
+/// 路由执行 `omm protect scan|status|update-rules|realtime|scan-incremental` 子命令。
 pub async fn run_protect(engine: &OhMyMacEngine, action: ProtectCommand, json: bool) -> ExitCode {
     match action {
         ProtectCommand::Scan(args) => run_protect_scan(engine, args, json).await,
         ProtectCommand::Status => run_protect_status(engine, json),
         ProtectCommand::UpdateRules(args) => run_protect_update_rules(engine, args, json).await,
+        ProtectCommand::Realtime { action } => run_protect_realtime(engine, action, json),
+        ProtectCommand::ScanIncremental(args) => {
+            run_protect_scan_incremental(engine, args, json).await
+        }
     }
 }
 
