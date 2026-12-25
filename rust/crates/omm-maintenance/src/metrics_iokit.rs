@@ -6,8 +6,8 @@ use std::ffi::{CStr, CString};
 use std::sync::OnceLock;
 
 #[cfg(target_os = "macos")]
-use crate::metrics_parsers::classify_thermal_sensors;
-use crate::metrics_parsers::{RawBatteryDictionary, ThermalSensorReadings};
+use crate::metrics_hardware_parsers::classify_thermal_sensors;
+use crate::metrics_hardware_parsers::{RawBatteryDictionary, ThermalSensorReadings};
 
 #[cfg(target_os = "macos")]
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100; // CoreFoundation UTF-8 字符串编码常量
@@ -49,6 +49,9 @@ unsafe extern "C" {
     /// 返回 CFDictionary 运行时类型标识。
     #[link_name = "CFDictionaryGetTypeID"]
     fn cf_dictionary_get_type_id() -> usize;
+    /// 返回 CFString 运行时类型标识。
+    #[link_name = "CFStringGetTypeID"]
+    fn cf_string_get_type_id() -> usize;
     /// 由空终止 C 字符串构造 CFString 对象。
     #[link_name = "CFStringCreateWithCString"]
     fn cf_string_create_with_c_string(
@@ -255,46 +258,106 @@ pub(crate) fn read_battery_dictionary() -> Option<RawBatteryDictionary> {
     None
 }
 
-/// 通过 Apple Silicon IOKit HID 厂商温度页读取 CPU、固态硬盘与电池传感器温度。
+/// 受 SystemMetricsSampler 独占复用的 Apple Silicon IOHID 温度采集客户端（懒初始化且 Drop 时自动释放）。
 #[cfg(target_os = "macos")]
-pub(crate) fn read_thermal_sensors() -> ThermalSensorReadings {
-    let Some(api) = resolve_hid_thermal_api() else {
-        return ThermalSensorReadings::default();
-    };
-    let Some(matching) = build_hid_thermal_matching_dict() else {
-        return ThermalSensorReadings::default();
-    };
-    let Some(client) = CfGuard::from_ptr(unsafe { (api.create_client)(std::ptr::null()) }) else {
-        return ThermalSensorReadings::default();
-    };
-    unsafe { (api.set_matching)(client.as_ptr(), matching.as_ptr()) };
-    let Some(services) = CfGuard::from_ptr(unsafe { (api.copy_services)(client.as_ptr()) }) else {
-        return ThermalSensorReadings::default();
-    };
-    let Some(product_key) = make_cf_string(c"Product") else {
-        return ThermalSensorReadings::default();
-    };
-    let count = unsafe { cf_array_get_count(services.as_ptr()) };
-    if count <= 0 {
-        return ThermalSensorReadings::default();
-    }
-    let mut pairs = Vec::with_capacity(count as usize);
-    for idx in 0..count {
-        let svc = unsafe { cf_array_get_value_at_index(services.as_ptr(), idx) };
-        if svc.is_null() {
-            continue;
-        }
-        if let Some(pair) = read_single_hid_thermal_sample(api, svc, product_key.as_ptr()) {
-            pairs.push(pair);
-        }
-    }
-    classify_thermal_sensors(&pairs)
+pub(crate) struct HidThermalClient {
+    client: Option<CfGuard>,
+    product_key: Option<CfGuard>,
+    initialized: bool,
 }
 
-/// 非 macOS 平台返回空的温度传感器读数快照。
+#[cfg(target_os = "macos")]
+unsafe impl Send for HidThermalClient {}
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Debug for HidThermalClient {
+    /// 格式化隐藏底层裸指针的 HID 温度客户端调试状态。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HidThermalClient")
+            .field("active", &self.client.is_some())
+            .finish()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl HidThermalClient {
+    /// 创建尚未建立 IOHID 连接的懒初始化温度采集客户端。
+    pub(crate) fn new() -> Self {
+        Self {
+            client: None,
+            product_key: None,
+            initialized: false,
+        }
+    }
+
+    /// 复用持久化的 IOHIDEventSystemClient 采集当前 CPU、固态硬盘与电池摄氏温度，避免频繁重建 XPC 端口。
+    pub(crate) fn read_thermals(&mut self) -> ThermalSensorReadings {
+        let Some(api) = resolve_hid_thermal_api() else {
+            return ThermalSensorReadings::default();
+        };
+        if !self.initialized {
+            self.initialized = true;
+            self.init_client(api);
+        }
+        let (Some(client), Some(product_key)) = (self.client.as_ref(), self.product_key.as_ref())
+        else {
+            return ThermalSensorReadings::default();
+        };
+        let Some(services) = CfGuard::from_ptr(unsafe { (api.copy_services)(client.as_ptr()) })
+        else {
+            return ThermalSensorReadings::default();
+        };
+        let count = unsafe { cf_array_get_count(services.as_ptr()) };
+        if count <= 0 {
+            return ThermalSensorReadings::default();
+        }
+        let mut pairs = Vec::with_capacity(count as usize);
+        for idx in 0..count {
+            let svc = unsafe { cf_array_get_value_at_index(services.as_ptr(), idx) };
+            if svc.is_null() {
+                continue;
+            }
+            if let Some(pair) = read_single_hid_thermal_sample(api, svc, product_key.as_ptr()) {
+                pairs.push(pair);
+            }
+        }
+        classify_thermal_sensors(&pairs)
+    }
+
+    /// 懒加载并配置匹配 Apple Silicon 温度传感器页的持久 IOHIDEventSystemClient。
+    fn init_client(&mut self, api: &HidThermalApi) {
+        let Some(matching) = build_hid_thermal_matching_dict() else {
+            return;
+        };
+        let Some(client) = CfGuard::from_ptr(unsafe { (api.create_client)(std::ptr::null()) })
+        else {
+            return;
+        };
+        unsafe { (api.set_matching)(client.as_ptr(), matching.as_ptr()) };
+        let Some(product_key) = make_cf_string(c"Product") else {
+            return;
+        };
+        self.client = Some(client);
+        self.product_key = Some(product_key);
+    }
+}
+
+/// 非 macOS 平台上的空温度客户端占位实现。
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn read_thermal_sensors() -> ThermalSensorReadings {
-    ThermalSensorReadings::default()
+#[derive(Debug)]
+pub(crate) struct HidThermalClient;
+
+#[cfg(not(target_os = "macos"))]
+impl HidThermalClient {
+    /// 创建非 macOS 空温度采集客户端。
+    pub(crate) fn new() -> Self {
+        Self
+    }
+
+    /// 非 macOS 平台返回空的温度传感器读数快照。
+    pub(crate) fn read_thermals(&mut self) -> ThermalSensorReadings {
+        ThermalSensorReadings::default()
+    }
 }
 
 /// 采集单个 HID 温度服务节点的名称与实时摄氏温度读数。
@@ -410,10 +473,14 @@ fn make_cf_string(key: &CStr) -> Option<CfGuard> {
     CfGuard::from_ptr(ptr)
 }
 
-/// 将 CFString 安全转换为 Rust String。
+/// 校验运行时类型为 CFString 后再将其安全解码为 Rust String。
 #[cfg(target_os = "macos")]
 fn cf_string_to_rust(cf_str: *const libc::c_void) -> Option<String> {
     if cf_str.is_null() {
+        return None;
+    }
+    let is_string = unsafe { cf_get_type_id(cf_str) == cf_string_get_type_id() };
+    if !is_string {
         return None;
     }
     let mut buf = [0i8; PRODUCT_NAME_BUF_LEN];

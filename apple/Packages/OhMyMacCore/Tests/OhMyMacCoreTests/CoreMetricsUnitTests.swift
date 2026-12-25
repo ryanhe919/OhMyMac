@@ -1,7 +1,6 @@
-// 验证硬件实时指标模型环形缓冲区、CoreWLAN 无定位权限隐藏、蓝牙外设合并及自适应节奏协调器。
+// 验证硬件实时指标环形缓冲区、CoreWLAN 隐藏检测、DiskArbitration 权威过滤与协调器并发代际安全。
 
 import Foundation
-import Synchronization
 import Testing
 
 @testable import OhMyMacCore
@@ -13,6 +12,185 @@ private struct StubHardwareCollector: HardwareMetricsOverlayCollecting {
   /// 按传入采样模式返回预置的增量硬件覆盖数据。
   func collect(mode: MetricsSamplingMode) -> MacOSHardwareOverlay {
     overlayByMode(mode)
+  }
+}
+
+/// 通过挂起门控精准复现并发测速取消竞态与在途慢轮询过期丢弃场景的测试协调桩引擎。
+private actor GatedMetricsTestActor {
+  private var speedTestCallCount = 0
+  private var firstSpeedTestStarted: CheckedContinuation<Void, Never>?
+  private var firstSpeedTestRelease: CheckedContinuation<Void, Never>?
+  private var firstSpeedTestHasStarted = false
+  private var slowPollStarted: CheckedContinuation<Void, Never>?
+  private var slowPollRelease: CheckedContinuation<Void, Never>?
+  private var slowPollHasStarted = false
+  private var blockActivePoll = false
+
+  /// 配置是否对 .activePopover 采样启用门控挂起。
+  func setBlockActivePoll(_ enabled: Bool) {
+    blockActivePoll = enabled
+    slowPollHasStarted = false
+  }
+
+  /// 等待首次测速请求进入引擎执行。
+  func awaitFirstSpeedTestStarted() async {
+    if firstSpeedTestHasStarted { return }
+    await withCheckedContinuation { cont in
+      firstSpeedTestStarted = cont
+    }
+  }
+
+  /// 释放首次测速请求以模拟延迟返回的 Rust 取消错误。
+  func releaseFirstSpeedTest() {
+    firstSpeedTestRelease?.resume()
+    firstSpeedTestRelease = nil
+  }
+
+  /// 等待慢速 .activePopover 轮询进入挂起态。
+  func awaitSlowPollStarted() async {
+    if slowPollHasStarted { return }
+    await withCheckedContinuation { cont in
+      slowPollStarted = cont
+    }
+  }
+
+  /// 放行挂起中的慢速 .activePopover 轮询。
+  func releaseSlowPoll() {
+    slowPollRelease?.resume()
+    slowPollRelease = nil
+  }
+
+  /// 执行受门控控制的系统指标采样。
+  func performSample(mode: MetricsSamplingMode) async -> SystemMetricsSnapshot {
+    if mode == .activePopover && blockActivePoll {
+      blockActivePoll = false
+      slowPollHasStarted = true
+      slowPollStarted?.resume()
+      slowPollStarted = nil
+      await withCheckedContinuation { cont in
+        slowPollRelease = cont
+      }
+      return MockOhMyMacEngine.makeSampleSystemMetricsSnapshot(
+        mode: .activePopover,
+        sampledAtEpochSecs: 9_999_999
+      )
+    }
+    return MockOhMyMacEngine.makeSampleSystemMetricsSnapshot(
+      mode: mode,
+      sampledAtEpochSecs: 1_766_550_000
+    )
+  }
+
+  /// 执行受门控控制的网络测速：首次延迟抛出 Rust 风格取消错误，第二次直接返回目标结果。
+  func performSpeedTest(
+    secondResult: NetworkSpeedTestResult
+  ) async throws -> NetworkSpeedTestResult {
+    speedTestCallCount += 1
+    if speedTestCallCount == 1 {
+      firstSpeedTestHasStarted = true
+      firstSpeedTestStarted?.resume()
+      firstSpeedTestStarted = nil
+      await withCheckedContinuation { cont in
+        firstSpeedTestRelease = cont
+      }
+      throw OhMyMacEngineError.operationFailed("network speed test cancelled")
+    }
+    return secondResult
+  }
+}
+
+/// 委托 GatedMetricsTestActor 控制并发时序的精简引擎测试替身。
+private final class GatedMetricsEngine: OhMyMacEngineProtocol, Sendable {
+  let gate = GatedMetricsTestActor()
+  let secondSpeedResult: NetworkSpeedTestResult
+  private let base = MockOhMyMacEngine(simulatedDelayMs: 0)
+
+  /// 初始化带第二轮测速期望结果的门控测试引擎。
+  init(secondSpeedResult: NetworkSpeedTestResult) {
+    self.secondSpeedResult = secondSpeedResult
+  }
+
+  /// 返回基础模拟引擎健康状态。
+  func health() -> CoreHealthInfo { base.health() }
+  /// 返回模拟 Homebrew 可用性。
+  func isHomebrewInstalled() -> Bool { base.isHomebrewInstalled() }
+  /// 返回模拟 mas 可用性。
+  func isMasInstalled() -> Bool { base.isMasInstalled() }
+  /// 返回空缓存软件清单。
+  func cachedSoftware() -> [SoftwareItem] { [] }
+  /// 返回空软件扫描清单。
+  func scanSoftware(
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> [SoftwareItem] { [] }
+  /// 委托基础模拟引擎校验路径安全性。
+  func validateRemovablePath(_ path: String) throws -> Bool {
+    try base.validateRemovablePath(path)
+  }
+  /// 委托基础模拟引擎分析应用存储占用。
+  func inspectAppStorage(appID: String) async throws -> AppStorageBreakdown {
+    try await base.inspectAppStorage(appID: appID)
+  }
+  /// 委托基础模拟引擎扫描全局可清理空间。
+  func scanGlobalSpace() async throws -> GlobalSpaceReport {
+    try await base.scanGlobalSpace()
+  }
+  /// 返回空的 Homebrew 过期更新列表。
+  func checkBrewOutdated(greedy: Bool) async throws -> [BrewOutdatedEntry] { [] }
+  /// 委托基础模拟引擎执行 Homebrew 升级。
+  func runBrewUpgrade(
+    operationID: String,
+    tokens: [String],
+    isCask: Bool,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool { true }
+  /// 委托基础模拟引擎执行 Homebrew 安装。
+  func runBrewInstall(
+    operationID: String,
+    token: String,
+    isCask: Bool,
+    appdir: String?,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool { true }
+  /// 委托基础模拟引擎执行 Homebrew 版本锁定。
+  func runBrewPin(token: String, isCask: Bool, pin: Bool) async throws -> Bool { true }
+  /// 委托基础模拟引擎执行 Homebrew 缓存清理。
+  func runBrewCleanupTokens(
+    operationID: String,
+    tokens: [String],
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool { true }
+  /// 委托基础模拟引擎执行 App Store 升级。
+  func runMasUpgrade(
+    operationID: String,
+    appIDs: [UInt64],
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool { true }
+  /// 委托基础模拟引擎执行 App Store 安装。
+  func runMasInstall(
+    operationID: String,
+    appID: UInt64,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?
+  ) async throws -> Bool { true }
+  /// 委托基础模拟引擎执行 pkg 安装包安装。
+  func runPkgInstaller(
+    operationID: String,
+    pkgPath: String,
+    onLog: (@Sendable (OperationLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> Bool { true }
+  /// 记录外部触发的操作取消指令。
+  func cancelOperation(operationID: String) -> Bool {
+    base.cancelOperation(operationID: operationID)
+  }
+  /// 委托门控协程执行实时硬件指标采样。
+  func sampleSystemMetrics(mode: MetricsSamplingMode) async -> SystemMetricsSnapshot {
+    await gate.performSample(mode: mode)
+  }
+  /// 委托门控协程执行可精确控制完成时序的按需网络测速。
+  func runNetworkSpeedTest(operationID: String?) async throws -> NetworkSpeedTestResult {
+    try await gate.performSpeedTest(secondResult: secondSpeedResult)
   }
 }
 
@@ -97,7 +275,6 @@ struct CoreMetricsUnitTests {
     #expect(cpuBuffer.count == 60)
     #expect(cpuBuffer.samples.first?.sampledAtEpochSecs == 1_025)
     #expect(cpuBuffer.samples.last?.sampledAtEpochSecs == 1_084)
-
     #expect(netBuffer.count == 60)
     #expect(netBuffer.samples.first?.sampledAtEpochSecs == 1_025)
     #expect(netBuffer.samples.last?.downloadBytesPerSec == 8_400)
@@ -183,12 +360,32 @@ struct CoreMetricsUnitTests {
     #expect(outOfRange == nil)
   }
 
-  /// 验证 Swift 硬件增量覆盖合并会去重外置卷、补全 Wi-Fi 隐藏标记并保留蓝牙外设。
-  @Test("Hardware overlay merge enriches Wi-Fi, deduplicates external disks, and adds Bluetooth")
-  func hardwareOverlayMergeEnrichesWifiExternalDisksAndBluetooth() throws {
-    let base = MockOhMyMacEngine.makeSampleSystemMetricsSnapshot(
+  /// 验证权威 DiskArbitration 合并会剔除被拒的内置副卷与可写镜像并保留真实 isEjectable 状态。
+  @Test("Authoritative DiskArbitration merge filters rejected Rust disks and preserves ejectable")
+  func hardwareOverlayMergeFiltersRejectedDisksAndPreservesEjectable() throws {
+    let base = SystemMetricsSnapshot(
       mode: .activePopover,
-      battery: MockOhMyMacEngine.sampleDesktopBattery
+      battery: MockOhMyMacEngine.sampleDesktopBattery,
+      externalDevices: [
+        ExternalDeviceMetric(
+          id: "disk:/Volumes/StudioSSD",
+          name: "StudioSSD",
+          kind: ExternalDeviceMetric.externalDiskKind,
+          totalBytes: 2_000_000_000_000,
+          availableBytes: 1_240_000_000_000,
+          mountPath: "/Volumes/StudioSSD",
+          isEjectable: true
+        ),
+        ExternalDeviceMetric(
+          id: "disk:/Volumes/WritableDMG",
+          name: "WritableDMG",
+          kind: ExternalDeviceMetric.externalDiskKind,
+          totalBytes: 500_000_000,
+          availableBytes: 200_000_000,
+          mountPath: "/Volumes/WritableDMG",
+          isEjectable: true
+        ),
+      ]
     )
     let overlay = MacOSHardwareOverlay(
       wifi: WifiTelemetryOverlay(
@@ -203,10 +400,10 @@ struct CoreMetricsUnitTests {
           id: "disk:/Volumes/StudioSSD",
           name: "Studio SSD Pro",
           kind: ExternalDeviceMetric.externalDiskKind,
-          totalBytes: 2_000_000_000_000,
-          availableBytes: 1_200_000_000_000,
+          totalBytes: nil,
+          availableBytes: nil,
           mountPath: "/Volumes/StudioSSD",
-          isEjectable: true
+          isEjectable: false
         )
       ],
       bluetoothDevices: [
@@ -216,7 +413,8 @@ struct CoreMetricsUnitTests {
           kind: ExternalDeviceMetric.bluetoothKind,
           batteryPercent: 64
         )
-      ]
+      ],
+      hasAuthoritativeDiskList: true
     )
 
     let merged = MacOSHardwareMetricsCollector.merge(snapshot: base, overlay: overlay)
@@ -224,9 +422,11 @@ struct CoreMetricsUnitTests {
     #expect(merged.network.wifiSsidHiddenNoLocationPermission)
     #expect(merged.network.wifiRssiDbm == -55)
     #expect(merged.externalDevices.count == 2)
+    #expect(!merged.externalDevices.contains { $0.mountPath == "/Volumes/WritableDMG" })
     let disk = try #require(merged.externalDevices.first { $0.mountPath == "/Volumes/StudioSSD" })
     #expect(disk.name == "Studio SSD Pro")
-    #expect(disk.isEjectable)
+    #expect(disk.totalBytes == 2_000_000_000_000)
+    #expect(!disk.isEjectable)
     let bt = try #require(merged.externalDevices.first { $0.id == "bt:magic-kb" })
     #expect(bt.batteryPercent == 64)
   }
@@ -293,40 +493,84 @@ struct CoreMetricsUnitTests {
     #expect(recorded == [.seconds(15), .milliseconds(1_500)])
   }
 
-  /// 验证协调器按需网络测速的成功结果更新、错误捕获及主动取消流程。
-  @Test("SystemMetricsCoordinator handles on-demand speed test success, error, and cancellation")
+  /// 验证取消延迟返回的测速 A 并立即启动测速 B 时不产生伪错误且旧任务不覆盖 B 状态。
+  @Test("Cancelled speed test A never clobbers newly started speed test B or sets bogus error")
   @MainActor
-  func coordinatorSpeedTestSuccessErrorAndCancellation() async throws {
-    let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
+  func coordinatorSpeedTestCancellationDoesNotClobberNextRun() async throws {
+    let expectedB = NetworkSpeedTestResult(
+      downloadMbps: 712.5,
+      uploadMbps: 248.2,
+      responsivenessRpm: 1_120,
+      interfaceName: "en0",
+      durationMs: 3_100,
+      measuredAtEpochSecs: 1_766_550_500
+    )
+    let gatedEngine = GatedMetricsEngine(secondSpeedResult: expectedB)
     let collector = StubHardwareCollector { _ in MacOSHardwareOverlay() }
-    let coordinator = SystemMetricsCoordinator(engine: engine, hardwareCollector: collector)
+    let coordinator = SystemMetricsCoordinator(engine: gatedEngine, hardwareCollector: collector)
 
-    let result = await coordinator.runSpeedTest()
-    let unwrapped = try #require(result)
-    #expect(unwrapped == MockOhMyMacEngine.sampleSpeedTestResult)
-    #expect(coordinator.lastSpeedTestResult == unwrapped)
+    let taskA = Task { @MainActor in
+      await coordinator.runSpeedTest()
+    }
+    await gatedEngine.gate.awaitFirstSpeedTestStarted()
+    coordinator.cancelSpeedTest()
+    #expect(!coordinator.isRunningSpeedTest)
+
+    let taskB = Task { @MainActor in
+      await coordinator.runSpeedTest()
+    }
+    await gatedEngine.gate.releaseFirstSpeedTest()
+
+    let resultA = await taskA.value
+    let resultB = await taskB.value
+    #expect(resultA == nil)
+    #expect(try #require(resultB) == expectedB)
+    #expect(coordinator.lastSpeedTestResult == expectedB)
     #expect(coordinator.lastSpeedTestError == nil)
     #expect(!coordinator.isRunningSpeedTest)
+  }
 
-    engine.metricsMock.setSpeedTestError("network unreachable")
-    let failed = await coordinator.runSpeedTest()
-    #expect(failed == nil)
-    #expect(coordinator.lastSpeedTestError?.contains("network unreachable") == true)
-    #expect(!coordinator.isRunningSpeedTest)
-
-    engine.metricsMock.setSpeedTestError(nil)
-    let slowEngine = MockOhMyMacEngine(simulatedDelayMs: 5_000)
-    let slowCoordinator = SystemMetricsCoordinator(
-      engine: slowEngine,
-      hardwareCollector: collector
+  /// 验证在途慢速面板轮询在 stop 或切回后台模式后返回时被代际号拦截不写入陈旧快照。
+  @Test("In-flight active poll discarded cleanly after stop or mode switch to background")
+  @MainActor
+  func coordinatorDiscardsStaleInFlightPollAfterStopOrModeSwitch() async {
+    let gatedEngine = GatedMetricsEngine(secondSpeedResult: MockOhMyMacEngine.sampleSpeedTestResult)
+    let sleeper = DeterministicSleepController()
+    let collector = StubHardwareCollector { _ in MacOSHardwareOverlay() }
+    let coordinator = SystemMetricsCoordinator(
+      engine: gatedEngine,
+      hardwareCollector: collector,
+      sleep: { duration in
+        try await sleeper.sleep(for: duration)
+      }
     )
-    let task = Task { @MainActor in
-      await slowCoordinator.runSpeedTest()
-    }
+
+    await gatedEngine.gate.setBlockActivePoll(true)
+    coordinator.setSamplingMode(.activePopover)
+    coordinator.start()
+    await gatedEngine.gate.awaitSlowPollStarted()
+
+    coordinator.setSamplingMode(.background)
+    let bgSleep = await sleeper.awaitNextSleep(afterIndex: 0)
+    #expect(bgSleep == .seconds(15))
+    #expect(coordinator.latestSnapshot?.mode == .background)
+    #expect(coordinator.cpuHistory.count == 1)
+
+    await gatedEngine.gate.releaseSlowPoll()
     await Task.yield()
-    slowCoordinator.cancelSpeedTest()
-    let cancelled = await task.value
-    #expect(cancelled == nil)
-    #expect(!slowCoordinator.isRunningSpeedTest)
+    await Task.yield()
+    #expect(coordinator.latestSnapshot?.mode == .background)
+    #expect(coordinator.latestSnapshot?.sampledAtEpochSecs != 9_999_999)
+    #expect(coordinator.cpuHistory.count == 1)
+
+    await gatedEngine.gate.setBlockActivePoll(true)
+    coordinator.setSamplingMode(.activePopover)
+    await gatedEngine.gate.awaitSlowPollStarted()
+    coordinator.stop()
+    await gatedEngine.gate.releaseSlowPoll()
+    await Task.yield()
+    await Task.yield()
+    #expect(coordinator.latestSnapshot?.mode == .background)
+    #expect(coordinator.cpuHistory.count == 1)
   }
 }

@@ -1,4 +1,4 @@
-//! 网络接口字节计数器探测（getifaddrs / /proc/net/dev）与可取消 macOS networkQuality 测速模块。
+//! 网络接口 64 位字节计数器探测（NET_RT_IFLIST2 / /proc/net/dev）与有界可取消 networkQuality 测速模块。
 
 #[cfg(unix)]
 use std::collections::HashMap;
@@ -21,6 +21,8 @@ use tokio::io::AsyncReadExt;
 #[cfg(target_os = "macos")]
 use tokio::process::Command;
 use tokio::sync::Notify;
+#[cfg(target_os = "macos")]
+use tokio::task::JoinHandle;
 
 #[cfg(target_os = "macos")]
 use crate::metrics_parsers::parse_network_quality_json;
@@ -35,44 +37,24 @@ const NETWORK_QUALITY_TIMEOUT: Duration = Duration::from_secs(30); // 按需网�
 const NETWORK_QUALITY_MAX_RUNTIME: &str = "20"; // 传递给 networkQuality -M 的有界运行时长参数
 #[cfg(target_os = "macos")]
 const DRAIN_ABORT_WAIT_MS: u64 = 200; // 测速子进程结束后排空输出管道的最大等待毫秒数
+#[cfg(target_os = "macos")]
+const MAX_SPEED_TEST_PIPE_BYTES: u64 = 256 * 1024; // 单条测速输出管道允许读取的最大字节上限（256 KiB）
+#[cfg(target_os = "macos")]
+const SYSCTL_IFLIST_RETRIES: usize = 2; // 读取 NET_RT_IFLIST2 路由表发生长度增长时的最大重试次数
 
 /// 单次网络接口计数器底层探测结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NetworkRawCounters {
     /// 选定的活跃主网络接口名称。
     pub interface_name: Option<String>,
-    /// 该接口累计下行接收字节数。
+    /// 该接口累计下行接收字节数（64 位无回绕）。
     pub rx_bytes: u64,
-    /// 该接口累计上行发送字节数。
+    /// 该接口累计上行发送字节数（64 位无回绕）。
     pub tx_bytes: u64,
     /// 当前接口分配的 IPv4 局域网地址。
     pub local_ip: Option<String>,
     /// 当前主接口链路是否处于启动且连通状态。
     pub link_up: bool,
-}
-
-/// 对应 macOS <net/if_var.h> struct if_data 的精确 ABI 布局用于解析 AF_LINK 流量统计。
-#[cfg(target_os = "macos")]
-#[repr(C)]
-struct MacOsIfData {
-    ifi_type: u8,
-    ifi_typelen: u8,
-    ifi_physical: u8,
-    ifi_addrlen: u8,
-    ifi_hdrlen: u8,
-    ifi_recvquota: u8,
-    ifi_xmitquota: u8,
-    ifi_unused1: u8,
-    ifi_mtu: u32,
-    ifi_metric: u32,
-    ifi_baudrate: u32,
-    ifi_ipackets: u32,
-    ifi_ierrors: u32,
-    ifi_opackets: u32,
-    ifi_oerrors: u32,
-    ifi_collisions: u32,
-    ifi_ibytes: u32,
-    ifi_obytes: u32,
 }
 
 /// 在作用域退出时自动调用 freeifaddrs 释放网卡链表内存的 RAII 守卫。
@@ -89,53 +71,47 @@ impl Drop for IfAddrsGuard {
     }
 }
 
-/// 通过 macOS getifaddrs 单次遍历读取活跃主网络接口的 IPv4 地址与 AF_LINK 字节计数器。
+/// 在作用域退出时自动中止尚未完成的管道读取异步任务的 RAII 守卫。
+#[cfg(target_os = "macos")]
+struct AbortOnDropGuard(Option<JoinHandle<Vec<u8>>>);
+
+#[cfg(target_os = "macos")]
+impl AbortOnDropGuard {
+    /// 将子进程管道读取任务托管至自动中止守卫中。
+    fn new(handle: JoinHandle<Vec<u8>>) -> Self {
+        Self(Some(handle))
+    }
+
+    /// 在有界时间内等待管道读取任务结束，若超时或异常则显式中止任务并返回空缓冲区。
+    async fn finish_or_abort(mut self, wait_timeout: Duration) -> Vec<u8> {
+        let Some(mut handle) = self.0.take() else {
+            return Vec::new();
+        };
+        match tokio::time::timeout(wait_timeout, &mut handle).await {
+            Ok(Ok(buf)) => buf,
+            _ => {
+                handle.abort();
+                Vec::new()
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for AbortOnDropGuard {
+    /// 中止尚未被消费的后台管道读取任务以防止任务脱离泄漏。
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// 通过 macOS NET_RT_IFLIST2（64 位 if_data64）与 getifaddrs 读取主网络接口流量与 IPv4 地址。
 #[cfg(target_os = "macos")]
 pub(crate) fn read_network_counters() -> NetworkRawCounters {
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut head) } != 0 || head.is_null() {
-        return NetworkRawCounters::default();
-    }
-    let _guard = IfAddrsGuard(head);
-
-    let mut ipv4_by_iface: HashMap<String, String> = HashMap::new();
-    let mut link_by_iface: HashMap<String, (u64, u64, bool)> = HashMap::new();
-    let mut cursor = head;
-    while !cursor.is_null() {
-        let ifa = unsafe { &*cursor };
-        cursor = ifa.ifa_next;
-        if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
-            continue;
-        }
-        let flags = ifa.ifa_flags as i32;
-        if (flags & libc::IFF_LOOPBACK) != 0 {
-            continue;
-        }
-        let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
-            .to_string_lossy()
-            .into_owned();
-        let is_up = (flags & libc::IFF_UP) != 0 && (flags & libc::IFF_RUNNING) != 0;
-        let family = unsafe { (*ifa.ifa_addr).sa_family } as i32;
-
-        if family == libc::AF_INET && is_up {
-            let sin = unsafe { &*(ifa.ifa_addr.cast::<libc::sockaddr_in>()) };
-            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
-            if !ip.is_loopback() && !ip.is_link_local() {
-                ipv4_by_iface.entry(name.clone()).or_insert(ip.to_string());
-            }
-        } else if family == libc::AF_LINK && !ifa.ifa_data.is_null() {
-            let data = unsafe { &*(ifa.ifa_data.cast::<MacOsIfData>()) };
-            link_by_iface.insert(
-                name,
-                (
-                    u64::from(data.ifi_ibytes),
-                    u64::from(data.ifi_obytes),
-                    is_up,
-                ),
-            );
-        }
-    }
-
+    let ipv4_by_iface = read_unix_ipv4_map();
+    let link_by_iface = read_macos_iflist2_counters();
     select_primary_interface(&ipv4_by_iface, &link_by_iface)
 }
 
@@ -154,7 +130,7 @@ pub(crate) fn read_network_counters() -> NetworkRawCounters {
     select_primary_interface(&ipv4_by_iface, &link_by_iface)
 }
 
-/// 异步调用 macOS /usr/bin/networkQuality -c 执行按需网络测速并支持即时取消与显式回收。
+/// 异步调用 macOS /usr/bin/networkQuality -c 执行按需网络测速并严格限制管道内存与回收子进程。
 #[cfg(target_os = "macos")]
 pub(crate) async fn run_network_speed_test_async(
     cancel_flag: Arc<AtomicBool>,
@@ -176,14 +152,14 @@ pub(crate) async fn run_network_speed_test_async(
         message: format!("无法启动 networkQuality 测速进程：{err}"),
     })?;
 
-    let mut stdout_pipe = child
+    let stdout_pipe = child
         .stdout
         .take()
         .ok_or_else(|| DomainError::ProviderFailure {
             provider: "metrics".to_string(),
             message: "无法获取 networkQuality 标准输出管道".to_string(),
         })?;
-    let mut stderr_pipe = child
+    let stderr_pipe = child
         .stderr
         .take()
         .ok_or_else(|| DomainError::ProviderFailure {
@@ -191,37 +167,27 @@ pub(crate) async fn run_network_speed_test_async(
             message: "无法获取 networkQuality 错误输出管道".to_string(),
         })?;
 
-    let stdout_task = tokio::spawn(async move {
+    let stdout_guard = AbortOnDropGuard::new(tokio::spawn(async move {
         let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf).await;
+        let _ = stdout_pipe
+            .take(MAX_SPEED_TEST_PIPE_BYTES)
+            .read_to_end(&mut buf)
+            .await;
         buf
-    });
-    let stderr_task = tokio::spawn(async move {
+    }));
+    let stderr_guard = AbortOnDropGuard::new(tokio::spawn(async move {
         let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf).await;
+        let _ = stderr_pipe
+            .take(MAX_SPEED_TEST_PIPE_BYTES)
+            .read_to_end(&mut buf)
+            .await;
         buf
-    });
+    }));
 
-    let wait_outcome = await_speed_test_child(&mut child, &cancel_flag, &cancel_notify).await;
-    let status = match wait_outcome {
-        Ok(status) => status,
-        Err(err) => {
-            stdout_task.abort();
-            stderr_task.abort();
-            return Err(err);
-        }
-    };
-
-    let stdout_bytes =
-        match tokio::time::timeout(Duration::from_millis(DRAIN_ABORT_WAIT_MS), stdout_task).await {
-            Ok(Ok(buf)) => buf,
-            _ => Vec::new(),
-        };
-    let stderr_bytes =
-        match tokio::time::timeout(Duration::from_millis(DRAIN_ABORT_WAIT_MS), stderr_task).await {
-            Ok(Ok(buf)) => buf,
-            _ => Vec::new(),
-        };
+    let status = await_speed_test_child(&mut child, &cancel_flag, &cancel_notify).await?;
+    let drain_wait = Duration::from_millis(DRAIN_ABORT_WAIT_MS);
+    let stdout_bytes = stdout_guard.finish_or_abort(drain_wait).await;
+    let stderr_bytes = stderr_guard.finish_or_abort(drain_wait).await;
 
     if !status.success() {
         let stderr_text = String::from_utf8_lossy(&stderr_bytes);
@@ -305,6 +271,103 @@ fn speed_test_cancelled_error() -> DomainError {
     }
 }
 
+/// 在 macOS 上通过 sysctl NET_RT_IFLIST2 与 read_unaligned 读取全部非回环接口的 64 位收发字节数。
+#[cfg(target_os = "macos")]
+fn read_macos_iflist2_counters() -> HashMap<String, (u64, u64, bool)> {
+    let mut out = HashMap::new();
+    let Some(buf) = fetch_macos_iflist2_buffer() else {
+        return out;
+    };
+    let min_hdr = std::mem::size_of::<libc::if_msghdr>();
+    let hdr2_size = std::mem::size_of::<libc::if_msghdr2>();
+    let mut offset: usize = 0;
+
+    while offset.saturating_add(min_hdr) <= buf.len() {
+        let base_hdr =
+            unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<libc::if_msghdr>()) };
+        let msglen = usize::from(base_hdr.ifm_msglen);
+        if msglen == 0 || offset.saturating_add(msglen) > buf.len() {
+            break;
+        }
+        if i32::from(base_hdr.ifm_type) == libc::RTM_IFINFO2 && msglen >= hdr2_size {
+            let hdr = unsafe {
+                std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<libc::if_msghdr2>())
+            };
+            record_iflist2_entry(&hdr, &mut out);
+        }
+        offset = offset.saturating_add(msglen);
+    }
+    out
+}
+
+/// 从单个 RTM_IFINFO2 消息记录提取非回环接口名称与 64 位收发字节统计。
+#[cfg(target_os = "macos")]
+fn record_iflist2_entry(hdr: &libc::if_msghdr2, out: &mut HashMap<String, (u64, u64, bool)>) {
+    if (hdr.ifm_flags & libc::IFF_LOOPBACK) != 0 {
+        return;
+    }
+    let Some(name) = resolve_interface_name(u32::from(hdr.ifm_index)) else {
+        return;
+    };
+    let is_up = (hdr.ifm_flags & libc::IFF_UP) != 0 && (hdr.ifm_flags & libc::IFF_RUNNING) != 0;
+    out.insert(
+        name,
+        (hdr.ifm_data.ifi_ibytes, hdr.ifm_data.ifi_obytes, is_up),
+    );
+}
+
+/// 通过两次 sysctl 调用拉取 NET_RT_IFLIST2 原始路由接口字节流并支持长度动态增长重试。
+#[cfg(target_os = "macos")]
+fn fetch_macos_iflist2_buffer() -> Option<Vec<u8>> {
+    let mut mib: [libc::c_int; 6] = [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0];
+    for _ in 0..SYSCTL_IFLIST_RETRIES {
+        let mut len: usize = 0;
+        let probe = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if probe != 0 || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            buf.truncate(len);
+            return Some(buf);
+        }
+    }
+    None
+}
+
+/// 将内核接口索引号转换为 ASCII 接口名称字符串（如 en0）。
+#[cfg(target_os = "macos")]
+fn resolve_interface_name(index: u32) -> Option<String> {
+    let mut name_buf = [0 as libc::c_char; libc::IFNAMSIZ];
+    let ptr = unsafe { libc::if_indextoname(index, name_buf.as_mut_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    let name = unsafe { CStr::from_ptr(name_buf.as_ptr()) }
+        .to_string_lossy()
+        .into_owned();
+    (!name.is_empty()).then_some(name)
+}
+
 /// 按接口优先级（en0 → 物理网卡 → 非虚拟接口 → 兜底接口）选定主网络接口统计数据。
 #[cfg(unix)]
 fn select_primary_interface(
@@ -367,8 +430,8 @@ fn interface_priority(name: &str) -> u8 {
     2
 }
 
-/// 在非 macOS Unix 平台上通过 getifaddrs 收集各非回环接口的 IPv4 地址映射表。
-#[cfg(all(unix, not(target_os = "macos")))]
+/// 通过 getifaddrs 与 read_unaligned 安全收集各活跃非回环接口的 IPv4 局域网地址映射表。
+#[cfg(unix)]
 fn read_unix_ipv4_map() -> HashMap<String, String> {
     let mut out = HashMap::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -384,18 +447,36 @@ fn read_unix_ipv4_map() -> HashMap<String, String> {
             continue;
         }
         let flags = ifa.ifa_flags as i32;
-        let is_up = (flags & libc::IFF_UP) != 0 && (flags & libc::IFF_LOOPBACK) == 0;
-        let family = unsafe { (*ifa.ifa_addr).sa_family } as i32;
-        if is_up && family == libc::AF_INET {
+        let is_up = (flags & libc::IFF_UP) != 0
+            && (flags & libc::IFF_RUNNING) != 0
+            && (flags & libc::IFF_LOOPBACK) == 0;
+        let family = i32::from(unsafe { (*ifa.ifa_addr).sa_family });
+        if !is_up || family != libc::AF_INET {
+            continue;
+        }
+        if let Some(ip) = read_ipv4_from_sockaddr(ifa.ifa_addr)
+            && !ip.is_loopback()
+            && !ip.is_link_local()
+        {
             let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
                 .to_string_lossy()
                 .into_owned();
-            let sin = unsafe { &*(ifa.ifa_addr.cast::<libc::sockaddr_in>()) };
-            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
-            if !ip.is_loopback() {
-                out.entry(name).or_insert(ip.to_string());
-            }
+            out.entry(name).or_insert(ip.to_string());
         }
     }
     out
+}
+
+/// 校验地址结构长度并以 read_unaligned 安全提取 IPv4 地址避免未对齐引用未定义行为。
+#[cfg(unix)]
+fn read_ipv4_from_sockaddr(addr: *const libc::sockaddr) -> Option<Ipv4Addr> {
+    #[cfg(target_os = "macos")]
+    {
+        let sa_len = usize::from(unsafe { (*addr).sa_len });
+        if sa_len < std::mem::size_of::<libc::sockaddr_in>() {
+            return None;
+        }
+    }
+    let sin = unsafe { std::ptr::read_unaligned(addr.cast::<libc::sockaddr_in>()) };
+    Some(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)))
 }

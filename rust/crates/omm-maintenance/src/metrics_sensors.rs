@@ -1,5 +1,7 @@
-//! 操作系统底层 CPU 时间片、系统运行时长、物理内存统计与启动盘 SMART 状态探测模块。
+//! 操作系统底层 CPU 时间片、系统运行时长、物理内存统计与启动盘物理整盘 SMART 状态探测模块。
 
+#[cfg(target_os = "macos")]
+use std::collections::HashSet;
 #[cfg(target_os = "macos")]
 use std::ffi::CString;
 #[cfg(target_os = "macos")]
@@ -15,7 +17,9 @@ use crate::metrics_parsers::CpuCoreTicks;
 #[cfg(not(target_os = "macos"))]
 use crate::metrics_parsers::parse_proc_stat_ticks;
 #[cfg(target_os = "macos")]
-use crate::metrics_parsers::{classify_macos_pressure_level, parse_diskutil_smart_status};
+use crate::metrics_parsers::{
+    classify_macos_pressure_level, extract_physical_whole_disk_id, parse_diskutil_smart_status,
+};
 
 #[cfg(target_os = "macos")]
 const DEFAULT_PAGE_SIZE: u64 = 16_384; // macOS Apple Silicon 默认内存页大小字节数
@@ -23,6 +27,8 @@ const DEFAULT_PAGE_SIZE: u64 = 16_384; // macOS Apple Silicon 默认内存页大
 const DISKUTIL_BIN: &str = "/usr/sbin/diskutil"; // macOS 磁盘信息与 SMART 探测命令行绝对路径
 #[cfg(target_os = "macos")]
 const DISKUTIL_SMART_TIMEOUT: Duration = Duration::from_secs(2); // SMART 状态查询有界超时时间
+#[cfg(target_os = "macos")]
+const MAX_SMART_DISK_HOPS: usize = 2; // 沿 APFS 快照/容器追溯物理整盘的最大跳转次数
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
@@ -101,7 +107,7 @@ pub(crate) fn read_cpu_core_ticks() -> Vec<CpuCoreTicks> {
             &mut info_count,
         )
     };
-    if kr != libc::KERN_SUCCESS || info_ptr.is_null() || cpu_count == 0 {
+    if kr != libc::KERN_SUCCESS || info_ptr.is_null() {
         return Vec::new();
     }
 
@@ -111,6 +117,9 @@ pub(crate) fn read_cpu_core_ticks() -> Vec<CpuCoreTicks> {
         size: vm_size as libc::vm_size_t,
     };
 
+    if cpu_count == 0 {
+        return Vec::new();
+    }
     let expected_len = (cpu_count as usize).saturating_mul(libc::CPU_STATE_MAX as usize);
     if (info_count as usize) < expected_len {
         return Vec::new();
@@ -142,21 +151,10 @@ pub(crate) fn read_cpu_core_ticks() -> Vec<CpuCoreTicks> {
 /// 读取 macOS 内核 kern.boottime 并换算系统运行时长秒数。
 #[cfg(target_os = "macos")]
 pub(crate) fn read_system_uptime_secs() -> u64 {
-    let Ok(name) = CString::new("kern.boottime") else {
+    let Some(boottime) = read_sysctl_pod::<libc::timeval>("kern.boottime") else {
         return 0;
     };
-    let mut boottime: libc::timeval = unsafe { std::mem::zeroed() };
-    let mut size = std::mem::size_of::<libc::timeval>();
-    let rc = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            (&mut boottime as *mut libc::timeval).cast::<libc::c_void>(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 || boottime.tv_sec <= 0 {
+    if boottime.tv_sec <= 0 {
         return 0;
     }
     let now_secs = SystemTime::now()
@@ -184,7 +182,7 @@ pub(crate) fn read_system_uptime_secs() -> u64 {
 /// 通过 macOS Mach host_statistics64 与 sysctl 零子进程采集详细物理内存与压力指标。
 #[cfg(target_os = "macos")]
 pub(crate) fn read_detailed_memory_metrics() -> MemoryMetricsSnapshot {
-    let total_bytes = read_sysctl_u64("hw.memsize").unwrap_or(0);
+    let total_bytes = read_sysctl_pod::<u64>("hw.memsize").unwrap_or(0);
     let page_size = read_macos_page_size();
     let host = MachHostPortGuard::current();
     let mut vm_stat: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
@@ -219,8 +217,12 @@ pub(crate) fn read_detailed_memory_metrics() -> MemoryMetricsSnapshot {
         (0, 0, 0, 0)
     };
 
-    let swap_used_bytes = read_macos_swap_used_bytes();
-    let pressure = read_macos_memory_pressure();
+    let swap_used_bytes = read_sysctl_pod::<libc::xsw_usage>("vm.swapusage")
+        .map(|usage| usage.xsu_used)
+        .unwrap_or(0);
+    let pressure = read_sysctl_pod::<i32>("kern.memorystatus_vm_pressure_level")
+        .map(classify_macos_pressure_level)
+        .unwrap_or(MemoryPressureLevel::Unknown);
 
     MemoryMetricsSnapshot {
         total_bytes,
@@ -297,20 +299,35 @@ pub(crate) fn read_detailed_memory_metrics() -> MemoryMetricsSnapshot {
     }
 }
 
-/// 在 macOS 上通过 diskutil info / 有界超时探测启动卷 SMART 健康状态。
+/// 在 macOS 上探测启动卷 SMART 状态，若 APFS 密封快照缺失该字段则追溯至底层物理整盘重试。
 #[cfg(target_os = "macos")]
 pub(crate) fn probe_startup_disk_smart_status() -> SmartHealthStatus {
-    let Ok(output) = run_command_output_sync(
-        Path::new(DISKUTIL_BIN),
-        &["info", "/"],
-        DISKUTIL_SMART_TIMEOUT,
-    ) else {
+    let Some(mut current_output) = run_diskutil_info("/") else {
         return SmartHealthStatus::Unknown;
     };
-    if !output.status.success() {
-        return SmartHealthStatus::Unknown;
+    let direct = parse_diskutil_smart_status(&current_output);
+    if direct != SmartHealthStatus::Unknown {
+        return direct;
     }
-    parse_diskutil_smart_status(&String::from_utf8_lossy(&output.stdout))
+
+    let mut visited = HashSet::new();
+    for _ in 0..MAX_SMART_DISK_HOPS {
+        let Some(disk_id) = extract_physical_whole_disk_id(&current_output) else {
+            break;
+        };
+        if !visited.insert(disk_id.clone()) {
+            break;
+        }
+        let Some(next_output) = run_diskutil_info(&disk_id) else {
+            break;
+        };
+        let status = parse_diskutil_smart_status(&next_output);
+        if status != SmartHealthStatus::Unknown {
+            return status;
+        }
+        current_output = next_output;
+    }
+    SmartHealthStatus::Unknown
 }
 
 /// 在非 macOS 平台上优雅返回不支持 SMART 探测状态。
@@ -319,66 +336,38 @@ pub(crate) fn probe_startup_disk_smart_status() -> SmartHealthStatus {
     SmartHealthStatus::Unsupported
 }
 
-/// 在 macOS 上通过 sysctlbyname 读取 64 位无符号整数内核参数。
+/// 以有界超时执行 diskutil info <target> 并返回标准输出文本。
 #[cfg(target_os = "macos")]
-fn read_sysctl_u64(key: &str) -> Option<u64> {
+fn run_diskutil_info(target: &str) -> Option<String> {
+    let output = run_command_output_sync(
+        Path::new(DISKUTIL_BIN),
+        &["info", target],
+        DISKUTIL_SMART_TIMEOUT,
+    )
+    .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// 在 macOS 上通过 sysctlbyname 安全读取定长 POD 内核结构并严格校验返回字节数。
+#[cfg(target_os = "macos")]
+fn read_sysctl_pod<T: Copy>(key: &str) -> Option<T> {
     let c_key = CString::new(key).ok()?;
-    let mut val: u64 = 0;
-    let mut size = std::mem::size_of::<u64>();
+    let expected = std::mem::size_of::<T>();
+    let mut val: T = unsafe { std::mem::zeroed() };
+    let mut size = expected;
     let rc = unsafe {
         libc::sysctlbyname(
             c_key.as_ptr(),
-            (&mut val as *mut u64).cast::<libc::c_void>(),
+            (&mut val as *mut T).cast::<libc::c_void>(),
             &mut size,
             std::ptr::null_mut(),
             0,
         )
     };
-    (rc == 0).then_some(val)
-}
-
-/// 在 macOS 上读取 vm.swapusage 内核结构获取已用交换空间字节数。
-#[cfg(target_os = "macos")]
-fn read_macos_swap_used_bytes() -> u64 {
-    let Ok(c_key) = CString::new("vm.swapusage") else {
-        return 0;
-    };
-    let mut swap: libc::xsw_usage = unsafe { std::mem::zeroed() };
-    let mut size = std::mem::size_of::<libc::xsw_usage>();
-    let rc = unsafe {
-        libc::sysctlbyname(
-            c_key.as_ptr(),
-            (&mut swap as *mut libc::xsw_usage).cast::<libc::c_void>(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc == 0 { swap.xsu_used } else { 0 }
-}
-
-/// 在 macOS 上读取 kern.memorystatus_vm_pressure_level 获取当前内存压力等级。
-#[cfg(target_os = "macos")]
-fn read_macos_memory_pressure() -> MemoryPressureLevel {
-    let Ok(c_key) = CString::new("kern.memorystatus_vm_pressure_level") else {
-        return MemoryPressureLevel::Unknown;
-    };
-    let mut level: i32 = 0;
-    let mut size = std::mem::size_of::<i32>();
-    let rc = unsafe {
-        libc::sysctlbyname(
-            c_key.as_ptr(),
-            (&mut level as *mut i32).cast::<libc::c_void>(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc == 0 {
-        classify_macos_pressure_level(level)
-    } else {
-        MemoryPressureLevel::Unknown
-    }
+    (rc == 0 && size == expected).then_some(val)
 }
 
 /// 读取当前 macOS 宿主机的虚拟内存页大小字节数。

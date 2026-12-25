@@ -19,11 +19,12 @@ use omm_scanner::now_epoch_secs;
 use tokio::sync::Notify;
 
 use crate::memory_disk::{probe_apfs_purgeable_bytes, read_unix_statvfs};
-use crate::metrics_iokit::{read_battery_dictionary, read_thermal_sensors};
+use crate::metrics_hardware_parsers::{ThermalSensorReadings, normalize_battery_snapshot};
+use crate::metrics_iokit::{HidThermalClient, read_battery_dictionary};
 use crate::metrics_network::{read_network_counters, run_network_speed_test_async};
 use crate::metrics_parsers::{
-    CpuCoreTicks, ThermalSensorReadings, compute_network_rate_bytes_per_sec,
-    compute_per_core_cpu_usage, normalize_battery_snapshot, select_top_consumers,
+    CpuCoreTicks, compute_network_rate_bytes_per_sec, compute_per_core_cpu_usage,
+    select_top_consumers,
 };
 use crate::metrics_sensors::{
     probe_startup_disk_smart_status, read_cpu_core_ticks, read_detailed_memory_metrics,
@@ -63,6 +64,7 @@ pub struct SystemMetricsSampler {
     cached_smart: Option<(SmartHealthStatus, Instant)>,
     cached_purgeable: Option<(u64, Instant)>,
     cached_trash_bytes: Option<(u64, Instant)>,
+    thermal_client: HidThermalClient,
     startup_volume_name: String,
 }
 
@@ -82,6 +84,7 @@ impl SystemMetricsSampler {
             cached_smart: None,
             cached_purgeable: None,
             cached_trash_bytes: None,
+            thermal_client: HidThermalClient::new(),
             startup_volume_name: resolve_startup_disk_name(Path::new(VOLUMES_ROOT)),
         }
     }
@@ -91,7 +94,7 @@ impl SystemMetricsSampler {
         let now = Instant::now();
         let active = mode == MetricsSamplingMode::ActivePopover;
         let thermals = if active {
-            read_thermal_sensors()
+            self.thermal_client.read_thermals()
         } else {
             ThermalSensorReadings::default()
         };
@@ -105,12 +108,12 @@ impl SystemMetricsSampler {
             dict.hid_battery_temp_celsius = thermals.battery_celsius;
         }
         let battery = normalize_battery_snapshot(raw_battery);
-        let trash_total_bytes = self.sample_trash_bytes(now, active);
         let external_devices = if active {
             discover_external_disk_metrics()
         } else {
             Vec::new()
         };
+        let trash_total_bytes = self.sample_trash_bytes(now, active, &external_devices);
 
         SystemMetricsSnapshot {
             mode,
@@ -240,8 +243,13 @@ impl SystemMetricsSampler {
         fresh
     }
 
-    /// 在面板活跃模式且缓存过期时统计 ~/.Trash 占用体积，后台模式直接复用缓存以保持毫秒级响应。
-    fn sample_trash_bytes(&mut self, now: Instant, active: bool) -> u64 {
+    /// 在面板活跃模式且缓存过期时聚合 ~/.Trash 与外置卷 .Trashes/<uid> 总占用，后台模式直接复用缓存。
+    fn sample_trash_bytes(
+        &mut self,
+        now: Instant,
+        active: bool,
+        external_devices: &[ExternalDeviceMetric],
+    ) -> u64 {
         if let Some((bytes, cached_at)) = self.cached_trash_bytes
             && (!active || now.saturating_duration_since(cached_at) < TRASH_CACHE_TTL)
         {
@@ -250,9 +258,14 @@ impl SystemMetricsSampler {
         if !active {
             return 0;
         }
-        let fresh = resolve_user_trash_dir()
-            .map(|dir| calculate_trash_size_in(&dir))
-            .unwrap_or(0);
+        let home_trash = resolve_user_trash_dir();
+        let uid = current_effective_uid();
+        let external_trashes: Vec<PathBuf> = external_devices
+            .iter()
+            .filter_map(|dev| dev.mount_path.as_deref())
+            .map(|mount| Path::new(mount).join(".Trashes").join(uid.to_string()))
+            .collect();
+        let fresh = calculate_multi_volume_trash_bytes(home_trash.as_deref(), &external_trashes);
         self.cached_trash_bytes = Some((fresh, now));
         fresh
     }
@@ -295,19 +308,74 @@ pub async fn run_network_speed_test(
 
 /// 有界统计指定废纸篓目录内的文件占用总字节数，遇到权限不足或无 FDA 时优雅返回零。
 pub fn calculate_trash_size_in(trash_dir: &Path) -> u64 {
+    let mut visited: usize = 0;
+    accumulate_trash_dir_bytes(trash_dir, &mut visited)
+}
+
+/// 在共享有界条目预算下聚合主卷 ~/.Trash 与各已挂载外置卷 .Trashes/<uid> 的总字节数。
+pub fn calculate_multi_volume_trash_bytes(
+    home_trash: Option<&Path>,
+    external_trash_dirs: &[PathBuf],
+) -> u64 {
+    let mut visited: usize = 0;
+    let mut total: u64 = 0;
+    if let Some(dir) = home_trash {
+        total = total.saturating_add(accumulate_trash_dir_bytes(dir, &mut visited));
+    }
+    for dir in external_trash_dirs {
+        if visited >= MAX_TRASH_WALK_ENTRIES {
+            break;
+        }
+        total = total.saturating_add(accumulate_trash_dir_bytes(dir, &mut visited));
+    }
+    total
+}
+
+/// 枚举指定卷根目录下合法非符号链接外置卷对应的 .Trashes/<uid> 候选目录路径。
+pub fn collect_external_trash_dirs_in(volumes_root: &Path, uid: u32) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(volumes_root) else {
+        return Vec::new();
+    };
+    let uid_str = uid.to_string();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+
+    let mut trash_dirs = Vec::new();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let candidate = path.join(".Trashes").join(&uid_str);
+        if candidate.is_dir() {
+            trash_dirs.push(candidate);
+        }
+    }
+    trash_dirs
+}
+
+/// 遍历单个废纸篓目录并累加普通文件字节数（跳过符号链接与无权访问条目）。
+fn accumulate_trash_dir_bytes(trash_dir: &Path, visited: &mut usize) -> u64 {
     let mut stack = vec![trash_dir.to_path_buf()];
     let mut total_bytes: u64 = 0;
-    let mut visited: usize = 0;
 
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            if visited >= MAX_TRASH_WALK_ENTRIES {
+            if *visited >= MAX_TRASH_WALK_ENTRIES {
                 return total_bytes;
             }
-            visited += 1;
+            *visited += 1;
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
@@ -429,4 +497,16 @@ fn is_writable_non_virtual_mount(_path: &Path) -> bool {
 fn resolve_user_trash_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join(".Trash"))
+}
+
+/// 获取当前进程的有效用户标识（UID）以定位外置卷 .Trashes/<uid> 子目录。
+#[cfg(unix)]
+fn current_effective_uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+/// 非 Unix 平台返回零 UID 占位值以保证跨平台编译兼容。
+#[cfg(not(unix))]
+fn current_effective_uid() -> u32 {
+    0
 }

@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use omm_domain::{MemoryPressureLevel, MetricsSamplingMode, ProcessSample, SmartHealthStatus};
 use omm_maintenance::{
-    CpuCoreTicks, RawBatteryDictionary, SystemMetricsSampler, calculate_trash_size_in,
-    classify_macos_pressure_level, classify_thermal_sensors, compute_cpu_delta_percent,
-    compute_network_rate_bytes_per_sec, compute_per_core_cpu_usage,
-    discover_external_disk_metrics_in, normalize_battery_snapshot, parse_diskutil_smart_status,
+    CpuCoreTicks, RawBatteryDictionary, SystemMetricsSampler, calculate_multi_volume_trash_bytes,
+    calculate_trash_size_in, classify_macos_pressure_level, classify_thermal_sensors,
+    collect_external_trash_dirs_in, compute_cpu_delta_percent, compute_network_rate_bytes_per_sec,
+    compute_per_core_cpu_usage, discover_external_disk_metrics_in, extract_physical_whole_disk_id,
+    normalize_battery_snapshot, normalize_whole_disk_identifier, parse_diskutil_smart_status,
     parse_network_quality_json, parse_proc_net_dev, parse_proc_stat_ticks,
     sample_system_metrics_async, select_top_consumers,
 };
@@ -104,17 +105,34 @@ fn parse_network_quality_json_handles_standard_sequential_and_invalid_payloads()
 
     assert!(parse_network_quality_json("{invalid json", 100, 0).is_err());
     assert!(parse_network_quality_json(r#"{"dl_throughput": 100}"#, 100, 0).is_err());
+
+    let error_payload = r#"{
+        "error_domain": "NSURLErrorDomain",
+        "error_code": -1009,
+        "dl_throughput": 0,
+        "ul_throughput": 0
+    }"#;
+    let err = parse_network_quality_json(error_payload, 250, 1_766_550_020);
+    assert!(err.as_ref().is_err_and(|e| {
+        let msg = e.to_string();
+        msg.contains("NSURLErrorDomain") && msg.contains("-1009")
+    }));
     Ok(())
 }
 
-/// 验证 diskutil info SMART 健康状态解析涵盖 Verified、Failing、Unsupported 与 Unknown。
+/// 验证 diskutil info SMART 健康状态解析与 APFS 密封快照物理整盘标识追溯。
 #[test]
-fn parse_diskutil_smart_status_covers_all_variants() {
+fn parse_diskutil_smart_status_and_apfs_physical_store_resolution() {
     let verified =
         "   Volume Name:               Macintosh HD\n   SMART Status:              Verified\n";
     let failing = "   SMART Status:              Failing\n";
     let unsupported = "   SMART Status:              Not Supported\n";
-    let missing = "   Volume Name:               External\n";
+    let sealed_snapshot = "\
+   Device Identifier:         disk3s3s1\n\
+   Part of Whole:             disk3\n\
+   APFS Container:            disk3\n\
+   APFS Physical Store:       disk0s2\n";
+    let part_only = "   Device Identifier:         disk3s1\n   Part of Whole:             disk3\n";
 
     assert_eq!(
         parse_diskutil_smart_status(verified),
@@ -129,9 +147,23 @@ fn parse_diskutil_smart_status_covers_all_variants() {
         SmartHealthStatus::Unsupported
     );
     assert_eq!(
-        parse_diskutil_smart_status(missing),
+        parse_diskutil_smart_status(sealed_snapshot),
         SmartHealthStatus::Unknown
     );
+    assert_eq!(
+        extract_physical_whole_disk_id(sealed_snapshot).as_deref(),
+        Some("disk0")
+    );
+    assert_eq!(
+        extract_physical_whole_disk_id(part_only).as_deref(),
+        Some("disk3")
+    );
+    assert_eq!(
+        normalize_whole_disk_identifier("/dev/disk2s1").as_deref(),
+        Some("disk2")
+    );
+    assert!(normalize_whole_disk_identifier("--all").is_none());
+    assert!(normalize_whole_disk_identifier("../disk0").is_none());
 }
 
 /// 验证电池快照归一化在台式 Mac 无电池场景、Apple Silicon 笔记本与老化电池场景下的精确输出。
@@ -172,6 +204,15 @@ fn normalize_battery_snapshot_handles_desktop_unavailable_and_laptop_metrics() {
     assert_eq!(laptop.time_remaining_mins, Some(245));
     assert_eq!(laptop.condition.as_deref(), Some("Normal"));
 
+    let cold = normalize_battery_snapshot(Some(RawBatteryDictionary {
+        battery_installed: Some(true),
+        current_capacity: Some(60),
+        max_capacity: Some(100),
+        temperature_raw: Some(2_932),
+        ..Default::default()
+    }));
+    assert_eq!(cold.temperature_celsius, Some(20.05));
+
     let aged = normalize_battery_snapshot(Some(RawBatteryDictionary {
         battery_installed: Some(true),
         current_capacity: Some(50),
@@ -184,9 +225,40 @@ fn normalize_battery_snapshot_handles_desktop_unavailable_and_laptop_metrics() {
         ..Default::default()
     }));
     assert!(aged.is_available);
-    assert_eq!(aged.temperature_celsius, Some(30.5));
+    assert_eq!(aged.temperature_celsius, Some(32.05));
     assert!(aged.time_remaining_mins.is_none());
     assert_eq!(aged.condition.as_deref(), Some("Service Recommended"));
+
+    let overheating = normalize_battery_snapshot(Some(RawBatteryDictionary {
+        battery_installed: Some(true),
+        current_capacity: Some(90),
+        max_capacity: Some(100),
+        temperature_raw: Some(3_282),
+        ..Default::default()
+    }));
+    assert_eq!(overheating.temperature_celsius, Some(55.05));
+
+    let centi_kelvin = normalize_battery_snapshot(Some(RawBatteryDictionary {
+        battery_installed: Some(true),
+        current_capacity: Some(90),
+        max_capacity: Some(100),
+        temperature_raw: Some(30_315),
+        ..Default::default()
+    }));
+    assert_eq!(centi_kelvin.temperature_celsius, Some(30.0));
+
+    let invalid_raw_falls_back_to_hid = normalize_battery_snapshot(Some(RawBatteryDictionary {
+        battery_installed: Some(true),
+        current_capacity: Some(70),
+        max_capacity: Some(100),
+        temperature_raw: Some(9_999),
+        hid_battery_temp_celsius: Some(34.2),
+        ..Default::default()
+    }));
+    assert_eq!(
+        invalid_raw_falls_back_to_hid.temperature_celsius,
+        Some(34.2)
+    );
 }
 
 /// 验证 Apple Silicon 温度传感器分类汇总、离群值过滤、压力等级与 Linux proc 解析器。
@@ -282,7 +354,8 @@ fn select_top_consumers_trash_size_and_external_disks_in_sandbox() -> TestResult
     assert_eq!(calculate_trash_size_in(&trash), 5120);
 
     let volumes = root.join("Volumes");
-    fs::create_dir_all(volumes.join("MySSD"))?;
+    fs::create_dir_all(volumes.join("MySSD/.Trashes/501"))?;
+    fs::write(volumes.join("MySSD/.Trashes/501/ext.bin"), vec![3u8; 2048])?;
     fs::create_dir_all(volumes.join(".HiddenVol"))?;
     fs::create_dir_all(volumes.join("Preboot"))?;
     let found = discover_external_disk_metrics_in(&volumes, false);
@@ -290,6 +363,11 @@ fn select_top_consumers_trash_size_and_external_disks_in_sandbox() -> TestResult
     assert_eq!(found[0].name, "MySSD");
     assert_eq!(found[0].kind, "external_disk");
     assert!(found[0].total_bytes.is_some_and(|b| b > 0));
+
+    let ext_trashes = collect_external_trash_dirs_in(&volumes, 501);
+    assert_eq!(ext_trashes.len(), 1);
+    let combined_trash = calculate_multi_volume_trash_bytes(Some(&trash), &ext_trashes);
+    assert_eq!(combined_trash, 5120 + 2048);
     Ok(())
 }
 

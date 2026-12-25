@@ -34,16 +34,19 @@ public struct MacOSHardwareOverlay: Sendable, Equatable {
   public let wifi: WifiTelemetryOverlay?
   public let externalDisks: [ExternalDeviceMetric]
   public let bluetoothDevices: [ExternalDeviceMetric]
+  public let hasAuthoritativeDiskList: Bool
 
   /// 初始化原生 macOS 硬件增量覆盖快照。
   public init(
     wifi: WifiTelemetryOverlay? = nil,
     externalDisks: [ExternalDeviceMetric] = [],
-    bluetoothDevices: [ExternalDeviceMetric] = []
+    bluetoothDevices: [ExternalDeviceMetric] = [],
+    hasAuthoritativeDiskList: Bool = false
   ) {
     self.wifi = wifi
     self.externalDisks = externalDisks
     self.bluetoothDevices = bluetoothDevices
+    self.hasAuthoritativeDiskList = hasAuthoritativeDiskList
   }
 }
 
@@ -68,14 +71,20 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
   public func collect(mode: MetricsSamplingMode) -> MacOSHardwareOverlay {
     let wifi = collectWifiOverlay()
     guard mode == .activePopover else {
-      return MacOSHardwareOverlay(wifi: wifi, externalDisks: [], bluetoothDevices: [])
+      return MacOSHardwareOverlay(
+        wifi: wifi,
+        externalDisks: [],
+        bluetoothDevices: [],
+        hasAuthoritativeDiskList: false
+      )
     }
     let externalDisks = collectExternalDisks()
     let bluetoothDevices = collectBluetoothBatteryDevices()
     return MacOSHardwareOverlay(
       wifi: wifi,
       externalDisks: externalDisks,
-      bluetoothDevices: bluetoothDevices
+      bluetoothDevices: bluetoothDevices,
+      hasAuthoritativeDiskList: true
     )
   }
 
@@ -88,7 +97,8 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
     let mergedDevices = mergeExternalDevices(
       base: snapshot.externalDevices,
       disks: overlay.externalDisks,
-      bluetooth: overlay.bluetoothDevices
+      bluetooth: overlay.bluetoothDevices,
+      authoritativeDisks: overlay.hasAuthoritativeDiskList
     )
     return SystemMetricsSnapshot(
       mode: snapshot.mode,
@@ -300,7 +310,7 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
     }
     var iterator: io_iterator_t = 0
     let status = IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator)
-    guard status == KERN_SUCCESS else {
+    guard status == KERN_SUCCESS, iterator != 0 else {
       return []
     }
     defer { IOObjectRelease(iterator) }
@@ -352,39 +362,41 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
     )
   }
 
-  /// 按挂载路径与设备唯一标识无重复合并 Rust 外置磁盘、DiskArbitration 增强卷及蓝牙外设列表。
+  /// 按挂载路径与设备唯一标识合并外置磁盘与蓝牙外设，并在权威 DiskArbitration 生效时剔除被过滤卷。
   private static func mergeExternalDevices(
     base: [ExternalDeviceMetric],
     disks: [ExternalDeviceMetric],
-    bluetooth: [ExternalDeviceMetric]
+    bluetooth: [ExternalDeviceMetric],
+    authoritativeDisks: Bool
   ) -> [ExternalDeviceMetric] {
-    var byMountPath: [String: ExternalDeviceMetric] = [:]
+    var baseDisksByPath: [String: ExternalDeviceMetric] = [:]
     var nonDiskDevices: [ExternalDeviceMetric] = []
     for item in base {
       if item.kind == ExternalDeviceMetric.externalDiskKind, let path = item.mountPath {
-        byMountPath[path] = item
+        baseDisksByPath[path] = item
       } else {
         nonDiskDevices.append(item)
       }
     }
+
+    var resolvedDisksByPath: [String: ExternalDeviceMetric] =
+      authoritativeDisks ? [:] : baseDisksByPath
     for disk in disks {
       guard let path = disk.mountPath else { continue }
-      if let existing = byMountPath[path] {
-        byMountPath[path] = ExternalDeviceMetric(
-          id: existing.id,
-          name: disk.name.isEmpty ? existing.name : disk.name,
-          kind: ExternalDeviceMetric.externalDiskKind,
-          totalBytes: disk.totalBytes ?? existing.totalBytes,
-          availableBytes: disk.availableBytes ?? existing.availableBytes,
-          batteryPercent: nil,
-          mountPath: path,
-          isEjectable: disk.isEjectable || existing.isEjectable
-        )
-      } else {
-        byMountPath[path] = disk
-      }
+      let existing = baseDisksByPath[path]
+      resolvedDisksByPath[path] = ExternalDeviceMetric(
+        id: existing?.id ?? disk.id,
+        name: disk.name.isEmpty ? (existing?.name ?? disk.name) : disk.name,
+        kind: ExternalDeviceMetric.externalDiskKind,
+        totalBytes: disk.totalBytes ?? existing?.totalBytes,
+        availableBytes: disk.availableBytes ?? existing?.availableBytes,
+        batteryPercent: nil,
+        mountPath: path,
+        isEjectable: disk.isEjectable
+      )
     }
-    var merged = byMountPath.values.sorted {
+
+    var merged = resolvedDisksByPath.values.sorted {
       $0.name.localizedStandardCompare($1.name) == .orderedAscending
     }
     var seenIDs = Set(merged.map(\.id))

@@ -44,7 +44,8 @@ impl OhMyMacEngine {
         operation_id: Option<String>,
     ) -> Result<NetworkSpeedTestResult, DomainError> {
         let op_id = operation_id
-            .filter(|id| !id.trim().is_empty())
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
             .unwrap_or_else(next_speed_test_operation_id);
         let cancel_signal = self.register_cancellation(&op_id);
         let cancel_flag = Arc::new(AtomicBool::new(cancel_signal.is_cancelled()));
