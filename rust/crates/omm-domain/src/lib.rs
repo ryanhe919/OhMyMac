@@ -6,6 +6,7 @@ mod error;
 mod extensions;
 mod maintenance;
 mod metrics;
+mod privacy;
 mod processes;
 mod safety;
 mod shredder;
@@ -38,6 +39,10 @@ pub use metrics::{
     BatteryMetricsSnapshot, CpuMetricsSnapshot, DiskMetricsSnapshot, ExternalDeviceMetric,
     MemoryMetricsSnapshot, MemoryPressureLevel, MetricsSamplingMode, NetworkMetricsSnapshot,
     NetworkSpeedTestResult, SmartHealthStatus, SystemMetricsSnapshot, TopConsumerEntry,
+};
+pub use privacy::{
+    BrowserKind, PrivacyCategory, PrivacyCleanOutcome, PrivacyCleanReport, PrivacyFinding,
+    PrivacyScanReport, cookie_host_matches_whitelist, normalize_cookie_domain,
 };
 pub use processes::{
     BackgroundItemKind, GlobalStartupInventory, GlobalStartupItem, ProcessActionResult,

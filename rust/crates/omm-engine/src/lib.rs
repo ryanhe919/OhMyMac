@@ -13,6 +13,7 @@ mod maintenance;
 mod mas;
 mod metrics;
 mod persistence;
+mod privacy;
 mod process_exec;
 mod shredder;
 mod similar_images;
@@ -44,7 +45,8 @@ use omm_cleanup::DeepCleanupService;
 use omm_domain::{
     AppStorageBreakdown, CleanupActionOutcome, CleanupActionRequest, CleanupConfig,
     CleanupScanReport, CoreHealthInfo, DomainError, GlobalSpaceReport, InstallSource,
-    LaunchItemRecord, ScanProgressEvent, SmartCareReport, SoftwareItem, SoftwareProvider,
+    LaunchItemRecord, PrivacyScanReport, ScanProgressEvent, SmartCareReport, SoftwareItem,
+    SoftwareProvider,
 };
 use omm_extensions::ExtensionsService;
 use omm_maintenance::{MaintenanceService, SystemMetricsSampler};
@@ -64,6 +66,7 @@ pub struct OhMyMacEngine {
     storage: InMemorySoftwareStore,
     persistent_store: Arc<SqliteStorage>,
     last_smart_care: RwLock<Option<SmartCareReport>>,
+    last_privacy_scan: RwLock<Option<PrivacyScanReport>>,
     space_lens_session: RwLock<Option<SpaceTreeIndex>>,
     started_at: Instant,
     cancellations: Mutex<HashMap<String, Arc<CancellationSignal>>>,
@@ -90,6 +93,7 @@ impl OhMyMacEngine {
             storage: InMemorySoftwareStore::default(),
             persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
             last_smart_care: RwLock::new(None),
+            last_privacy_scan: RwLock::new(None),
             space_lens_session: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),
@@ -135,6 +139,7 @@ impl OhMyMacEngine {
             storage: InMemorySoftwareStore::default(),
             persistent_store,
             last_smart_care: RwLock::new(None),
+            last_privacy_scan: RwLock::new(None),
             space_lens_session: RwLock::new(None),
             started_at: Instant::now(),
             cancellations: Mutex::new(HashMap::new()),

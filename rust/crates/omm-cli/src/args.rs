@@ -93,6 +93,11 @@ pub enum Command {
     SimilarImages(SimilarImagesArgs),
     /// Sample live hardware and system telemetry (disk, RAM, CPU, network, battery, external devices)
     Metrics(MetricsArgs),
+    /// Scan and clean browser privacy traces, system recent items, Wi-Fi history, and Cookie whitelist
+    Privacy {
+        #[command(subcommand)]
+        action: PrivacyCommand,
+    },
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -314,4 +319,46 @@ pub struct MetricsArgs {
     /// Run an on-demand macOS networkQuality speed test instead of telemetry snapshot
     #[arg(long)]
     pub speed_test: bool,
+}
+
+/// 隐私痕迹清理与 Cookie 白名单管理子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum PrivacyCommand {
+    /// Scan browser privacy traces, system recent items (.sfl3), and preferred Wi-Fi history
+    Scan,
+    /// Clean selected privacy finding IDs (supports --dry-run and protects running browsers & whitelisted cookies)
+    Clean(PrivacyCleanArgs),
+    /// Manage persisted Cookie whitelist domains protected from cleanup
+    Whitelist {
+        #[command(subcommand)]
+        action: PrivacyWhitelistCommand,
+    },
+}
+
+/// 隐私痕迹清理子命令参数集合。
+#[derive(Debug, Args)]
+pub struct PrivacyCleanArgs {
+    /// One or more privacy finding IDs returned by `omm privacy scan` (repeatable or comma-separated)
+    #[arg(long = "ids", alias = "id", value_delimiter = ',', required = true)]
+    pub ids: Vec<String>,
+    /// Preview cleanup impact without modifying files, SQLite databases, or Wi-Fi settings
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// 持久化 Cookie 站点白名单子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum PrivacyWhitelistCommand {
+    /// List all persisted Cookie whitelist domains
+    List,
+    /// Add a normalized domain to the persisted Cookie whitelist
+    Add {
+        /// Domain name to protect (e.g. github.com, google.com)
+        domain: String,
+    },
+    /// Remove a domain from the persisted Cookie whitelist
+    Remove {
+        /// Domain name to remove from protection
+        domain: String,
+    },
 }

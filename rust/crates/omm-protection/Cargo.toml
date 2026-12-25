@@ -1,0 +1,15 @@
+[package]
+name = "omm-protection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omm-domain.workspace = true
+omm-scanner.workspace = true
+plist.workspace = true
+rusqlite.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
