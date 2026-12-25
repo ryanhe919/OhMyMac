@@ -11,6 +11,7 @@ mod malware;
 mod metrics;
 mod privacy;
 mod processes;
+mod realtime_protection;
 mod remote_cloud;
 mod safety;
 mod shredder;
@@ -68,6 +69,14 @@ pub use privacy::{
 pub use processes::{
     BackgroundItemKind, GlobalStartupInventory, GlobalStartupItem, ProcessActionResult,
     ProcessSample, ProcessSignalKind, ProcessSnapshot,
+};
+pub use realtime_protection::{
+    DEFAULT_REALTIME_DEBOUNCE_MS, DEFAULT_REALTIME_MAX_FILES_PER_SEC, IncrementalCacheEntry,
+    IncrementalScanReport, IncrementalScanRequest, MAX_REALTIME_DEBOUNCE_MS,
+    MAX_REALTIME_EXCLUDED_DIR_NAMES, MAX_REALTIME_MAX_FILES_PER_SEC, MAX_REALTIME_WATCH_PATHS,
+    MIN_REALTIME_DEBOUNCE_MS, MIN_REALTIME_MAX_FILES_PER_SEC, PeriodicScanFrequency,
+    RealtimeAlertSource, RealtimeMalwareAlert, RealtimeProtectionConfig, RealtimeProtectionStatus,
+    validate_excluded_dir_name, validate_watch_path,
 };
 pub use remote_cloud::{
     DEFAULT_REMOTE_CLOUD_LARGE_BYTES, DEFAULT_REMOTE_CLOUD_MAX_ITEMS,

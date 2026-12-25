@@ -19,6 +19,7 @@ public struct MacSettingsView: View {
   @State private var localization: LocalizationStore
   @State private var menuBarPreferences: MenuBarPreferences
   @State private var privilegedHelperManager: PrivilegedHelperManager
+  @State private var realtimeCoordinator: RealtimeProtectionCoordinator?
   private let engine: (any OhMyMacEngineProtocol)?
   private let health: CoreHealthInfo?
   private let hasActiveOperations: @MainActor () -> Bool
@@ -34,9 +35,13 @@ public struct MacSettingsView: View {
     localization: LocalizationStore = .shared,
     menuBarPreferences: MenuBarPreferences? = nil,
     privilegedHelperManager: PrivilegedHelperManager? = nil,
+    realtimeCoordinator: RealtimeProtectionCoordinator? = nil,
     onOpenUpdateSheet: (() -> Void)? = nil
   ) {
     self.engine = engine
+    _realtimeCoordinator = State(
+      initialValue: realtimeCoordinator ?? engine.map { RealtimeProtectionCoordinator(engine: $0) }
+    )
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
     _localization = State(initialValue: localization)
@@ -91,6 +96,9 @@ public struct MacSettingsView: View {
           updateSection
           permissionSection
           SettingsPrivilegedHelperSection(manager: privilegedHelperManager)
+          if let realtimeCoordinator {
+            SettingsRealtimeProtectionSection(coordinator: realtimeCoordinator)
+          }
           if let engine {
             SettingsSmartCareSection(engine: engine)
             SettingsIgnoreListSection(engine: engine)

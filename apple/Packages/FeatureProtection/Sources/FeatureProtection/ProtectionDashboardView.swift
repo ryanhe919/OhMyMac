@@ -16,6 +16,7 @@ public struct ProtectionDashboardView: View {
     case malwareQuarantineConfirm([MalwareThreat])
     case quarantineDestroyConfirm(QuarantineEntry)
     case malwareRuleUpdate
+    case realtimeAlertDetail(RealtimeMalwareAlert)
 
     var id: String {
       switch self {
@@ -26,6 +27,7 @@ public struct ProtectionDashboardView: View {
         return "malware:quarantine:\(items.map(\.id).joined(separator: ","))"
       case .quarantineDestroyConfirm(let entry): return "quarantine:destroy:\(entry.id)"
       case .malwareRuleUpdate: return "malware:rule-update"
+      case .realtimeAlertDetail(let alert): return "malware:realtime-alert:\(alert.id)"
       }
     }
   }
@@ -275,6 +277,25 @@ public struct ProtectionDashboardView: View {
 
     case .malwareRuleUpdate:
       MalwareRuleUpdateSheet(store: store.malwareStore)
+
+    case .realtimeAlertDetail(let alert):
+      RealtimeAlertDetailSheet(
+        alert: alert,
+        isExecuting: store.malwareStore.isMutating,
+        errorMessage: store.malwareStore.sheetError,
+        onQuarantine: {
+          Task { await store.malwareStore.quarantineRealtimeAlert(alert) }
+        },
+        onWhitelistAndDismiss: {
+          Task { await store.malwareStore.whitelistAndDismissRealtimeAlert(alert) }
+        },
+        onRevealFinder: {
+          store.malwareStore.revealInFinder(path: alert.threat.filePath)
+        },
+        onClose: {
+          store.malwareStore.closeRealtimeAlertDetail()
+        }
+      )
     }
   }
 
@@ -299,6 +320,9 @@ public struct ProtectionDashboardView: View {
         if store.malwareStore.isRuleUpdateSheetPresented {
           return .malwareRuleUpdate
         }
+        if let alert = store.malwareStore.inspectingRealtimeAlert {
+          return .realtimeAlertDetail(alert)
+        }
         return nil
       },
       set: { next in
@@ -320,6 +344,9 @@ public struct ProtectionDashboardView: View {
         }
         if store.malwareStore.isRuleUpdateSheetPresented {
           store.malwareStore.closeRuleUpdateSheet()
+        }
+        if store.malwareStore.inspectingRealtimeAlert != nil {
+          store.malwareStore.closeRealtimeAlertDetail()
         }
       }
     )
@@ -381,20 +408,27 @@ public struct ProtectionDashboardView: View {
     if malware.isScanning {
       return .busy(message: L10n.tr("malware.status.scanning"), fraction: 0.45)
     }
+    if malware.isRunningIncrementalScan {
+      return .busy(
+        message: L10n.tr("malware.realtime.action.scanningIncremental"),
+        fraction: 0.5
+      )
+    }
     if let error = malware.lastError {
       return .error(message: error)
     }
+    if malware.threatCount > 0 {
+      let version = malware.report?.ruleDb.version ?? malware.statusOverview.ruleDb.version
+      return .idle(
+        text: L10n.tr(
+          "malware.status.threatsFound",
+          Int64(malware.threatCount),
+          String(version)
+        ),
+        tint: Theme.dangerCoral
+      )
+    }
     if let report = malware.report {
-      if !report.threats.isEmpty {
-        return .idle(
-          text: L10n.tr(
-            "malware.status.threatsFound",
-            Int64(report.threats.count),
-            String(report.ruleDb.version)
-          ),
-          tint: Theme.dangerCoral
-        )
-      }
       return .idle(
         text: L10n.tr("malware.status.cleanSummary", Int64(report.scannedFileCount)),
         tint: Theme.safeEmerald

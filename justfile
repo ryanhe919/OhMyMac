@@ -55,13 +55,13 @@ test-rust:
 test-unit: test-extension build-core
     cd rust && cargo test --workspace --lib && cargo test --workspace --test 'unit_*'
     cd apple/Packages/OhMyMacUI && swift test
-    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RemoteCloudAPIClientTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RealtimeProtectionUnitTests|RemoteCloudAPIClientTests|OhMyMacCoreTests\.OhMyMacCoreTests"
     cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests"
     cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests"
     cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests|SimilarImagesUnitTests"
     cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests"
     cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreUnitTests"
-    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests|PrivacyTracesUnitTests|MalwareUnitTests"
+    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests|PrivacyTracesUnitTests|MalwareUnitTests|RealtimeProtectionStoreTests"
     cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests|ShredderUnitTests"
     cd apple/Packages/FeatureCloudEmail && swift test --filter "CloudCleanupStoreUnitTests|RemoteCloudStoreUnitTests"
     cd apple/Packages/FeatureMenuBar && swift test --filter "MenuBarStoreUnitTests"
@@ -69,7 +69,7 @@ test-unit: test-extension build-core
 # Run all Security test suites across Rust and Swift
 test-security: build-core
     cd rust && cargo test --workspace --test 'security_*'
-    cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests"
+    cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RealtimeProtectionSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests"
     cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditSecurityTests|MalwareSecurityTests"
     cd apple/Packages/FeatureCloudEmail && swift test --filter "RemoteCloudStoreSecurityTests"
 

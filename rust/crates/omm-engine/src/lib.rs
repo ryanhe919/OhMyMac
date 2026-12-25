@@ -23,6 +23,7 @@ mod metrics;
 mod persistence;
 mod privacy;
 mod process_exec;
+mod realtime_protection;
 mod remote_cloud;
 mod shredder;
 mod similar_images;
@@ -109,6 +110,8 @@ pub struct OhMyMacEngine {
     inventory_generation: AtomicU64,
     browser_care_dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
     malware_sandbox: Option<malware::EphemeralMalwareSandbox>,
+    realtime_lifecycle_lock: Mutex<()>,
+    realtime_monitor: Mutex<Option<realtime_protection::RealtimeMonitorSession>>,
 }
 
 impl OhMyMacEngine {
@@ -140,6 +143,8 @@ impl OhMyMacEngine {
             inventory_generation: AtomicU64::new(0),
             browser_care_dirs: None,
             malware_sandbox: None,
+            realtime_lifecycle_lock: Mutex::new(()),
+            realtime_monitor: Mutex::new(None),
         };
         engine.migrate_legacy_cleanup_ignores();
         engine
@@ -190,6 +195,8 @@ impl OhMyMacEngine {
             inventory_generation: AtomicU64::new(0),
             browser_care_dirs: None,
             malware_sandbox: Some(malware::EphemeralMalwareSandbox::create()),
+            realtime_lifecycle_lock: Mutex::new(()),
+            realtime_monitor: Mutex::new(None),
         }
     }
 
@@ -476,6 +483,20 @@ impl OhMyMacEngine {
     pub(crate) fn cleanup_cancellation(&self, operation_id: &str) {
         if let Ok(mut map) = self.cancellations.lock() {
             map.remove(operation_id);
+        }
+    }
+}
+
+impl Drop for OhMyMacEngine {
+    /// 引擎销毁时安全停止活跃的实时恶意软件监听流，防止后台线程或原生句柄泄漏。
+    fn drop(&mut self) {
+        let taken = self
+            .realtime_monitor
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some(mut session) = taken {
+            session.stop();
         }
     }
 }

@@ -178,7 +178,7 @@ mod tests {
             assert!(reopened.list_malware_whitelist()?.is_empty());
             let raw = Connection::open(&db_path)?;
             let version: i32 = raw.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            assert_eq!(version, 3);
+            assert_eq!(version, crate::schema::SCHEMA_VERSION);
         }
         Ok(())
     }

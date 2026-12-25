@@ -20,6 +20,7 @@ mod path_safety;
 mod process_guard;
 mod quarantine;
 mod quarantine_io;
+pub mod realtime;
 mod recent_items;
 mod safari_cookies;
 mod wifi_history;
@@ -44,6 +45,7 @@ pub use malware_rules::{
     CompiledMalwareRuleSet, MaliciousHashRecord, MalwareRule, MalwareRuleSetPayload, RuleCondition,
     RuleEvaluationMatch, validate_ruleset_payload,
 };
+pub use malware_scan_io::{FileReadOutcome, read_file_and_full_sha256_bounded};
 pub use malware_scanner::{
     MAX_SCAN_FILE_BYTES, MalwareScanConfig, scan_malware, scan_malware_default,
     scan_smart_care_quick_malware,
@@ -65,6 +67,13 @@ pub use process_guard::{
     resolve_running_browsers_from_ps_result,
 };
 pub use quarantine::{QuarantineMetadataInput, QuarantineVault};
+pub use realtime::{
+    DEFAULT_EXCLUDED_DIR_NAMES, FilterDecision, INCOMPLETE_DOWNLOAD_SUFFIXES, IncrementalScanInput,
+    IncrementalScanOutput, MAX_PENDING_REALTIME_EVENTS, RealtimeAlertCallback,
+    RealtimeMonitorConfig, RealtimeMonitorHandle, RealtimePathFilter,
+    default_high_risk_watch_paths, is_incomplete_download_path, resolve_existing_watch_roots,
+    scan_malware_incremental,
+};
 pub use safari_cookies::{
     build_binary_cookies_bytes, inspect_binary_cookies, verify_binary_cookies_checksum,
 };

@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{
-    DomainError, MalwareSeverity, QuarantineActionOutcome, QuarantineEntry, validate_quarantine_id,
+    DomainError, MalwareSeverity, QuarantineActionOutcome, QuarantineEntry, normalize_sha256_hex,
+    validate_quarantine_id,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::malware_crypto::{
-    ct_eq_bytes, hex_decode, hex_decode_32, hex_encode, sha256_bytes, sha256_hex,
-    transform_quarantine_payload,
+    ct_eq_bytes, hex_decode, hex_decode_32, hex_encode, sha256_bytes, transform_quarantine_payload,
 };
 use crate::malware_fs::{AdvisoryFileLock, ensure_dir_0700_owned, verify_existing_dir_0700_owned};
 use crate::path_safety::stable_short_hash;
@@ -28,7 +28,7 @@ const VAULT_BLOBS_SUBDIR: &str = "blobs"; // 隔离区混淆载荷子目录名
 
 static QUARANTINE_SEQ: AtomicU64 = AtomicU64::new(1); // 进程内隔离条目编号单调递增计数器
 
-/// 封装移入隔离区所需的威胁上下文元信息。
+/// 封装移入隔离区所需的威胁上下文元信息与可选防掉包预期 SHA-256 摘要。
 #[derive(Debug, Clone)]
 pub struct QuarantineMetadataInput {
     /// 触发隔离的威胁规则编号。
@@ -41,6 +41,8 @@ pub struct QuarantineMetadataInput {
     pub severity: MalwareSeverity,
     /// 隔离原因说明。
     pub reason: String,
+    /// 可选预期明文 SHA-256 摘要，指定时隔离前执行常时间比对防止 TOCTOU 文件掉包。
+    pub expected_sha256_hex: Option<String>,
 }
 
 /// 保存隔离区索引文件中的单条完整元信息与载荷解混淆密钥。
@@ -123,10 +125,21 @@ impl QuarantineVault {
         meta_input: QuarantineMetadataInput,
     ) -> Result<QuarantineEntry, DomainError> {
         let target = read_target_regular_file_strict(target_path)?;
+        let actual_sha = sha256_bytes(&target.plaintext);
+        if let Some(ref expected_hex) = meta_input.expected_sha256_hex {
+            let normalized = normalize_sha256_hex(expected_hex)?;
+            let expected_bytes = hex_decode_32(&normalized)?;
+            if !ct_eq_bytes(&expected_bytes, &actual_sha) {
+                return Err(DomainError::InvalidArgument(format!(
+                    "target file SHA-256 changed before quarantine (refusing TOCTOU swap): {}",
+                    target.resolved_path.display()
+                )));
+            }
+        }
         self.ensure_vault_dirs()?;
         let _lock = AdvisoryFileLock::acquire(&self.root_dir.join(VAULT_LOCK_FILENAME))?;
 
-        let sha256_hex_val = sha256_hex(&target.plaintext);
+        let sha256_hex_val = hex_encode(&actual_sha);
         let entry_id = next_quarantine_id(&sha256_hex_val);
         let (key, nonce) =
             derive_per_entry_key_and_nonce(&entry_id, &sha256_hex_val, &target.resolved_path)?;

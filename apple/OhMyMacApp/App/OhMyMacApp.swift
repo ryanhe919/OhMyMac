@@ -19,6 +19,7 @@ struct OhMyMacApp: App {
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
   @State private var menuBarPreferences: MenuBarPreferences
   @State private var privilegedHelperManager = PrivilegedHelperManager()
+  @State private var realtimeCoordinator: RealtimeProtectionCoordinator
   @State private var metricsCoordinator: SystemMetricsCoordinator
   @State private var menuBarStore: MenuBarStore
   @State private var hasActiveWindowOperations = false
@@ -30,6 +31,7 @@ struct OhMyMacApp: App {
     let overlayController = ScreenCleaningOverlayController()
     let cleaningCoordinator = ScreenCleaningCoordinator(overlayPresenter: overlayController)
     let preferences = MenuBarPreferences()
+    let realtime = RealtimeProtectionCoordinator(engine: resolvedEngine)
     let metrics = SystemMetricsCoordinator(engine: resolvedEngine)
     let store = MenuBarStore(
       engine: resolvedEngine,
@@ -48,16 +50,24 @@ struct OhMyMacApp: App {
     OhMyMacAppDelegate.activeKeepRunningPolicy = {
       preferences.shouldKeepRunningInBackground
     }
-    OhMyMacAppDelegate.onDidFinishLaunching = { [weak metrics] in
+    let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    OhMyMacAppDelegate.onDidFinishLaunching = { [weak metrics, weak realtime] in
       if preferences.isMenuBarCompanionEnabled {
         metrics?.start()
       }
+      if !isRunningTests {
+        Task { await realtime?.startIfEnabled() }
+      }
+    }
+    OhMyMacAppDelegate.onWillTerminate = { [weak realtime] in
+      realtime?.stopForTermination()
     }
 
     self.engine = resolvedEngine
     _screenCleaningOverlayController = State(initialValue: overlayController)
     _screenCleaningCoordinator = State(initialValue: cleaningCoordinator)
     _menuBarPreferences = State(initialValue: preferences)
+    _realtimeCoordinator = State(initialValue: realtime)
     _metricsCoordinator = State(initialValue: metrics)
     _menuBarStore = State(initialValue: store)
   }
@@ -66,6 +76,7 @@ struct OhMyMacApp: App {
     WindowGroup("OhMyMac", id: Self.mainWindowID) {
       RootSplitView(
         engine: engine,
+        realtimeCoordinator: realtimeCoordinator,
         updateManager: updateManager,
         screenCleaningCoordinator: screenCleaningCoordinator,
         menuBarPreferences: menuBarPreferences,
@@ -114,6 +125,7 @@ struct OhMyMacApp: App {
         hasActiveOperations: { hasActiveWindowOperations || menuBarStore.hasActiveMutation },
         menuBarPreferences: menuBarPreferences,
         privilegedHelperManager: privilegedHelperManager,
+        realtimeCoordinator: realtimeCoordinator,
         onOpenUpdateSheet: {
           NotificationCenter.default.post(
             name: RootSplitView.openUpdateSheetNotification,
