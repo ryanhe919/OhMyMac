@@ -51,7 +51,7 @@ impl SmartCareDimension {
     pub fn target_section(self) -> &'static str {
         match self {
             Self::Clean => "deep_cleanup",
-            Self::Protect => "smart_care",
+            Self::Protect => "protection",
             Self::SpeedUp => "performance",
             Self::Update => "software",
             Self::Declutter => "clutter",

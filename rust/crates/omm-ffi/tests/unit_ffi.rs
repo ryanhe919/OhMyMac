@@ -444,6 +444,7 @@ async fn handle_smart_care_scan_and_health_score_round_trip()
     assert_eq!(report.cards[0].dimension, FfiSmartCareDimension::Clean);
     assert_eq!(report.cards[0].status, FfiSmartCareDimensionStatus::Skipped);
     assert_eq!(report.cards[1].dimension, FfiSmartCareDimension::Protect);
+    assert_eq!(report.cards[1].target_section, "protection");
     assert_eq!(
         report.cards[1].status,
         FfiSmartCareDimensionStatus::PlannedSlot

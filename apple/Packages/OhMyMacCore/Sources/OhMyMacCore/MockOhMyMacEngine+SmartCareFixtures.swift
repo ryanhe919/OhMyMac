@@ -136,7 +136,7 @@ extension MockOhMyMacEngine {
         status: .plannedSlot,
         headline: "M6 保护模块预留槽位",
         detail: "恶意软件查杀、隐私痕迹与权限审计将于 M6 里程碑接入，当前不生成虚构威胁计数。",
-        targetSection: "smart_care"
+        targetSection: "protection"
       ),
       SmartCareCard(
         dimension: .speedUp,
@@ -196,7 +196,7 @@ extension MockOhMyMacEngine {
           status: .plannedSlot,
           headline: "M6 保护模块预留槽位",
           detail: "恶意软件查杀与隐私保护将于 M6 里程碑接入。",
-          targetSection: "smart_care"
+          targetSection: "protection"
         ),
         SmartCareCard(
           dimension: .speedUp,

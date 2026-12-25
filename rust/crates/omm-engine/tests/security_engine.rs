@@ -45,6 +45,8 @@ const MALICIOUS_LAUNCH_LABELS: &[&str] = &[
 const INVALID_TCC_SERVICES: &[&str] = &[
     // 不在白名单内或包含注入字符的系统隐私权限服务名样本
     "",
+    "All",
+    "SystemPolicyAllFiles",
     "--all",
     "Camera;id",
     "$(id)",
@@ -57,6 +59,10 @@ const INVALID_BUNDLE_IDS: &[&str] = &[
     // 非法应用包标识符与命令注入样本
     "",
     "-com.evil.app",
+    ".com.evil.app",
+    "com.evil.app.",
+    "com..evil.app",
+    "com.-evil.app",
     "nodotidentifier",
     "com.evil;id",
     "$(whoami).app",
@@ -346,6 +352,16 @@ async fn tcc_and_defaults_reject_malicious_services_and_bundle_ids() {
         assert!(
             matches!(defaults_res, Err(DomainError::InvalidArgument(_))),
             "defaults bundle_id {bundle_id:?} must be rejected, got: {defaults_res:?}"
+        );
+    }
+
+    for apple_bundle in ["com.apple.Safari", "com.apple.finder", "COM.APPLE.TERMINAL"] {
+        let protected_res = engine
+            .reset_app_tcc_permission("Camera", apple_bundle)
+            .await;
+        assert!(
+            matches!(protected_res, Err(DomainError::ProtectedPath { .. })),
+            "Apple bundle_id {apple_bundle:?} must be protected, got: {protected_res:?}"
         );
     }
 }

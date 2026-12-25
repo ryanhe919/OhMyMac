@@ -237,6 +237,7 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
 
   /// 重置指定应用在某项系统隐私服务中的授权记录
   public func resetAppTccPermission(service: String, bundleID: String) async throws -> Bool {
+    try TccPermissionInspector.validateRevocation(service: service, bundleID: bundleID)
     do {
       return try await handle.resetAppTccPermission(service: service, bundleId: bundleID)
     } catch let error as FfiError {

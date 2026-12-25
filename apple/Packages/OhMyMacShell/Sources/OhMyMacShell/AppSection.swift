@@ -22,7 +22,10 @@ public enum AppSectionGroup: String, CaseIterable, Identifiable, Hashable, Senda
   public var sections: [AppSection] {
     switch self {
     case .coreCare:
-      [.smartCare, .deepCleanup, .clutter, .spaceLens, .performance, .software, .myActivity]
+      [
+        .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .performance, .software,
+        .myActivity,
+      ]
     case .tools: [.diagnostics]
     }
   }
@@ -32,6 +35,7 @@ public enum AppSectionGroup: String, CaseIterable, Identifiable, Hashable, Senda
 public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
   case smartCare
   case deepCleanup
+  case protection
   case clutter
   case spaceLens
   case performance
@@ -45,6 +49,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .smartCare: L10n.tr("sidebar.smartCare")
     case .deepCleanup: L10n.tr("sidebar.deepCleanup")
+    case .protection: L10n.tr("sidebar.protection")
     case .clutter: L10n.tr("sidebar.clutter")
     case .spaceLens: L10n.tr("sidebar.spaceLens")
     case .performance: L10n.tr("sidebar.performance")
@@ -58,6 +63,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .smartCare: "wand.and.stars"
     case .deepCleanup: "sparkles"
+    case .protection: "shield.lefthalf.filled"
     case .clutter: "tray.2.fill"
     case .spaceLens: "circle.hexagongrid.fill"
     case .performance: "gauge.with.dots.needle.67percent"
@@ -72,6 +78,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
     case "smart_care", "smartcare": .smartCare
     case "deep_cleanup", "cleanup": .deepCleanup
+    case "protection", "protect", "permissions", "privacy": .protection
     case "clutter", "declutter", "my_clutter": .clutter
     case "space_lens", "spacelens": .spaceLens
     case "performance", "speed_up", "speedup", "maintenance": .performance

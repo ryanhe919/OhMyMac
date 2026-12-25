@@ -41,7 +41,7 @@ public enum SmartCareDimension: String, CaseIterable, Identifiable, Sendable, Ha
     case .declutter: return "clutter"
     case .speedUp: return "performance"
     case .update: return "software"
-    case .protect: return "smart_care"
+    case .protect: return "protection"
     }
   }
 }

@@ -387,6 +387,7 @@ struct CoreE2ETests {
     #expect(report.cards.count == 5)
     #expect(report.cards[1].status == .plannedSlot)
     #expect(report.cards[2].status != .plannedSlot)
+    #expect(report.cards[1].targetSection == "protection")
     #expect(report.cards[2].targetSection == "performance")
     #expect(!progressEvents.withLock { $0 }.isEmpty)
     #expect(try engine.lastSmartCareReport() == report)

@@ -57,12 +57,14 @@ test-unit: build-core
     cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests|SimilarImagesUnitTests"
     cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests"
     cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreUnitTests"
+    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests"
     cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests|ShredderUnitTests"
 
 # Run all Security test suites across Rust and Swift
 test-security: build-core
     cd rust && cargo test --workspace --test 'security_*'
     cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests"
+    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditSecurityTests"
 
 # Run all Stress & Performance test suites across Rust and Swift
 test-stress: build-core
