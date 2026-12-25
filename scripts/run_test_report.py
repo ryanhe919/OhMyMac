@@ -57,7 +57,7 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
               "swift",
               "test",
               "--filter",
-              "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|OhMyMacCoreTests\\.OhMyMacCoreTests",
+              "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|OhMyMacCoreTests\\.OhMyMacCoreTests",
           ],
           "apple/Packages/OhMyMacCore",
       ),

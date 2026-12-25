@@ -1807,3 +1807,6 @@
 "protection.confirm.settingsOnlyNotice" = "%lld system-managed permission(s) (such as Full Disk Access) cannot be reset via tccutil and must be toggled in System Settings.";
 "protection.confirm.execute" = "Revoke (%lld)";
 "protection.confirm.executing" = "Revoking…";
+
+/* MARK: - System Metrics */
+"metrics.error.speedTestUnsupported" = "On-demand network speed test is not supported by this engine.";

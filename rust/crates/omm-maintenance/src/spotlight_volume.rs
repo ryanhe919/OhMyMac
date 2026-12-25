@@ -359,7 +359,7 @@ pub fn query_volume_indexing_status(_volume: &Path) -> String {
 }
 
 /// 通过 /Volumes 下指向根目录的符号链接解析启动磁盘展示名称。
-fn resolve_startup_disk_name(volumes_root: &Path) -> String {
+pub(crate) fn resolve_startup_disk_name(volumes_root: &Path) -> String {
     let Ok(entries) = fs::read_dir(volumes_root) else {
         return STARTUP_DISK_DEFAULT_NAME.to_string();
     };

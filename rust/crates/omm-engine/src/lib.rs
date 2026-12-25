@@ -11,6 +11,7 @@ mod launch_processes;
 mod launchctl;
 mod maintenance;
 mod mas;
+mod metrics;
 mod persistence;
 mod process_exec;
 mod shredder;
@@ -46,7 +47,7 @@ use omm_domain::{
     LaunchItemRecord, ScanProgressEvent, SmartCareReport, SoftwareItem, SoftwareProvider,
 };
 use omm_extensions::ExtensionsService;
-use omm_maintenance::MaintenanceService;
+use omm_maintenance::{MaintenanceService, SystemMetricsSampler};
 use omm_providers::{AppBundleProvider, HomebrewProvider, merge_software_items};
 use omm_space::SpaceTreeIndex;
 use omm_storage::{InMemorySoftwareStore, SqliteStorage};
@@ -59,6 +60,7 @@ pub struct OhMyMacEngine {
     cleanup: DeepCleanupService,
     extensions: ExtensionsService,
     maintenance: MaintenanceService,
+    metrics_sampler: Arc<Mutex<SystemMetricsSampler>>,
     storage: InMemorySoftwareStore,
     persistent_store: Arc<SqliteStorage>,
     last_smart_care: RwLock<Option<SmartCareReport>>,
@@ -84,6 +86,7 @@ impl OhMyMacEngine {
             cleanup: DeepCleanupService::default(),
             extensions: ExtensionsService,
             maintenance: MaintenanceService,
+            metrics_sampler: Arc::new(Mutex::new(SystemMetricsSampler::new())),
             storage: InMemorySoftwareStore::default(),
             persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
             last_smart_care: RwLock::new(None),
@@ -128,6 +131,7 @@ impl OhMyMacEngine {
             cleanup: DeepCleanupService::default(),
             extensions: ExtensionsService,
             maintenance: MaintenanceService,
+            metrics_sampler: Arc::new(Mutex::new(SystemMetricsSampler::new())),
             storage: InMemorySoftwareStore::default(),
             persistent_store,
             last_smart_care: RwLock::new(None),

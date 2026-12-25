@@ -378,7 +378,7 @@ fn read_unix_page_size() -> u64 {
 
 /// 通过 Unix statvfs 系统调用读取目标卷的可用字节数与总容量字节数。
 #[cfg(unix)]
-fn read_unix_statvfs(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn read_unix_statvfs(path: &Path) -> Option<(u64, u64)> {
     let c_path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
@@ -437,7 +437,7 @@ unsafe extern "C" {
 
 /// 在 macOS 上通过 CoreFoundation 重要用途可用容量与严格可用容量之差计算真实 APFS 可清除空间。
 #[cfg(target_os = "macos")]
-fn probe_apfs_purgeable_bytes(path: &Path, strict_available_bytes: u64) -> Option<u64> {
+pub(crate) fn probe_apfs_purgeable_bytes(path: &Path, strict_available_bytes: u64) -> Option<u64> {
     let bytes = path.as_os_str().as_bytes();
     let url = unsafe {
         cf_url_create_from_fs_representation(
@@ -480,7 +480,10 @@ fn probe_apfs_purgeable_bytes(path: &Path, strict_available_bytes: u64) -> Optio
 
 /// 在非 macOS 平台上返回空的 APFS 可清除空间估算。
 #[cfg(all(unix, not(target_os = "macos")))]
-fn probe_apfs_purgeable_bytes(_path: &Path, _strict_available_bytes: u64) -> Option<u64> {
+pub(crate) fn probe_apfs_purgeable_bytes(
+    _path: &Path,
+    _strict_available_bytes: u64,
+) -> Option<u64> {
     None
 }
 

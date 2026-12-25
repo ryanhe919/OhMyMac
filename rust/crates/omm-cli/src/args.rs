@@ -91,6 +91,8 @@ pub enum Command {
     Shred(ShredArgs),
     /// Pre-scan similar images via perceptual hashing (dHash + pHash) and time-window bucketing
     SimilarImages(SimilarImagesArgs),
+    /// Sample live hardware and system telemetry (disk, RAM, CPU, network, battery, external devices)
+    Metrics(MetricsArgs),
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -301,4 +303,15 @@ pub struct SimilarImagesArgs {
     /// Maximum candidate buckets printed in table mode
     #[arg(long, default_value_t = 30)]
     pub limit: usize,
+}
+
+/// 实时硬件与系统监控指标采集及网络测速子命令的参数集合。
+#[derive(Debug, Args)]
+pub struct MetricsArgs {
+    /// Sampling mode: background (low-overhead) or active (live sensors and Top-5 processes)
+    #[arg(long, default_value = "active")]
+    pub mode: String,
+    /// Run an on-demand macOS networkQuality speed test instead of telemetry snapshot
+    #[arg(long)]
+    pub speed_test: bool,
 }

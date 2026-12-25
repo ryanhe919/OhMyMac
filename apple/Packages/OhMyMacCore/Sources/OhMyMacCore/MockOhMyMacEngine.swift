@@ -17,6 +17,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   public let shredderMock = MockShredderState()
   public let similarImagesMock = MockSimilarImagesState()
   public let protectionMock = MockProtectionState()
+  public let metricsMock = MockMetricsState()
   private let mockItems: [SoftwareItem]
   private let mockHealth: CoreHealthInfo
   private var mockCleanupConfig: CleanupConfig
