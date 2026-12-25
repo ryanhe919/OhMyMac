@@ -1,0 +1,373 @@
+/**
+ * OhMyMac Browser Care — Pure Local Tab Analyzer & URL Sanitizer.
+ *
+ * Privacy invariant:
+ * - Strictly strips username, password, query strings, and URL fragments.
+ * - Never inspects cookies, DOM, webpage bodies, forms, or browsing history.
+ * - Protects active, pinned, audible, and internal browser tabs from closure/discard.
+ */
+
+export const DEFAULT_MIN_IDLE_MINUTES = 30;
+export const MIN_IDLE_MINUTES_BOUND = 1;
+export const MAX_IDLE_MINUTES_BOUND = 10080;
+
+const ALLOWED_WEB_PROTOCOLS = new Set(["http:", "https:"]);
+const PROTECTED_SCHEMES = new Set([
+  "chrome:",
+  "arc:",
+  "edge:",
+  "brave:",
+  "about:",
+  "file:",
+  "chrome-extension:",
+  "devtools:",
+  "view-source:",
+  "data:",
+  "javascript:",
+  "blob:",
+]);
+
+/**
+ * Clamp idle minutes threshold into safe positive integer bounds.
+ *
+ * @param {unknown} rawMinutes
+ * @returns {number}
+ */
+export function normalizeIdleMinutes(rawMinutes) {
+  const num = Number(rawMinutes);
+  if (!Number.isFinite(num)) {
+    return DEFAULT_MIN_IDLE_MINUTES;
+  }
+  const rounded = Math.floor(num);
+  if (rounded < MIN_IDLE_MINUTES_BOUND) {
+    return MIN_IDLE_MINUTES_BOUND;
+  }
+  if (rounded > MAX_IDLE_MINUTES_BOUND) {
+    return MAX_IDLE_MINUTES_BOUND;
+  }
+  return rounded;
+}
+
+/**
+ * Sanitize a raw tab URL so zero credentials, query params, or fragments leave the browser.
+ *
+ * @param {unknown} rawUrl
+ * @returns {{
+ *   isWebUrl: boolean,
+ *   isProtectedScheme: boolean,
+ *   domain: string,
+ *   canonicalKey: string,
+ *   displayPath: string
+ * }}
+ */
+export function sanitizeTabUrl(rawUrl) {
+  if (typeof rawUrl !== "string") {
+    return {
+      isWebUrl: false,
+      isProtectedScheme: true,
+      domain: "",
+      canonicalKey: "",
+      displayPath: "",
+    };
+  }
+
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return {
+      isWebUrl: false,
+      isProtectedScheme: true,
+      domain: "",
+      canonicalKey: "",
+      displayPath: "",
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      isWebUrl: false,
+      isProtectedScheme: true,
+      domain: "",
+      canonicalKey: "",
+      displayPath: "",
+    };
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  if (PROTECTED_SCHEMES.has(protocol) || !ALLOWED_WEB_PROTOCOLS.has(protocol)) {
+    return {
+      isWebUrl: false,
+      isProtectedScheme: true,
+      domain: "",
+      canonicalKey: "",
+      displayPath: "",
+    };
+  }
+
+  const domain = parsed.hostname.toLowerCase();
+  if (!domain) {
+    return {
+      isWebUrl: false,
+      isProtectedScheme: true,
+      domain: "",
+      canonicalKey: "",
+      displayPath: "",
+    };
+  }
+
+  const portSuffix = parsed.port ? `:${parsed.port}` : "";
+  let pathname = parsed.pathname || "/";
+  if (pathname.length > 1 && pathname.endsWith("/")) {
+    pathname = pathname.slice(0, -1);
+  }
+
+  const canonicalKey = `${protocol}//${domain}${portSuffix}${pathname}`;
+  const displayPath = pathname;
+
+  return {
+    isWebUrl: true,
+    isProtectedScheme: false,
+    domain,
+    canonicalKey,
+    displayPath,
+  };
+}
+
+/**
+ * Resolve the best last-active epoch timestamp (ms) for a tab.
+ *
+ * @param {object} tab
+ * @param {Record<string, number> | Map<number, number>} lastActiveMap
+ * @returns {number}
+ */
+function resolveLastActiveMs(tab, lastActiveMap) {
+  let tracked = 0;
+  if (lastActiveMap instanceof Map) {
+    tracked = Number(lastActiveMap.get(tab.id) ?? 0);
+  } else if (lastActiveMap && typeof lastActiveMap === "object") {
+    tracked = Number(lastActiveMap[String(tab.id)] ?? lastActiveMap[tab.id] ?? 0);
+  }
+  const fromBrowser = Number(tab.lastAccessed ?? 0);
+  const safeTracked = Number.isFinite(tracked) && tracked > 0 ? tracked : 0;
+  const safeBrowser = Number.isFinite(fromBrowser) && fromBrowser > 0 ? fromBrowser : 0;
+  return Math.max(safeTracked, safeBrowser);
+}
+
+/**
+ * Compare two tabs in the same duplicate group; negative means `a` has higher keep priority.
+ * Priority: active > pinned > audible > most recently accessed > lowest tab ID.
+ *
+ * @param {object} a
+ * @param {object} b
+ * @returns {number}
+ */
+function compareKeepPriority(a, b) {
+  if (a.active !== b.active) return a.active ? -1 : 1;
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+  if (a.audible !== b.audible) return a.audible ? -1 : 1;
+  if (a.lastActiveMs !== b.lastActiveMs) return b.lastActiveMs - a.lastActiveMs;
+  return a.id - b.id;
+}
+
+/**
+ * Determine if a normalized tab record is protected from automated closure or discard.
+ *
+ * @param {object} entry
+ * @returns {boolean}
+ */
+function isProtectedEntry(entry) {
+  return (
+    entry.active ||
+    entry.pinned ||
+    entry.audible ||
+    !entry.sanitized.isWebUrl ||
+    entry.sanitized.isProtectedScheme
+  );
+}
+
+/**
+ * Analyze all browser tabs locally and compute summary counters, duplicate candidates,
+ * inactive discard candidates, and domain aggregates.
+ *
+ * @param {Array<object>} rawTabs
+ * @param {{ nowMs?: number, minIdleMinutes?: number, lastActiveByTabId?: Record<string, number> | Map<number, number> }} [options]
+ */
+export function analyzeTabs(rawTabs, options = {}) {
+  const tabs = Array.isArray(rawTabs) ? rawTabs : [];
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const minIdleMinutes = normalizeIdleMinutes(options.minIdleMinutes);
+  const minIdleMs = minIdleMinutes * 60_000;
+  const lastActiveMap = options.lastActiveByTabId ?? {};
+
+  let activeTabs = 0;
+  let pinnedTabs = 0;
+  let audibleTabs = 0;
+  let discardedTabs = 0;
+
+  const entries = [];
+  const byCanonicalKey = new Map();
+
+  for (const tab of tabs) {
+    if (!tab || typeof tab.id !== "number") {
+      continue;
+    }
+    const active = Boolean(tab.active);
+    const pinned = Boolean(tab.pinned);
+    const audible = Boolean(tab.audible);
+    const discarded = Boolean(tab.discarded);
+    if (active) activeTabs += 1;
+    if (pinned) pinnedTabs += 1;
+    if (audible) audibleTabs += 1;
+    if (discarded) discardedTabs += 1;
+
+    const sanitized = sanitizeTabUrl(tab.url ?? tab.pendingUrl ?? "");
+    const lastActiveMs = resolveLastActiveMs(tab, lastActiveMap);
+    const entry = {
+      id: tab.id,
+      active,
+      pinned,
+      audible,
+      discarded,
+      lastActiveMs,
+      sanitized,
+      isDuplicateCandidate: false,
+      isInactiveCandidate: false,
+    };
+    entries.push(entry);
+
+    if (sanitized.isWebUrl && sanitized.canonicalKey) {
+      let group = byCanonicalKey.get(sanitized.canonicalKey);
+      if (!group) {
+        group = [];
+        byCanonicalKey.set(sanitized.canonicalKey, group);
+      }
+      group.push(entry);
+    }
+  }
+
+  const duplicateTabIds = [];
+  let skippedProtectedDuplicateCount = 0;
+
+  for (const group of byCanonicalKey.values()) {
+    if (group.length <= 1) continue;
+    group.sort(compareKeepPriority);
+    for (let i = 1; i < group.length; i += 1) {
+      const candidate = group[i];
+      if (isProtectedEntry(candidate)) {
+        skippedProtectedDuplicateCount += 1;
+      } else {
+        candidate.isDuplicateCandidate = true;
+        duplicateTabIds.push(candidate.id);
+      }
+    }
+  }
+
+  const inactiveTabIds = [];
+  let skippedProtectedInactiveCount = 0;
+
+  for (const entry of entries) {
+    if (entry.discarded) continue;
+    const idleMs = entry.lastActiveMs > 0 ? Math.max(0, nowMs - entry.lastActiveMs) : 0;
+    if (idleMs < minIdleMs) continue;
+
+    if (isProtectedEntry(entry)) {
+      skippedProtectedInactiveCount += 1;
+    } else {
+      entry.isInactiveCandidate = true;
+      inactiveTabIds.push(entry.id);
+    }
+  }
+
+  const domainBuckets = new Map();
+  for (const entry of entries) {
+    if (!entry.sanitized.isWebUrl || !entry.sanitized.domain) continue;
+    const domain = entry.sanitized.domain;
+    let bucket = domainBuckets.get(domain);
+    if (!bucket) {
+      bucket = {
+        domain,
+        tabCount: 0,
+        duplicateCount: 0,
+        inactiveCount: 0,
+        closableCount: 0,
+        closableTabIds: [],
+        protectedTabCount: 0,
+      };
+      domainBuckets.set(domain, bucket);
+    }
+    bucket.tabCount += 1;
+    if (entry.isDuplicateCandidate) bucket.duplicateCount += 1;
+    if (entry.isInactiveCandidate) bucket.inactiveCount += 1;
+    if (isProtectedEntry(entry)) {
+      bucket.protectedTabCount += 1;
+    } else {
+      bucket.closableCount += 1;
+      bucket.closableTabIds.push(entry.id);
+    }
+  }
+
+  const domains = Array.from(domainBuckets.values()).sort((a, b) => {
+    if (b.tabCount !== a.tabCount) return b.tabCount - a.tabCount;
+    return a.domain.localeCompare(b.domain);
+  });
+
+  return {
+    summary: {
+      totalTabs: entries.length,
+      activeTabs,
+      pinnedTabs,
+      audibleTabs,
+      discardedTabs,
+      duplicateTabCount: duplicateTabIds.length,
+      inactiveTabCount: inactiveTabIds.length,
+    },
+    duplicateTabIds,
+    inactiveTabIds,
+    skippedProtectedDuplicateCount,
+    skippedProtectedInactiveCount,
+    domains,
+  };
+}
+
+/**
+ * Select exact tab IDs and protected-skip counts for a supported Browser Care action.
+ *
+ * @param {Array<object>} rawTabs
+ * @param {{ action: string, minIdleMinutes?: number, domain?: string }} command
+ * @param {{ nowMs?: number, lastActiveByTabId?: Record<string, number> | Map<number, number> }} [options]
+ */
+export function selectTabsForAction(rawTabs, command, options = {}) {
+  const analysis = analyzeTabs(rawTabs, {
+    nowMs: options.nowMs,
+    minIdleMinutes: command.minIdleMinutes ?? options.minIdleMinutes ?? DEFAULT_MIN_IDLE_MINUTES,
+    lastActiveByTabId: options.lastActiveByTabId,
+  });
+
+  switch (command.action) {
+    case "close_duplicates":
+      return {
+        targetTabIds: analysis.duplicateTabIds,
+        skippedProtectedCount: analysis.skippedProtectedDuplicateCount,
+      };
+    case "discard_inactive":
+      return {
+        targetTabIds: analysis.inactiveTabIds,
+        skippedProtectedCount: analysis.skippedProtectedInactiveCount,
+      };
+    case "close_domain_tabs": {
+      const targetDomain = String(command.domain ?? "").trim().toLowerCase();
+      const bucket = analysis.domains.find((item) => item.domain === targetDomain);
+      if (!bucket) {
+        return { targetTabIds: [], skippedProtectedCount: 0 };
+      }
+      return {
+        targetTabIds: bucket.closableTabIds,
+        skippedProtectedCount: bucket.protectedTabCount,
+      };
+    }
+    default:
+      return { targetTabIds: [], skippedProtectedCount: 0 };
+  }
+}

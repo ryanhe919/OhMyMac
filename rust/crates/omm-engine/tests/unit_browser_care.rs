@@ -1,0 +1,259 @@
+//! 浏览器管家（Browser Care）协议编解码、快照过期判定、域名聚合与宿主清单生命周期单元测试。
+
+use std::error::Error;
+use std::fs;
+use std::io::Cursor;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use omm_domain::{
+    BROWSER_CARE_HOST_NAME, BrowserCareActionKind, BrowserCareActionRequest,
+    BrowserCareRegisterRequest, ChromiumBrowserKind,
+};
+use omm_engine::{
+    NativeInboundMessage, NativeOutboundMessage, NativeTelemetryDomain, NativeTelemetryPayload,
+    OhMyMacEngine, inspect_host_installations_in, manifest_path_for_browser,
+    read_browser_snapshots, read_native_message, read_raw_native_frame,
+    register_browser_care_host_in, unregister_browser_care_host_in, write_native_message,
+    write_raw_native_frame, write_snapshot_atomic,
+};
+use tempfile::TempDir;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const VALID_EXTENSION_ID: &str = "abcdefghijklmnopponmlkjihgfedcba"; // 符合 32 位小写 a..=p 规范的测试扩展 ID
+
+/// 在临时目录中创建一个具备可执行权限的非符号链接测试宿主占位文件。
+fn create_dummy_executable(tmp: &TempDir) -> Result<PathBuf, Box<dyn Error>> {
+    let bin_path = tmp.path().join("omm-test-host");
+    fs::write(&bin_path, b"#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755))?;
+    Ok(bin_path)
+}
+
+/// 验证 4 字节小端长度前缀帧的读写往返与正常流结束 EOF 返回 None。
+#[test]
+fn native_messaging_framing_round_trip_and_clean_eof() -> TestResult {
+    let mut wire = Vec::new();
+    let outbound = NativeOutboundMessage::ExecuteAction {
+        request_id: "req-42".to_string(),
+        action: "close_duplicates".to_string(),
+        min_idle_minutes: Some(30),
+        domain: None,
+    };
+    write_native_message(&mut wire, &outbound)?;
+
+    let mut cursor = Cursor::new(wire);
+    let raw_frame =
+        read_raw_native_frame(&mut cursor)?.ok_or("expected non-empty raw native frame")?;
+    let decoded: NativeOutboundMessage = serde_json::from_slice(&raw_frame)?;
+    assert_eq!(decoded, outbound);
+    assert!(read_raw_native_frame(&mut cursor)?.is_none());
+
+    let inbound_json = serde_json::json!({
+        "type": "telemetry_snapshot",
+        "browser": "arc",
+        "updated_epoch_secs": 1_766_550_000,
+        "total_tabs": 12,
+        "duplicate_tabs": 2,
+        "inactive_tabs": 4,
+        "discarded_tabs": 1,
+        "pinned_tabs": 2,
+        "audible_tabs": 1,
+        "domains": [
+            {
+                "domain": "GitHub.COM",
+                "tab_count": 5,
+                "duplicate_count": 2,
+                "inactive_count": 1,
+                "closable_count": 4
+            }
+        ]
+    });
+    let mut inbound_wire = Vec::new();
+    write_raw_native_frame(&mut inbound_wire, &serde_json::to_vec(&inbound_json)?)?;
+    let mut in_cursor = Cursor::new(inbound_wire);
+    let parsed = read_native_message(&mut in_cursor)?
+        .ok_or("expected telemetry_snapshot inbound message")?;
+    match parsed {
+        NativeInboundMessage::TelemetrySnapshot(payload) => {
+            assert_eq!(payload.browser, ChromiumBrowserKind::Arc);
+            assert_eq!(payload.total_tabs, 12);
+            assert_eq!(payload.domains.len(), 1);
+            assert_eq!(payload.domains[0].domain, "github.com");
+        }
+        other => return Err(format!("unexpected message: {other:?}").into()),
+    }
+    assert!(read_native_message(&mut in_cursor)?.is_none());
+    Ok(())
+}
+
+/// 验证 0600 原子快照持久化、在线/过期状态判定以及引擎总览多浏览器汇总计算。
+#[test]
+fn snapshot_persistence_staleness_and_overview_aggregation() -> TestResult {
+    let tmp = TempDir::new()?;
+    let bridge_dir = tmp.path().join("bridge");
+    let app_support = tmp.path().join("app-support");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+
+    let fresh_chrome = NativeTelemetryPayload {
+        browser: ChromiumBrowserKind::Chrome,
+        updated_epoch_secs: now - 10,
+        total_tabs: 28,
+        active_tabs: 1,
+        pinned_tabs: 3,
+        audible_tabs: 1,
+        discarded_tabs: 6,
+        duplicate_tabs: 5,
+        inactive_tabs: 11,
+        domains: vec![NativeTelemetryDomain {
+            domain: "github.com".to_string(),
+            tab_count: 10,
+            duplicate_count: 3,
+            inactive_count: 4,
+            closable_count: 8,
+        }],
+        tabs: Vec::new(),
+    };
+    let stale_edge = NativeTelemetryPayload {
+        browser: ChromiumBrowserKind::Edge,
+        updated_epoch_secs: now - 600,
+        total_tabs: 14,
+        active_tabs: 1,
+        pinned_tabs: 0,
+        audible_tabs: 0,
+        discarded_tabs: 2,
+        duplicate_tabs: 3,
+        inactive_tabs: 5,
+        domains: Vec::new(),
+        tabs: Vec::new(),
+    };
+
+    let written_path = write_snapshot_atomic(&bridge_dir, &fresh_chrome)?;
+    let file_mode = fs::symlink_metadata(&written_path)?.permissions().mode() & 0o777;
+    assert_eq!(file_mode, 0o600);
+    let _ = write_snapshot_atomic(&bridge_dir, &stale_edge)?;
+
+    let (snaps, warnings) = read_browser_snapshots(&bridge_dir, now, 180);
+    assert!(warnings.is_empty());
+    assert_eq!(snaps.len(), 2);
+    let chrome_snap = snaps
+        .iter()
+        .find(|s| s.browser == ChromiumBrowserKind::Chrome)
+        .ok_or("missing chrome snapshot")?;
+    let edge_snap = snaps
+        .iter()
+        .find(|s| s.browser == ChromiumBrowserKind::Edge)
+        .ok_or("missing edge snapshot")?;
+    assert!(chrome_snap.connected);
+    assert!(!edge_snap.connected);
+
+    let engine = OhMyMacEngine::new_in_memory()?;
+    let overview = engine.browser_care_overview_with_dirs(&bridge_dir, &app_support);
+    assert_eq!(overview.connected_browser_count, 1);
+    assert_eq!(overview.total_tabs, 28);
+    assert_eq!(overview.total_duplicate_tabs, 5);
+    assert_eq!(overview.total_inactive_tabs, 11);
+    assert_eq!(overview.total_discarded_tabs, 6);
+    assert_eq!(overview.host_installations.len(), 4);
+    Ok(())
+}
+
+/// 验证四款 Chromium 浏览器的 Native Messaging Host 清单写入、回读校验与安全卸载。
+#[test]
+fn manifest_install_inspect_and_uninstall_across_all_four_browsers() -> TestResult {
+    let tmp = TempDir::new()?;
+    let app_support = tmp.path().join("app-support");
+    let host_bin = create_dummy_executable(&tmp)?;
+    let canonical_bin = fs::canonicalize(&host_bin)?.to_string_lossy().into_owned();
+
+    let installed = register_browser_care_host_in(
+        &app_support,
+        &BrowserCareRegisterRequest {
+            extension_id: VALID_EXTENSION_ID.to_string(),
+            browsers: ChromiumBrowserKind::all(),
+            host_executable_path: Some(host_bin.to_string_lossy().into_owned()),
+        },
+    )?;
+    assert_eq!(installed.len(), 4);
+    for entry in &installed {
+        assert!(entry.installed);
+        assert_eq!(
+            entry.executable_path.as_deref(),
+            Some(canonical_bin.as_str())
+        );
+        assert_eq!(
+            entry.allowed_extension_ids,
+            vec![VALID_EXTENSION_ID.to_string()]
+        );
+        let raw = fs::read_to_string(&entry.manifest_path)?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw)?;
+        assert_eq!(parsed["name"], BROWSER_CARE_HOST_NAME);
+        assert_eq!(parsed["type"], "stdio");
+        assert_eq!(
+            parsed["allowed_origins"][0],
+            format!("chrome-extension://{VALID_EXTENSION_ID}/")
+        );
+    }
+
+    let after_partial = unregister_browser_care_host_in(
+        &app_support,
+        &[ChromiumBrowserKind::Edge, ChromiumBrowserKind::Brave],
+    )?;
+    assert!(
+        after_partial
+            .iter()
+            .find(|e| e.browser == ChromiumBrowserKind::Chrome)
+            .is_some_and(|e| e.installed)
+    );
+    assert!(
+        after_partial
+            .iter()
+            .find(|e| e.browser == ChromiumBrowserKind::Arc)
+            .is_some_and(|e| e.installed)
+    );
+    assert!(
+        after_partial
+            .iter()
+            .find(|e| e.browser == ChromiumBrowserKind::Edge)
+            .is_some_and(|e| !e.installed)
+    );
+    assert!(
+        after_partial
+            .iter()
+            .find(|e| e.browser == ChromiumBrowserKind::Brave)
+            .is_some_and(|e| !e.installed)
+    );
+    assert!(!manifest_path_for_browser(&app_support, ChromiumBrowserKind::Edge).exists());
+
+    let after_all = unregister_browser_care_host_in(&app_support, &[])?;
+    assert!(after_all.iter().all(|e| !e.installed));
+    let reinspected = inspect_host_installations_in(&app_support);
+    assert!(reinspected.iter().all(|e| !e.installed));
+    Ok(())
+}
+
+/// 验证当没有在线扩展宿主时派发治理动作返回非致命结构化提示而非崩溃。
+#[tokio::test]
+async fn disconnected_action_returns_clean_non_fatal_result() -> TestResult {
+    let tmp = TempDir::new()?;
+    let bridge_dir = tmp.path().join("bridge-empty");
+    let engine = OhMyMacEngine::new_in_memory()?;
+
+    let res = engine
+        .execute_browser_care_action_in(
+            &bridge_dir,
+            BrowserCareActionRequest {
+                action: BrowserCareActionKind::CloseDuplicates,
+                browser: Some(ChromiumBrowserKind::Chrome),
+                min_idle_minutes: 30,
+                domain: None,
+            },
+        )
+        .await?;
+    assert!(!res.succeeded);
+    assert_eq!(res.affected_tabs, 0);
+    assert!(res.error.is_some());
+    Ok(())
+}

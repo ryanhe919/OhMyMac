@@ -27,6 +27,8 @@ public struct PerformanceDashboardView: View {
           LoginAndBackgroundView(store: store)
         case .processes:
           HeavyConsumersView(store: store)
+        case .browserCare:
+          BrowserCareView(store: store)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -53,6 +55,36 @@ public struct PerformanceDashboardView: View {
         onCancel: {
           store.cancelSudoPrompt()
         }
+      )
+    }
+    .sheet(isPresented: $store.isShowingBrowserCareHostSheet) {
+      BrowserCareHostSetupSheet(store: store) {
+        store.isShowingBrowserCareHostSheet = false
+      }
+    }
+    .alert(
+      L10n.tr("perf.browserCare.domain.confirmTitle"),
+      isPresented: Binding(
+        get: { store.pendingCloseDomainRequest != nil },
+        set: { presented in
+          if !presented { store.cancelCloseDomainTabs() }
+        }
+      ),
+      presenting: store.pendingCloseDomainRequest
+    ) { _ in
+      Button(L10n.tr("perf.browserCare.domain.confirmAction"), role: .destructive) {
+        Task { await store.confirmCloseDomainTabs() }
+      }
+      Button(L10n.tr("common.cancel"), role: .cancel) {
+        store.cancelCloseDomainTabs()
+      }
+    } message: { request in
+      Text(
+        L10n.tr(
+          "perf.browserCare.domain.confirmMessage",
+          Int64(request.closableCount),
+          request.domain
+        )
       )
     }
     .alert(
@@ -131,6 +163,9 @@ public struct PerformanceDashboardView: View {
           }
           if mode == .processes && store.hungProcessCount > 0 {
             return "\(store.hungProcessCount)"
+          }
+          if mode == .browserCare && store.browserCareOverview.totalDuplicateTabs > 0 {
+            return "\(store.browserCareOverview.totalDuplicateTabs)"
           }
           return nil
         }
@@ -243,6 +278,29 @@ public struct PerformanceDashboardView: View {
         }
         .fixedSize()
       }
+
+    case .browserCare:
+      HStack(spacing: 8) {
+        GlassBubbleButton(
+          nil,
+          systemImage: "puzzlepiece.extension",
+          tooltip: L10n.tr("perf.browserCare.action.hostSetup")
+        ) {
+          store.isShowingBrowserCareHostSheet = true
+        }
+        .fixedSize()
+
+        GlassBubbleButton(
+          nil,
+          systemImage: "arrow.clockwise",
+          tooltip: L10n.tr("perf.action.refresh"),
+          isSpinning: store.isLoadingBrowserCare,
+          isDisabled: store.isLoadingBrowserCare
+        ) {
+          Task { await store.refreshBrowserCare() }
+        }
+        .fixedSize()
+      }
     }
   }
 
@@ -279,6 +337,22 @@ public struct PerformanceDashboardView: View {
           store.heavyDistinctProcessCount
         ),
         tint: store.hungProcessCount > 0 ? Theme.dangerCoral : Theme.accentBlue
+      )
+    case .browserCare:
+      if store.isLoadingBrowserCare || store.isRunningBrowserCareAction {
+        return .busy(message: L10n.tr("perf.browserCare.status.loading"), fraction: 0.5)
+      }
+      if let error = store.browserCareError {
+        return .error(message: error)
+      }
+      return .idle(
+        text: L10n.tr(
+          "perf.browserCare.status.summary",
+          Int64(store.browserCareOverview.connectedBrowserCount),
+          Int64(store.browserCareOverview.totalDuplicateTabs)
+        ),
+        tint: store.browserCareOverview.totalDuplicateTabs > 0
+          ? Theme.brewAmber : Theme.safeEmerald
       )
     }
   }

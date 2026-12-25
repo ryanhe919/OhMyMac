@@ -19,6 +19,11 @@ public final class RustOhMyMacEngine: OhMyMacEngineProtocol, Sendable {
     self.handle = OhMyMacCoreHandle()
   }
 
+  /// 使用已构造的底层 FFI 句柄初始化引擎实例
+  init(handle: OhMyMacCoreHandle) {
+    self.handle = handle
+  }
+
   /// 使用独立内存持久化数据库初始化隔离引擎实例（适用于测试场景）
   public init(inMemory: Bool) throws {
     if inMemory {

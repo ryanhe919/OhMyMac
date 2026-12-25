@@ -43,12 +43,16 @@ build-app: bootstrap
 package-dmg VERSION="0.1.0":
     ./scripts/package-dmg.sh --version "{{VERSION}}"
 
+# Run Chromium Browser Care MV3 extension unit and privacy security tests
+test-extension:
+    node --test extensions/browser-care/tests/browser_care.test.mjs
+
 # Run all Rust workspace tests (unit + security + stress + CLI E2E)
 test-rust:
     cd rust && cargo test --workspace --all-targets
 
-# Run all Unit tests across Rust and Swift packages
-test-unit: build-core
+# Run all Unit tests across Rust, Extension, and Swift packages
+test-unit: test-extension build-core
     cd rust && cargo test --workspace --lib && cargo test --workspace --test 'unit_*'
     cd apple/Packages/OhMyMacUI && swift test
     cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
@@ -98,8 +102,8 @@ test-report:
 # Run all checks and all 5 test categories
 check: lint test
 
-# Run all tests (Unit + Security + Stress + E2E + Visual)
-test: test-rust test-unit test-security test-stress visual-test
+# Run all tests (Extension + Unit + Security + Stress + E2E + Visual)
+test: test-extension test-rust test-unit test-security test-stress visual-test
 
 # Run the shared-core omm CLI (example: `just cli scan --limit 10`)
 cli *ARGS:

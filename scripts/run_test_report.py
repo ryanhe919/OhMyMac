@@ -43,6 +43,7 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
   suites = [
       SuiteSpec("Static Gate", "企业级质量/注释/架构/安全门禁", ["python3", "scripts/check_code_quality.py"], "."),
       SuiteSpec("Static Gate", "完整风格与 Clippy/ShellCheck 门禁", ["./scripts/check-style.sh"], "."),
+      SuiteSpec("Unit (Extension)", "Chromium Browser Care MV3 扩展单元测试", ["node", "--test", "extensions/browser-care/tests/browser_care.test.mjs"], "."),
       SuiteSpec("Unit (Rust)", "Rust 全工作区 lib 单元测试", ["cargo", "test", "--workspace", "--lib"], "rust"),
       SuiteSpec("Unit (Rust)", "Rust 集成单元测试 (unit_*)", ["cargo", "test", "--workspace", "--test", "unit_*"], "rust"),
       SuiteSpec("Security (Rust)", "Rust 安全对抗测试 (security_*)", ["cargo", "test", "--workspace", "--test", "security_*"], "rust"),
@@ -109,7 +110,7 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
 
 
 def extract_test_counts(output: str) -> tuple[int, int]:
-  """从 Cargo 或 Swift Testing 输出文本中解析通过与失败的用例总数。"""
+  """从 Cargo、Swift Testing 或 Node 内置测试输出文本中解析通过与失败的用例总数。"""
   passed = 0
   failed = 0
   for match in re.finditer(r"test result:.*?(\d+) passed;\s*(\d+) failed", output):
@@ -119,6 +120,10 @@ def extract_test_counts(output: str) -> tuple[int, int]:
     passed += int(match.group(1))
   for match in re.finditer(r"Test run with (\d+) tests? in \d+ suites? failed with (\d+)", output):
     failed += int(match.group(2))
+  for match in re.finditer(r"^\s*(?:ℹ|#)\s*pass\s+(\d+)\s*$", output, re.MULTILINE):
+    passed += int(match.group(1))
+  for match in re.finditer(r"^\s*(?:ℹ|#)\s*fail\s+(\d+)\s*$", output, re.MULTILINE):
+    failed += int(match.group(1))
   return passed, failed
 
 

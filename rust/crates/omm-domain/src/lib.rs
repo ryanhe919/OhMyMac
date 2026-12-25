@@ -1,5 +1,6 @@
 //! 定义 OhMyMac 核心领域模型、错误类型、版本比较与系统安全防护规则。
 
+mod browser_care;
 mod cleanup;
 mod cloud;
 mod clutter;
@@ -18,6 +19,12 @@ mod space_lens;
 mod storage;
 mod version;
 
+pub use browser_care::{
+    BROWSER_CARE_DEFAULT_IDLE_MINUTES, BROWSER_CARE_DEFAULT_STALE_SECS, BROWSER_CARE_HOST_NAME,
+    BrowserCareActionKind, BrowserCareActionRequest, BrowserCareActionResult,
+    BrowserCareBrowserSnapshot, BrowserCareDomainSummary, BrowserCareHostInstallEntry,
+    BrowserCareOverview, BrowserCareRegisterRequest, ChromiumBrowserKind,
+};
 pub use cleanup::{
     CategorySummary, CleanupActionKind, CleanupActionOutcome, CleanupActionRequest,
     CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel, CleanupScanReport,
