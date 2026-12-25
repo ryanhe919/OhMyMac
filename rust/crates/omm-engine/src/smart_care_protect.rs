@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use omm_domain::{
     DomainError, MalwareScanMode, MalwareScanReport, MalwareScanRequest, MalwareStatusOverview,
@@ -12,6 +13,9 @@ use omm_protection::{MalwareScanConfig, scan_malware, scan_smart_care_quick_malw
 
 use crate::OhMyMacEngine;
 use crate::malware::flatten_malware_join;
+
+const SMART_CARE_PROTECT_HARD_TIMEOUT_SECS: u64 = 10; // 智能养护安全防护快速检查的硬超时秒数，避免受限目录或 TCC 阻塞导致卡死
+const SMART_CARE_PROTECT_CANCEL_JOIN_MS: u64 = 500; // 取消智能养护安全检查时等待后台阻塞线程收尾的最大毫秒数
 
 /// 封装智能养护安全防护槽位检查产出的总览、实时快速扫描结果与失败降级原因。
 #[derive(Debug, Clone)]
@@ -54,19 +58,43 @@ impl OhMyMacEngine {
             }
         });
 
+        let timeout_fut = tokio::time::timeout(
+            Duration::from_secs(SMART_CARE_PROTECT_HARD_TIMEOUT_SECS),
+            &mut handle,
+        );
         let (live_scan, scan_error) = tokio::select! {
-            res = &mut handle => match flatten_malware_join(res) {
-                Ok(report) => {
-                    if self.should_store_smart_care_scan(&report) {
-                        self.store_malware_scan_report(&report);
+            timed = timeout_fut => match timed {
+                Ok(res) => match flatten_malware_join(res) {
+                    Ok(report) => {
+                        if self.should_store_smart_care_scan(&report) {
+                            self.store_malware_scan_report(&report);
+                        }
+                        (Some(report), None)
                     }
-                    (Some(report), None)
+                    Err(err) => (None, Some(err.to_string())),
+                },
+                Err(_) => {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    tracing::warn!(
+                        timeout_secs = SMART_CARE_PROTECT_HARD_TIMEOUT_SECS,
+                        "Smart Care quick malware check timed out; degrading Protect card to Unavailable"
+                    );
+                    (
+                        None,
+                        Some(
+                            "恶意软件快速检查超时（可能受系统目录访问权限提示或磁盘繁忙影响）"
+                                .to_string(),
+                        ),
+                    )
                 }
-                Err(err) => (None, Some(err.to_string())),
             },
             _ = cancel_signal.cancelled() => {
                 cancel_flag.store(true, Ordering::SeqCst);
-                let _ = handle.await;
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(SMART_CARE_PROTECT_CANCEL_JOIN_MS),
+                    handle,
+                )
+                .await;
                 return Err(DomainError::ProviderFailure {
                     provider: "smart_care".to_string(),
                     message: "Smart Care scan cancelled".to_string(),
@@ -254,6 +282,27 @@ mod tests {
             .last_malware_scan_report()
             .ok_or("expected persisted scan report")?;
         assert!(reloaded.threats.is_empty());
+        Ok(())
+    }
+
+    /// 验证测试构造器 `with_providers` 与 `with_storage` 均自动启用临时恶意软件沙盒，绝不扫描宿主机 `~/Downloads`。
+    #[tokio::test]
+    async fn test_engine_constructors_isolate_malware_sandbox_from_host_downloads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let by_providers = OhMyMacEngine::with_providers(vec![]);
+        assert!(by_providers.malware_sandbox.is_some());
+
+        let storage = Arc::new(omm_storage::SqliteStorage::open_in_memory()?);
+        let by_storage = OhMyMacEngine::with_storage(vec![], storage);
+        assert!(by_storage.malware_sandbox.is_some());
+
+        let signal = crate::cancellation::CancellationSignal::new();
+        let outcome = by_storage.run_smart_care_protect_check(&signal).await?;
+        let scan = outcome
+            .live_scan
+            .ok_or("sandboxed smart care protect check should succeed")?;
+        assert_eq!(scan.scanned_file_count, 0);
+        assert!(outcome.scan_error.is_none());
         Ok(())
     }
 }

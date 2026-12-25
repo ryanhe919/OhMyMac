@@ -151,9 +151,7 @@ impl OhMyMacEngine {
             Arc::new(HomebrewProvider::default_apple_silicon()),
         ];
         let persistent_store = Arc::new(SqliteStorage::open_in_memory()?);
-        let mut engine = Self::with_storage(providers, persistent_store);
-        engine.malware_sandbox = Some(malware::EphemeralMalwareSandbox::create());
-        Ok(engine)
+        Ok(Self::with_storage(providers, persistent_store))
     }
 
     /// 使用自定义软件提供者列表创建引擎实例。
@@ -190,7 +188,7 @@ impl OhMyMacEngine {
             inventory_write_lock: Mutex::new(()),
             inventory_generation: AtomicU64::new(0),
             browser_care_dirs: None,
-            malware_sandbox: None,
+            malware_sandbox: Some(malware::EphemeralMalwareSandbox::create()),
         }
     }
 
