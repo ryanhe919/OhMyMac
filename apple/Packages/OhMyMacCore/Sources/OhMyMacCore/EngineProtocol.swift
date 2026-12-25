@@ -358,6 +358,34 @@ public protocol OhMyMacEngineProtocol: Sendable {
     files: [RemoteCloudFile],
     config: RemoteCloudScanConfig
   ) async throws -> RemoteCloudAnalysisReport
+  /// 返回全部内置纯 TLS IMAPS 993 邮箱预设列表
+  func listMailProviderPresets() -> [MailServerPreset]
+  /// 校验并规范化邮箱 IMAPS 服务器非敏感连接配置（强制 TLS 与公网主机）
+  func validateMailServerConfig(_ config: MailServerConfig) throws -> MailServerConfig
+  /// 校验 IMAP 文件夹名称不含 CRLF 或引号命令注入字符
+  func validateIMAPMailboxName(_ rawName: String) throws -> String
+  /// 校验并压缩非空正整数 IMAP UID 序列集合字符串
+  func validateIMAPUIDs(_ uids: [UInt32]) throws -> String
+  /// 构造仅拉取邮件头、FLAGS、尺寸与附件元数据的零正文 BODY.PEEK 指令
+  func buildIMAPHeaderFetchCommand(tag: String, uidSet: String) throws -> String
+  /// 构造防注入的可逆 UID MOVE 归档或移入废纸篓指令
+  func buildIMAPMoveCommand(tag: String, uidSet: String, targetMailbox: String) throws -> String
+  /// 严格校验 RFC 8058 一键退订 URL 满足纯 HTTPS、默认端口与公网域名防 SSRF 约束
+  func validateMailUnsubscribeURL(_ rawURL: String) throws -> String
+  /// Fail-Closed 校验退订目标主机经 DNS 解析得到的全部 IP 均属于公网单播地址
+  func validateMailUnsubscribeResolvedIPs(_ ips: [String]) throws -> Bool
+  /// 对邮箱日志或错误文本中的 IMAP 密码、XOAUTH2 与 OAuth 令牌执行全量脱敏
+  func redactMailSecrets(_ input: String, extraSecrets: [String]) -> String
+  /// 有界解析 JSON 格式的零正文邮件头或原始 IMAP FETCH 元数据块
+  func parseMailHeadersJSON(_ rawJSON: String) throws -> [MailHeaderEnvelope]
+  /// 异步执行 100% 本地邮箱五大规则分类、发件人聚合与退订目标提取
+  func analyzeMailEnvelopes(
+    accountID: String,
+    accountEmail: String,
+    provider: MailProviderPresetKind,
+    envelopes: [MailHeaderEnvelope],
+    config: MailScanConfig
+  ) async throws -> MailAnalysisReport
   /// 读取当前全机 Chromium 浏览器管家实时标签负载与 Native Messaging 宿主注册总览
   func browserCareOverview() -> BrowserCareOverview
   /// 异步向已连接的 Chromium 扩展宿主派发标签页治理动作并返回执行回执

@@ -16,6 +16,7 @@ mod clutter;
 mod extensions;
 mod launch_processes;
 mod launchctl;
+mod mail;
 mod maintenance;
 mod malware;
 mod mas;

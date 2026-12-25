@@ -1,6 +1,7 @@
 //! OhMyMac 命令行工具入口，复用核心引擎执行软件资产管理与深度清理子命令。
 
 mod args;
+mod args_mail;
 mod args_protect;
 mod commands_browser_care;
 mod commands_cleanup;
@@ -8,6 +9,7 @@ mod commands_cloud;
 mod commands_clutter;
 mod commands_extensions;
 mod commands_launch_items;
+mod commands_mail;
 mod commands_metrics;
 mod commands_perf;
 mod commands_privacy;
@@ -34,6 +36,7 @@ use crate::commands_cloud::run_cloud;
 use crate::commands_clutter::run_clutter;
 use crate::commands_extensions::run_extensions;
 use crate::commands_launch_items::{run_launch_items, run_processes};
+use crate::commands_mail::run_mail;
 use crate::commands_metrics::run_metrics;
 use crate::commands_perf::run_perf;
 use crate::commands_privacy::run_privacy;
@@ -82,6 +85,7 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::Protect { action } => run_protect(engine, action, cli.json).await,
         Command::Quarantine { action } => run_quarantine(engine, action, cli.json),
         Command::Cloud { action } => run_cloud(engine, action, cli.json).await,
+        Command::Mail { action } => run_mail(engine, action, cli.json).await,
         Command::BrowserCare { action } => run_browser_care(engine, action, cli.json).await,
     }
 }

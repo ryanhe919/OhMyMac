@@ -23,23 +23,27 @@ public struct CloudCleanupDashboardView: View {
       modeStrip
         .padding(.bottom, 10)
 
-      if store.workspaceMode == .cloudDirect {
-        RemoteCloudDirectView(store: store.remoteStore)
-      } else {
+      switch store.workspaceMode {
+      case .localDrives:
         localDrivesBody
+      case .cloudDirect:
+        RemoteCloudDirectView(store: store.remoteStore)
+      case .emailCleanup:
+        MailCleanupView(store: store.mailStore)
       }
     }
     .onAppear {
       store.remoteStore.loadIfNeeded()
+      store.mailStore.loadIfNeeded()
       if store.workspaceMode == .localDrives {
         store.loadIfNeeded()
       }
     }
     .onChange(of: store.workspaceMode) { _, mode in
-      if mode == .localDrives {
-        store.loadIfNeeded()
-      } else {
-        store.remoteStore.loadIfNeeded()
+      switch mode {
+      case .localDrives: store.loadIfNeeded()
+      case .cloudDirect: store.remoteStore.loadIfNeeded()
+      case .emailCleanup: store.mailStore.loadIfNeeded()
       }
     }
     .focusable()
@@ -78,15 +82,15 @@ public struct CloudCleanupDashboardView: View {
 
   private var modeStrip: some View {
     let connectedCount = store.remoteStore.connectedAccounts.count
+    let mailCount = store.mailStore.accounts.count
     return HStack(spacing: 0) {
       MacFloatingGlassBar(
         selection: $store.workspaceMode,
         options: CloudWorkspaceMode.allCases,
         title: { $0.displayName },
         badge: { mode in
-          if mode == .cloudDirect && connectedCount > 0 {
-            return "\(connectedCount)"
-          }
+          if mode == .cloudDirect && connectedCount > 0 { return "\(connectedCount)" }
+          if mode == .emailCleanup && mailCount > 0 { return "\(mailCount)" }
           return nil
         }
       )
@@ -142,12 +146,12 @@ public struct CloudCleanupDashboardView: View {
 
   private var toolbarHeader: some View {
     MacToolbar(L10n.tr("cloud.title")) {
-      FixedStatusPill(
-        mode: store.workspaceMode == .cloudDirect ? remoteStatusPillMode : statusPillMode
-      )
+      FixedStatusPill(mode: activeToolbarStatusPillMode)
       Spacer(minLength: 8)
       if store.workspaceMode == .cloudDirect {
         remoteToolbarTrailing
+      } else if store.workspaceMode == .emailCleanup {
+        MailCleanupToolbarTrailing(store: store.mailStore)
       } else if store.isScanning {
         GlassBubbleButton(
           L10n.tr("common.cancel"),
@@ -202,6 +206,14 @@ public struct CloudCleanupDashboardView: View {
         }
         .fixedSize()
       }
+    }
+  }
+
+  private var activeToolbarStatusPillMode: FixedStatusPill.Mode {
+    switch store.workspaceMode {
+    case .localDrives: statusPillMode
+    case .cloudDirect: remoteStatusPillMode
+    case .emailCleanup: MailCleanupView.statusPillMode(for: store.mailStore)
     }
   }
 
