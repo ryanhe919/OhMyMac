@@ -22,6 +22,9 @@ public struct RootSplitView: View {
   public static let openUpdateSheetNotification = Notification.Name(  // 请求展示应用更新面板的通知名称
     "dev.ohmymac.openUpdateSheetRequested"
   )
+  public static let openScreenCleaningNotification = Notification.Name(  // 请求展示屏幕清洁模式启动面板的通知名称
+    "dev.ohmymac.openScreenCleaningRequested"
+  )
 
   private let engine: any OhMyMacEngineProtocol
   @State private var selectedSection: AppSection
@@ -33,10 +36,13 @@ public struct RootSplitView: View {
   @State private var performanceStore: PerformanceStore
   @State private var protectionStore: ProtectionStore
   @State private var updateManager: AppUpdateManager
+  @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
+  @State private var screenCleaningOverlayController: ScreenCleaningOverlayController?
   @State private var health: CoreHealthInfo
   @State private var fdaStatus: FullDiskAccessStatus
   @State private var isShowingFDAGuide = false
   @State private var isShowingUpdateSheet = false
+  @State private var isShowingScreenCleaningSheet = false
   @State private var localization = LocalizationStore.shared
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -56,9 +62,15 @@ public struct RootSplitView: View {
     performanceStore: PerformanceStore? = nil,
     protectionStore: ProtectionStore? = nil,
     updateManager: AppUpdateManager? = nil,
+    screenCleaningCoordinator: ScreenCleaningCoordinator? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
     self.engine = engine
+    let fallbackOverlayController: ScreenCleaningOverlayController? =
+      screenCleaningCoordinator == nil ? ScreenCleaningOverlayController() : nil
+    let resolvedCleaningCoordinator =
+      screenCleaningCoordinator
+      ?? ScreenCleaningCoordinator(overlayPresenter: fallbackOverlayController)
     _selectedSection = State(initialValue: initialSection)
     _smartCareStore = State(initialValue: smartCareStore ?? SmartCareStore(engine: engine))
     _softwareStore = State(
@@ -69,6 +81,8 @@ public struct RootSplitView: View {
     _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
     _protectionStore = State(initialValue: protectionStore ?? ProtectionStore(engine: engine))
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
+    _screenCleaningCoordinator = State(initialValue: resolvedCleaningCoordinator)
+    _screenCleaningOverlayController = State(initialValue: fallbackOverlayController)
     _health = State(initialValue: engine.health())
     _fdaStatus = State(initialValue: MacOSHostServices.fullDiskAccessStatus())
     self.onActiveOperationsChange = onActiveOperationsChange
@@ -83,6 +97,7 @@ public struct RootSplitView: View {
       || spaceLensStore.hasActiveOperations
       || performanceStore.isRunning
       || protectionStore.hasActiveOperations
+      || screenCleaningCoordinator.isActive
   }
 
   public var body: some View {
@@ -115,8 +130,13 @@ public struct RootSplitView: View {
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
               ? updateManager.availableRelease?.tagName
               : nil,
+            isScreenCleaningActive: screenCleaningCoordinator.isActive,
             onNavigateTarget: { target in
               navigate(toTargetSection: target)
+            },
+            onOpenScreenCleaning: {
+              _ = screenCleaningCoordinator.refreshEnvironment()
+              isShowingScreenCleaningSheet = true
             },
             onOpenAppUpdate: {
               isShowingUpdateSheet = true
@@ -291,6 +311,11 @@ public struct RootSplitView: View {
       }
       .frame(width: 560, height: 470)
     }
+    .sheet(isPresented: $isShowingScreenCleaningSheet) {
+      ScreenCleaningSheetView(coordinator: screenCleaningCoordinator) {
+        isShowingScreenCleaningSheet = false
+      }
+    }
     .onReceive(NotificationCenter.default.publisher(for: Self.checkForUpdatesNotification)) { _ in
       isShowingUpdateSheet = true
       Task {
@@ -299,6 +324,11 @@ public struct RootSplitView: View {
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.openUpdateSheetNotification)) { _ in
       isShowingUpdateSheet = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: Self.openScreenCleaningNotification)) {
+      _ in
+      _ = screenCleaningCoordinator.refreshEnvironment()
+      isShowingScreenCleaningSheet = true
     }
   }
 

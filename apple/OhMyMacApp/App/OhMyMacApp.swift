@@ -9,14 +9,26 @@ import SwiftUI
 struct OhMyMacApp: App {
   private let engine: any OhMyMacEngineProtocol = RustOhMyMacEngine()
   @State private var updateManager = AppUpdateManager.makeDefault()
+  @State private var screenCleaningOverlayController: ScreenCleaningOverlayController
+  @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
   @State private var hasActiveOperations = false
   @State private var localization = LocalizationStore.shared
+
+  /// 初始化应用主入口并装配跨窗口共享的屏幕清洁协调器与多显示器蒙层控制器。
+  init() {
+    let overlayController = ScreenCleaningOverlayController()
+    _screenCleaningOverlayController = State(initialValue: overlayController)
+    _screenCleaningCoordinator = State(
+      initialValue: ScreenCleaningCoordinator(overlayPresenter: overlayController)
+    )
+  }
 
   var body: some Scene {
     WindowGroup("OhMyMac") {
       RootSplitView(
         engine: engine,
         updateManager: updateManager,
+        screenCleaningCoordinator: screenCleaningCoordinator,
         onActiveOperationsChange: { hasActiveOperations = $0 }
       )
       .environment(\.locale, localization.effectiveLocale)
@@ -57,13 +69,20 @@ struct OhMyMacApp: App {
   }
 }
 
-/// 应用菜单栏中的检查更新命令组。
+/// 应用菜单栏中的检查更新与屏幕清洁模式命令组。
 private struct AppUpdateCommands: Commands {
   var body: some Commands {
     CommandGroup(after: .appInfo) {
       Button(L10n.tr("menu.checkForUpdates")) {
         NotificationCenter.default.post(
           name: RootSplitView.checkForUpdatesNotification,
+          object: nil
+        )
+      }
+      Divider()
+      Button(L10n.tr("menu.screenCleaning")) {
+        NotificationCenter.default.post(
+          name: RootSplitView.openScreenCleaningNotification,
           object: nil
         )
       }

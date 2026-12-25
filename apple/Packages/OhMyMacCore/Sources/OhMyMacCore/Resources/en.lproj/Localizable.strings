@@ -1810,3 +1810,46 @@
 
 /* MARK: - System Metrics */
 "metrics.error.speedTestUnsupported" = "On-demand network speed test is not supported by this engine.";
+
+/* MARK: - Screen Cleaning Mode */
+"menu.screenCleaning" = "Screen Cleaning Mode…";
+"sidebar.screenCleaningTooltip" = "Screen Cleaning Mode (lock input for safe wiping)";
+"screenCleaning.duration.oneMinute" = "1 min";
+"screenCleaning.duration.twoMinutes" = "2 min";
+"screenCleaning.duration.fiveMinutes" = "5 min";
+"screenCleaning.endReason.countdownExpired" = "Countdown finished. Keyboard and pointer input restored automatically.";
+"screenCleaning.endReason.holdEscapeUnlocked" = "Unlocked early by holding Esc for 2 seconds.";
+"screenCleaning.endReason.failsafeTriggered" = "Failsafe timeout watchdog released the input lock automatically.";
+"screenCleaning.endReason.tapDisabledBySystem" = "macOS interrupted input interception; exited Screen Cleaning Mode safely.";
+"screenCleaning.endReason.manualCancelled" = "Exited Screen Cleaning Mode and restored input.";
+"screenCleaning.endReason.permissionDenied" = "Missing required permissions or failed to create event tap; lock was not engaged.";
+"screenCleaning.error.permissionDenied" = "Grant Accessibility and Input Monitoring permissions before starting Screen Cleaning Mode.";
+"screenCleaning.error.eventTapCreationFailed" = "Unable to create system input event tap. Check Privacy & Security settings.";
+"screenCleaning.error.alreadyActive" = "Screen Cleaning Mode is already active.";
+"screenCleaning.overlay.title" = "Screen Cleaning Mode Active";
+"screenCleaning.overlay.subtitle" = "Keyboard, trackpad, and mouse input locked for safe wiping";
+"screenCleaning.overlay.remaining" = "Time Remaining";
+"screenCleaning.overlay.unlocking" = "Unlocking %lld%%";
+"screenCleaning.overlay.holdEscHint" = "Hold Esc for 2 seconds to unlock early";
+"screenCleaning.overlay.displaysLocked" = "%lld display(s) locked";
+"screenCleaning.overlay.inputLocked" = "Input Lock Active";
+"screenCleaning.overlay.failsafeCaption" = "Input lock releases automatically on timeout or app exit";
+"screenCleaning.sheet.title" = "Screen Cleaning Mode";
+"screenCleaning.sheet.subtitle" = "Anti-glare fullscreen lock for safe screen & keyboard wiping";
+"screenCleaning.sheet.durationTitle" = "Lock Duration";
+"screenCleaning.sheet.displayCount" = "%lld display(s)";
+"screenCleaning.sheet.permissionsTitle" = "Input Lock Permissions";
+"screenCleaning.sheet.permissionsReady" = "Ready";
+"screenCleaning.sheet.permissionsMissing" = "Action Needed";
+"screenCleaning.sheet.refreshPermissions" = "Refresh";
+"screenCleaning.sheet.accessibilityTitle" = "Accessibility";
+"screenCleaning.sheet.accessibilityDesc" = "Required to suppress accidental keypresses and clicks";
+"screenCleaning.sheet.inputMonitoringTitle" = "Input Monitoring";
+"screenCleaning.sheet.inputMonitoringDesc" = "Required to detect the 2-second Esc hold unlock";
+"screenCleaning.sheet.permissionGranted" = "Granted";
+"screenCleaning.sheet.permissionDenied" = "Not Granted";
+"screenCleaning.sheet.grantAction" = "Grant";
+"screenCleaning.sheet.permissionNotice" = "Screen lock stays disabled until both permissions are granted so early Esc unlock always works.";
+"screenCleaning.sheet.safetyNote" = "Covers all connected displays with an anti-glare matte veil. Hold Esc for 2 seconds anytime to exit; input always unlocks automatically on timeout or app quit.";
+"screenCleaning.sheet.startAction" = "Start Screen Cleaning Mode";
+"screenCleaning.sheet.openSettingsAction" = "Open System Settings";

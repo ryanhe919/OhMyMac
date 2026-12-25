@@ -18,7 +18,9 @@ struct MacSidebarView: View {
   let performanceBadgeCount: Int
   let protectionBadgeCount: Int
   let availableAppUpdateTag: String?
+  let isScreenCleaningActive: Bool
   let onNavigateTarget: (String) -> Void
+  let onOpenScreenCleaning: () -> Void
   let onOpenAppUpdate: () -> Void
   let refreshHealth: () -> Void
 
@@ -47,20 +49,43 @@ struct MacSidebarView: View {
   }
 
   private var headerBar: some View {
-    HStack(spacing: layout.narrow ? 5 : 6) {
-      MacArtwork.mark.view(layout.narrow ? 24 : 28)
-      Text("OhMyMac")
-        .font(.system(size: layout.narrow ? 14 : 15.5, weight: .semibold))
-        .tracking(-0.4)
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-      Spacer(minLength: 2)
-      notificationBellButton
-      assistantToggleButton
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 6) {
+        Spacer(minLength: 0)
+        screenCleaningButton
+        notificationBellButton
+        assistantToggleButton
+      }
+      .padding(.top, 10)
+      .padding(.trailing, layout.narrow ? 2 : 4)
+
+      HStack(spacing: layout.narrow ? 6 : 8) {
+        MacArtwork.mark.view(layout.narrow ? 24 : 28)
+        Text("OhMyMac")
+          .font(.system(size: layout.narrow ? 14.5 : 15.5, weight: .semibold))
+          .tracking(-0.4)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+        Spacer(minLength: 2)
+      }
+      .padding(.horizontal, layout.narrow ? 2 : 5)
     }
-    .padding(.top, 48)
-    .padding(.horizontal, layout.narrow ? 2 : 5)
-    .padding(.bottom, 20)
+    .padding(.bottom, 16)
+  }
+
+  private var screenCleaningButton: some View {
+    Button(action: onOpenScreenCleaning) {
+      Image(systemName: isScreenCleaningActive ? "lock.fill" : "display")
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(isScreenCleaningActive ? Color.white : Theme.accentBlue)
+        .frame(width: 24, height: 24)
+        .background(
+          isScreenCleaningActive ? Theme.accentBlue : Theme.accentBlue.opacity(0.13),
+          in: Circle()
+        )
+    }
+    .help(L10n.tr("sidebar.screenCleaningTooltip"))
+    .accessibilityLabel(L10n.tr("sidebar.screenCleaningTooltip"))
   }
 
   private var notificationBellButton: some View {
