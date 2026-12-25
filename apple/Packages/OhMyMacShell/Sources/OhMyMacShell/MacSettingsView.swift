@@ -17,6 +17,7 @@ public struct MacSettingsView: View {
   @State private var isRefreshingFDA = false
   @State private var isShowingFDAGuide = false
   @State private var localization: LocalizationStore
+  @State private var menuBarPreferences: MenuBarPreferences
   private let engine: (any OhMyMacEngineProtocol)?
   private let health: CoreHealthInfo?
   private let hasActiveOperations: @MainActor () -> Bool
@@ -30,12 +31,14 @@ public struct MacSettingsView: View {
     initialFDAStatus: FullDiskAccessStatus? = nil,
     hasActiveOperations: @escaping @MainActor () -> Bool = { false },
     localization: LocalizationStore = .shared,
+    menuBarPreferences: MenuBarPreferences? = nil,
     onOpenUpdateSheet: (() -> Void)? = nil
   ) {
     self.engine = engine
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
     _localization = State(initialValue: localization)
+    _menuBarPreferences = State(initialValue: menuBarPreferences ?? MenuBarPreferences())
     self.health = health ?? engine?.health()
     self.hasActiveOperations = hasActiveOperations
     self.onOpenUpdateSheet = onOpenUpdateSheet
@@ -79,6 +82,7 @@ public struct MacSettingsView: View {
           .padding(.top, 4)
 
           generalSection
+          SettingsMenuBarSection(preferences: menuBarPreferences)
           updateSection
           permissionSection
           if let engine {

@@ -1,38 +1,81 @@
-// 应用程序入口，负责注册主窗口、设置窗口及更新菜单命令。
+// 应用程序入口，负责注册主窗口、常驻菜单栏伴侣、设置窗口及更新与屏幕清洁菜单命令。
 
+import AppKit
+import FeatureMenuBar
 import OhMyMacCore
 import OhMyMacShell
 import SwiftUI
 
-/// 应用程序主入口，声明主工作区窗口与系统设置场景。
+/// 应用程序主入口，声明主工作区窗口、常驻菜单栏伴侣与系统设置场景。
 @main
 struct OhMyMacApp: App {
-  private let engine: any OhMyMacEngineProtocol = RustOhMyMacEngine()
+  private static let mainWindowID = "main-workspace"  // 主工作区窗口组唯一场景标识符
+
+  @NSApplicationDelegateAdaptor(OhMyMacAppDelegate.self) private var appDelegate
+
+  private let engine: any OhMyMacEngineProtocol
   @State private var updateManager = AppUpdateManager.makeDefault()
   @State private var screenCleaningOverlayController: ScreenCleaningOverlayController
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
-  @State private var hasActiveOperations = false
+  @State private var menuBarPreferences: MenuBarPreferences
+  @State private var metricsCoordinator: SystemMetricsCoordinator
+  @State private var menuBarStore: MenuBarStore
+  @State private var hasActiveWindowOperations = false
   @State private var localization = LocalizationStore.shared
 
-  /// 初始化应用主入口并装配跨窗口共享的屏幕清洁协调器与多显示器蒙层控制器。
+  /// 初始化应用主入口，无条件绑定代理后台常驻策略与菜单栏开关同步回调，确保主窗口关闭时同样可靠生效。
   init() {
+    let resolvedEngine: any OhMyMacEngineProtocol = RustOhMyMacEngine()
     let overlayController = ScreenCleaningOverlayController()
-    _screenCleaningOverlayController = State(initialValue: overlayController)
-    _screenCleaningCoordinator = State(
-      initialValue: ScreenCleaningCoordinator(overlayPresenter: overlayController)
+    let cleaningCoordinator = ScreenCleaningCoordinator(overlayPresenter: overlayController)
+    let preferences = MenuBarPreferences()
+    let metrics = SystemMetricsCoordinator(engine: resolvedEngine)
+    let store = MenuBarStore(
+      engine: resolvedEngine,
+      metricsCoordinator: metrics,
+      screenCleaningCoordinator: cleaningCoordinator
     )
+
+    preferences.onCompanionEnabledChanged = { [weak metrics, weak store] enabled in
+      if enabled {
+        metrics?.start()
+      } else {
+        store?.handlePopoverClose()
+        metrics?.stop()
+      }
+    }
+    OhMyMacAppDelegate.activeKeepRunningPolicy = {
+      preferences.shouldKeepRunningInBackground
+    }
+    OhMyMacAppDelegate.onDidFinishLaunching = { [weak metrics] in
+      if preferences.isMenuBarCompanionEnabled {
+        metrics?.start()
+      }
+    }
+
+    self.engine = resolvedEngine
+    _screenCleaningOverlayController = State(initialValue: overlayController)
+    _screenCleaningCoordinator = State(initialValue: cleaningCoordinator)
+    _menuBarPreferences = State(initialValue: preferences)
+    _metricsCoordinator = State(initialValue: metrics)
+    _menuBarStore = State(initialValue: store)
   }
 
   var body: some Scene {
-    WindowGroup("OhMyMac") {
+    WindowGroup("OhMyMac", id: Self.mainWindowID) {
       RootSplitView(
         engine: engine,
         updateManager: updateManager,
         screenCleaningCoordinator: screenCleaningCoordinator,
-        onActiveOperationsChange: { hasActiveOperations = $0 }
+        menuBarPreferences: menuBarPreferences,
+        hasExternalActiveOperations: { menuBarStore.hasActiveMutation },
+        onActiveOperationsChange: { hasActiveWindowOperations = $0 }
       )
       .environment(\.locale, localization.effectiveLocale)
       .task {
+        if menuBarPreferences.isMenuBarCompanionEnabled {
+          metricsCoordinator.start()
+        }
         updateManager.startAutomaticChecks()
       }
       .toolbar {
@@ -50,12 +93,25 @@ struct OhMyMacApp: App {
       AppUpdateCommands()
     }
 
+    MenuBarExtra(isInserted: $menuBarPreferences.isMenuBarCompanionEnabled) {
+      MenuBarPopoverHostView(
+        store: menuBarStore,
+        preferences: menuBarPreferences,
+        mainWindowID: Self.mainWindowID
+      )
+      .environment(\.locale, localization.effectiveLocale)
+    } label: {
+      MenuBarStatusLabelView(indicator: menuBarStore.statusBarIndicator)
+    }
+    .menuBarExtraStyle(.window)
+
     Settings {
       MacSettingsView(
         engine: engine,
         updateManager: updateManager,
         health: engine.health(),
-        hasActiveOperations: { hasActiveOperations },
+        hasActiveOperations: { hasActiveWindowOperations || menuBarStore.hasActiveMutation },
+        menuBarPreferences: menuBarPreferences,
         onOpenUpdateSheet: {
           NotificationCenter.default.post(
             name: RootSplitView.openUpdateSheetNotification,

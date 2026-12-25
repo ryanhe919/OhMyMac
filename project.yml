@@ -26,6 +26,8 @@ packages:
     path: apple/Packages/FeatureSpaceLens
   FeatureCloudEmail:
     path: apple/Packages/FeatureCloudEmail
+  FeatureMenuBar:
+    path: apple/Packages/FeatureMenuBar
   OhMyMacShell:
     path: apple/Packages/OhMyMacShell
 
@@ -49,6 +51,7 @@ targets:
       - package: FeatureProtection
       - package: FeatureSpaceLens
       - package: FeatureCloudEmail
+      - package: FeatureMenuBar
       - package: OhMyMacShell
     settings:
       base:

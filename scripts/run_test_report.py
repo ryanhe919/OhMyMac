@@ -57,7 +57,7 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
               "swift",
               "test",
               "--filter",
-              "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|OhMyMacCoreTests\\.OhMyMacCoreTests",
+              "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|OhMyMacCoreTests\\.OhMyMacCoreTests",
           ],
           "apple/Packages/OhMyMacCore",
       ),
@@ -81,6 +81,8 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
       SuiteSpec("Stress (Swift)", "FeatureSpaceLens 高容量压测", ["swift", "test", "--filter", "SpaceLensStressTests"], "apple/Packages/FeatureSpaceLens"),
       SuiteSpec("Unit (Swift)", "FeatureCloudEmail 单元测试", ["swift", "test", "--filter", "CloudCleanupStoreUnitTests"], "apple/Packages/FeatureCloudEmail"),
       SuiteSpec("Stress (Swift)", "FeatureCloudEmail 高容量压测", ["swift", "test", "--filter", "CloudCleanupStoreStressTests"], "apple/Packages/FeatureCloudEmail"),
+      SuiteSpec("Unit (Swift)", "FeatureMenuBar 单元测试", ["swift", "test", "--filter", "MenuBarStoreUnitTests"], "apple/Packages/FeatureMenuBar"),
+      SuiteSpec("Stress (Swift)", "FeatureMenuBar 并发压测", ["swift", "test", "--filter", "MenuBarStoreStressTests"], "apple/Packages/FeatureMenuBar"),
       SuiteSpec("Visual (Swift)", "OhMyMacShell 视觉场景与稳定性测试", ["swift", "test", "--filter", "OhMyMacVisualTests\\.OhMyMacVisualTests"], "apple/Packages/OhMyMacShell"),
       SuiteSpec("Visual (Swift)", "OhMyMacShell 严格像素与指纹回归测试", ["swift", "test", "--filter", "VisualRegressionTests"], "apple/Packages/OhMyMacShell"),
   ]
