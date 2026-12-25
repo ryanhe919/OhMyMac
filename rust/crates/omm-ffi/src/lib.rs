@@ -1,5 +1,6 @@
 //! OhMyMac 跨语言 FFI 桥接层入口，统一导出面向 Swift 宿主的模型、回调与核心引擎句柄。
 
+mod conversions_browser_care;
 mod conversions_cleanup;
 mod conversions_cloud;
 mod conversions_clutter;
@@ -15,6 +16,7 @@ mod conversions_software;
 mod conversions_space_lens;
 mod conversions_storage;
 mod handle;
+mod handle_browser_care;
 mod handle_cloud;
 mod handle_clutter;
 mod handle_extensions;
@@ -24,6 +26,7 @@ mod handle_processes;
 mod handle_shredder;
 mod handle_similar_images;
 mod handle_space_lens;
+mod models_browser_care;
 mod models_cleanup;
 mod models_cloud;
 mod models_clutter;
@@ -42,6 +45,11 @@ mod models_storage;
 uniffi::setup_scaffolding!();
 
 pub use handle::OhMyMacCoreHandle;
+pub use models_browser_care::{
+    FfiBrowserCareActionKind, FfiBrowserCareActionRequest, FfiBrowserCareActionResult,
+    FfiBrowserCareBrowserSnapshot, FfiBrowserCareDomainSummary, FfiBrowserCareHostInstallEntry,
+    FfiBrowserCareOverview, FfiBrowserCareRegisterRequest, FfiChromiumBrowserKind,
+};
 pub use models_cleanup::{
     FfiCategorySummary, FfiCleanupActionKind, FfiCleanupActionOutcome, FfiCleanupActionRequest,
     FfiCleanupCategory, FfiCleanupConfig, FfiCleanupItem, FfiCleanupRiskLevel,

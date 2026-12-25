@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OhMyMac Browser Care</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div class="brand">
+          <div class="brand-dot" aria-hidden="true"></div>
+          <div>
+            <h1>Browser Care</h1>
+            <p class="subtitle">OhMyMac Local Tab Governance</p>
+          </div>
+        </div>
+        <button id="bridgeStatusBtn" class="status-pill offline" type="button">
+          Desktop Offline
+        </button>
+      </header>
+
+      <section class="metrics-grid" aria-label="Tab summary">
+        <article class="metric-card">
+          <span class="metric-label">Total</span>
+          <strong id="metricTotal" class="metric-value">0</strong>
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Duplicates</span>
+          <strong id="metricDuplicates" class="metric-value warn">0</strong>
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Inactive</span>
+          <strong id="metricInactive" class="metric-value accent">0</strong>
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Discarded</span>
+          <strong id="metricDiscarded" class="metric-value safe">0</strong>
+        </article>
+      </section>
+
+      <section class="controls-bar">
+        <div class="idle-selector" role="group" aria-label="Idle threshold">
+          <span class="idle-label">Idle</span>
+          <button class="idle-btn" data-minutes="15" type="button">15m</button>
+          <button class="idle-btn active" data-minutes="30" type="button">30m</button>
+          <button class="idle-btn" data-minutes="60" type="button">60m</button>
+        </div>
+
+        <div class="action-row">
+          <button id="closeDuplicatesBtn" class="btn primary" type="button">
+            Close Duplicates
+          </button>
+          <button id="sleepInactiveBtn" class="btn secondary" type="button">
+            Sleep Inactive
+          </button>
+        </div>
+      </section>
+
+      <div id="feedbackBanner" class="feedback hidden" role="status"></div>
+
+      <section class="domains-section">
+        <div class="section-header">
+          <h2>Tabs by Domain</h2>
+          <span id="domainCountBadge" class="count-pill">0</span>
+        </div>
+        <ul id="domainList" class="domain-list"></ul>
+      </section>
+
+      <footer class="privacy-footer">
+        100% local-only: zero cookies, forms, query params, or webpage content are ever collected.
+      </footer>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

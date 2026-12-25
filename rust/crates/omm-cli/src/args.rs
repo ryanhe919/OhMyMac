@@ -103,6 +103,11 @@ pub enum Command {
         #[command(subcommand)]
         action: CloudCommand,
     },
+    /// Chromium Browser Care Native Messaging host, manifest setup, telemetry status, and tab cleanup actions
+    BrowserCare {
+        #[command(subcommand)]
+        action: BrowserCareCommand,
+    },
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -393,4 +398,88 @@ pub struct CloudScanArgs {
     /// Maximum items returned and printed in table mode
     #[arg(long, default_value_t = 50)]
     pub limit: u32,
+}
+
+/// 浏览器管家（Browser Care）Native Messaging 宿主、清单管理与标签治理子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum BrowserCareCommand {
+    /// Run the Chromium Native Messaging 4-byte LE framed stdio bridge loop
+    Host(BrowserCareHostArgs),
+    /// Show connected browser tab telemetry and Native Messaging Host registration status
+    Status(BrowserCareStatusArgs),
+    /// Install Native Messaging Host manifest for Chrome, Arc, Edge, and/or Brave
+    InstallHost(BrowserCareInstallArgs),
+    /// Uninstall Native Messaging Host manifest for selected Chromium browsers
+    UninstallHost(BrowserCareUninstallArgs),
+    /// Dispatch a live tab governance action (close-duplicates, discard-inactive, close-domain)
+    Action(BrowserCareActionArgs),
+}
+
+/// Native Messaging 常驻宿主子命令参数集合。
+#[derive(Debug, Args)]
+pub struct BrowserCareHostArgs {
+    /// Optional default Chromium browser to bind socket for immediately (chrome, arc, edge, brave)
+    #[arg(long)]
+    pub browser: Option<String>,
+    /// Optional override for private 0700 bridge directory
+    #[arg(long)]
+    pub bridge_dir: Option<PathBuf>,
+}
+
+/// 浏览器管家状态查询子命令参数集合。
+#[derive(Debug, Args)]
+pub struct BrowserCareStatusArgs {
+    /// Optional override for private 0700 bridge directory
+    #[arg(long)]
+    pub bridge_dir: Option<PathBuf>,
+    /// Optional override for browser Application Support directory
+    #[arg(long)]
+    pub app_support_dir: Option<PathBuf>,
+}
+
+/// Native Messaging Host 清单安装子命令参数集合。
+#[derive(Debug, Args)]
+pub struct BrowserCareInstallArgs {
+    /// Exact 32-character lowercase [a-p] Chromium extension ID
+    #[arg(long)]
+    pub extension_id: String,
+    /// Target browser(s): chrome, arc, edge, brave, or all (repeatable or comma-separated)
+    #[arg(long, value_delimiter = ',', default_value = "all")]
+    pub browser: Vec<String>,
+    /// Optional explicit absolute path to the non-symlink omm host executable
+    #[arg(long)]
+    pub host_path: Option<PathBuf>,
+    /// Optional override for browser Application Support directory
+    #[arg(long)]
+    pub app_support_dir: Option<PathBuf>,
+}
+
+/// Native Messaging Host 清单卸载子命令参数集合。
+#[derive(Debug, Args)]
+pub struct BrowserCareUninstallArgs {
+    /// Target browser(s): chrome, arc, edge, brave, or all (repeatable or comma-separated)
+    #[arg(long, value_delimiter = ',', default_value = "all")]
+    pub browser: Vec<String>,
+    /// Optional override for browser Application Support directory
+    #[arg(long)]
+    pub app_support_dir: Option<PathBuf>,
+}
+
+/// 浏览器标签治理动作执行子命令参数集合。
+#[derive(Debug, Args)]
+pub struct BrowserCareActionArgs {
+    /// Action opcode: close-duplicates, discard-inactive, or close-domain
+    pub kind: String,
+    /// Optional single target browser (chrome, arc, edge, brave); omit for all connected browsers
+    #[arg(long)]
+    pub browser: Option<String>,
+    /// Minimum idle duration in minutes for discard-inactive (default: 30)
+    #[arg(long, default_value_t = 30)]
+    pub min_idle_minutes: u32,
+    /// Normalized target domain required for close-domain (e.g. github.com)
+    #[arg(long)]
+    pub domain: Option<String>,
+    /// Optional override for private 0700 bridge directory
+    #[arg(long)]
+    pub bridge_dir: Option<PathBuf>,
 }

@@ -36,6 +36,12 @@ public final class MenuBarStore {
   public private(set) var isEmptyingTrash = false
   public private(set) var externalVolumePreviews: [String: ExternalVolumeCleanupPreview] = [:]
   public private(set) var busyVolumePaths: Set<String> = []
+  public internal(set) var browserCareOverview = BrowserCareOverview()
+  public internal(set) var hasLoadedBrowserCare = false
+  public internal(set) var isLoadingBrowserCare = false
+  public internal(set) var isRunningBrowserCareAction = false
+  internal var browserCareTask: Task<Void, Never>?
+  internal var browserCareGeneration: UInt64 = 0
   private var postEmptyTrashClearedAt: Date?
 
   let trashTargetsResolver: @Sendable (SystemMetricsSnapshot?) -> [MenuBarTrashTarget]
@@ -117,7 +123,7 @@ public final class MenuBarStore {
   /// 指示当前是否存在任何在途变异操作（防止重入并发冲突并同步给全局活动操作状态）。
   public var hasActiveMutation: Bool {
     isFreeingRam || isEmptyingTrash || !busyVolumePaths.isEmpty
-      || metricsCoordinator.isRunningSpeedTest
+      || metricsCoordinator.isRunningSpeedTest || isRunningBrowserCareAction
   }
 
   /// 结合磁盘、内存与电池实时健康度计算系统顶栏图标及轻微告警圆点指示。
@@ -192,8 +198,12 @@ public final class MenuBarStore {
     pendingTrashConfirmation = nil
     selectedCard = card
     cancelDetailFetch()
+    cancelBrowserCareFetch()
     switch card {
-    case .memory, .cpu:
+    case .memory:
+      startProcessRefresh()
+      startBrowserCareRefresh()
+    case .cpu:
       startProcessRefresh()
     case .protection:
       startProtectionRefresh()
@@ -207,6 +217,7 @@ public final class MenuBarStore {
   /// 从二级详情页返回八大监控卡片总览并取消在途的瞬态详情拉取任务。
   public func closeDetail() {
     cancelDetailFetch()
+    cancelBrowserCareFetch()
     pendingTrashConfirmation = nil
     selectedCard = nil
   }
@@ -217,7 +228,10 @@ public final class MenuBarStore {
     if snapshot?.trashTotalBytes == 0 {
       postEmptyTrashClearedAt = nil
     }
-    if selectedCard == .memory || selectedCard == .cpu {
+    if selectedCard == .memory {
+      await loadTopProcessesNow()
+      await loadBrowserCareNow()
+    } else if selectedCard == .cpu {
       await loadTopProcessesNow()
     } else if selectedCard == .protection {
       await loadProtectionSummaryNow()
@@ -410,6 +424,7 @@ public final class MenuBarStore {
   /// 取消面板关闭时仍在运行的所有瞬态查询任务。
   private func cancelTransientDetailTasks() {
     cancelDetailFetch()
+    cancelBrowserCareFetch()
     protectionGeneration &+= 1
     protectionTask?.cancel()
     protectionTask = nil

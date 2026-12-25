@@ -1,6 +1,7 @@
 //! OhMyMac 命令行工具入口，复用核心引擎执行软件资产管理与深度清理子命令。
 
 mod args;
+mod commands_browser_care;
 mod commands_cleanup;
 mod commands_cloud;
 mod commands_clutter;
@@ -22,7 +23,8 @@ use std::process::ExitCode;
 use clap::Parser;
 use omm_engine::OhMyMacEngine;
 
-use crate::args::{Cli, Command};
+use crate::args::{BrowserCareHostArgs, Cli, Command};
+use crate::commands_browser_care::{run_browser_care, run_host};
 use crate::commands_cleanup::run_cleanup;
 use crate::commands_cloud::run_cloud;
 use crate::commands_clutter::run_clutter;
@@ -73,13 +75,35 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::Metrics(args) => run_metrics(engine, args, cli.json).await,
         Command::Privacy { action } => run_privacy(engine, action, cli.json).await,
         Command::Cloud { action } => run_cloud(engine, action, cli.json).await,
+        Command::BrowserCare { action } => run_browser_care(engine, action, cli.json).await,
     }
 }
 
-/// 命令行工具异步主入口，完成参数解析与子命令执行。
+/// 判断命令行参数是否为合法的 Chromium Native Messaging 扩展来源标识（`chrome-extension://<32-char a-p>/`）。
+fn is_valid_chrome_extension_origin(arg: &str) -> bool {
+    let Some(id_part) = arg
+        .strip_prefix("chrome-extension://")
+        .and_then(|rest| rest.strip_suffix('/'))
+    else {
+        return false;
+    };
+    omm_engine::validate_chromium_extension_id(id_part).is_ok()
+}
+
+/// 命令行工具异步主入口，完成参数解析、Chromium Native Messaging 宿主直启识别与子命令执行。
 #[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
+    if std::env::args()
+        .skip(1)
+        .any(|arg| is_valid_chrome_extension_origin(&arg))
+    {
+        return run_host(BrowserCareHostArgs {
+            browser: None,
+            bridge_dir: None,
+        })
+        .await;
+    }
     let cli = Cli::parse();
     let engine = OhMyMacEngine::new_default();
     dispatch_command(&engine, cli).await

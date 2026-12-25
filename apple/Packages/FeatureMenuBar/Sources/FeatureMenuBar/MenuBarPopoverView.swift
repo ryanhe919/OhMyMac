@@ -191,7 +191,7 @@ public struct MenuBarPopoverView: View {
     case .protection:
       MenuBarProtectionDetailView(store: store, onNavigateTarget: { onOpenMainWindow($0) })
     case .memory:
-      MenuBarMemoryDetailView(store: store)
+      MenuBarMemoryDetailView(store: store, onNavigateTarget: { onOpenMainWindow($0) })
     case .cpu:
       MenuBarCpuDetailView(store: store)
     case .wifi:

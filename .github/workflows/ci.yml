@@ -140,6 +140,9 @@ jobs:
       - name: Run ShellCheck on all scripts
         run: shellcheck scripts/*.sh
 
+      - name: Run Browser Care MV3 extension unit & privacy tests
+        run: node --test extensions/browser-care/tests/browser_care.test.mjs
+
   rust-supply-chain-audit:
     name: Rust Format, License & CVE Supply-Chain Audit
     runs-on: ubuntu-latest

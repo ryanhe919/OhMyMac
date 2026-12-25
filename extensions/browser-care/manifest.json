@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "OhMyMac Browser Care",
+  "version": "0.1.0",
+  "description": "Local-only Chromium tab governance and Native Messaging bridge for OhMyMac. Zero cookies, DOM, forms, or webpage body access.",
+  "permissions": [
+    "tabs",
+    "nativeMessaging",
+    "alarms",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "OhMyMac Browser Care",
+    "default_popup": "popup/popup.html"
+  }
+}

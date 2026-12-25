@@ -107,6 +107,7 @@ public struct RootSplitView: View {
       || spaceLensStore.hasActiveOperations
       || cloudStore.hasActiveOperations
       || performanceStore.isRunning
+      || performanceStore.isRunningBrowserCareAction
       || protectionStore.hasActiveOperations
       || screenCleaningCoordinator.isActive
       || (hasExternalActiveOperations?() ?? false)
@@ -433,6 +434,13 @@ public struct RootSplitView: View {
       cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
     } else if section == .software && (normalized == "software" || normalized == "updates") {
       softwareStore.mode = .updates
+    } else if section == .performance
+      && (normalized == "browser_care" || normalized == "browsercare")
+    {
+      performanceStore.mode = .browserCare
+      Task {
+        await performanceStore.refreshBrowserCare()
+      }
     } else if section == .protection {
       if normalized == "privacy" {
         protectionStore.workspaceMode = .privacy

@@ -4,11 +4,12 @@ import Foundation
 import Observation
 import OhMyMacCore
 
-/// 标识性能维护工作区顶部分段栏的三个治理子模式。
+/// 标识性能维护工作区顶部分段栏的四个治理子模式。
 public enum PerformanceMode: String, CaseIterable, Identifiable, Sendable, Hashable {
   case maintenance
   case startupItems
   case processes
+  case browserCare
 
   public var id: String { rawValue }
 
@@ -18,6 +19,7 @@ public enum PerformanceMode: String, CaseIterable, Identifiable, Sendable, Hasha
     case .maintenance: return L10n.tr("perf.mode.maintenance")
     case .startupItems: return L10n.tr("perf.mode.startupItems")
     case .processes: return L10n.tr("perf.mode.processes")
+    case .browserCare: return L10n.tr("perf.mode.browserCare")
     }
   }
 }
@@ -156,6 +158,18 @@ public final class PerformanceStore {
   internal var processRefreshTask: Task<Void, Never>?
   internal var runningAppOverlayProvider: @MainActor () -> [UInt32: RunningAppProcessOverlay]
 
+  public var browserCareOverview: BrowserCareOverview
+  public internal(set) var hasLoadedBrowserCare: Bool
+  public var isLoadingBrowserCare = false
+  public var isRunningBrowserCareAction = false
+  public var browserCareFilter: ChromiumBrowserKind?
+  public var browserCareIdleMinutes: UInt32 = BrowserCareOverview.defaultIdleMinutes
+  public var pendingCloseDomainRequest: PendingBrowserCareDomainCloseRequest?
+  public var isShowingBrowserCareHostSheet = false
+  public var browserCareNotice: String?
+  public var browserCareError: String?
+  internal var browserCareRefreshGeneration: UInt64 = 0
+
   /// 初始化性能维护状态容器；未注入初始数据时保持轻量零阻塞，待视图挂载后异步加载。
   public init(
     engine: any OhMyMacEngineProtocol,
@@ -166,6 +180,7 @@ public final class PerformanceStore {
     initialMode: PerformanceMode = .maintenance,
     initialStartupInventory: GlobalStartupInventory? = nil,
     initialProcessSnapshot: ProcessSnapshot? = nil,
+    initialBrowserCareOverview: BrowserCareOverview? = nil,
     runningAppOverlayProvider: (@MainActor () -> [UInt32: RunningAppProcessOverlay])? = nil,
     sudoPasswordValidator: (
       @Sendable (String) async -> MacOSHostServices.AdminPasswordValidationResult
@@ -193,6 +208,8 @@ public final class PerformanceStore {
     self.hasLoadedStartupItems = initialStartupInventory != nil
     self.processSnapshot = initialProcessSnapshot ?? ProcessSnapshot()
     self.hasLoadedProcesses = initialProcessSnapshot != nil
+    self.browserCareOverview = initialBrowserCareOverview ?? BrowserCareOverview()
+    self.hasLoadedBrowserCare = initialBrowserCareOverview != nil
     self.runningAppOverlayProvider =
       runningAppOverlayProvider
       ?? { MacOSHostServices.runningApplicationProcessOverlays() }

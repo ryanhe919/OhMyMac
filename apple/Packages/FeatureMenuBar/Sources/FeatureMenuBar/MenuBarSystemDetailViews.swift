@@ -172,9 +172,10 @@ struct MenuBarProtectionDetailView: View {
   }
 }
 
-/// 展示物理内存分布、压力状态、Top 5 内存进程列表与一键释放 RAM 动作的二级详情页。
+/// 展示物理内存分布、压力状态、Top 5 内存进程列表、浏览器管家快捷治理与一键释放 RAM 动作的二级详情页。
 struct MenuBarMemoryDetailView: View {
   let store: MenuBarStore
+  let onNavigateTarget: (AppNavigationTarget) -> Void
 
   var body: some View {
     let mem = store.snapshot?.memory
@@ -244,6 +245,8 @@ struct MenuBarMemoryDetailView: View {
         isLoading: store.isLoadingProcesses,
         mode: .memory
       )
+
+      MenuBarBrowserCareSection(store: store, onNavigateTarget: onNavigateTarget)
 
       Button {
         Task { await store.freeUpRam() }

@@ -246,4 +246,18 @@ public protocol OhMyMacEngineProtocol: Sendable {
     _ request: CloudScanRequest,
     operationID: String?
   ) async throws -> CloudScanReport
+  /// 读取当前全机 Chromium 浏览器管家实时标签负载与 Native Messaging 宿主注册总览
+  func browserCareOverview() -> BrowserCareOverview
+  /// 异步向已连接的 Chromium 扩展宿主派发标签页治理动作并返回执行回执
+  func executeBrowserCareAction(
+    _ request: BrowserCareActionRequest
+  ) async throws -> BrowserCareActionResult
+  /// 严格校验 32 位扩展 ID 并为目标 Chromium 浏览器写入 Native Messaging Host 清单
+  func registerBrowserCareHost(
+    _ request: BrowserCareRegisterRequest
+  ) throws -> [BrowserCareHostInstallEntry]
+  /// 安全移除目标 Chromium 浏览器的 Native Messaging Host 清单
+  func unregisterBrowserCareHost(
+    browsers: [ChromiumBrowserKind]
+  ) throws -> [BrowserCareHostInstallEntry]
 }

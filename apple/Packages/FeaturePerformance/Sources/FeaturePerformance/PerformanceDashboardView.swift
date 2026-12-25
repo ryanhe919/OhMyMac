@@ -1,4 +1,4 @@
-// 系统性能治理主工作区视图，集成 8 大维护例程、全局登录与后台项及实时资源大户进程治理。
+// 系统性能治理主工作区视图，集成 8 大维护例程、全局登录与后台项、实时资源大户进程及 Chromium 浏览器管家。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -6,7 +6,7 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// 承载性能维护、登录与后台项治理及实时资源大户进程监控三合一工作区的主视图。
+/// 承载性能维护、登录与后台项治理、实时资源大户进程监控及浏览器管家四合一工作区的主视图。
 public struct PerformanceDashboardView: View {
   @Bindable private var store: PerformanceStore
   @Environment(\.macLayout) private var layout
@@ -19,6 +19,8 @@ public struct PerformanceDashboardView: View {
   public var body: some View {
     VStack(spacing: 0) {
       toolbar
+      modeStrip
+        .padding(.bottom, 10)
       Group {
         switch store.mode {
         case .maintenance:
@@ -27,6 +29,8 @@ public struct PerformanceDashboardView: View {
           LoginAndBackgroundView(store: store)
         case .processes:
           HeavyConsumersView(store: store)
+        case .browserCare:
+          BrowserCareView(store: store)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -54,6 +58,11 @@ public struct PerformanceDashboardView: View {
           store.cancelSudoPrompt()
         }
       )
+    }
+    .sheet(isPresented: $store.isShowingBrowserCareHostSheet) {
+      BrowserCareHostSetupSheet(store: store) {
+        store.isShowingBrowserCareHostSheet = false
+      }
     }
     .alert(
       L10n.tr("perf.startup.trash.title"),
@@ -120,25 +129,40 @@ public struct PerformanceDashboardView: View {
   private var toolbar: some View {
     MacToolbar(L10n.tr("perf.title")) {
       FixedStatusPill(mode: statusPillMode)
-
-      MacFloatingGlassBar(
-        selection: $store.mode,
-        options: PerformanceMode.allCases,
-        title: { $0.displayName },
-        badge: { mode in
-          if mode == .startupItems && store.startupOrphanCount > 0 {
-            return "\(store.startupOrphanCount)"
-          }
-          if mode == .processes && store.hungProcessCount > 0 {
-            return "\(store.hungProcessCount)"
-          }
-          return nil
-        }
-      )
-
-      Spacer(minLength: 6)
-
+      Spacer(minLength: 8)
       trailingToolbarControls
+    }
+  }
+
+  @ViewBuilder
+  private var modeStrip: some View {
+    let bar = MacFloatingGlassBar(
+      selection: $store.mode,
+      options: PerformanceMode.allCases,
+      title: { $0.displayName },
+      badge: { mode in
+        if mode == .startupItems && store.startupOrphanCount > 0 {
+          return "\(store.startupOrphanCount)"
+        }
+        if mode == .processes && store.hungProcessCount > 0 {
+          return "\(store.hungProcessCount)"
+        }
+        if mode == .browserCare && store.browserCareOverview.totalDuplicateTabs > 0 {
+          return "\(store.browserCareOverview.totalDuplicateTabs)"
+        }
+        return nil
+      }
+    )
+    if layout.narrow {
+      ScrollView(.horizontal, showsIndicators: false) {
+        bar
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    } else {
+      HStack(spacing: 0) {
+        bar
+        Spacer(minLength: 0)
+      }
     }
   }
 
@@ -243,6 +267,29 @@ public struct PerformanceDashboardView: View {
         }
         .fixedSize()
       }
+
+    case .browserCare:
+      HStack(spacing: 8) {
+        GlassBubbleButton(
+          nil,
+          systemImage: "puzzlepiece.extension",
+          tooltip: L10n.tr("perf.browserCare.action.hostSetup")
+        ) {
+          store.isShowingBrowserCareHostSheet = true
+        }
+        .fixedSize()
+
+        GlassBubbleButton(
+          nil,
+          systemImage: "arrow.clockwise",
+          tooltip: L10n.tr("perf.action.refresh"),
+          isSpinning: store.isLoadingBrowserCare,
+          isDisabled: store.isLoadingBrowserCare || store.isRunningBrowserCareAction
+        ) {
+          Task { await store.refreshBrowserCare() }
+        }
+        .fixedSize()
+      }
     }
   }
 
@@ -279,6 +326,22 @@ public struct PerformanceDashboardView: View {
           store.heavyDistinctProcessCount
         ),
         tint: store.hungProcessCount > 0 ? Theme.dangerCoral : Theme.accentBlue
+      )
+    case .browserCare:
+      if store.isLoadingBrowserCare || store.isRunningBrowserCareAction {
+        return .busy(message: L10n.tr("perf.browserCare.status.loading"), fraction: 0.5)
+      }
+      if let error = store.browserCareError {
+        return .error(message: error)
+      }
+      return .idle(
+        text: L10n.tr(
+          "perf.browserCare.status.summary",
+          Int64(store.browserCareOverview.connectedBrowserCount),
+          Int64(store.browserCareOverview.totalDuplicateTabs)
+        ),
+        tint: store.browserCareOverview.totalDuplicateTabs > 0
+          ? Theme.brewAmber : Theme.safeEmerald
       )
     }
   }

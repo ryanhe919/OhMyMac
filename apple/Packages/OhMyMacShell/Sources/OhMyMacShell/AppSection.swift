@@ -85,7 +85,8 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case "clutter", "declutter", "my_clutter": .clutter
     case "space_lens", "spacelens": .spaceLens
     case "cloud", "cloud_cleanup", "cloudcleanup", "icloud": .cloudCleanup
-    case "performance", "speed_up", "speedup", "maintenance": .performance
+    case "performance", "speed_up", "speedup", "maintenance", "browser_care", "browsercare":
+      .performance
     case "software", "applications", "updates": .software
     case "my_activity", "activity": .myActivity
     case "diagnostics": .diagnostics

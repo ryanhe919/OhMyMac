@@ -12,6 +12,7 @@ public enum AppNavigationTarget: String, CaseIterable, Sendable, Equatable, Hash
   case protection = "protection"
   case privacy = "privacy"
   case performance = "performance"
+  case browserCare = "browser_care"
   case clutter = "clutter"
 
   /// 从通知载荷中的字符串路由标识解析强类型跳转目标。
