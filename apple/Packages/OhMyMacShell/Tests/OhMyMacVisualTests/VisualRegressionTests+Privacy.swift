@@ -23,7 +23,7 @@ extension VisualRegressionTests {
       lightSpec: VisualCaptureSpec(
         id: "core_protection_privacy_light",
         category: "integrity",
-        filename: "reg_120_protection_privacy_light.png",
+        filename: "reg_130_protection_privacy_light.png",
         size: Self.standardWindowSize,
         dark: false,
         language: .chineseSimplified
@@ -31,7 +31,7 @@ extension VisualRegressionTests {
       darkSpec: VisualCaptureSpec(
         id: "core_protection_privacy_dark",
         category: "integrity",
-        filename: "reg_121_protection_privacy_dark.png",
+        filename: "reg_131_protection_privacy_dark.png",
         size: Self.standardWindowSize,
         dark: true,
         language: .chineseSimplified
@@ -50,7 +50,7 @@ extension VisualRegressionTests {
       lightSpec: VisualCaptureSpec(
         id: "core_protection_privacy_fda_light",
         category: "integrity",
-        filename: "reg_122_protection_privacy_fda_light.png",
+        filename: "reg_132_protection_privacy_fda_light.png",
         size: Self.standardWindowSize,
         dark: false,
         language: .chineseSimplified
@@ -58,7 +58,7 @@ extension VisualRegressionTests {
       darkSpec: VisualCaptureSpec(
         id: "core_protection_privacy_fda_dark",
         category: "integrity",
-        filename: "reg_123_protection_privacy_fda_dark.png",
+        filename: "reg_133_protection_privacy_fda_dark.png",
         size: Self.standardWindowSize,
         dark: true,
         language: .chineseSimplified
@@ -77,7 +77,7 @@ extension VisualRegressionTests {
       lightSpec: VisualCaptureSpec(
         id: "core_protection_privacy_recent_light",
         category: "integrity",
-        filename: "reg_132_protection_privacy_recent_light.png",
+        filename: "reg_142_protection_privacy_recent_light.png",
         size: Self.standardWindowSize,
         dark: false,
         language: .chineseSimplified
@@ -85,7 +85,7 @@ extension VisualRegressionTests {
       darkSpec: VisualCaptureSpec(
         id: "core_protection_privacy_recent_dark",
         category: "integrity",
-        filename: "reg_133_protection_privacy_recent_dark.png",
+        filename: "reg_143_protection_privacy_recent_dark.png",
         size: Self.standardWindowSize,
         dark: true,
         language: .chineseSimplified
@@ -110,7 +110,7 @@ extension VisualRegressionTests {
     let zhSpec = VisualCaptureSpec(
       id: "l10n_protection_privacy_zh_hans",
       category: "localization",
-      filename: "reg_124_protection_privacy_zh_hans_light.png",
+      filename: "reg_134_protection_privacy_zh_hans_light.png",
       size: Self.standardWindowSize,
       dark: false,
       language: .chineseSimplified
@@ -118,7 +118,7 @@ extension VisualRegressionTests {
     let enSpec = VisualCaptureSpec(
       id: "l10n_protection_privacy_en",
       category: "localization",
-      filename: "reg_125_protection_privacy_en_light.png",
+      filename: "reg_135_protection_privacy_en_light.png",
       size: Self.standardWindowSize,
       dark: false,
       language: .english
@@ -163,7 +163,7 @@ extension VisualRegressionTests {
     let pass1Spec = VisualCaptureSpec(
       id: "det_protection_privacy_pass1",
       category: "determinism",
-      filename: "reg_126_protection_privacy_det_pass1_dark.png",
+      filename: "reg_136_protection_privacy_det_pass1_dark.png",
       size: Self.standardWindowSize,
       dark: true,
       language: .chineseSimplified
@@ -171,7 +171,7 @@ extension VisualRegressionTests {
     let pass2Spec = VisualCaptureSpec(
       id: "det_protection_privacy_pass2",
       category: "determinism",
-      filename: "reg_127_protection_privacy_det_pass2_dark.png",
+      filename: "reg_137_protection_privacy_det_pass2_dark.png",
       size: Self.standardWindowSize,
       dark: true,
       language: .chineseSimplified
@@ -220,7 +220,7 @@ extension VisualRegressionTests {
       let spec = VisualCaptureSpec(
         id: "protection_privacy_\(breakpoint.id)",
         category: "responsive",
-        filename: String(format: "reg_%03d_protection_privacy_%@.png", 128 + index, breakpoint.id),
+        filename: String(format: "reg_%03d_protection_privacy_%@.png", 138 + index, breakpoint.id),
         size: breakpoint.size,
         dark: index.isMultiple(of: 2),
         language: .chineseSimplified

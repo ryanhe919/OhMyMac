@@ -439,26 +439,21 @@ impl Drop for AtomicFileBackup {
     }
 }
 
+#[cfg(unix)]
+const PASSWD_BUF_INITIAL_LEN: usize = 4096; // getpwuid_r 线程安全缓冲区初始字节长度
+#[cfg(unix)]
+const PASSWD_BUF_MAX_LEN: usize = 65_536; // getpwuid_r 遭遇 ERANGE 扩容时的最大字节上限
+
 /// 判断给定目录是否与当前有效 Unix 用户的真实登录主目录一致，用于保护沙盒测试不向宿主发信号。
 pub fn is_real_login_home(home_dir: &Path) -> bool {
     #[cfg(unix)]
     {
-        use std::ffi::CStr;
-        use std::os::unix::ffi::OsStrExt;
-
         let Ok(canon_given) = fs::canonicalize(home_dir) else {
             return false;
         };
-        let pw_ptr = unsafe { libc::getpwuid(libc::geteuid()) };
-        if pw_ptr.is_null() {
+        let Some(login_path) = lookup_unix_login_home() else {
             return false;
-        }
-        let dir_ptr = unsafe { (*pw_ptr).pw_dir };
-        if dir_ptr.is_null() {
-            return false;
-        }
-        let dir_bytes = unsafe { CStr::from_ptr(dir_ptr) }.to_bytes();
-        let login_path = Path::new(std::ffi::OsStr::from_bytes(dir_bytes));
+        };
         let Ok(canon_login) = fs::canonicalize(login_path) else {
             return false;
         };
@@ -469,6 +464,45 @@ pub fn is_real_login_home(home_dir: &Path) -> bool {
         let _ = home_dir;
         false
     }
+}
+
+/// 通过线程安全的 POSIX `getpwuid_r` 查询当前有效用户的登录主目录路径。
+#[cfg(unix)]
+fn lookup_unix_login_home() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsString};
+    use std::mem::MaybeUninit;
+    use std::os::unix::ffi::OsStringExt;
+
+    let uid = unsafe { libc::geteuid() };
+    let mut buf_len = PASSWD_BUF_INITIAL_LEN;
+    while buf_len <= PASSWD_BUF_MAX_LEN {
+        let mut pwd = MaybeUninit::<libc::passwd>::zeroed();
+        let mut buf: Vec<libc::c_char> = vec![0; buf_len];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE {
+            buf_len = buf_len.saturating_mul(2);
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        let pwd = unsafe { pwd.assume_init() };
+        if pwd.pw_dir.is_null() {
+            return None;
+        }
+        let bytes = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes().to_vec();
+        return Some(PathBuf::from(OsString::from_vec(bytes)));
+    }
+    None
 }
 
 /// 计算任意原始标识字符串的确定性 8 位十六进制短哈希后缀以消除规范化后命名冲突。
