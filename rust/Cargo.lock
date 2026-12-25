@@ -599,6 +599,7 @@ dependencies = [
  "clap",
  "omm-domain",
  "omm-engine",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -626,6 +627,7 @@ dependencies = [
  "omm-domain",
  "omm-extensions",
  "omm-maintenance",
+ "omm-protection",
  "omm-providers",
  "omm-scanner",
  "omm-space",
@@ -676,6 +678,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "omm-protection"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "omm-domain",
+ "omm-scanner",
+ "plist",
+ "rusqlite",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
   public let shredderMock = MockShredderState()
   public let similarImagesMock = MockSimilarImagesState()
   public let protectionMock = MockProtectionState()
+  public let privacyMock = MockPrivacyState()
   public let metricsMock = MockMetricsState()
   private let mockItems: [SoftwareItem]
   private let mockHealth: CoreHealthInfo
@@ -117,6 +118,7 @@ public final class MockOhMyMacEngine: OhMyMacEngineProtocol, @unchecked Sendable
       self.mockProcessSnapshot = Self.emptyProcessSnapshot
       self.clutterMock.configureEmpty()
       self.protectionMock.configureEmpty()
+      self.privacyMock.configureEmpty()
     case .longNames:
       self.init(
         items: Self.longNameItems,

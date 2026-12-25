@@ -5,9 +5,10 @@ import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
-/// 标识安全与隐私主工作区的顶部分段功能模块（预留后续隐私清理与恶意软件查杀扩展位）。
+/// 标识安全与隐私主工作区的顶部分段功能模块。
 public enum ProtectionWorkspaceMode: String, CaseIterable, Identifiable, Sendable, Hashable {
   case permissions = "permissions"
+  case privacy = "privacy"
 
   public var id: String { rawValue }
 
@@ -15,6 +16,37 @@ public enum ProtectionWorkspaceMode: String, CaseIterable, Identifiable, Sendabl
   public var displayName: String {
     switch self {
     case .permissions: return L10n.tr("protection.mode.permissions")
+    case .privacy: return L10n.tr("protection.mode.privacy")
+    }
+  }
+}
+
+/// 标识隐私痕迹工作区支持的顶部分类筛选模式。
+public enum PrivacyFilterMode: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case all = "all"
+  case browsers = "browsers"
+  case recentItems = "recent_items"
+  case wifi = "wifi"
+
+  public var id: String { rawValue }
+
+  /// 返回隐私筛选分类面向界面的本地化名称。
+  public var displayName: String {
+    switch self {
+    case .all: return L10n.tr("privacy.filter.all")
+    case .browsers: return L10n.tr("privacy.filter.browsers")
+    case .recentItems: return L10n.tr("privacy.filter.recentItems")
+    case .wifi: return L10n.tr("privacy.filter.wifi")
+    }
+  }
+
+  /// 返回隐私筛选分类对应的系统符号图标名。
+  public var systemImage: String {
+    switch self {
+    case .all: return "sparkles"
+    case .browsers: return "globe"
+    case .recentItems: return "clock"
+    case .wifi: return "wifi"
     }
   }
 }
@@ -115,5 +147,14 @@ public enum ProtectionFormatting {
     case .system: return OhMyMacTheme.caskViolet
     case .user: return OhMyMacTheme.storeIndigo
     }
+  }
+
+  /// 将字节数格式化为稳定的可读体积文本，零字节始终输出 `0 B`。
+  public static func formatBytes(_ bytes: UInt64) -> String {
+    guard bytes > 0 else { return "0 B" }
+    let formatter = ByteCountFormatter()
+    formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB]
+    formatter.countStyle = .file
+    return formatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))))
   }
 }

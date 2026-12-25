@@ -227,6 +227,20 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func sampleSystemMetrics(mode: MetricsSamplingMode) async -> SystemMetricsSnapshot
   /// 异步执行按需网络测速并返回吞吐与响应度结果
   func runNetworkSpeedTest(operationID: String?) async throws -> NetworkSpeedTestResult
+  /// 异步扫描浏览器隐私痕迹、系统最近记录与 Wi-Fi 历史
+  func scanPrivacyTraces(operationID: String?) async throws -> PrivacyScanReport
+  /// 异步清理选定隐私痕迹条目并保护运行中浏览器与白名单登录态
+  func cleanPrivacyTraces(
+    findingIDs: [String],
+    dryRun: Bool,
+    operationID: String?
+  ) async throws -> PrivacyCleanReport
+  /// 查询持久化保存的 Cookie 站点白名单域名列表
+  func listCookieWhitelist() throws -> [String]
+  /// 校验并添加 Cookie 站点白名单域名，返回更新后的完整列表
+  func addCookieWhitelistDomain(_ domain: String) throws -> [String]
+  /// 移除指定 Cookie 站点白名单域名，返回更新后的完整列表
+  func removeCookieWhitelistDomain(_ domain: String) throws -> [String]
 }
 
 extension OhMyMacEngineProtocol {

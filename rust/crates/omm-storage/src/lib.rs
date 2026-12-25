@@ -1,6 +1,7 @@
 //! 提供内存态软件快照仓库以及基于 SQLite 的操作历史、忽略清单与扫描缓存持久化存储。
 
 mod activity;
+mod cookie_whitelist;
 mod ignore_list;
 mod schema;
 mod snapshots;
@@ -230,6 +231,21 @@ impl SqliteStorage {
         prefs: SmartCarePreferences,
     ) -> Result<SmartCarePreferences, DomainError> {
         self.with_conn(|conn| snapshots::save_smart_care_preferences(conn, prefs))
+    }
+
+    /// 按字母顺序查询持久化的 Cookie 站点白名单域名列表。
+    pub fn list_cookie_whitelist(&self) -> Result<Vec<String>, DomainError> {
+        self.with_conn(cookie_whitelist::list_cookie_whitelist)
+    }
+
+    /// 规范化校验并幂等新增一条 Cookie 站点白名单域名。
+    pub fn add_cookie_whitelist_domain(&self, domain: &str) -> Result<String, DomainError> {
+        self.with_conn(|conn| cookie_whitelist::add_cookie_whitelist_domain(conn, domain))
+    }
+
+    /// 按规范化域名从持久化白名单中移除对应站点。
+    pub fn remove_cookie_whitelist_domain(&self, domain: &str) -> Result<bool, DomainError> {
+        self.with_conn(|conn| cookie_whitelist::remove_cookie_whitelist_domain(conn, domain))
     }
 
     /// 获取底层数据库连接锁并执行闭包操作。

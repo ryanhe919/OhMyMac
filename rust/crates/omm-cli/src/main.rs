@@ -7,6 +7,7 @@ mod commands_extensions;
 mod commands_launch_items;
 mod commands_metrics;
 mod commands_perf;
+mod commands_privacy;
 mod commands_shredder;
 mod commands_similar_images;
 mod commands_smart_care;
@@ -27,6 +28,7 @@ use crate::commands_extensions::run_extensions;
 use crate::commands_launch_items::{run_launch_items, run_processes};
 use crate::commands_metrics::run_metrics;
 use crate::commands_perf::run_perf;
+use crate::commands_privacy::run_privacy;
 use crate::commands_shredder::run_shred;
 use crate::commands_similar_images::run_similar_images;
 use crate::commands_smart_care::run_smart_care;
@@ -67,6 +69,7 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::Shred(args) => run_shred(engine, args, cli.json).await,
         Command::SimilarImages(args) => run_similar_images(engine, args, cli.json).await,
         Command::Metrics(args) => run_metrics(engine, args, cli.json).await,
+        Command::Privacy { action } => run_privacy(engine, action, cli.json).await,
     }
 }
 

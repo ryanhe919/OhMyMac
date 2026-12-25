@@ -28,6 +28,7 @@ public final class ProtectionStore {
   private let revealFinderHandler: RevealFinderHandler
   private let autoScanOnAppear: Bool
 
+  public let privacyStore: PrivacyStore
   public var workspaceMode: ProtectionWorkspaceMode
   public var groupingMode: PermissionsGroupingMode
   public var filter: PermissionsAuditFilter
@@ -52,6 +53,7 @@ public final class ProtectionStore {
     initialFilter: PermissionsAuditFilter = .all,
     initialSearchText: String = "",
     initialReport: TccGlobalAuditReport? = nil,
+    privacyStore: PrivacyStore? = nil,
     autoScanOnAppear: Bool = true,
     auditProvider: AuditProvider? = nil,
     settingsURLOpener: SettingsURLOpener? = nil,
@@ -59,6 +61,15 @@ public final class ProtectionStore {
     revealFinderHandler: RevealFinderHandler? = nil
   ) {
     self.engine = engine
+    let resolvedFdaOpener =
+      fullDiskAccessOpener ?? { MacOSHostServices.openFullDiskAccessSettings() }
+    self.privacyStore =
+      privacyStore
+      ?? PrivacyStore(
+        engine: engine,
+        autoScanOnAppear: autoScanOnAppear,
+        fullDiskAccessOpener: resolvedFdaOpener
+      )
     self.workspaceMode = initialMode
     self.groupingMode = initialGrouping
     self.filter = initialFilter
@@ -67,15 +78,14 @@ public final class ProtectionStore {
     self.autoScanOnAppear = autoScanOnAppear
     self.auditProvider = auditProvider ?? { await engine.auditGlobalTccPermissions() }
     self.settingsURLOpener = settingsURLOpener ?? { MacOSHostServices.openExternalURL($0) }
-    self.fullDiskAccessOpener =
-      fullDiskAccessOpener ?? { MacOSHostServices.openFullDiskAccessSettings() }
+    self.fullDiskAccessOpener = resolvedFdaOpener
     self.revealFinderHandler =
       revealFinderHandler ?? { MacOSHostServices.revealInFinder(path: $0) }
   }
 
-  /// 判断当前工作区是否存在正在进行的扫描或权限撤销任务。
+  /// 判断当前工作区是否存在正在进行的权限扫描、撤销或隐私痕迹清理任务。
   public var hasActiveOperations: Bool {
-    isScanning || isRevoking
+    isScanning || isRevoking || privacyStore.hasActiveOperations
   }
 
   /// 返回全机已生效授权条目总数。

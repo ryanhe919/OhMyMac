@@ -75,7 +75,7 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
       SuiteSpec("E2E (Swift)", "FeatureSmartCare 闭环端到端测试", ["swift", "test", "--filter", "SmartCareE2ETests"], "apple/Packages/FeatureSmartCare"),
       SuiteSpec("Unit (Swift)", "FeaturePerformance 单元测试", ["swift", "test", "--filter", "PerformanceStoreUnitTests"], "apple/Packages/FeaturePerformance"),
       SuiteSpec("Stress (Swift)", "FeaturePerformance 高容量压测", ["swift", "test", "--filter", "PerformanceStoreStressTests"], "apple/Packages/FeaturePerformance"),
-      SuiteSpec("Unit (Swift)", "FeatureProtection 单元测试", ["swift", "test", "--filter", "PermissionsAuditUnitTests"], "apple/Packages/FeatureProtection"),
+      SuiteSpec("Unit (Swift)", "FeatureProtection 单元测试", ["swift", "test", "--filter", "PermissionsAuditUnitTests|PrivacyTracesUnitTests"], "apple/Packages/FeatureProtection"),
       SuiteSpec("Security (Swift)", "FeatureProtection 安全对抗测试", ["swift", "test", "--filter", "PermissionsAuditSecurityTests"], "apple/Packages/FeatureProtection"),
       SuiteSpec("Unit (Swift)", "FeatureSpaceLens 单元测试", ["swift", "test", "--filter", "SpaceLensUnitTests|ShredderUnitTests"], "apple/Packages/FeatureSpaceLens"),
       SuiteSpec("Stress (Swift)", "FeatureSpaceLens 高容量压测", ["swift", "test", "--filter", "SpaceLensStressTests"], "apple/Packages/FeatureSpaceLens"),

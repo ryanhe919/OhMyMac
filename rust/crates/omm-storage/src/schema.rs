@@ -7,7 +7,7 @@ use std::time::Duration;
 use omm_domain::DomainError;
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i32 = 1; // 当前 SQLite 数据库结构版本号
+const SCHEMA_VERSION: i32 = 2; // 当前 SQLite 数据库结构版本号
 const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000; // 数据库锁等待超时毫秒数
 const DB_DIR_MODE: u32 = 0o700; // 数据库父目录权限位
 const DB_FILE_MODE: u32 = 0o600; // 数据库文件权限位
@@ -64,6 +64,17 @@ CREATE TABLE IF NOT EXISTS scan_snapshots (
 );
 ";
 
+const MIGRATION_V2_SQL: &str = // 版本 2 隐私 Cookie 白名单持久化建表与索引语句
+    "
+CREATE TABLE IF NOT EXISTS privacy_cookie_whitelist (
+    domain TEXT PRIMARY KEY NOT NULL,
+    created_at_epoch_secs INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_privacy_cookie_whitelist_created
+    ON privacy_cookie_whitelist (created_at_epoch_secs DESC, domain ASC);
+";
+
 /// 返回默认持久化数据库文件路径。
 pub fn default_db_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
@@ -113,7 +124,12 @@ pub fn configure_and_migrate(
 
     if current_version < SCHEMA_VERSION {
         let tx = conn.transaction().map_err(map_sqlite_err)?;
-        tx.execute_batch(MIGRATION_V1_SQL).map_err(map_sqlite_err)?;
+        if current_version < 1 {
+            tx.execute_batch(MIGRATION_V1_SQL).map_err(map_sqlite_err)?;
+        }
+        if current_version < 2 {
+            tx.execute_batch(MIGRATION_V2_SQL).map_err(map_sqlite_err)?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(map_sqlite_err)?;
         tx.commit().map_err(map_sqlite_err)?;

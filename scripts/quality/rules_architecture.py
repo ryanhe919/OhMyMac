@@ -103,6 +103,7 @@ RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的�
     "omm-cleanup": {"omm-domain", "omm-scanner"},
     "omm-extensions": {"omm-domain", "omm-scanner"},
     "omm-maintenance": {"omm-domain", "omm-scanner"},
+    "omm-protection": {"omm-domain", "omm-scanner"},
     "omm-space": {"omm-domain", "omm-scanner"},
     "omm-engine": {
         "omm-domain",
@@ -113,6 +114,7 @@ RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的�
         "omm-cleanup",
         "omm-extensions",
         "omm-maintenance",
+        "omm-protection",
         "omm-space",
     },
     "omm-ffi": {"omm-domain", "omm-engine"},
