@@ -21,6 +21,7 @@ let package = Package(
     .package(path: "../FeatureProtection"),
     .package(path: "../FeatureSpaceLens"),
     .package(path: "../FeatureCloudEmail"),
+    .package(path: "../FeatureMenuBar"),
   ],
   targets: [
     .target(
@@ -36,6 +37,7 @@ let package = Package(
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
       ],
       path: "Sources/OhMyMacShell"
     ),
@@ -53,6 +55,7 @@ let package = Package(
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
       ],
       path: "Tests/OhMyMacVisualTests"
     ),

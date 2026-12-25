@@ -296,7 +296,7 @@ jobs:
         working-directory: apple/Packages/OhMyMacCore
         run: |
           swift test --enable-code-coverage \
-            --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+            --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
           COV_JSON="$(swift test --show-codecov-path)"
           if [[ -f "$COV_JSON" ]]; then
             python3 - "$COV_JSON" >> "$GITHUB_STEP_SUMMARY" <<'PY'
@@ -311,7 +311,7 @@ jobs:
           swift test --filter "CoreStressTests"
 
   swift-style-ui-features:
-    name: Swift Style, UI & Feature Tests (Software, Cleanup, Clutter, SmartCare, Performance, Protection, SpaceLens & CloudEmail)
+    name: Swift Style, UI & Feature Tests (Software, Cleanup, Clutter, SmartCare, Performance, Protection, SpaceLens, CloudEmail & MenuBar)
     needs: [select-macos-runner, rust-macos-tests-and-ffi]
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
@@ -394,6 +394,10 @@ jobs:
 
       - name: Run FeatureCloudEmail unit & stress tests
         working-directory: apple/Packages/FeatureCloudEmail
+        run: swift test --enable-code-coverage
+
+      - name: Run FeatureMenuBar unit & stress tests
+        working-directory: apple/Packages/FeatureMenuBar
         run: swift test --enable-code-coverage
 
   swift-visual-regression:

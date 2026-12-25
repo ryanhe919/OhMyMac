@@ -19,6 +19,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
         "OhMyMacShell",
     },
     "FeatureSoftware": {
@@ -30,6 +31,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
         "OhMyMacShell",
     },
     "FeatureCleanup": {
@@ -41,6 +43,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
         "OhMyMacShell",
     },
     "FeatureClutter": {
@@ -52,6 +55,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
         "OhMyMacShell",
     },
     "FeatureSmartCare": {
@@ -63,6 +67,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
         "OhMyMacShell",
     },
     "FeaturePerformance": {
@@ -74,6 +79,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
         "OhMyMacShell",
     },
     "FeatureProtection": {
@@ -85,6 +91,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeaturePerformance",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
         "OhMyMacShell",
     },
     "FeatureSpaceLens": {
@@ -96,6 +103,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureProtection",
         "FeatureClutter",
         "FeatureCloudEmail",
+        "FeatureMenuBar",
         "OhMyMacShell",
     },
     "FeatureCloudEmail": {
@@ -107,6 +115,19 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureMenuBar",
+        "OhMyMacShell",
+    },
+    "FeatureMenuBar": {
+        "OhMyMacCoreBindings",
+        "FeatureSoftware",
+        "FeatureCleanup",
+        "FeatureClutter",
+        "FeatureSmartCare",
+        "FeaturePerformance",
+        "FeatureProtection",
+        "FeatureSpaceLens",
+        "FeatureCloudEmail",
         "OhMyMacShell",
     },
     "OhMyMacShell": {"OhMyMacCoreBindings"},

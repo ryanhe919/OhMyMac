@@ -51,7 +51,7 @@ test-rust:
 test-unit: build-core
     cd rust && cargo test --workspace --lib && cargo test --workspace --test 'unit_*'
     cd apple/Packages/OhMyMacUI && swift test
-    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
     cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests"
     cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests"
     cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests|SimilarImagesUnitTests"
@@ -60,6 +60,7 @@ test-unit: build-core
     cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests|PrivacyTracesUnitTests"
     cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests|ShredderUnitTests"
     cd apple/Packages/FeatureCloudEmail && swift test --filter "CloudCleanupStoreUnitTests"
+    cd apple/Packages/FeatureMenuBar && swift test --filter "MenuBarStoreUnitTests"
 
 # Run all Security test suites across Rust and Swift
 test-security: build-core
@@ -78,6 +79,7 @@ test-stress: build-core
     cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreStressTests"
     cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensStressTests"
     cd apple/Packages/FeatureCloudEmail && swift test --filter "CloudCleanupStoreStressTests"
+    cd apple/Packages/FeatureMenuBar && swift test --filter "MenuBarStoreStressTests"
 
 # Run all E2E test suites (CLI black-box + UniFFI workflow + App bundle smoke)
 test-e2e: build-app

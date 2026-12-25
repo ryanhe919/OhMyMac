@@ -40,6 +40,7 @@ public struct RootSplitView: View {
   @State private var updateManager: AppUpdateManager
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
   @State private var screenCleaningOverlayController: ScreenCleaningOverlayController?
+  private let menuBarPreferences: MenuBarPreferences?
   @State private var health: CoreHealthInfo
   @State private var fdaStatus: FullDiskAccessStatus
   @State private var isShowingFDAGuide = false
@@ -66,9 +67,11 @@ public struct RootSplitView: View {
     protectionStore: ProtectionStore? = nil,
     updateManager: AppUpdateManager? = nil,
     screenCleaningCoordinator: ScreenCleaningCoordinator? = nil,
+    menuBarPreferences: MenuBarPreferences? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
     self.engine = engine
+    self.menuBarPreferences = menuBarPreferences
     let fallbackOverlayController: ScreenCleaningOverlayController? =
       screenCleaningCoordinator == nil ? ScreenCleaningOverlayController() : nil
     let resolvedCleaningCoordinator =
@@ -337,6 +340,23 @@ public struct RootSplitView: View {
       _ in
       _ = screenCleaningCoordinator.refreshEnvironment()
       isShowingScreenCleaningSheet = true
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: MenuBarPreferences.navigateToSectionNotification)
+    ) { notification in
+      if let target = notification.userInfo?[MenuBarPreferences.sectionUserInfoKey] as? String {
+        _ = menuBarPreferences?.consumePendingNavigationSection()
+        navigate(toTargetSection: target)
+      }
+    }
+    .onAppear {
+      if let pendingTarget = menuBarPreferences?.consumePendingNavigationSection() {
+        navigate(toTargetSection: pendingTarget)
+      }
+      if menuBarPreferences?.consumePendingScreenCleaningSheet() == true {
+        _ = screenCleaningCoordinator.refreshEnvironment()
+        isShowingScreenCleaningSheet = true
+      }
     }
   }
 
