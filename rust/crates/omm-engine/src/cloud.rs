@@ -46,6 +46,12 @@ impl OhMyMacEngine {
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(next_cloud_op_id);
         let binding = self.bind_cloud_cancellation(op_id);
+        if binding.cancel_flag.load(Ordering::SeqCst) {
+            return Err(DomainError::ProviderFailure {
+                provider: "cloud".to_string(),
+                message: "Cloud storage scan cancelled".to_string(),
+            });
+        }
         let flag = Arc::clone(&binding.cancel_flag);
         let cancel_signal = Arc::clone(&binding.cancel_signal);
 
@@ -57,7 +63,6 @@ impl OhMyMacEngine {
             result = &mut handle => flatten_cloud_join(result),
             _ = cancel_signal.cancelled() => {
                 binding.cancel_flag.store(true, Ordering::SeqCst);
-                let _ = handle.await;
                 Err(DomainError::ProviderFailure {
                     provider: "cloud".to_string(),
                     message: "Cloud storage scan cancelled".to_string(),

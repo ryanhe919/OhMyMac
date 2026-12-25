@@ -194,10 +194,12 @@ public enum UbiquitousDownloadState: String, Sendable, Equatable, Hashable {
   case unknown
 }
 
-/// 封装从 macOS 文件资源属性实时探测得到的 iCloud 上传与同步冲突状态。
+/// 封装从 macOS 文件资源属性实时探测得到的 iCloud 上传、下载与同步冲突状态。
 public struct UbiquitousItemStatus: Sendable, Equatable, Hashable {
   public let isUbiquitousItem: Bool?
   public let isUploaded: Bool?
+  public let isUploading: Bool?
+  public let isDownloading: Bool?
   public let hasUnresolvedConflicts: Bool?
   public let uploadingErrorDescription: String?
   public let downloadState: UbiquitousDownloadState
@@ -206,12 +208,16 @@ public struct UbiquitousItemStatus: Sendable, Equatable, Hashable {
   public init(
     isUbiquitousItem: Bool?,
     isUploaded: Bool?,
+    isUploading: Bool? = false,
+    isDownloading: Bool? = false,
     hasUnresolvedConflicts: Bool?,
     uploadingErrorDescription: String?,
     downloadState: UbiquitousDownloadState
   ) {
     self.isUbiquitousItem = isUbiquitousItem
     self.isUploaded = isUploaded
+    self.isUploading = isUploading
+    self.isDownloading = isDownloading
     self.hasUnresolvedConflicts = hasUnresolvedConflicts
     self.uploadingErrorDescription = uploadingErrorDescription
     self.downloadState = downloadState
@@ -225,8 +231,11 @@ public enum CloudEvictBlockReason: Sendable, Equatable, Hashable {
   case outsideICloudDrive
   case symlinkDetected
   case missingFile
+  case notRegularFile
   case notUbiquitousItem
   case notUploaded
+  case currentlyUploading
+  case currentlyDownloading
   case unresolvedConflicts
   case uploadingError(String)
   case alreadyEvicted
@@ -240,8 +249,11 @@ public enum CloudEvictBlockReason: Sendable, Equatable, Hashable {
     case .outsideICloudDrive: L10n.tr("cloud.evict.block.outsideICloud")
     case .symlinkDetected: L10n.tr("cloud.evict.block.symlink")
     case .missingFile: L10n.tr("cloud.evict.block.missing")
+    case .notRegularFile: L10n.tr("cloud.evict.block.notRegularFile")
     case .notUbiquitousItem: L10n.tr("cloud.evict.block.notUbiquitous")
     case .notUploaded: L10n.tr("cloud.evict.block.notUploaded")
+    case .currentlyUploading: L10n.tr("cloud.evict.block.uploading")
+    case .currentlyDownloading: L10n.tr("cloud.evict.block.downloading")
     case .unresolvedConflicts: L10n.tr("cloud.evict.block.conflicts")
     case .uploadingError(let msg): L10n.tr("cloud.evict.block.uploadError", msg)
     case .alreadyEvicted: L10n.tr("cloud.evict.block.alreadyEvicted")

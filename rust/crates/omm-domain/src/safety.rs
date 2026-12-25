@@ -93,6 +93,8 @@ impl MacOsSafetyGuard {
         "library/keychains",
         "library/launchagents",
         "library/logs",
+        "library/mobile documents",
+        "library/cloudstorage",
         "library/preferences",
         "library/saved application state",
         "library/webkit",
@@ -444,6 +446,18 @@ mod tests {
             assert!(guard.validate_removable(&caches).is_err());
             let app_support = PathBuf::from(&home).join("Library/Application Support");
             assert!(guard.validate_removable(&app_support).is_err());
+            let mobile_docs = PathBuf::from(&home).join("Library/Mobile Documents");
+            assert!(guard.validate_removable(&mobile_docs).is_err());
+            let cloud_storage = PathBuf::from(&home).join("Library/CloudStorage");
+            assert!(guard.validate_removable(&cloud_storage).is_err());
+            assert!(
+                guard
+                    .validate_removable(
+                        &PathBuf::from(&home)
+                            .join("Library/Mobile Documents/com~apple~CloudDocs/file.pdf")
+                    )
+                    .is_ok()
+            );
         }
     }
 

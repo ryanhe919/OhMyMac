@@ -1,10 +1,13 @@
-//! 验证 omm-cloud 在五千余云盘条目下的有界扫描耗时与活跃取消标志即时中断能力。
+//! 验证 omm-cloud 在五千余云盘条目下的有界扫描耗时与遍历中途并发取消能力。
 
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::Write;
-use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use omm_cloud::scan_cloud_storage_in_home;
 use omm_domain::CloudScanRequest;
@@ -14,8 +17,30 @@ type TestResult = Result<(), Box<dyn Error>>;
 const STRESS_ENTRY_COUNT: usize = 5_200; // 压力测试生成的合成云盘条目总数
 const STRESS_BUCKET_COUNT: usize = 52; // 压力测试用于分散目录扇出的子目录桶数量
 const MAX_SCAN_DURATION_SECS: u64 = 15; // 五千级合成云盘目录树扫描的上限耗时（秒）
+const MID_WALK_CANCEL_ATTEMPTS: usize = 20; // 遍历中途并发触发取消验证的最大尝试轮次
 
-/// 验证扫描 5,200 个混合本地文件与云端占位文件在有界时间内准确完成并支持立即取消。
+/// 从并发后台线程在遍历进行中翻转取消标志并验证显式栈扫描能够中途响应中断。
+fn verify_mid_walk_cancellation(home: &Path, request: &CloudScanRequest) -> bool {
+    for attempt in 0..MID_WALK_CANCEL_ATTEMPTS {
+        let live_cancel = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&live_cancel);
+        let delay_us = u64::try_from(attempt).unwrap_or(0).saturating_mul(250);
+        let handle = thread::spawn(move || {
+            if delay_us > 0 {
+                thread::sleep(Duration::from_micros(delay_us));
+            }
+            trigger.store(true, Ordering::SeqCst);
+        });
+        let outcome = scan_cloud_storage_in_home(home, request, &live_cancel);
+        let _ = handle.join();
+        if outcome.is_err() {
+            return true;
+        }
+    }
+    false
+}
+
+/// 验证扫描 5,200 个混合本地文件与云端占位文件在有界时间内准确完成并支持中途并发取消。
 #[test]
 fn stress_scan_five_thousand_entries_bounded_time_and_cancellation() -> TestResult {
     let tmp = tempfile::tempdir()?;
@@ -79,7 +104,7 @@ fn stress_scan_five_thousand_entries_bounded_time_and_cancellation() -> TestResu
     assert_eq!(report.providers.len(), 2);
 
     let pre_cancelled = AtomicBool::new(true);
-    let cancel_result = scan_cloud_storage_in_home(home, &request, &pre_cancelled);
-    assert!(cancel_result.is_err());
+    assert!(scan_cloud_storage_in_home(home, &request, &pre_cancelled).is_err());
+    assert!(verify_mid_walk_cancellation(home, &request));
     Ok(())
 }

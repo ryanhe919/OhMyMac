@@ -18,6 +18,8 @@ public struct FoundationUbiquitousFileController: UbiquitousFileControlling {
   private static let statusKeys: Set<URLResourceKey> = [  // iCloud 驱逐前必须核验的系统资源属性键集合
     .isUbiquitousItemKey,
     .ubiquitousItemIsUploadedKey,
+    .ubiquitousItemIsUploadingKey,
+    .ubiquitousItemIsDownloadingKey,
     .ubiquitousItemHasUnresolvedConflictsKey,
     .ubiquitousItemUploadingErrorKey,
     .ubiquitousItemDownloadingStatusKey,
@@ -39,6 +41,8 @@ public struct FoundationUbiquitousFileController: UbiquitousFileControlling {
     return UbiquitousItemStatus(
       isUbiquitousItem: values.isUbiquitousItem,
       isUploaded: values.ubiquitousItemIsUploaded,
+      isUploading: values.ubiquitousItemIsUploading,
+      isDownloading: values.ubiquitousItemIsDownloading,
       hasUnresolvedConflicts: values.ubiquitousItemHasUnresolvedConflicts,
       uploadingErrorDescription: values.ubiquitousItemUploadingError?.localizedDescription,
       downloadState: downloadState
@@ -58,9 +62,10 @@ public struct FoundationUbiquitousFileController: UbiquitousFileControlling {
   }
 }
 
-/// 封装 iCloud Drive 安全本地驱逐六重硬不变量护栏与独立云端废纸篓删除协调服务。
+/// 封装 iCloud Drive 安全本地驱逐硬不变量护栏与独立云端废纸篓删除协调服务。
 public struct ICloudEvictionService: Sendable {
   private static let blockSizeBytes: UInt64 = 512  // Unix 磁盘块物理字节换算基数
+  private static let iCloudPlaceholderSuffix = ".icloud"  // iCloud 云端占位文件隐藏后缀
 
   private let engine: any OhMyMacEngineProtocol
   private let controller: any UbiquitousFileControlling
@@ -89,9 +94,12 @@ public struct ICloudEvictionService: Sendable {
     }.value
   }
 
-  /// 在后台线程逐项复验六重安全不变量并仅移除已上传 iCloud 文件的本地下载副本。
-  public func evictLocalCopies(paths: [String]) async -> CloudEvictReport {
-    await Task.detached(priority: .userInitiated) {
+  /// 在后台线程逐项复验安全不变量并仅移除已上传、非上传中常规 iCloud 文件的本地副本。
+  public func evictLocalCopies(paths: [String]) async throws -> CloudEvictReport {
+    guard !paths.isEmpty else {
+      throw OhMyMacEngineError.invalidArgument(L10n.tr("cloud.evict.error.emptySelection"))
+    }
+    return await Task.detached(priority: .userInitiated) {
       var outcomes: [CloudEvictItemOutcome] = []
       var evictedCount: UInt32 = 0
       var blockedCount: UInt32 = 0
@@ -148,7 +156,7 @@ public struct ICloudEvictionService: Sendable {
     }.value
   }
 
-  /// 在具备显式云端删除二次确认且逐项通过安全护栏校验后，将选定云盘文件移入废纸篓。
+  /// 在具备显式云端删除二次确认且逐项通过正向云盘目录边界校验后，将选定云盘文件移入废纸篓。
   public func trashCloudItems(
     paths: [String],
     confirmedCloudDelete: Bool
@@ -188,29 +196,31 @@ public struct ICloudEvictionService: Sendable {
     }.value
   }
 
-  /// 对单条路径以默认拒绝原则依次核验六项 iCloud 本地驱逐硬安全不变量。
+  /// 对单条精确路径以默认拒绝原则依次核验 iCloud 本地驱逐的全部硬安全不变量。
   public func inspectEvictionSafety(path: String) -> CloudEvictionSafetyCheck {
-    let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard isLexicallyCleanAbsolutePath(trimmed) else {
+    guard isStrictlyValidPosixPath(path) else {
       return CloudEvictionSafetyCheck(path: path, canEvict: false, blockReason: .invalidPath)
     }
     do {
-      _ = try engine.validateRemovablePath(trimmed)
+      _ = try engine.validateRemovablePath(path)
     } catch {
       return CloudEvictionSafetyCheck(path: path, canEvict: false, blockReason: .protectedPath)
     }
 
-    if let containmentBlock = verifyICloudContainmentWithoutSymlinks(path: trimmed) {
+    if let containmentBlock = verifyStrictContainment(path: path, underRoot: iCloudRootURL) {
       return CloudEvictionSafetyCheck(path: path, canEvict: false, blockReason: containmentBlock)
     }
-    guard let fileStat = lstatEntry(path: trimmed) else {
+    guard let fileStat = lstatEntry(path: path) else {
       return CloudEvictionSafetyCheck(path: path, canEvict: false, blockReason: .missingFile)
+    }
+    guard (fileStat.st_mode & S_IFMT) == S_IFREG else {
+      return CloudEvictionSafetyCheck(path: path, canEvict: false, blockReason: .notRegularFile)
     }
     let physicalBytes = UInt64(max(fileStat.st_blocks, 0)) &* Self.blockSizeBytes
 
     let status: UbiquitousItemStatus
     do {
-      status = try controller.ubiquitousStatus(at: URL(fileURLWithPath: trimmed))
+      status = try controller.ubiquitousStatus(at: URL(fileURLWithPath: path))
     } catch {
       return CloudEvictionSafetyCheck(
         path: path,
@@ -236,7 +246,7 @@ public struct ICloudEvictionService: Sendable {
     )
   }
 
-  /// 校验 iCloud 资源状态是否全部满足已上传、无冲突、无错误且本地已下载的硬前提。
+  /// 校验 iCloud 资源状态是否全部满足已上传、非上传中、非下载中、零冲突、零错误且本地已下载。
   private func evaluateUbiquitousStatusInvariants(
     _ status: UbiquitousItemStatus
   ) -> CloudEvictBlockReason? {
@@ -245,6 +255,12 @@ public struct ICloudEvictionService: Sendable {
     }
     guard status.isUploaded == true else {
       return .notUploaded
+    }
+    guard status.isUploading == false else {
+      return .currentlyUploading
+    }
+    guard status.isDownloading != true else {
+      return .currentlyDownloading
     }
     guard status.hasUnresolvedConflicts == false else {
       return .unresolvedConflicts
@@ -258,30 +274,34 @@ public struct ICloudEvictionService: Sendable {
     return nil
   }
 
-  /// 校验目标路径严格位于规范 iCloud 根目录内的容器子路径下且全程无任何符号链接组件。
-  private func verifyICloudContainmentWithoutSymlinks(path: String) -> CloudEvictBlockReason? {
-    guard let canonicalICloudRoot = canonicalDirectoryPath(iCloudRootURL.path) else {
+  /// 以大小写不敏感边界与全组件 lstat 校验目标严格位于非符号链接云盘根目录深度 >= 2 处。
+  private func verifyStrictContainment(
+    path: String,
+    underRoot rootURL: URL
+  ) -> CloudEvictBlockReason? {
+    guard let canonicalRoot = verifiedNonSymlinkCanonicalRoot(rootURL.path) else {
       return .outsideICloudDrive
     }
-    if let canonicalCloudStorage = canonicalDirectoryPath(cloudStorageRootURL.path),
-      path == canonicalCloudStorage || path.hasPrefix(canonicalCloudStorage + "/")
-    {
-      return .outsideICloudDrive
-    }
-
     let normalizedTarget = collapseSlashes(path)
-    let rootPrefix = canonicalICloudRoot + "/"
-    guard normalizedTarget.hasPrefix(rootPrefix) else {
+    if normalizedTarget.caseInsensitiveCompare(canonicalRoot) == .orderedSame {
+      return .protectedPath
+    }
+    guard
+      let prefixRange = normalizedTarget.range(
+        of: canonicalRoot + "/",
+        options: [.anchored, .caseInsensitive]
+      )
+    else {
       return .outsideICloudDrive
     }
 
-    let relative = String(normalizedTarget.dropFirst(rootPrefix.count))
+    let relative = String(normalizedTarget[prefixRange.upperBound...])
     let components = relative.split(separator: "/").map(String.init)
     guard components.count >= 2 else {
       return .protectedPath
     }
 
-    var cursor = canonicalICloudRoot
+    var cursor = canonicalRoot
     for component in components {
       cursor += "/" + component
       guard let st = lstatEntry(path: cursor) else {
@@ -294,35 +314,43 @@ public struct ICloudEvictionService: Sendable {
     return nil
   }
 
-  /// 校验单条待彻底删除路径的安全边界并移入系统废纸篓。
+  /// 校验目标严格位于 iCloud Drive 或 CloudStorage 合法二级子路径内且无符号链接后移入废纸篓。
   private func trashSingleCloudItem(path: String) -> CloudTrashItemOutcome {
-    let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard isLexicallyCleanAbsolutePath(trimmed) else {
+    guard isStrictlyValidPosixPath(path) else {
       return CloudTrashItemOutcome(
         path: path, succeeded: false, error: L10n.tr("cloud.evict.block.invalidPath"))
     }
     do {
-      _ = try engine.validateRemovablePath(trimmed)
+      _ = try engine.validateRemovablePath(path)
     } catch {
       return CloudTrashItemOutcome(
         path: path, succeeded: false, error: error.localizedDescription)
     }
-    if isProtectedCloudContainerRoot(path: trimmed) {
+
+    let iCloudCheck = verifyStrictContainment(path: path, underRoot: iCloudRootURL)
+    let cloudStorageCheck = verifyStrictContainment(path: path, underRoot: cloudStorageRootURL)
+    if iCloudCheck != nil && cloudStorageCheck != nil {
+      let reason = selectContainmentBlockReason(
+        iCloudCheck: iCloudCheck,
+        cloudStorageCheck: cloudStorageCheck
+      )
       return CloudTrashItemOutcome(
-        path: path, succeeded: false, error: L10n.tr("cloud.evict.block.protectedPath"))
+        path: path,
+        succeeded: false,
+        error: reason.localizedDescription
+      )
     }
-    guard let st = lstatEntry(path: trimmed) else {
+
+    guard let st = lstatEntry(path: path) else {
       return CloudTrashItemOutcome(
         path: path, succeeded: false, error: L10n.tr("cloud.evict.block.missing"))
     }
-    if (st.st_mode & S_IFMT) == S_IFLNK || hasAnySymlinkInsideKnownCloudRoots(path: trimmed) {
-      return CloudTrashItemOutcome(
-        path: path, succeeded: false, error: L10n.tr("cloud.evict.block.symlink"))
-    }
-
-    let physicalBytes = UInt64(max(st.st_blocks, 0)) &* Self.blockSizeBytes
+    let fileURL = URL(fileURLWithPath: path)
+    let isStub = isICloudPlaceholderFilename(fileURL.lastPathComponent)
+    let physicalBytes: UInt64 =
+      isStub ? 0 : (UInt64(max(st.st_blocks, 0)) &* Self.blockSizeBytes)
     do {
-      let trashedURL = try controller.trashItem(at: URL(fileURLWithPath: trimmed))
+      let trashedURL = try controller.trashItem(at: fileURL)
       return CloudTrashItemOutcome(
         path: path,
         succeeded: true,
@@ -335,47 +363,50 @@ public struct ICloudEvictionService: Sendable {
     }
   }
 
-  /// 拦截对 iCloud 根目录、CloudDocs 容器根或 CloudStorage 顶级挂载根的误删请求。
-  private func isProtectedCloudContainerRoot(path: String) -> Bool {
-    let normalized = collapseSlashes(path)
-    let roots = [
-      canonicalDirectoryPath(iCloudRootURL.path) ?? collapseSlashes(iCloudRootURL.path),
-      canonicalDirectoryPath(cloudStorageRootURL.path)
-        ?? collapseSlashes(cloudStorageRootURL.path),
-    ]
-    for root in roots {
-      if normalized == root {
-        return true
-      }
-      if normalized.hasPrefix(root + "/") {
-        let rel = normalized.dropFirst(root.count + 1)
-        let components = rel.split(separator: "/")
-        if components.count <= 1 {
-          return true
-        }
-      }
+  /// 从双云盘根目录 containment 判定结果中选择最具针对性的阻断原因。
+  private func selectContainmentBlockReason(
+    iCloudCheck: CloudEvictBlockReason?,
+    cloudStorageCheck: CloudEvictBlockReason?
+  ) -> CloudEvictBlockReason {
+    let checks = [iCloudCheck, cloudStorageCheck].compactMap { $0 }
+    if checks.contains(.symlinkDetected) {
+      return .symlinkDetected
     }
-    return false
+    if checks.contains(.protectedPath) {
+      return .protectedPath
+    }
+    if checks.contains(.missingFile) {
+      return .missingFile
+    }
+    return .outsideICloudDrive
   }
 
-  /// 检查位于已知云盘根目录内的目标路径任意中间组件是否为符号链接。
-  private func hasAnySymlinkInsideKnownCloudRoots(path: String) -> Bool {
-    let normalized = collapseSlashes(path)
-    let roots = [
-      canonicalDirectoryPath(iCloudRootURL.path),
-      canonicalDirectoryPath(cloudStorageRootURL.path),
-    ].compactMap { $0 }
-    for root in roots where normalized.hasPrefix(root + "/") {
-      let rel = String(normalized.dropFirst(root.count + 1))
-      var cursor = root
-      for component in rel.split(separator: "/") {
-        cursor += "/" + component
-        if let st = lstatEntry(path: cursor), (st.st_mode & S_IFMT) == S_IFLNK {
-          return true
-        }
+  /// 校验云盘根目录自身及其直接父目录均不是符号链接并返回规范绝对目录路径。
+  private func verifiedNonSymlinkCanonicalRoot(_ rootPath: String) -> String? {
+    let collapsed = collapseSlashes(rootPath)
+    guard let rootStat = lstatEntry(path: collapsed), (rootStat.st_mode & S_IFMT) == S_IFDIR else {
+      return nil
+    }
+    let parentPath = URL(fileURLWithPath: collapsed).deletingLastPathComponent().path
+    if !parentPath.isEmpty && parentPath != "/" {
+      guard let parentStat = lstatEntry(path: parentPath),
+        (parentStat.st_mode & S_IFMT) == S_IFDIR
+      else {
+        return nil
       }
     }
-    return false
+    let resolved = collapseSlashes(URL(fileURLWithPath: collapsed).resolvingSymlinksInPath().path)
+    guard resolved.lowercased() == collapsed.lowercased() else {
+      return nil
+    }
+    return resolved
+  }
+
+  /// 判断文件名是否为 iCloud Drive `.Name.icloud` 隐藏占位文件。
+  private func isICloudPlaceholderFilename(_ name: String) -> Bool {
+    name.hasPrefix(".")
+      && name.hasSuffix(Self.iCloudPlaceholderSuffix)
+      && name.count > Self.iCloudPlaceholderSuffix.count + 1
   }
 
   /// 将 iCloud 本地驱逐执行结果以准确释放字节数与终态写入操作历史。
@@ -433,21 +464,18 @@ public struct ICloudEvictionService: Sendable {
     _ = try? engine.recordActivity(event)
   }
 
-  /// 校验字符串是否为不含相对目录穿越段的绝对路径。
-  private func isLexicallyCleanAbsolutePath(_ path: String) -> Bool {
-    guard !path.isEmpty, path.hasPrefix("/"), !path.contains("\0") else {
+  /// 校验原始 POSIX 路径为精确非空绝对路径，拒绝空字节、换行、首尾空白及相对遍历段。
+  private func isStrictlyValidPosixPath(_ path: String) -> Bool {
+    guard !path.isEmpty,
+      path.hasPrefix("/"),
+      !path.contains("\0"),
+      !path.contains("\n"),
+      !path.contains("\r"),
+      path == path.trimmingCharacters(in: .whitespacesAndNewlines)
+    else {
       return false
     }
     return !path.split(separator: "/").contains { $0 == "." || $0 == ".." }
-  }
-
-  /// 将目录路径解析为去除尾部斜杠的规范绝对路径，不存在或非目录时返回空。
-  private func canonicalDirectoryPath(_ path: String) -> String? {
-    var isDir: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
-      return nil
-    }
-    return collapseSlashes(URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
   }
 
   /// 折叠路径中的连续斜杠并移除非根尾部斜杠。

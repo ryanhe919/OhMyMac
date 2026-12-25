@@ -146,11 +146,11 @@ extension MockOhMyMacEngine {
         provider: .iCloudDrive,
         displayName: "iCloud Drive",
         mountPath: "/Users/demo/Library/Mobile Documents/com~apple~CloudDocs",
-        downloadedFileCount: 18,
+        downloadedFileCount: 3,
         datalessFileCount: 42,
-        localPhysicalBytes: 6_840_000_000,
+        localPhysicalBytes: 5_890_000_000,
         cloudOnlyLogicalBytes: 14_200_000_000,
-        totalLogicalBytes: 21_040_000_000,
+        totalLogicalBytes: 20_090_000_000,
         supportsSafeEviction: true
       ),
       CloudProviderSummary(

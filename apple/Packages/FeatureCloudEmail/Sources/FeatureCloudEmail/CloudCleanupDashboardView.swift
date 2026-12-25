@@ -68,14 +68,10 @@ public struct CloudCleanupDashboardView: View {
     .onAppear {
       store.loadIfNeeded()
     }
-    .background {
-      Button("") {
-        store.quickLookFocusedItem()
-      }
-      .keyboardShortcut(.space, modifiers: [])
-      .opacity(0)
-      .frame(width: 0, height: 0)
-      .accessibilityHidden(true)
+    .focusable()
+    .focusEffectDisabled()
+    .onKeyPress(.space) {
+      store.quickLookFocusedItem() ? .handled : .ignored
     }
     .sheet(item: $store.pendingEvictConfirmation) { confirmation in
       CloudEvictConfirmSheet(
@@ -193,7 +189,7 @@ public struct CloudCleanupDashboardView: View {
         title: L10n.tr("cloud.metric.evictableICloud"),
         value: CloudFormatting.formatBytes(store.evictableICloudBytes),
         subtitle: L10n.tr(
-          "cloud.metric.evictableICloudSub", Int64(store.evictableICloudItems.count)),
+          "cloud.metric.evictableICloudSub", Int64(store.evictableICloudCount)),
         systemImage: "icloud.and.arrow.up.fill",
         tint: Theme.safeEmerald,
         isSelected: store.providerFilter == .iCloudDrive
@@ -380,25 +376,26 @@ public struct CloudCleanupDashboardView: View {
         }
       }
     } else if store.filteredItems.isEmpty {
+      let isFilteredEmpty = store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
       GlassEmptyStateCard(
-        title: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+        title: isFilteredEmpty
           ? L10n.tr("cloud.empty.filteredTitle")
           : L10n.tr("cloud.empty.title"),
-        subtitle: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+        subtitle: isFilteredEmpty
           ? L10n.tr("cloud.empty.filteredSubtitle")
           : L10n.tr("cloud.empty.subtitle"),
-        systemImage: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+        systemImage: isFilteredEmpty
           ? "line.3.horizontal.decrease.circle"
           : "icloud.slash",
         tint: Theme.accentBlue,
-        actionTitle: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+        actionTitle: isFilteredEmpty
           ? L10n.tr("common.resetFilters")
           : L10n.tr("cloud.action.scan"),
-        actionIcon: store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
+        actionIcon: isFilteredEmpty
           ? "xmark.circle"
           : "arrow.clockwise"
       ) {
-        if store.hasActiveFilter && !(store.report?.items.isEmpty ?? true) {
+        if isFilteredEmpty {
           store.resetFilters()
         } else {
           store.startScan()

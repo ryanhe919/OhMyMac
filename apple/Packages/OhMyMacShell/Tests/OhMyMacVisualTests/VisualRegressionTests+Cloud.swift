@@ -321,6 +321,14 @@ extension VisualRegressionTests {
       isEmpty ? CloudScanReport() : MockOhMyMacEngine.makeSampleCloudReport()
     }
     var safetyChecks: [String: CloudEvictionSafetyCheck] = [:]
+    if let safeItem = report.items.first(where: { $0.id == "cloud:icloud_drive:sample01" }) {
+      safetyChecks[safeItem.path] = CloudEvictionSafetyCheck(
+        path: safeItem.path,
+        canEvict: true,
+        blockReason: nil,
+        physicalBytes: safeItem.physicalBytes
+      )
+    }
     if let pendingItem = report.items.first(where: { $0.id == "cloud:icloud_drive:sample06" }) {
       safetyChecks[pendingItem.path] = CloudEvictionSafetyCheck(
         path: pendingItem.path,

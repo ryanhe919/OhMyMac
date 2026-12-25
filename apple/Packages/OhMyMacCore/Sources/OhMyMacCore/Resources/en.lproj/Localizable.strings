@@ -1952,6 +1952,7 @@
 "cloud.action.evictSingleTooltip" = "Evict local download only (keeps file safely in iCloud)";
 "cloud.action.deleteSingleTooltip" = "Move to Trash (deletes from both Mac and cloud)";
 "cloud.action.quickLook" = "Quick Look (Space)";
+"cloud.action.quickLookDisabledDataless" = "Quick Look is disabled for cloud-only placeholders to prevent triggering downloads";
 "cloud.action.revealInFinder" = "Reveal in Finder";
 "cloud.status.idle" = "Ready · Scan cloud storage";
 "cloud.status.scanning" = "Scanning cloud metadata (zero hydration)…";
@@ -1985,8 +1986,10 @@
 "cloud.badge.safeEvictSupported" = "Safe Evict Supported";
 "cloud.badge.readOnlyAnalysis" = "Read-Only Metadata";
 "cloud.badge.cloudOnlyZeroLocal" = "Cloud-Only · 0 B local";
+"cloud.badge.iCloudLocal" = "iCloud Local";
 "cloud.badge.safeToEvict" = "Safe to Evict";
 "cloud.badge.pendingUploadProtected" = "Pending Upload · Protected";
+"cloud.badge.uploadingProtected" = "Uploading · Protected";
 "cloud.badge.conflictProtected" = "Sync Conflict · Protected";
 "cloud.badge.protected" = "Eviction Protected";
 "cloud.badge.localFileProvider" = "Local Copy";
@@ -1999,8 +2002,11 @@
 "cloud.evict.block.outsideICloud" = "File is outside iCloud Drive and only supports read-only analysis.";
 "cloud.evict.block.symlink" = "Symlink detected in path; eviction refused for safety.";
 "cloud.evict.block.missing" = "File no longer exists at the expected path.";
+"cloud.evict.block.notRegularFile" = "Only individual regular files may be evicted; directories and packages are refused.";
 "cloud.evict.block.notUbiquitous" = "macOS did not recognize this path as an iCloud ubiquitous item.";
 "cloud.evict.block.notUploaded" = "File is not fully uploaded to iCloud; eviction refused to prevent data loss.";
+"cloud.evict.block.uploading" = "File is currently uploading local changes to iCloud; eviction refused to prevent data loss.";
+"cloud.evict.block.downloading" = "File is currently downloading from iCloud; try again after sync finishes.";
 "cloud.evict.block.conflicts" = "File has unresolved iCloud sync conflicts; eviction refused.";
 "cloud.evict.block.uploadError" = "iCloud reported an upload error (%@); eviction refused.";
 "cloud.evict.block.alreadyEvicted" = "File is already cloud-only and occupies 0 B locally.";
@@ -2023,6 +2029,7 @@
 "cloud.delete.sheet.failedFallback" = "Failed to move selected cloud items to Trash.";
 "cloud.delete.error.confirmationRequired" = "Explicit cloud deletion confirmation is required before trashing cloud items.";
 "cloud.delete.error.emptySelection" = "Select at least one cloud item to delete.";
+"cloud.evict.error.emptySelection" = "Select at least one iCloud item to evict.";
 "cloud.notice.noEvictableSelection" = "Select locally downloaded iCloud Drive files before evicting local copies.";
 "cloud.notice.evictSucceeded" = "Safely evicted %lld iCloud local copy(s) (kept in iCloud), reclaiming %@.";
 "cloud.notice.evictPartial" = "Evicted %lld local copy(s) (%@ reclaimed); %lld item(s) were protected or failed.";

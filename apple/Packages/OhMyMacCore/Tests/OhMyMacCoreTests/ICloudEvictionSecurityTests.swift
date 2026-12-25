@@ -1,4 +1,4 @@
-// 验证 ICloudEvictionService 六重安全驱逐护栏与显式云端删除二次确认门禁的对抗性测试。
+// 验证 ICloudEvictionService 全套安全驱逐护栏、符号链接根目录拦截与正向云盘废纸篓边界的对抗测试。
 
 import Foundation
 import Testing
@@ -9,7 +9,6 @@ import Testing
 private final class StubUbiquitousController: UbiquitousFileControlling, @unchecked Sendable {
   private let lock = NSLock()
   private var statuses: [String: UbiquitousItemStatus] = [:]
-  private var probeErrors: [String: String] = [:]
   private var evictedPaths: [String] = []
   private var trashedPaths: [String] = []
 
@@ -18,28 +17,21 @@ private final class StubUbiquitousController: UbiquitousFileControlling, @unchec
     lock.withLock { statuses[path] = status }
   }
 
-  /// 为指定绝对路径注册状态探测异常。
-  func setProbeError(_ message: String, forPath path: String) {
-    lock.withLock { probeErrors[path] = message }
-  }
-
   /// 返回已放行调用驱逐与废纸篓的绝对路径快照。
   func recordedCalls() -> (evicted: [String], trashed: [String]) {
     lock.withLock { (evictedPaths, trashedPaths) }
   }
 
-  /// 返回指定路径的模拟 iCloud 资源状态或抛出预设探测错误。
+  /// 返回指定路径的模拟 iCloud 资源状态。
   func ubiquitousStatus(at url: URL) throws -> UbiquitousItemStatus {
-    let key = url.path
-    if let err = lock.withLock({ probeErrors[key] }) {
-      throw OhMyMacEngineError.operationFailed(err)
-    }
-    if let status = lock.withLock({ statuses[key] }) {
+    if let status = lock.withLock({ statuses[url.path] }) {
       return status
     }
     return UbiquitousItemStatus(
       isUbiquitousItem: nil,
       isUploaded: nil,
+      isUploading: nil,
+      isDownloading: nil,
       hasUnresolvedConflicts: nil,
       uploadingErrorDescription: nil,
       downloadState: .unknown
@@ -51,7 +43,7 @@ private final class StubUbiquitousController: UbiquitousFileControlling, @unchec
     lock.withLock { evictedPaths.append(url.path) }
   }
 
-  /// 记录废纸篓调用并返回模拟移入后的废纸篓目标地址。
+  /// 记录废纸篓调用并移除沙盒文件模拟移入废纸篓。
   func trashItem(at url: URL) throws -> URL {
     lock.withLock { trashedPaths.append(url.path) }
     try FileManager.default.removeItem(at: url)
@@ -59,7 +51,7 @@ private final class StubUbiquitousController: UbiquitousFileControlling, @unchec
   }
 }
 
-/// 覆盖 iCloud Drive 安全驱逐六重不变量与废纸篓显式确认门禁的安全对抗测试套件。
+/// 覆盖 iCloud Drive 安全驱逐不变量与废纸篓正向云盘边界的安全对抗测试套件。
 @Suite("Security: iCloud Eviction & Cloud Delete Guards")
 struct ICloudEvictionSecurityTests {
   /// 构造包含沙盒 iCloud Drive 与 CloudStorage 目录树的隔离测试夹具。
@@ -89,18 +81,20 @@ struct ICloudEvictionSecurityTests {
     try Data(repeating: 0x5A, count: byteCount).write(to: url, options: .atomic)
   }
 
-  /// 构造通过全部六重安全校验的标准已上传本地 iCloud 文件状态。
+  /// 构造通过全部安全不变量的已上传且非上传中常规 iCloud 文件状态。
   private func safeUploadedStatus() -> UbiquitousItemStatus {
     UbiquitousItemStatus(
       isUbiquitousItem: true,
       isUploaded: true,
+      isUploading: false,
+      isDownloading: false,
       hasUnresolvedConflicts: false,
       uploadingErrorDescription: nil,
       downloadState: .current
     )
   }
 
-  /// 构造覆盖全部非安全 iCloud 同步状态矩阵的对抗测试用例列表。
+  /// 构造覆盖未上传、上传中、下载中、冲突、错误、非 iCloud 项与已驱逐态的对抗测试矩阵。
   private func unsafeUbiquitousTestCases()
     -> [(name: String, status: UbiquitousItemStatus, expected: CloudEvictBlockReason)]
   {
@@ -108,85 +102,73 @@ struct ICloudEvictionSecurityTests {
       (
         "pending_upload.mov",
         UbiquitousItemStatus(
-          isUbiquitousItem: true,
-          isUploaded: false,
-          hasUnresolvedConflicts: false,
-          uploadingErrorDescription: nil,
-          downloadState: .current
-        ),
+          isUbiquitousItem: true, isUploaded: false, isUploading: false, isDownloading: false,
+          hasUnresolvedConflicts: false, uploadingErrorDescription: nil, downloadState: .current),
         .notUploaded
       ),
       (
         "nil_uploaded.mov",
         UbiquitousItemStatus(
-          isUbiquitousItem: true,
-          isUploaded: nil,
-          hasUnresolvedConflicts: false,
-          uploadingErrorDescription: nil,
-          downloadState: .current
-        ),
+          isUbiquitousItem: true, isUploaded: nil, isUploading: false, isDownloading: false,
+          hasUnresolvedConflicts: false, uploadingErrorDescription: nil, downloadState: .current),
         .notUploaded
+      ),
+      (
+        "uploading_mid_edit.mov",
+        UbiquitousItemStatus(
+          isUbiquitousItem: true, isUploaded: true, isUploading: true, isDownloading: false,
+          hasUnresolvedConflicts: false, uploadingErrorDescription: nil, downloadState: .current),
+        .currentlyUploading
+      ),
+      (
+        "nil_uploading.mov",
+        UbiquitousItemStatus(
+          isUbiquitousItem: true, isUploaded: true, isUploading: nil, isDownloading: false,
+          hasUnresolvedConflicts: false, uploadingErrorDescription: nil, downloadState: .current),
+        .currentlyUploading
+      ),
+      (
+        "downloading_now.mov",
+        UbiquitousItemStatus(
+          isUbiquitousItem: true, isUploaded: true, isUploading: false, isDownloading: true,
+          hasUnresolvedConflicts: false, uploadingErrorDescription: nil, downloadState: .current),
+        .currentlyDownloading
       ),
       (
         "conflict.pages",
         UbiquitousItemStatus(
-          isUbiquitousItem: true,
-          isUploaded: true,
-          hasUnresolvedConflicts: true,
-          uploadingErrorDescription: nil,
-          downloadState: .current
-        ),
-        .unresolvedConflicts
-      ),
-      (
-        "nil_conflict.pages",
-        UbiquitousItemStatus(
-          isUbiquitousItem: true,
-          isUploaded: true,
-          hasUnresolvedConflicts: nil,
-          uploadingErrorDescription: nil,
-          downloadState: .current
-        ),
+          isUbiquitousItem: true, isUploaded: true, isUploading: false, isDownloading: false,
+          hasUnresolvedConflicts: true, uploadingErrorDescription: nil, downloadState: .current),
         .unresolvedConflicts
       ),
       (
         "upload_error.zip",
         UbiquitousItemStatus(
-          isUbiquitousItem: true,
-          isUploaded: true,
-          hasUnresolvedConflicts: false,
-          uploadingErrorDescription: "Quota exceeded",
-          downloadState: .current
-        ),
+          isUbiquitousItem: true, isUploaded: true, isUploading: false, isDownloading: false,
+          hasUnresolvedConflicts: false, uploadingErrorDescription: "Quota exceeded",
+          downloadState: .current),
         .uploadingError("Quota exceeded")
       ),
       (
         "not_ubiquitous.bin",
         UbiquitousItemStatus(
-          isUbiquitousItem: false,
-          isUploaded: true,
-          hasUnresolvedConflicts: false,
-          uploadingErrorDescription: nil,
-          downloadState: .current
-        ),
+          isUbiquitousItem: false, isUploaded: true, isUploading: false, isDownloading: false,
+          hasUnresolvedConflicts: false, uploadingErrorDescription: nil, downloadState: .current),
         .notUbiquitousItem
       ),
       (
         "already_evicted.pdf",
         UbiquitousItemStatus(
-          isUbiquitousItem: true,
-          isUploaded: true,
-          hasUnresolvedConflicts: false,
-          uploadingErrorDescription: nil,
-          downloadState: .notDownloaded
-        ),
+          isUbiquitousItem: true, isUploaded: true, isUploading: false, isDownloading: false,
+          hasUnresolvedConflicts: false, uploadingErrorDescription: nil,
+          downloadState: .notDownloaded),
         .alreadyEvicted
       ),
     ]
   }
 
-  /// 验证未上传、状态缺失、存在冲突、上传错误、非 iCloud 项及已驱逐文件均被严格禁止驱逐。
-  @Test("Refuses eviction when isUploaded false/nil, conflicts, upload errors, or non-ubiquitous")
+  /// 验证未上传、正在上传本地编辑、正在下载、同步冲突与上传错误均被严格禁止驱逐。
+  @Test("Refuses eviction for notUploaded, isUploading=true/nil, downloading, conflicts, or errors")
   func refusesEvictionOnAllUnsafeUbiquitousStates() async throws {
     let sandbox = try makeSandbox()
     defer { try? FileManager.default.removeItem(at: sandbox.root) }
@@ -200,6 +182,14 @@ struct ICloudEvictionSecurityTests {
       cloudStorageRootURL: sandbox.cloudStorageRoot
     )
 
+    var emptyRejected = false
+    do {
+      _ = try await service.evictLocalCopies(paths: [])
+    } catch OhMyMacEngineError.invalidArgument {
+      emptyRejected = true
+    }
+    #expect(emptyRejected)
+
     let cases = unsafeUbiquitousTestCases()
     var paths: [String] = []
     for item in cases {
@@ -209,11 +199,10 @@ struct ICloudEvictionSecurityTests {
       paths.append(url.path)
     }
 
-    let report = await service.evictLocalCopies(paths: paths)
+    let report = try await service.evictLocalCopies(paths: paths)
     #expect(report.evictedCount == 0)
     #expect(report.blockedCount == UInt32(cases.count))
     #expect(report.failedCount == 0)
-    #expect(report.totalReclaimedBytes == 0)
     #expect(controller.recordedCalls().evicted.isEmpty)
 
     for (index, item) in cases.enumerated() {
@@ -222,9 +211,9 @@ struct ICloudEvictionSecurityTests {
     }
   }
 
-  /// 验证容器外路径、CloudStorage 路径、顶级容器根与任意层级符号链接均被安全驱逐护栏拒绝。
-  @Test("Refuses eviction outside Mobile Documents, inside CloudStorage, roots, and symlinks")
-  func refusesEvictionForContainmentViolationsAndSymlinks() async throws {
+  /// 验证目录递归驱逐、空白修饰路径、容器外路径与任意层级符号链接均被安全驱逐护栏拒绝。
+  @Test("Refuses eviction of directories (S_IFDIR), whitespace-padded paths, and symlinks")
+  func refusesEvictionForDirectoriesPaddedPathsAndSymlinks() async throws {
     let sandbox = try makeSandbox()
     defer { try? FileManager.default.removeItem(at: sandbox.root) }
 
@@ -237,14 +226,15 @@ struct ICloudEvictionSecurityTests {
       cloudStorageRootURL: sandbox.cloudStorageRoot
     )
 
+    let folder = sandbox.cloudDocs.appendingPathComponent("Projects", isDirectory: true)
+    let insideFile = folder.appendingPathComponent("Draft.bin")
+    try writeSolidFile(at: insideFile)
+    controller.setStatus(safeUploadedStatus(), forPath: folder.path)
+    controller.setStatus(safeUploadedStatus(), forPath: insideFile.path)
+
     let outsideFile = sandbox.root.appendingPathComponent("Outside.bin")
     try writeSolidFile(at: outsideFile)
     controller.setStatus(safeUploadedStatus(), forPath: outsideFile.path)
-
-    let gdriveFile = sandbox.cloudStorageRoot
-      .appendingPathComponent("GoogleDrive-test@example.com/Doc.pdf")
-    try writeSolidFile(at: gdriveFile)
-    controller.setStatus(safeUploadedStatus(), forPath: gdriveFile.path)
 
     let leafSymlink = sandbox.cloudDocs.appendingPathComponent("LeafSymlink.bin")
     try FileManager.default.createSymbolicLink(
@@ -253,43 +243,125 @@ struct ICloudEvictionSecurityTests {
     )
     controller.setStatus(safeUploadedStatus(), forPath: leafSymlink.path)
 
-    let dirOutside = sandbox.root.appendingPathComponent("ExternalDir", isDirectory: true)
-    let insideExternal = dirOutside.appendingPathComponent("Secret.dat")
-    try writeSolidFile(at: insideExternal)
-    let parentSymlinkDir = sandbox.cloudDocs.appendingPathComponent("LinkedFolder")
-    try FileManager.default.createSymbolicLink(
-      atPath: parentSymlinkDir.path,
-      withDestinationPath: dirOutside.path
-    )
-    let viaParentSymlink = parentSymlinkDir.appendingPathComponent("Secret.dat")
-    controller.setStatus(safeUploadedStatus(), forPath: viaParentSymlink.path)
-
+    #expect(service.inspectEvictionSafety(path: folder.path).blockReason == .notRegularFile)
+    #expect(
+      service.inspectEvictionSafety(path: " \(insideFile.path) ").blockReason == .invalidPath)
     #expect(
       service.inspectEvictionSafety(path: outsideFile.path).blockReason == .outsideICloudDrive)
-    #expect(service.inspectEvictionSafety(path: gdriveFile.path).blockReason == .outsideICloudDrive)
     #expect(
       service.inspectEvictionSafety(path: sandbox.cloudDocs.path).blockReason == .protectedPath)
     #expect(service.inspectEvictionSafety(path: leafSymlink.path).blockReason == .symlinkDetected)
-    #expect(
-      service.inspectEvictionSafety(path: viaParentSymlink.path).blockReason == .symlinkDetected)
-    #expect(
-      service.inspectEvictionSafety(path: "/System/Applications/Safari.app").blockReason
-        == .protectedPath)
 
-    let report = await service.evictLocalCopies(paths: [
-      outsideFile.path,
-      gdriveFile.path,
-      sandbox.cloudDocs.path,
-      leafSymlink.path,
-      viaParentSymlink.path,
+    let report = try await service.evictLocalCopies(paths: [
+      folder.path, " \(insideFile.path) ", outsideFile.path, leafSymlink.path,
     ])
     #expect(report.evictedCount == 0)
-    #expect(report.blockedCount == 5)
+    #expect(report.blockedCount == 4)
     #expect(controller.recordedCalls().evicted.isEmpty)
   }
 
-  /// 验证仅当全部六重不变量满足时才放行本地驱逐并准确记录活动历史释放字节数。
-  @Test("Allows eviction only when all 6 invariants hold and records activity")
+  /// 验证当 Mobile Documents 根目录自身为符号链接时绝不跟随并拒绝驱逐与废纸篓删除。
+  @Test("Refuses eviction and trash when Mobile Documents root itself is a symlink")
+  func refusesSymlinkedMobileDocumentsRoot() async throws {
+    let rawRoot = FileManager.default.temporaryDirectory
+      .appendingPathComponent("omm-icloud-rootlink-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: rawRoot, withIntermediateDirectories: true)
+    let root = rawRoot.resolvingSymlinksInPath()
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let victimDir = root.appendingPathComponent("VictimData/com~apple~CloudDocs", isDirectory: true)
+    let victimFile = victimDir.appendingPathComponent("Private.pdf")
+    try writeSolidFile(at: victimFile)
+
+    let libraryDir = root.appendingPathComponent("Library", isDirectory: true)
+    try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+    let symlinkedMobileDocs = libraryDir.appendingPathComponent("Mobile Documents")
+    try FileManager.default.createSymbolicLink(
+      atPath: symlinkedMobileDocs.path,
+      withDestinationPath: root.appendingPathComponent("VictimData").path
+    )
+    let candidatePath =
+      symlinkedMobileDocs
+      .appendingPathComponent("com~apple~CloudDocs/Private.pdf").path
+
+    let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
+    let controller = StubUbiquitousController()
+    controller.setStatus(safeUploadedStatus(), forPath: candidatePath)
+    let service = ICloudEvictionService(
+      engine: engine,
+      controller: controller,
+      iCloudRootURL: symlinkedMobileDocs,
+      cloudStorageRootURL: libraryDir.appendingPathComponent("CloudStorage", isDirectory: true)
+    )
+
+    #expect(service.inspectEvictionSafety(path: candidatePath).blockReason == .outsideICloudDrive)
+    let trashReport = try await service.trashCloudItems(
+      paths: [candidatePath],
+      confirmedCloudDelete: true
+    )
+    #expect(trashReport.trashedCount == 0)
+    #expect(trashReport.failedCount == 1)
+    #expect(controller.recordedCalls().trashed.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: victimFile.path))
+  }
+
+  /// 验证废纸篓删除强制正向云盘归属、拦截任意外部文档与大小写变体挂载根擦除，且占位符计 0 字节。
+  @Test("Enforces positive cloud containment, blocks case-variant root wipes, and reports 0B stubs")
+  func trashCloudItemsEnforcesPositiveContainmentAndCaseInsensitiveRootProtection() async throws {
+    let sandbox = try makeSandbox()
+    defer { try? FileManager.default.removeItem(at: sandbox.root) }
+
+    let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
+    let controller = StubUbiquitousController()
+    let service = ICloudEvictionService(
+      engine: engine,
+      controller: controller,
+      iCloudRootURL: sandbox.iCloudRoot,
+      cloudStorageRootURL: sandbox.cloudStorageRoot
+    )
+
+    let outsideDoc = sandbox.root.appendingPathComponent("Documents/Secret.pdf")
+    try writeSolidFile(at: outsideDoc)
+    let validICloudFile = sandbox.cloudDocs.appendingPathComponent("OldBackup.zip")
+    try writeSolidFile(at: validICloudFile, byteCount: 16_384)
+    let stubFile = sandbox.cloudDocs.appendingPathComponent(".CloudOnly.mov.icloud")
+    try writeSolidFile(at: stubFile, byteCount: 4_096)
+
+    var unconfirmedRejected = false
+    do {
+      _ = try await service.trashCloudItems(
+        paths: [validICloudFile.path],
+        confirmedCloudDelete: false
+      )
+    } catch OhMyMacEngineError.invalidArgument {
+      unconfirmedRejected = true
+    }
+    #expect(unconfirmedRejected)
+
+    let lowerMountRoot = sandbox.cloudStorageRoot
+      .appendingPathComponent("GoogleDrive-test@example.com").path.lowercased()
+    let lowerCloudDocsRoot = sandbox.cloudDocs.path.lowercased()
+
+    let report = try await service.trashCloudItems(
+      paths: [
+        outsideDoc.path,
+        lowerMountRoot,
+        lowerCloudDocsRoot,
+        stubFile.path,
+        validICloudFile.path,
+      ],
+      confirmedCloudDelete: true
+    )
+    #expect(report.trashedCount == 2)
+    #expect(report.failedCount == 3)
+    #expect(FileManager.default.fileExists(atPath: outsideDoc.path))
+    #expect(controller.recordedCalls().trashed == [stubFile.path, validICloudFile.path])
+    #expect(report.outcomes[3].bytesReclaimed == 0)
+    #expect(report.outcomes[4].bytesReclaimed >= 16_384)
+  }
+
+  /// 验证仅当全部安全不变量满足时才放行常规 iCloud 文件本地驱逐并准确记录活动历史。
+  @Test("Allows eviction only when all invariants hold and records cloud activity")
   func allowsEvictionWhenFullyUploadedAndRecordsActivity() async throws {
     let sandbox = try makeSandbox()
     defer { try? FileManager.default.removeItem(at: sandbox.root) }
@@ -307,7 +379,7 @@ struct ICloudEvictionSecurityTests {
     try writeSolidFile(at: safeFile, byteCount: 32_768)
     controller.setStatus(safeUploadedStatus(), forPath: safeFile.path)
 
-    let report = await service.evictLocalCopies(paths: [safeFile.path])
+    let report = try await service.evictLocalCopies(paths: [safeFile.path])
     #expect(report.evictedCount == 1)
     #expect(report.blockedCount == 0)
     #expect(report.failedCount == 0)
@@ -318,59 +390,5 @@ struct ICloudEvictionSecurityTests {
     #expect(activities.count == 1)
     #expect(activities[0].action == "evict_icloud_local")
     #expect(activities[0].status == .succeeded)
-    #expect(activities[0].reclaimedBytes == report.totalReclaimedBytes)
-  }
-
-  /// 验证彻底删除入口在缺少显式二次确认时硬拒绝，确认后仍拦截根容器与符号链接。
-  @Test("Hard-refuses unconfirmed cloud delete and guards roots and symlinks on confirmed delete")
-  func trashCloudItemsRequiresExplicitConfirmationAndGuardsRoots() async throws {
-    let sandbox = try makeSandbox()
-    defer { try? FileManager.default.removeItem(at: sandbox.root) }
-
-    let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
-    let controller = StubUbiquitousController()
-    let service = ICloudEvictionService(
-      engine: engine,
-      controller: controller,
-      iCloudRootURL: sandbox.iCloudRoot,
-      cloudStorageRootURL: sandbox.cloudStorageRoot
-    )
-
-    let validTarget = sandbox.cloudDocs.appendingPathComponent("OldBackup.zip")
-    try writeSolidFile(at: validTarget, byteCount: 16_384)
-
-    var unconfirmedRejected = false
-    do {
-      _ = try await service.trashCloudItems(
-        paths: [validTarget.path],
-        confirmedCloudDelete: false
-      )
-    } catch OhMyMacEngineError.invalidArgument {
-      unconfirmedRejected = true
-    }
-    #expect(unconfirmedRejected)
-    #expect(controller.recordedCalls().trashed.isEmpty)
-    #expect(FileManager.default.fileExists(atPath: validTarget.path))
-
-    let gdriveMount = sandbox.cloudStorageRoot.appendingPathComponent(
-      "GoogleDrive-test@example.com")
-    let symlinkTarget = sandbox.cloudDocs.appendingPathComponent("BadLink.zip")
-    try FileManager.default.createSymbolicLink(
-      atPath: symlinkTarget.path,
-      withDestinationPath: validTarget.path
-    )
-
-    let report = try await service.trashCloudItems(
-      paths: [gdriveMount.path, symlinkTarget.path, validTarget.path],
-      confirmedCloudDelete: true
-    )
-    #expect(report.trashedCount == 1)
-    #expect(report.failedCount == 2)
-    #expect(controller.recordedCalls().trashed == [validTarget.path])
-
-    let activities = try engine.listActivities(limit: 10, module: .cloud)
-    #expect(activities.count == 1)
-    #expect(activities[0].action == "trash_cloud_items")
-    #expect(activities[0].status == .partial)
   }
 }

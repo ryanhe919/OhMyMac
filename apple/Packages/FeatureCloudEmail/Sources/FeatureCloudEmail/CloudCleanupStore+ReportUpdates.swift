@@ -1,25 +1,34 @@
-// 提供云盘驱逐与彻底删除完成后在内存报告中即时更新条目状态与重算汇总的辅助方法。
+// 按挂载卷 mountPath 精确归属云盘驱逐与彻底删除增量，防止同类型多账号重复扣减统计。
 
 import Foundation
 import OhMyMacCore
 
+/// 记录单个云盘挂载卷在驱逐或删除操作中的本地物理、云端逻辑与文件计数变化量。
+private struct CloudProviderDelta {
+  var physicalBytes: UInt64 = 0
+  var cloudLogicalBytes: UInt64 = 0
+  var totalLogicalBytes: UInt64 = 0
+  var localFileCount: UInt64 = 0
+  var datalessFileCount: UInt64 = 0
+}
+
 extension CloudCleanupStore {
-  /// 将成功驱逐本地副本的条目即时更新为云端占位态并重算本地物理空间汇总。
+  /// 将成功驱逐本地副本的条目即时更新为云端占位态并按挂载根精确重算提供方统计。
   func applyEvictedPathsLocally(_ evictedPaths: Set<String>) {
     guard let current = report else { return }
-    var reclaimedByProvider: [CloudProviderKind: (bytes: UInt64, count: UInt64, logical: UInt64)] =
-      [:]
+    var deltasByMount: [String: CloudProviderDelta] = [:]
     var evictedIDs = Set<String>()
 
     let updatedItems = current.items.map { item -> CloudStorageItem in
       guard evictedPaths.contains(item.path) else { return item }
       evictedIDs.insert(item.id)
-      let prev = reclaimedByProvider[item.provider] ?? (0, 0, 0)
-      reclaimedByProvider[item.provider] = (
-        prev.bytes &+ item.physicalBytes,
-        prev.count &+ 1,
-        prev.logical &+ item.logicalBytes
-      )
+      if let mountKey = owningMountPath(for: item, in: current.providers) {
+        var delta = deltasByMount[mountKey] ?? CloudProviderDelta()
+        delta.physicalBytes = delta.physicalBytes &+ item.physicalBytes
+        delta.cloudLogicalBytes = delta.cloudLogicalBytes &+ item.logicalBytes
+        delta.localFileCount = delta.localFileCount &+ 1
+        deltasByMount[mountKey] = delta
+      }
       return CloudStorageItem(
         id: item.id,
         provider: item.provider,
@@ -37,17 +46,15 @@ extension CloudCleanupStore {
     }
 
     let updatedProviders = current.providers.map { summary -> CloudProviderSummary in
-      guard let delta = reclaimedByProvider[summary.provider] else { return summary }
+      guard let delta = deltasByMount[summary.mountPath] else { return summary }
       return CloudProviderSummary(
         provider: summary.provider,
         displayName: summary.displayName,
         mountPath: summary.mountPath,
-        downloadedFileCount: summary.downloadedFileCount > delta.count
-          ? summary.downloadedFileCount - delta.count : 0,
-        datalessFileCount: summary.datalessFileCount &+ delta.count,
-        localPhysicalBytes: summary.localPhysicalBytes > delta.bytes
-          ? summary.localPhysicalBytes - delta.bytes : 0,
-        cloudOnlyLogicalBytes: summary.cloudOnlyLogicalBytes &+ delta.logical,
+        downloadedFileCount: saturatingSubtract(summary.downloadedFileCount, delta.localFileCount),
+        datalessFileCount: summary.datalessFileCount &+ delta.localFileCount,
+        localPhysicalBytes: saturatingSubtract(summary.localPhysicalBytes, delta.physicalBytes),
+        cloudOnlyLogicalBytes: summary.cloudOnlyLogicalBytes &+ delta.cloudLogicalBytes,
         totalLogicalBytes: summary.totalLogicalBytes,
         supportsSafeEviction: summary.supportsSafeEviction
       )
@@ -57,50 +64,46 @@ extension CloudCleanupStore {
       base: current,
       providers: updatedProviders,
       items: updatedItems,
-      removedSelectionIDs: evictedIDs
+      removedSelectionIDs: evictedIDs,
+      prunedSafetyPaths: evictedPaths,
+      clearRemovedFocus: false
     )
   }
 
-  /// 将已移入废纸篓的条目从内存扫描报告中剪枝并同步扣减提供方汇总指标。
+  /// 将已移入废纸篓的条目从内存扫描报告中剪枝并按挂载根精确扣减对应提供方汇总指标。
   func applyRemovedPathsLocally(_ removedPaths: Set<String>) {
     guard let current = report else { return }
-    var removedByProvider:
-      [CloudProviderKind: (
-        physical: UInt64, cloudLogical: UInt64, totalLogical: UInt64, localCount: UInt64,
-        datalessCount: UInt64
-      )] = [:]
+    var deltasByMount: [String: CloudProviderDelta] = [:]
     var removedIDs = Set<String>()
 
     let remainingItems = current.items.filter { item in
       guard removedPaths.contains(item.path) else { return true }
       removedIDs.insert(item.id)
-      let prev = removedByProvider[item.provider] ?? (0, 0, 0, 0, 0)
-      removedByProvider[item.provider] = (
-        prev.physical &+ item.physicalBytes,
-        prev.cloudLogical &+ (item.isDataless ? item.logicalBytes : 0),
-        prev.totalLogical &+ item.logicalBytes,
-        prev.localCount &+ (item.isDataless ? 0 : 1),
-        prev.datalessCount &+ (item.isDataless ? 1 : 0)
-      )
+      if let mountKey = owningMountPath(for: item, in: current.providers) {
+        var delta = deltasByMount[mountKey] ?? CloudProviderDelta()
+        delta.physicalBytes = delta.physicalBytes &+ item.physicalBytes
+        delta.cloudLogicalBytes =
+          delta.cloudLogicalBytes &+ (item.isDataless ? item.logicalBytes : 0)
+        delta.totalLogicalBytes = delta.totalLogicalBytes &+ item.logicalBytes
+        delta.localFileCount = delta.localFileCount &+ (item.isDataless ? 0 : 1)
+        delta.datalessFileCount = delta.datalessFileCount &+ (item.isDataless ? 1 : 0)
+        deltasByMount[mountKey] = delta
+      }
       return false
     }
 
     let updatedProviders = current.providers.map { summary -> CloudProviderSummary in
-      guard let delta = removedByProvider[summary.provider] else { return summary }
+      guard let delta = deltasByMount[summary.mountPath] else { return summary }
       return CloudProviderSummary(
         provider: summary.provider,
         displayName: summary.displayName,
         mountPath: summary.mountPath,
-        downloadedFileCount: summary.downloadedFileCount > delta.localCount
-          ? summary.downloadedFileCount - delta.localCount : 0,
-        datalessFileCount: summary.datalessFileCount > delta.datalessCount
-          ? summary.datalessFileCount - delta.datalessCount : 0,
-        localPhysicalBytes: summary.localPhysicalBytes > delta.physical
-          ? summary.localPhysicalBytes - delta.physical : 0,
-        cloudOnlyLogicalBytes: summary.cloudOnlyLogicalBytes > delta.cloudLogical
-          ? summary.cloudOnlyLogicalBytes - delta.cloudLogical : 0,
-        totalLogicalBytes: summary.totalLogicalBytes > delta.totalLogical
-          ? summary.totalLogicalBytes - delta.totalLogical : 0,
+        downloadedFileCount: saturatingSubtract(summary.downloadedFileCount, delta.localFileCount),
+        datalessFileCount: saturatingSubtract(summary.datalessFileCount, delta.datalessFileCount),
+        localPhysicalBytes: saturatingSubtract(summary.localPhysicalBytes, delta.physicalBytes),
+        cloudOnlyLogicalBytes: saturatingSubtract(
+          summary.cloudOnlyLogicalBytes, delta.cloudLogicalBytes),
+        totalLogicalBytes: saturatingSubtract(summary.totalLogicalBytes, delta.totalLogicalBytes),
         supportsSafeEviction: summary.supportsSafeEviction
       )
     }
@@ -109,7 +112,41 @@ extension CloudCleanupStore {
       base: current,
       providers: updatedProviders,
       items: remainingItems,
-      removedSelectionIDs: removedIDs
+      removedSelectionIDs: removedIDs,
+      prunedSafetyPaths: removedPaths,
+      clearRemovedFocus: true
     )
+  }
+
+  /// 按最长大小写不敏感挂载根路径前缀匹配条目的所属挂载卷，防止多账号云盘重复扣减。
+  private func owningMountPath(
+    for item: CloudStorageItem,
+    in summaries: [CloudProviderSummary]
+  ) -> String? {
+    let lowerPath = item.path.lowercased()
+    var bestMatch: String?
+    var bestLength = -1
+
+    for summary in summaries {
+      let lowerMount = summary.mountPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        .lowercased()
+      let normalizedMount = "/" + lowerMount
+      if lowerPath == normalizedMount || lowerPath.hasPrefix(normalizedMount + "/") {
+        if normalizedMount.count > bestLength {
+          bestLength = normalizedMount.count
+          bestMatch = summary.mountPath
+        }
+      }
+    }
+    if let bestMatch {
+      return bestMatch
+    }
+    let sameProvider = summaries.filter { $0.provider == item.provider }
+    return sameProvider.count == 1 ? sameProvider[0].mountPath : nil
+  }
+
+  /// 执行无符号整型饱和减法以避免计数下溢。
+  private func saturatingSubtract(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
+    lhs > rhs ? lhs - rhs : 0
   }
 }

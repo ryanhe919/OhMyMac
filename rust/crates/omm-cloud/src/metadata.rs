@@ -11,6 +11,8 @@ const ICLOUD_PLACEHOLDER_SUFFIX: &str = ".icloud"; // iCloud Drive 云端占位�
 
 #[cfg(target_os = "macos")]
 const SF_DATALESS: u32 = 0x4000_0000; // macOS 文件系统无本地数据（dataless）标志位
+#[cfg(target_os = "macos")]
+const UF_COMPRESSED: u32 = 0x0000_0020; // macOS APFS 透明内联压缩标志位
 
 /// 封装单个云盘文件的零回拉只读元数据分类结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,19 @@ fn has_platform_dataless_flag(_meta: &fs::Metadata) -> bool {
     false
 }
 
+/// 在 macOS 上检测 APFS 透明内联压缩标志，防止小型内联压缩本地文件被误判为云端占位。
+#[cfg(target_os = "macos")]
+fn is_apfs_inline_compressed(meta: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt as MacosMetadataExt;
+    (meta.st_flags() & UF_COMPRESSED) != 0
+}
+
+/// 在非 macOS 平台上返回非 APFS 内联压缩态。
+#[cfg(not(target_os = "macos"))]
+fn is_apfs_inline_compressed(_meta: &fs::Metadata) -> bool {
+    false
+}
+
 /// 仅凭 `lstat` 元数据分离计算逻辑体积、本地物理块占用、占位态与闲置天数。
 pub(crate) fn classify_file_metadata(
     provider: CloudProviderKind,
@@ -73,10 +88,17 @@ pub(crate) fn classify_file_metadata(
     let raw_physical_bytes = meta.blocks().saturating_mul(CLOUD_BLOCK_SIZE_BYTES);
     let is_icloud_stub =
         provider == CloudProviderKind::ICloudDrive && is_icloud_placeholder_name(file_name);
+    let inline_compressed = is_apfs_inline_compressed(meta);
     let is_dataless = has_platform_dataless_flag(meta)
         || is_icloud_stub
-        || (raw_physical_bytes == 0 && logical_bytes > 0);
-    let physical_bytes = if is_dataless { 0 } else { raw_physical_bytes };
+        || (raw_physical_bytes == 0 && logical_bytes > 0 && !inline_compressed);
+    let physical_bytes = if is_dataless {
+        0
+    } else if raw_physical_bytes == 0 && inline_compressed {
+        logical_bytes
+    } else {
+        raw_physical_bytes
+    };
     let display_name = if is_icloud_stub {
         clean_icloud_placeholder_name(file_name)
     } else {

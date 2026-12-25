@@ -6,6 +6,53 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 渲染云盘确认弹窗共用的图标徽章与主副标题头部视图。
+private struct CloudConfirmSheetHeader: View {
+  let systemImage: String
+  let tint: Color
+  let title: String
+  let subtitle: String
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Image(systemName: systemImage)
+        .font(.system(size: 20, weight: .semibold))
+        .foregroundStyle(tint)
+        .frame(width: 40, height: 40)
+        .background(
+          tint.opacity(0.15),
+          in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title)
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(Theme.ink)
+        Text(subtitle)
+          .font(.system(size: 12.5))
+          .foregroundStyle(Theme.detail)
+      }
+    }
+  }
+}
+
+/// 渲染云盘确认弹窗共用的内联错误提示卡片。
+private struct CloudConfirmSheetErrorBanner: View {
+  let message: String
+
+  var body: some View {
+    GlassSurfaceCard(padding: 10, cornerRadius: 12, tint: Theme.dangerCoral) {
+      HStack(spacing: 8) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(Theme.dangerCoral)
+        Text(message)
+          .font(.system(size: 12))
+          .foregroundStyle(Theme.ink)
+      }
+    }
+  }
+}
+
 /// 展示冻结选区中可安全驱逐（已上传）与受保护阻断（未上传/冲突）条目的安全驱逐确认弹窗。
 public struct CloudEvictConfirmSheet: View {
   let confirmation: CloudEvictConfirmation
@@ -31,31 +78,16 @@ public struct CloudEvictConfirmSheet: View {
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      HStack(spacing: 12) {
-        Image(systemName: "icloud.and.arrow.up.fill")
-          .font(.system(size: 20, weight: .semibold))
-          .foregroundStyle(Theme.safeEmerald)
-          .frame(width: 40, height: 40)
-          .background(
-            Theme.safeEmerald.opacity(0.15),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-          )
-
-        VStack(alignment: .leading, spacing: 3) {
-          Text(L10n.tr("cloud.evict.sheet.title"))
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(Theme.ink)
-          Text(
-            L10n.tr(
-              "cloud.evict.sheet.subtitle",
-              Int64(confirmation.safeRows.count),
-              CloudFormatting.formatBytes(confirmation.estimatedReclaimBytes)
-            )
-          )
-          .font(.system(size: 12.5))
-          .foregroundStyle(Theme.detail)
-        }
-      }
+      CloudConfirmSheetHeader(
+        systemImage: "icloud.and.arrow.up.fill",
+        tint: Theme.safeEmerald,
+        title: L10n.tr("cloud.evict.sheet.title"),
+        subtitle: L10n.tr(
+          "cloud.evict.sheet.subtitle",
+          Int64(confirmation.safeRows.count),
+          CloudFormatting.formatBytes(confirmation.estimatedReclaimBytes)
+        )
+      )
 
       GlassSurfaceCard(padding: 12, cornerRadius: 13, tint: Theme.safeEmerald) {
         HStack(spacing: 10) {
@@ -91,15 +123,7 @@ public struct CloudEvictConfirmSheet: View {
       .frame(maxHeight: 240)
 
       if let errorMessage {
-        GlassSurfaceCard(padding: 10, cornerRadius: 12, tint: Theme.dangerCoral) {
-          HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .foregroundStyle(Theme.dangerCoral)
-            Text(errorMessage)
-              .font(.system(size: 12))
-              .foregroundStyle(Theme.ink)
-          }
-        }
+        CloudConfirmSheetErrorBanner(message: errorMessage)
       }
 
       HStack {
@@ -212,34 +236,20 @@ public struct CloudDeleteConfirmSheet: View {
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      HStack(spacing: 12) {
-        Image(systemName: "trash.circle.fill")
-          .font(.system(size: 22, weight: .semibold))
-          .foregroundStyle(Theme.dangerCoral)
-          .frame(width: 40, height: 40)
-          .background(
-            Theme.dangerCoral.opacity(0.15),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-          )
+      CloudConfirmSheetHeader(
+        systemImage: "trash.circle.fill",
+        tint: Theme.dangerCoral,
+        title: L10n.tr("cloud.delete.sheet.title"),
+        subtitle: L10n.tr(
+          "cloud.delete.sheet.subtitle",
+          Int64(confirmation.items.count),
+          CloudFormatting.formatBytes(confirmation.estimatedLocalBytes)
+        )
+      )
 
-        VStack(alignment: .leading, spacing: 3) {
-          Text(L10n.tr("cloud.delete.sheet.title"))
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(Theme.ink)
-          Text(
-            L10n.tr(
-              "cloud.delete.sheet.subtitle",
-              Int64(confirmation.items.count),
-              CloudFormatting.formatBytes(confirmation.estimatedLocalBytes)
-            )
-          )
-          .font(.system(size: 12.5))
-          .foregroundStyle(Theme.detail)
-        }
-      }
-
-      GlassSurfaceCard(padding: 12, cornerRadius: 13, tint: Theme.dangerCoral, isHighlighted: true)
-      {
+      GlassSurfaceCard(
+        padding: 12, cornerRadius: 13, tint: Theme.dangerCoral, isHighlighted: true
+      ) {
         HStack(alignment: .top, spacing: 10) {
           Image(systemName: "exclamationmark.octagon.fill")
             .foregroundStyle(Theme.dangerCoral)
@@ -297,15 +307,7 @@ public struct CloudDeleteConfirmSheet: View {
       .disabled(isMutating)
 
       if let errorMessage {
-        GlassSurfaceCard(padding: 10, cornerRadius: 12, tint: Theme.dangerCoral) {
-          HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .foregroundStyle(Theme.dangerCoral)
-            Text(errorMessage)
-              .font(.system(size: 12))
-              .foregroundStyle(Theme.ink)
-          }
-        }
+        CloudConfirmSheetErrorBanner(message: errorMessage)
       }
 
       HStack {

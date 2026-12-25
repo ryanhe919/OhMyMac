@@ -1952,6 +1952,7 @@
 "cloud.action.evictSingleTooltip" = "仅移除此 iCloud 文件的本地下载副本（保留云端）";
 "cloud.action.deleteSingleTooltip" = "移入废纸篓（将同步从云端删除）";
 "cloud.action.quickLook" = "快速预览（空格）";
+"cloud.action.quickLookDisabledDataless" = "为防止触发云盘自动回拉下载，云端占位文件已禁用快速预览";
 "cloud.action.revealInFinder" = "在访达中显示";
 "cloud.status.idle" = "就绪 · 点击扫描云盘空间";
 "cloud.status.scanning" = "正在仅凭元数据扫描云盘…";
@@ -1985,8 +1986,10 @@
 "cloud.badge.safeEvictSupported" = "支持安全本地驱逐";
 "cloud.badge.readOnlyAnalysis" = "只读元数据分析";
 "cloud.badge.cloudOnlyZeroLocal" = "仅云端 · 0 B 本地";
+"cloud.badge.iCloudLocal" = "iCloud 本地";
 "cloud.badge.safeToEvict" = "可安全驱逐";
 "cloud.badge.pendingUploadProtected" = "待上传 · 已保护";
+"cloud.badge.uploadingProtected" = "上传中 · 已保护";
 "cloud.badge.conflictProtected" = "同步冲突 · 已保护";
 "cloud.badge.protected" = "未满足安全驱逐条件";
 "cloud.badge.localFileProvider" = "本地已下载";
@@ -1999,8 +2002,11 @@
 "cloud.evict.block.outsideICloud" = "该文件不在 iCloud Drive 容器内，仅支持只读分析或手动管理。";
 "cloud.evict.block.symlink" = "检测到符号链接组件，为防止路径逃逸已拒绝驱逐。";
 "cloud.evict.block.missing" = "文件已不存在或已被移动。";
+"cloud.evict.block.notRegularFile" = "仅支持驱逐单个常规文件，不支持对目录或复合包递归驱逐。";
 "cloud.evict.block.notUbiquitous" = "系统未将该文件识别为 iCloud 同步项，已阻止驱逐。";
 "cloud.evict.block.notUploaded" = "文件尚未完全上传至 iCloud，严禁驱逐以防数据丢失。";
+"cloud.evict.block.uploading" = "文件正在向 iCloud 上传本地更改，严禁驱逐以防未同步修改丢失。";
+"cloud.evict.block.downloading" = "文件正在从 iCloud 下载中，请等待同步完成后再试。";
 "cloud.evict.block.conflicts" = "文件存在未解决的 iCloud 同步冲突，已阻止驱逐。";
 "cloud.evict.block.uploadError" = "iCloud 上传存在错误（%@），已阻止驱逐。";
 "cloud.evict.block.alreadyEvicted" = "该文件已仅存于云端，本地不占用物理空间。";
@@ -2023,6 +2029,7 @@
 "cloud.delete.sheet.failedFallback" = "移入废纸篓失败，请检查文件权限后重试。";
 "cloud.delete.error.confirmationRequired" = "必须显式确认同步删除本地与云端文件后才允许执行。";
 "cloud.delete.error.emptySelection" = "请至少选择一项需要删除的云盘文件。";
+"cloud.evict.error.emptySelection" = "请至少选择一项需要驱逐的 iCloud 文件。";
 "cloud.notice.noEvictableSelection" = "请先勾选本地已下载的 iCloud Drive 文件后再执行安全驱逐。";
 "cloud.notice.evictSucceeded" = "已安全移除 %lld 项 iCloud 本地副本（保留云端），释放 %@ 本地空间。";
 "cloud.notice.evictPartial" = "已移除 %lld 项本地副本（释放 %@），另有 %lld 项因安全校验保护而跳过或失败。";

@@ -30,7 +30,7 @@ struct CloudProviderCardsView: View {
   /// 构建单个云盘提供方概览卡片，突出本地 SSD 物理块与云端占位逻辑体积对比。
   private func providerCard(_ summary: CloudProviderSummary) -> some View {
     let isSelected = selectedFilter == CloudProviderFilter.from(summary.provider)
-    let tint = tintForProvider(summary.provider)
+    let tint = summary.provider.cloudThemeTint
     let localFraction = computeLocalFraction(summary)
 
     return GlassSurfaceCard(
@@ -153,17 +153,5 @@ struct CloudProviderCardsView: View {
     let denominator = max(summary.totalLogicalBytes, summary.localPhysicalBytes)
     guard denominator > 0 else { return 0 }
     return min(max(CGFloat(summary.localPhysicalBytes) / CGFloat(denominator), 0), 1)
-  }
-
-  /// 按云盘提供方返回对应的主题强调色。
-  private func tintForProvider(_ provider: CloudProviderKind) -> Color {
-    switch provider {
-    case .iCloudDrive: Theme.accentBlue
-    case .googleDrive: Theme.safeEmerald
-    case .oneDrive: Theme.storeIndigo
-    case .dropbox: Theme.caskViolet
-    case .box: Theme.brewAmber
-    case .otherFileProvider: Theme.detail
-    }
   }
 }

@@ -1,6 +1,7 @@
-//! 执行显式栈有界云盘元数据遍历，严格拒绝跟随符号链接、防止硬链接重复计费并支持即时取消。
+//! 执行显式栈有界云盘元数据遍历，跳过复合文档包内部、拦截符号链接与硬链接并有界保留 Top-K 条目。
 
-use std::collections::HashSet;
+use std::cmp::Ordering as CmpOrdering;
+use std::collections::{BinaryHeap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use omm_domain::{CloudProviderSummary, CloudScanRequest, CloudStorageItem, DomainError};
+use omm_scanner::is_macos_package_bundle;
 
 use crate::metadata::{
     classify_file_metadata, deterministic_cloud_item_id, is_icloud_placeholder_name,
@@ -28,11 +30,34 @@ const SKIPPED_SYSTEM_NAMES: &[&str] = &[
     ".git",
 ];
 
-/// 封装单个云盘挂载卷遍历后产出的统计摘要、命中条目与受限告警。
+/// 按物理占用优先、逻辑占用次之、路径升序的确定性反序包装，用于维护有界 Top-K 小顶堆。
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct BoundedMinHeapEntry(CloudStorageItem);
+
+impl Ord for BoundedMinHeapEntry {
+    /// 反转标准展示顺序使小顶堆顶始终为当前 Top-K 集合中最弱的待淘汰条目。
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        other
+            .0
+            .physical_bytes
+            .cmp(&self.0.physical_bytes)
+            .then_with(|| other.0.logical_bytes.cmp(&self.0.logical_bytes))
+            .then_with(|| self.0.path.cmp(&other.0.path))
+    }
+}
+
+impl PartialOrd for BoundedMinHeapEntry {
+    /// 委托全序比较实现偏序比较。
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// 封装单个云盘挂载卷遍历后产出的统计摘要、有界 Top-K 条目与受限告警。
 pub(crate) struct MountWalkOutcome {
     /// 该挂载卷的本地与云端统计汇总。
     pub summary: CloudProviderSummary,
-    /// 满足过滤条件的候选文件条目列表。
+    /// 按展示优先级排好序的有界候选文件条目列表。
     pub items: Vec<CloudStorageItem>,
     /// 遍历过程中遇到的权限受限目录计数。
     pub restricted_dir_count: u32,
@@ -40,33 +65,36 @@ pub(crate) struct MountWalkOutcome {
     pub warnings: Vec<String>,
 }
 
-/// 维护单个挂载卷显式栈遍历的可变上下文状态。
+/// 维护单个挂载卷显式栈遍历的可变上下文状态与有界 Top-K 堆。
 struct MountWalkState<'a> {
     mount: &'a CloudMountRoot,
     request: &'a CloudScanRequest,
     cancel_flag: &'a AtomicBool,
     now_secs: i64,
+    item_cap: usize,
     visited_dirs: HashSet<(u64, u64)>,
     visited_hardlinks: HashSet<(u64, u64)>,
     scanned_entries: u64,
     summary: CloudProviderSummary,
-    items: Vec<CloudStorageItem>,
+    top_items: BinaryHeap<BoundedMinHeapEntry>,
     restricted_dir_count: u32,
     warnings: Vec<String>,
 }
 
-/// 对单个云盘挂载卷执行零回拉显式栈遍历并汇总本地物理占用与云端占位信息。
+/// 对单个云盘挂载卷执行零回拉显式栈遍历并有界收集本地物理占用与云端占位信息。
 pub(crate) fn walk_cloud_mount(
     mount: &CloudMountRoot,
     request: &CloudScanRequest,
     cancel_flag: &AtomicBool,
     now_secs: i64,
+    item_cap: usize,
 ) -> Result<MountWalkOutcome, DomainError> {
     let mut state = MountWalkState {
         mount,
         request,
         cancel_flag,
         now_secs,
+        item_cap: item_cap.max(1),
         visited_dirs: HashSet::new(),
         visited_hardlinks: HashSet::new(),
         scanned_entries: 0,
@@ -81,7 +109,7 @@ pub(crate) fn walk_cloud_mount(
             total_logical_bytes: 0,
             supports_safe_eviction: mount.supports_safe_eviction,
         },
-        items: Vec::new(),
+        top_items: BinaryHeap::with_capacity(item_cap.min(1024)),
         restricted_dir_count: 0,
         warnings: Vec::new(),
     };
@@ -90,15 +118,28 @@ pub(crate) fn walk_cloud_mount(
         walk_subroot(&mut state, subroot)?;
     }
 
+    let mut items: Vec<CloudStorageItem> = state.top_items.into_iter().map(|e| e.0).collect();
+    sort_cloud_items(&mut items);
+
     Ok(MountWalkOutcome {
         summary: state.summary,
-        items: state.items,
+        items,
         restricted_dir_count: state.restricted_dir_count,
         warnings: state.warnings,
     })
 }
 
-/// 使用显式目录栈遍历单个挂载子根，杜绝递归溢出、符号链接逃逸与硬链接重复计费。
+/// 按物理占用降序、逻辑占用降序、绝对路径升序排列云盘条目列表。
+pub(crate) fn sort_cloud_items(items: &mut [CloudStorageItem]) {
+    items.sort_by(|a, b| {
+        b.physical_bytes
+            .cmp(&a.physical_bytes)
+            .then_with(|| b.logical_bytes.cmp(&a.logical_bytes))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+}
+
+/// 使用显式目录栈遍历单个挂载子根，杜绝递归溢出、符号链接逃逸、复合包拆解与硬链接重复计费。
 fn walk_subroot(
     state: &mut MountWalkState<'_>,
     subroot: &CloudScanSubroot,
@@ -147,7 +188,7 @@ fn walk_subroot(
     Ok(())
 }
 
-/// 基于 `lstat` 分类处理单个目录项，压栈子目录或记录文件元数据条目。
+/// 基于 `lstat` 分类处理单个目录项，跳过 macOS 复合文档包内部或压栈普通子目录并维护 Top-K 堆。
 fn process_entry(
     state: &mut MountWalkState<'_>,
     subroot: &CloudScanSubroot,
@@ -165,6 +206,9 @@ fn process_entry(
         return;
     }
     if meta.is_dir() {
+        if is_macos_package_bundle(child_path) {
+            return;
+        }
         if state.visited_dirs.insert((meta.dev(), meta.ino())) {
             stack.push(child_path.to_path_buf());
         }
@@ -199,7 +243,24 @@ fn process_entry(
         age_days: classified.age_days,
         supports_safe_eviction: state.mount.supports_safe_eviction && !classified.is_dataless,
     };
-    state.items.push(item);
+    push_bounded_item(&mut state.top_items, item, state.item_cap);
+}
+
+/// 维护有界小顶堆以在 O(log K) 内存与时间内保留每个挂载卷最占空间的 Top-K 条目。
+fn push_bounded_item(
+    heap: &mut BinaryHeap<BoundedMinHeapEntry>,
+    item: CloudStorageItem,
+    cap: usize,
+) {
+    let entry = BoundedMinHeapEntry(item);
+    if heap.len() < cap {
+        heap.push(entry);
+    } else if let Some(worst) = heap.peek()
+        && entry < *worst
+    {
+        let _ = heap.pop();
+        heap.push(entry);
+    }
 }
 
 /// 将单个已分类文件的字节数与计数安全累加至挂载卷汇总模型。

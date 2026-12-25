@@ -30,19 +30,21 @@ public final class CloudCleanupStore {
 
   private let engine: any OhMyMacEngineProtocol
   private let evictionService: ICloudEvictionService
+  private let quickLookPreviewer: @MainActor (String) -> Bool
   private var scanGeneration: UInt64 = 0
   private var activeScanTask: Task<Void, Never>?
   private var activeScanOperationID: String?
   private var hasStartedInitialScan = false
 
-  /// 初始化云盘清理状态容器并允许注入自定义引擎、驱逐服务与预置测试报告。
+  /// 初始化云盘清理状态容器并允许注入自定义引擎、驱逐服务、预览器与预置测试报告。
   public init(
     engine: any OhMyMacEngineProtocol,
     evictionService: ICloudEvictionService? = nil,
     initialReport: CloudScanReport? = nil,
     initialSafetyChecks: [String: CloudEvictionSafetyCheck] = [:],
     initialAvailabilityFilter: CloudAvailabilityFilter = .downloadedOnly,
-    autoScanOnAppear: Bool = true
+    autoScanOnAppear: Bool = true,
+    quickLookPreviewer: @escaping @MainActor (String) -> Bool = MacOSHostServices.previewInQuickLook
   ) {
     self.engine = engine
     self.evictionService = evictionService ?? ICloudEvictionService(engine: engine)
@@ -50,6 +52,7 @@ public final class CloudCleanupStore {
     self.safetyChecksByPath = initialSafetyChecks
     self.availabilityFilter = initialAvailabilityFilter
     self.autoScanOnAppear = autoScanOnAppear
+    self.quickLookPreviewer = quickLookPreviewer
   }
 
   public var hasActiveOperations: Bool {
@@ -57,7 +60,10 @@ public final class CloudCleanupStore {
   }
 
   public var isMutationLocked: Bool {
-    isProbingEviction || isMutating
+    isProbingEviction
+      || isMutating
+      || pendingEvictConfirmation != nil
+      || pendingDeleteConfirmation != nil
   }
 
   public var providers: [CloudProviderSummary] {
@@ -92,8 +98,20 @@ public final class CloudCleanupStore {
     (report?.items ?? []).filter { $0.supportsSafeEviction && !$0.isDataless }
   }
 
+  public var evictableICloudCount: UInt64 {
+    let iCloudSummaries = providers.filter { $0.provider == .iCloudDrive }
+    if !iCloudSummaries.isEmpty {
+      return iCloudSummaries.reduce(UInt64(0)) { $0 &+ $1.downloadedFileCount }
+    }
+    return UInt64(evictableICloudItems.count)
+  }
+
   public var evictableICloudBytes: UInt64 {
-    evictableICloudItems.reduce(UInt64(0)) { $0 &+ $1.physicalBytes }
+    let iCloudSummaries = providers.filter { $0.provider == .iCloudDrive }
+    if !iCloudSummaries.isEmpty {
+      return iCloudSummaries.reduce(UInt64(0)) { $0 &+ $1.localPhysicalBytes }
+    }
+    return evictableICloudItems.reduce(UInt64(0)) { $0 &+ $1.physicalBytes }
   }
 
   public var hasActiveFilter: Bool {
@@ -153,6 +171,7 @@ public final class CloudCleanupStore {
 
   /// 取消先前未完成扫描并启动新一轮代际递增的异步云盘扫描任务。
   public func startScan() {
+    guard !isMutationLocked else { return }
     cancelScanInternal()
     let generation = nextScanGeneration()
     let opID = "ui-cloud-scan-\(generation)-\(UUID().uuidString.prefix(8))"
@@ -168,6 +187,7 @@ public final class CloudCleanupStore {
 
   /// 同步等待一轮完整只读云盘扫描结束，便于单元测试与用户主动刷新调用。
   public func refresh() async {
+    guard !isMutationLocked else { return }
     cancelScanInternal()
     let generation = nextScanGeneration()
     let opID = "ui-cloud-refresh-\(generation)-\(UUID().uuidString.prefix(8))"
@@ -251,7 +271,7 @@ public final class CloudCleanupStore {
     pendingEvictConfirmation = CloudEvictConfirmation(rows: rows)
   }
 
-  /// 执行冻结快照中全部通过安全检查的 iCloud 文件本地副本驱逐并刷新本地统计。
+  /// 终止在途扫描后执行冻结快照中全部安全项的本地副本驱逐并刷新本地统计。
   public func executeConfirmedEviction() async {
     guard !isMutating, let confirmation = pendingEvictConfirmation else { return }
     let safeRows = confirmation.safeRows
@@ -260,9 +280,18 @@ public final class CloudCleanupStore {
       return
     }
 
+    cancelScanInternal()
+    isScanning = false
     isMutating = true
     sheetErrorMessage = nil
-    let result = await evictionService.evictLocalCopies(paths: safeRows.map(\.item.path))
+    let result: CloudEvictReport
+    do {
+      result = try await evictionService.evictLocalCopies(paths: safeRows.map(\.item.path))
+    } catch {
+      isMutating = false
+      sheetErrorMessage = error.localizedDescription
+      return
+    }
     isMutating = false
 
     let evictedPaths = Set(result.outcomes.filter(\.succeeded).map(\.path))
@@ -328,9 +357,11 @@ public final class CloudCleanupStore {
     pendingDeleteConfirmation = CloudDeleteConfirmation(items: targets)
   }
 
-  /// 在用户显式确认本地与云端同时删除后将冻结快照中的文件移入系统废纸篓。
+  /// 终止在途扫描并在用户显式确认本地与云端同时删除后将冻结快照移入废纸篓。
   public func executeConfirmedDelete(acknowledgedCloudLoss: Bool) async {
     guard !isMutating, let confirmation = pendingDeleteConfirmation else { return }
+    cancelScanInternal()
+    isScanning = false
     isMutating = true
     sheetErrorMessage = nil
 
@@ -390,22 +421,28 @@ public final class CloudCleanupStore {
     MacOSHostServices.revealInFinder(path: path)
   }
 
-  /// 为指定云盘文件拉起原生 macOS Quick Look 预览面板。
-  public func quickLook(path: String) {
-    _ = MacOSHostServices.previewInQuickLook(path: path)
+  /// 为本地已下载文件拉起 Quick Look，严格拒绝云端占位文件以杜绝触发自动回拉下载。
+  @discardableResult
+  public func quickLook(path: String) -> Bool {
+    if let item = report?.items.first(where: { $0.path == path }), item.isDataless {
+      return false
+    }
+    return quickLookPreviewer(path)
   }
 
-  /// 为当前焦点或首条已勾选文件触发空格快捷键 Quick Look 快速预览。
-  public func quickLookFocusedItem() {
+  /// 为当前焦点或首条已勾选的本地文件触发空格 Quick Look 预览并跳过云端占位文件。
+  @discardableResult
+  public func quickLookFocusedItem() -> Bool {
     if let focusedID = focusedItemID,
       let item = filteredItems.first(where: { $0.id == focusedID })
     {
-      quickLook(path: item.path)
-      return
+      guard !item.isDataless else { return false }
+      return quickLookPreviewer(item.path)
     }
-    if let firstSelected = selectedItems.first {
-      quickLook(path: firstSelected.path)
+    if let firstLocalSelected = selectedItems.first(where: { !$0.isDataless }) {
+      return quickLookPreviewer(firstLocalSelected.path)
     }
+    return false
   }
 
   /// 引导用户打开系统设置中的完全磁盘访问权限面板。
@@ -428,60 +465,14 @@ public final class CloudCleanupStore {
     safetyChecksByPath[item.path]
   }
 
-  /// 递增扫描代际号并返回最新代际值。
-  private func nextScanGeneration() -> UInt64 {
-    scanGeneration &+= 1
-    return scanGeneration
-  }
-
-  /// 取消当前活跃扫描任务并通知底层引擎终止关联操作编号。
-  private func cancelScanInternal() {
-    if let opID = activeScanOperationID {
-      _ = engine.cancelOperation(operationID: opID)
-      activeScanOperationID = nil
-    }
-    activeScanTask?.cancel()
-    activeScanTask = nil
-  }
-
-  /// 执行底层零回拉扫描并在代际一致时提交最新报告，丢弃过期响应。
-  private func performScan(generation: UInt64, operationID: String) async {
-    let request = CloudScanRequest(
-      providerFilter: nil,
-      minSizeBytes: 0,
-      minAgeDays: 0,
-      includeDataless: true,
-      maxItems: 500
-    )
-    do {
-      let fresh = try await engine.scanCloudStorage(request, operationID: operationID)
-      guard generation == scanGeneration else { return }
-      report = fresh
-      let validIDs = Set(fresh.items.map(\.id))
-      selectedItemIDs.formIntersection(validIDs)
-      isScanning = false
-      activeScanOperationID = nil
-      activeScanTask = nil
-    } catch is CancellationError {
-      guard generation == scanGeneration else { return }
-      isScanning = false
-      activeScanOperationID = nil
-      activeScanTask = nil
-    } catch {
-      guard generation == scanGeneration else { return }
-      isScanning = false
-      activeScanOperationID = nil
-      activeScanTask = nil
-      lastError = L10n.tr("cloud.error.scanFailed", error.localizedDescription)
-    }
-  }
-
-  /// 提交局部变更后的云盘报告并同步清理关联已选条目编号集合。
+  /// 提交局部变更后的云盘报告并同步清理关联已选条目、焦点项与过期探测缓存。
   func commitLocalReportUpdate(
     base: CloudScanReport,
     providers: [CloudProviderSummary],
     items: [CloudStorageItem],
-    removedSelectionIDs: Set<String>
+    removedSelectionIDs: Set<String>,
+    prunedSafetyPaths: Set<String>,
+    clearRemovedFocus: Bool
   ) {
     report = CloudScanReport(
       providers: providers,
@@ -495,6 +486,64 @@ public final class CloudCleanupStore {
       durationMs: base.durationMs
     )
     selectedItemIDs.subtract(removedSelectionIDs)
+    for path in prunedSafetyPaths {
+      safetyChecksByPath.removeValue(forKey: path)
+    }
+    if clearRemovedFocus, let focusedID = focusedItemID, removedSelectionIDs.contains(focusedID) {
+      focusedItemID = nil
+    }
+  }
+
+  /// 递增扫描代际号并返回最新代际值。
+  private func nextScanGeneration() -> UInt64 {
+    scanGeneration &+= 1
+    return scanGeneration
+  }
+
+  /// 递增代际号以作废在途回调，同时取消活跃扫描任务并通知底层引擎立即中止遍历。
+  private func cancelScanInternal() {
+    scanGeneration &+= 1
+    if let opID = activeScanOperationID {
+      _ = engine.cancelOperation(operationID: opID)
+      activeScanOperationID = nil
+    }
+    activeScanTask?.cancel()
+    activeScanTask = nil
+  }
+
+  /// 执行底层零回拉扫描并在代际一致且未取消时提交结果，用户取消绝不闪现错误横幅。
+  private func performScan(generation: UInt64, operationID: String) async {
+    let request = CloudScanRequest(
+      providerFilter: nil,
+      minSizeBytes: 0,
+      minAgeDays: 0,
+      includeDataless: true,
+      maxItems: 500
+    )
+    do {
+      let fresh = try await engine.scanCloudStorage(request, operationID: operationID)
+      guard generation == scanGeneration, !Task.isCancelled else { return }
+      report = fresh
+      let validIDs = Set(fresh.items.map(\.id))
+      selectedItemIDs.formIntersection(validIDs)
+      if let focusedID = focusedItemID, !validIDs.contains(focusedID) {
+        focusedItemID = nil
+      }
+      isScanning = false
+      activeScanOperationID = nil
+      activeScanTask = nil
+    } catch is CancellationError {
+      guard generation == scanGeneration else { return }
+      isScanning = false
+      activeScanOperationID = nil
+      activeScanTask = nil
+    } catch {
+      guard generation == scanGeneration, !Task.isCancelled else { return }
+      isScanning = false
+      activeScanOperationID = nil
+      activeScanTask = nil
+      lastError = L10n.tr("cloud.error.scanFailed", error.localizedDescription)
+    }
   }
 
   /// 设置顶部通知横幅文案与视觉严重度。

@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use omm_domain::{
-    CloudScanReport, CloudScanRequest, DEFAULT_CLOUD_MAX_ITEMS, DomainError, HARD_CLOUD_MAX_ITEMS,
+    CloudScanReport, CloudScanRequest, CloudStorageItem, DEFAULT_CLOUD_MAX_ITEMS, DomainError,
+    HARD_CLOUD_MAX_ITEMS,
 };
 use omm_scanner::now_epoch_secs;
 
@@ -25,7 +26,7 @@ pub fn scan_cloud_storage_default(
     scan_cloud_storage_in_home(&home, request, cancel_flag)
 }
 
-/// 在指定主目录路径下执行零回拉云盘只读元数据扫描并汇总报告。
+/// 在指定主目录路径下执行零回拉云盘只读元数据扫描并按多云盘公平配额汇总报告。
 pub fn scan_cloud_storage_in_home(
     home: &Path,
     request: &CloudScanRequest,
@@ -40,6 +41,7 @@ pub fn scan_cloud_storage_in_home(
 
     let started = Instant::now();
     let now_secs = now_epoch_secs();
+    let effective_limit = resolve_item_limit(request.max_items);
     let discovered = providers::discover_cloud_roots(home, request.provider_filter);
 
     let mut report = CloudScanReport {
@@ -48,9 +50,11 @@ pub fn scan_cloud_storage_in_home(
         ..CloudScanReport::default()
     };
 
-    let mut all_items = Vec::new();
+    let mut per_mount_items: Vec<Vec<CloudStorageItem>> =
+        Vec::with_capacity(discovered.roots.len());
     for mount in &discovered.roots {
-        let outcome = walker::walk_cloud_mount(mount, request, cancel_flag, now_secs)?;
+        let outcome =
+            walker::walk_cloud_mount(mount, request, cancel_flag, now_secs, effective_limit)?;
         report.total_local_physical_bytes = report
             .total_local_physical_bytes
             .saturating_add(outcome.summary.local_physical_bytes);
@@ -68,21 +72,55 @@ pub fn scan_cloud_storage_in_home(
             .saturating_add(outcome.restricted_dir_count);
         report.warnings.extend(outcome.warnings);
         report.providers.push(outcome.summary);
-        all_items.extend(outcome.items);
+        if !outcome.items.is_empty() {
+            per_mount_items.push(outcome.items);
+        }
     }
 
-    all_items.sort_by(|a, b| {
-        b.physical_bytes
-            .cmp(&a.physical_bytes)
-            .then_with(|| b.logical_bytes.cmp(&a.logical_bytes))
-            .then_with(|| a.path.cmp(&b.path))
-    });
-
-    let effective_limit = resolve_item_limit(request.max_items);
-    all_items.truncate(effective_limit);
-    report.items = all_items;
+    report.items = merge_fair_top_items(per_mount_items, effective_limit);
     report.duration_ms = started.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+/// 在全局条数上限内为每个非空挂载卷保留公平基础配额，再按全局体积补齐剩余名额，避免单云盘饿死其他云盘。
+fn merge_fair_top_items(
+    per_mount_items: Vec<Vec<CloudStorageItem>>,
+    limit: usize,
+) -> Vec<CloudStorageItem> {
+    if per_mount_items.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    if per_mount_items.len() == 1 {
+        let mut only = per_mount_items.into_iter().next().unwrap_or_default();
+        only.truncate(limit);
+        return only;
+    }
+
+    let quota = (limit / per_mount_items.len()).max(1);
+    let mut selected = Vec::with_capacity(limit);
+    let mut overflow = Vec::new();
+
+    for items in per_mount_items {
+        let mut iter = items.into_iter();
+        for item in iter.by_ref().take(quota) {
+            selected.push(item);
+        }
+        overflow.extend(iter);
+    }
+
+    walker::sort_cloud_items(&mut selected);
+    if selected.len() > limit {
+        selected.truncate(limit);
+        return selected;
+    }
+
+    if selected.len() < limit && !overflow.is_empty() {
+        walker::sort_cloud_items(&mut overflow);
+        let remaining = limit - selected.len();
+        selected.extend(overflow.into_iter().take(remaining));
+        walker::sort_cloud_items(&mut selected);
+    }
+    selected
 }
 
 /// 将请求的最大条目限制规范化至默认与安全硬上限区间内。

@@ -60,8 +60,16 @@ fn unit_provider_mount_classification() {
         (CloudProviderKind::Dropbox, "Dropbox".to_string())
     );
     assert_eq!(
+        classify_file_provider_mount("Dropbox (Personal)"),
+        (CloudProviderKind::Dropbox, "Dropbox (Personal)".to_string())
+    );
+    assert_eq!(
         classify_file_provider_mount("Box-Box"),
         (CloudProviderKind::Box, "Box".to_string())
+    );
+    assert_eq!(
+        classify_file_provider_mount("box_work"),
+        (CloudProviderKind::Box, "Box (work)".to_string())
     );
     assert_eq!(
         classify_file_provider_mount("pCloudDrive"),
@@ -227,5 +235,65 @@ fn unit_scan_request_filters_provider_min_size_and_dataless() -> TestResult {
     assert_eq!(report.providers[0].dataless_file_count, 1);
     assert_eq!(report.items.len(), 1);
     assert_eq!(report.items[0].display_name, "Large.bin");
+    Ok(())
+}
+
+/// 验证遍历不会进入 `.pages`/`.key`/`.rtfd` 复合文档包内部拆解子文件。
+#[test]
+fn unit_package_bundle_internals_are_never_emitted() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+
+    write_allocated_file(&icloud.join("Standalone.pdf"), 32 * 1024)?;
+    write_allocated_file(&icloud.join("Deck.key/index.iwa"), 64 * 1024)?;
+    write_allocated_file(&icloud.join("Deck.key/Data/video.mov"), 128 * 1024)?;
+    write_allocated_file(&icloud.join("Report.pages/Index/Document.iwa"), 32 * 1024)?;
+    write_allocated_file(&icloud.join("Notes.rtfd/TXT.rtf"), 16 * 1024)?;
+
+    let cancel = AtomicBool::new(false);
+    let report = scan_cloud_storage_in_home(home, &CloudScanRequest::default(), &cancel)?;
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].display_name, "Standalone.pdf");
+    assert!(!report.items.iter().any(|item| item.path.contains(".key/")
+        || item.path.contains(".pages/")
+        || item.path.contains(".rtfd/")));
+    Ok(())
+}
+
+/// 验证多云盘在全局条数上限较小时通过公平配额防止大容量第三方云盘饿死 iCloud 条目。
+#[test]
+fn unit_provider_fairness_prevents_starvation_under_small_max_items() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let gdrive = home.join("Library/CloudStorage/GoogleDrive-big@example.com/My Drive");
+    let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs/Docs");
+
+    for idx in 0..20 {
+        write_allocated_file(&gdrive.join(format!("Huge_{idx:02}.bin")), 128 * 1024)?;
+    }
+    for idx in 0..3 {
+        write_allocated_file(&icloud.join(format!("Small_{idx:02}.pdf")), 8 * 1024)?;
+    }
+
+    let cancel = AtomicBool::new(false);
+    let request = CloudScanRequest {
+        max_items: 8,
+        ..CloudScanRequest::default()
+    };
+    let report = scan_cloud_storage_in_home(home, &request, &cancel)?;
+    assert_eq!(report.items.len(), 8);
+    let icloud_count = report
+        .items
+        .iter()
+        .filter(|item| item.provider == CloudProviderKind::ICloudDrive)
+        .count();
+    let gdrive_count = report
+        .items
+        .iter()
+        .filter(|item| item.provider == CloudProviderKind::GoogleDrive)
+        .count();
+    assert_eq!(icloud_count, 3);
+    assert_eq!(gdrive_count, 5);
     Ok(())
 }

@@ -2,6 +2,8 @@
 
 import Foundation
 import OhMyMacCore
+import OhMyMacUI
+import SwiftUI
 
 /// 定义按云盘提供方筛选列表条目的过滤选项。
 public enum CloudProviderFilter: String, CaseIterable, Identifiable, Sendable, Hashable {
@@ -206,5 +208,19 @@ public enum CloudFormatting {
       return L10n.tr("cloud.age.today")
     }
     return L10n.tr("cloud.age.days", Int64(days))
+  }
+}
+
+extension CloudProviderKind {
+  /// 返回云盘提供方在工作台卡片与文件列表中统一使用的主题强调色。
+  public var cloudThemeTint: Color {
+    switch self {
+    case .iCloudDrive: OhMyMacTheme.accentBlue
+    case .googleDrive: OhMyMacTheme.safeEmerald
+    case .oneDrive: OhMyMacTheme.storeIndigo
+    case .dropbox: OhMyMacTheme.caskViolet
+    case .box: OhMyMacTheme.brewAmber
+    case .otherFileProvider: OhMyMacTheme.detail
+    }
   }
 }

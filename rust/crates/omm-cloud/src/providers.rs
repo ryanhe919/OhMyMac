@@ -74,10 +74,14 @@ pub fn classify_file_provider_mount(folder_name: &str) -> (CloudProviderKind, St
             format_mount_display("Dropbox", trimmed, &["dropbox"]),
         );
     }
-    if lower == "box" || lower.starts_with("box-") || lower.starts_with("box ") {
+    if lower == "box"
+        || lower.starts_with("box-")
+        || lower.starts_with("box ")
+        || lower.starts_with("box_")
+    {
         let suffix = trimmed
             .get(3..)
-            .map(|s| s.trim_start_matches(['-', ' ', '_']).trim())
+            .map(strip_mount_suffix_wrappers)
             .unwrap_or("");
         let label = if suffix.is_empty() || suffix.eq_ignore_ascii_case("box") {
             "Box".to_string()
@@ -89,6 +93,16 @@ pub fn classify_file_provider_mount(folder_name: &str) -> (CloudProviderKind, St
     (CloudProviderKind::OtherFileProvider, trimmed.to_string())
 }
 
+/// 剥离挂载目录后缀中的前导分隔符与成对外层括号，防止生成双层括号展示标题。
+fn strip_mount_suffix_wrappers(raw: &str) -> &str {
+    let trimmed = raw.trim_start_matches(['-', ' ', '_']).trim();
+    if trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() >= 2 {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    }
+}
+
 /// 将常见挂载文件夹名中的账号或组织后缀格式化为清晰的展示标题。
 fn format_mount_display(base_title: &str, raw_name: &str, prefixes: &[&str]) -> String {
     let lower = raw_name.to_ascii_lowercase();
@@ -96,7 +110,7 @@ fn format_mount_display(base_title: &str, raw_name: &str, prefixes: &[&str]) -> 
         if lower.starts_with(prefix) {
             let remainder = raw_name
                 .get(prefix.len()..)
-                .map(|s| s.trim_start_matches(['-', ' ', '_']).trim())
+                .map(strip_mount_suffix_wrappers)
                 .unwrap_or("");
             if !remainder.is_empty() {
                 return format!("{base_title} ({remainder})");

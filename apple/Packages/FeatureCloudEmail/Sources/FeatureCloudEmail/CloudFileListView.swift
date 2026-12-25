@@ -1,4 +1,4 @@
-// 渲染云盘文件明细列表，展示本地物理占用与云端占位徽章、快速预览与单项驱逐/删除入口。
+// 渲染云盘文件明细列表，展示真实探测状态徽章、防回拉快速预览与单项驱逐/删除入口。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -6,7 +6,7 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// 展示按本地物理占用排序的云盘文件清单，支持勾选、空格 Quick Look、访达定位与分离动作。
+/// 展示按本地物理占用排序的云盘文件清单，支持勾选、防回拉 Quick Look、访达定位与分离动作。
 struct CloudFileListView: View {
   let items: [CloudStorageItem]
   let selectedIDs: Set<String>
@@ -30,11 +30,12 @@ struct CloudFileListView: View {
     }
   }
 
-  /// 渲染单条云盘文件行，清晰区分本地物理块、零本地占位态与安全驱逐保护状态。
+  /// 渲染单条云盘文件行，清晰区分本地物理块、零本地占位态与真实上传安全状态。
   private func itemRow(_ item: CloudStorageItem) -> some View {
     let isSelected = selectedIDs.contains(item.id)
     let isFocused = focusedID == item.id
     let safetyCheck = safetyChecksByPath[item.path]
+    let iconTint = item.isDataless ? Theme.detail : item.provider.cloudThemeTint
 
     return HStack(spacing: 11) {
       Button {
@@ -51,10 +52,10 @@ struct CloudFileListView: View {
 
       Image(systemName: item.provider.systemImage)
         .font(.system(size: 13.5, weight: .semibold))
-        .foregroundStyle(item.isDataless ? Theme.detail : providerTint(item.provider))
+        .foregroundStyle(iconTint)
         .frame(width: 28, height: 28)
         .background(
-          (item.isDataless ? Theme.detail : providerTint(item.provider)).opacity(0.13),
+          iconTint.opacity(0.13),
           in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
 
@@ -89,9 +90,7 @@ struct CloudFileListView: View {
     .padding(.vertical, 9)
     .padding(.horizontal, 4)
     .background(
-      isFocused
-        ? Theme.selection.opacity(0.35)
-        : Color.clear,
+      isFocused ? Theme.selection.opacity(0.35) : Color.clear,
       in: RoundedRectangle(cornerRadius: 10, style: .continuous)
     )
     .contentShape(Rectangle())
@@ -100,7 +99,7 @@ struct CloudFileListView: View {
     }
   }
 
-  /// 渲染单行右侧的驱逐、快速预览、访达定位与废纸篓图标按钮组。
+  /// 渲染单行右侧的驱逐、防回拉快速预览、访达定位与废纸篓图标按钮组。
   private func rowActionButtons(for item: CloudStorageItem) -> some View {
     HStack(spacing: 4) {
       if item.supportsSafeEviction && !item.isDataless {
@@ -115,12 +114,15 @@ struct CloudFileListView: View {
       }
 
       MacIconButton(
-        L10n.tr("cloud.action.quickLook"),
-        symbol: "eye",
+        item.isDataless
+          ? L10n.tr("cloud.action.quickLookDisabledDataless")
+          : L10n.tr("cloud.action.quickLook"),
+        symbol: item.isDataless ? "eye.slash" : "eye",
         style: .quiet
       ) {
         onQuickLook(item)
       }
+      .disabled(item.isDataless)
 
       MacIconButton(
         L10n.tr("cloud.action.revealInFinder"),
@@ -141,7 +143,7 @@ struct CloudFileListView: View {
     }
   }
 
-  /// 按本地/占位态及实时上传预检结果生成单条文件的状态徽章。
+  /// 按真实探测状态生成徽章：未经实时核验的 iCloud 文件仅标注本地态，不提前宣称可安全驱逐。
   @ViewBuilder
   private func statusBadge(
     for item: CloudStorageItem,
@@ -155,23 +157,24 @@ struct CloudFileListView: View {
         maxWidth: 160
       )
     } else if let check, !check.canEvict {
-      let label: String =
-        switch check.blockReason {
-        case .notUploaded: L10n.tr("cloud.badge.pendingUploadProtected")
-        case .unresolvedConflicts: L10n.tr("cloud.badge.conflictProtected")
-        default: L10n.tr("cloud.badge.protected")
-        }
       StatusBadge(
-        label,
+        blockedBadgeLabel(for: check.blockReason),
         systemImage: "exclamationmark.shield.fill",
         tint: Theme.brewAmber,
         maxWidth: 175
       )
-    } else if item.supportsSafeEviction {
+    } else if let check, check.canEvict, item.supportsSafeEviction {
       StatusBadge(
         L10n.tr("cloud.badge.safeToEvict"),
         systemImage: "icloud.and.arrow.up",
         tint: Theme.safeEmerald,
+        maxWidth: 150
+      )
+    } else if item.supportsSafeEviction {
+      StatusBadge(
+        L10n.tr("cloud.badge.iCloudLocal"),
+        systemImage: "icloud.fill",
+        tint: Theme.accentBlue,
         maxWidth: 150
       )
     } else {
@@ -181,6 +184,16 @@ struct CloudFileListView: View {
         tint: Theme.accentBlue,
         maxWidth: 150
       )
+    }
+  }
+
+  /// 将具体安全驱逐阻断原因映射为简洁的保护状态徽章文案。
+  private func blockedBadgeLabel(for reason: CloudEvictBlockReason?) -> String {
+    switch reason {
+    case .notUploaded: L10n.tr("cloud.badge.pendingUploadProtected")
+    case .currentlyUploading: L10n.tr("cloud.badge.uploadingProtected")
+    case .unresolvedConflicts: L10n.tr("cloud.badge.conflictProtected")
+    default: L10n.tr("cloud.badge.protected")
     }
   }
 
@@ -204,17 +217,5 @@ struct CloudFileListView: View {
       }
     }
     .frame(minWidth: 88, alignment: .trailing)
-  }
-
-  /// 按云盘提供方返回对应的图标强调色。
-  private func providerTint(_ provider: CloudProviderKind) -> Color {
-    switch provider {
-    case .iCloudDrive: Theme.accentBlue
-    case .googleDrive: Theme.safeEmerald
-    case .oneDrive: Theme.storeIndigo
-    case .dropbox: Theme.caskViolet
-    case .box: Theme.brewAmber
-    case .otherFileProvider: Theme.detail
-    }
   }
 }

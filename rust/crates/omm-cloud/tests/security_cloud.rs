@@ -174,3 +174,24 @@ fn security_permission_denied_directory_degrades_gracefully() -> TestResult {
     }
     Ok(())
 }
+
+/// 验证安全遍历绝不暴露 `.photoslibrary`/`.pages`/`.key` 复合包内部子文件供单独驱逐或删除。
+#[test]
+fn security_package_bundle_internals_never_exposed_for_mutation() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+
+    create_solid_file(
+        &icloud.join("Photos.photoslibrary/database/Photos.sqlite"),
+        64 * 1024,
+    )?;
+    create_solid_file(&icloud.join("Board.key/Data/slide.mov"), 64 * 1024)?;
+    create_solid_file(&icloud.join("Safe.pdf"), 16 * 1024)?;
+
+    let cancel = AtomicBool::new(false);
+    let report = scan_cloud_storage_in_home(home, &CloudScanRequest::default(), &cancel)?;
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].display_name, "Safe.pdf");
+    Ok(())
+}

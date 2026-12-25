@@ -7,7 +7,7 @@ import Testing
 @testable import FeatureCloudEmail
 
 /// 模拟可控挂起扫描与结果下发的并发测试引擎，用于零休眠验证取消与扫描代际竞态。
-private final class ControlledCloudScanEngine: OhMyMacEngineProtocol, @unchecked Sendable {
+final class ControlledCloudScanEngine: OhMyMacEngineProtocol, @unchecked Sendable {
   private let lock = NSLock()
   private var scanContinuations: [CheckedContinuation<CloudScanReport, any Error>] = []
   private var scanWaiters: [CheckedContinuation<Void, Never>] = []
@@ -131,7 +131,7 @@ private final class ControlledCloudScanEngine: OhMyMacEngineProtocol, @unchecked
 }
 
 /// 模拟可控 iCloud 上传状态、驱逐失败与废纸篓结果的测试控制器。
-private final class StoreTestUbiquitousController: UbiquitousFileControlling, @unchecked Sendable {
+final class StoreTestUbiquitousController: UbiquitousFileControlling, @unchecked Sendable {
   private let lock = NSLock()
   private var statuses: [String: UbiquitousItemStatus] = [:]
   private var failTrashForPaths: Set<String> = []
@@ -189,7 +189,7 @@ private final class StoreTestUbiquitousController: UbiquitousFileControlling, @u
 @Suite("Unit: FeatureCloudEmail CloudCleanupStore")
 struct CloudCleanupStoreUnitTests {
   /// 构造包含本地与云端文件的沙盒目录并返回路径元组。
-  private func makeCloudSandbox() throws -> (
+  func makeCloudSandbox() throws -> (
     root: URL, iCloudRoot: URL, cloudDocs: URL, cloudStorage: URL
   ) {
     let rawRoot = FileManager.default.temporaryDirectory
@@ -208,7 +208,7 @@ struct CloudCleanupStoreUnitTests {
   }
 
   /// 向指定沙盒文件写入非零字节块。
-  private func createFile(at url: URL, bytes: Int = 16_384) throws {
+  func createFile(at url: URL, bytes: Int = 16_384) throws {
     try FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data(repeating: 0x33, count: bytes).write(to: url, options: .atomic)
@@ -370,14 +370,20 @@ struct CloudCleanupStoreUnitTests {
     #expect(confirmation.blockedRows.count == 1)
     #expect(confirmation.blockedRows[0].check.blockReason == .notUploaded)
     #expect(store.cachedSafetyCheck(for: fixture.pending)?.blockReason == .notUploaded)
+    #expect(store.isMutationLocked)
 
+    store.requestDeleteConfirmation(for: [fixture.uploaded])
+    #expect(store.pendingDeleteConfirmation == nil)
     store.clearSelection()
+    #expect(store.selectedItemIDs.count == 2)
+
     await store.executeConfirmedEviction()
 
     #expect(store.pendingEvictConfirmation == nil)
     #expect(controller.snapshot().evicted == [uploadedFile.path])
     #expect(store.report?.totalDownloadedFiles == 1)
     #expect(store.report?.totalDatalessFiles == 1)
+    #expect(store.cachedSafetyCheck(for: fixture.uploaded) == nil)
     let updatedUploaded = store.report?.items.first(where: { $0.id == fixture.uploaded.id })
     #expect(updatedUploaded?.isDataless == true)
     #expect(updatedUploaded?.physicalBytes == 0)
