@@ -1,4 +1,4 @@
-// 扩展性能维护状态容器以提供浏览器管家（Browser Care）实时遥测加载、清理动作、二次确认与宿主注册逻辑。
+// 扩展性能维护状态容器以提供浏览器管家（Browser Care）实时遥测加载、异步宿主配置、二次确认清理与并发防重入逻辑。
 
 import Foundation
 import OhMyMacCore
@@ -60,6 +60,11 @@ extension PerformanceStore {
     filteredBrowserCareSnapshots.filter(\.connected).reduce(0) { $0 &+ $1.inactiveTabs }
   }
 
+  /// 返回当前筛选范围内的在线已休眠标签数。
+  public var displayedBrowserCareDiscardedTabs: UInt32 {
+    filteredBrowserCareSnapshots.filter(\.connected).reduce(0) { $0 &+ $1.discardedTabs }
+  }
+
   /// 返回当前筛选范围内的在线浏览器连接数。
   public var displayedBrowserCareConnectedCount: Int {
     filteredBrowserCareSnapshots.filter(\.connected).count
@@ -105,14 +110,14 @@ extension PerformanceStore {
     await refreshBrowserCare()
   }
 
-  /// 带代际隔离地刷新全机 Chromium 浏览器管家实时快照与宿主注册状态。
+  /// 带独立读代际号隔离地刷新全机 Chromium 浏览器管家实时快照与宿主注册状态，不干扰在途清理锁。
   public func refreshBrowserCare() async {
-    guard !isLoadingBrowserCare else { return }
-    browserCareGeneration &+= 1
-    let generation = browserCareGeneration
+    guard !isLoadingBrowserCare, !isRunningBrowserCareAction else { return }
+    browserCareRefreshGeneration &+= 1
+    let generation = browserCareRefreshGeneration
     isLoadingBrowserCare = true
     defer {
-      if browserCareGeneration == generation {
+      if browserCareRefreshGeneration == generation {
         isLoadingBrowserCare = false
       }
     }
@@ -120,7 +125,7 @@ extension PerformanceStore {
     let latest = await Task.detached(priority: .userInitiated) {
       coreEngine.browserCareOverview()
     }.value
-    guard browserCareGeneration == generation else { return }
+    guard browserCareRefreshGeneration == generation, !Task.isCancelled else { return }
     browserCareOverview = latest
     hasLoadedBrowserCare = true
   }
@@ -177,9 +182,11 @@ extension PerformanceStore {
     pendingCloseDomainRequest = nil
   }
 
-  /// 确认执行按域名批量关闭非受保护标签页并刷新最新状态。
-  public func confirmCloseDomainTabs() async {
-    guard let pending = pendingCloseDomainRequest else { return }
+  /// 确认执行按域名批量关闭非受保护标签页（支持接收弹窗闭包捕获的显式请求以免疫 SwiftUI 先 dismiss 时序）。
+  public func confirmCloseDomainTabs(
+    _ explicitRequest: PendingBrowserCareDomainCloseRequest? = nil
+  ) async {
+    guard let pending = explicitRequest ?? pendingCloseDomainRequest else { return }
     pendingCloseDomainRequest = nil
     await runBrowserCareAction(
       BrowserCareActionRequest(
@@ -191,76 +198,72 @@ extension PerformanceStore {
     )
   }
 
-  /// 校验扩展 ID 并为选定 Chromium 浏览器原子注册 Native Messaging Host 清单。
+  /// 在后台线程异步校验扩展 ID 并为选定 Chromium 浏览器原子注册 Native Messaging Host 清单。
   @discardableResult
   public func registerBrowserCareHost(
     extensionID: String,
     browsers: [ChromiumBrowserKind],
     hostExecutablePath: String? = nil
-  ) -> Bool {
+  ) async -> Bool {
     guard !isRunningBrowserCareAction else { return false }
     guard validateExtensionID(extensionID) else {
       browserCareError = L10n.tr("perf.browserCare.host.invalidExtensionID")
       return false
     }
     isRunningBrowserCareAction = true
+    browserCareNotice = nil
     browserCareError = nil
     defer { isRunningBrowserCareAction = false }
 
-    do {
-      let entries = try engine.registerBrowserCareHost(
-        BrowserCareRegisterRequest(
-          extensionID: extensionID,
-          browsers: browsers,
-          hostExecutablePath: hostExecutablePath
-        )
-      )
-      browserCareOverview = BrowserCareOverview(
-        browsers: browserCareOverview.browsers,
-        hostInstallations: entries,
-        totalTabs: browserCareOverview.totalTabs,
-        totalDuplicateTabs: browserCareOverview.totalDuplicateTabs,
-        totalInactiveTabs: browserCareOverview.totalInactiveTabs,
-        totalDiscardedTabs: browserCareOverview.totalDiscardedTabs,
-        connectedBrowserCount: browserCareOverview.connectedBrowserCount,
-        staleThresholdSecs: browserCareOverview.staleThresholdSecs,
-        warnings: browserCareOverview.warnings
-      )
+    let coreEngine = engine
+    let trimmedExec = hostExecutablePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let request = BrowserCareRegisterRequest(
+      extensionID: extensionID,
+      browsers: browsers,
+      hostExecutablePath: trimmedExec?.isEmpty == false ? trimmedExec : nil
+    )
+    let outcome: Result<[BrowserCareHostInstallEntry], Error> =
+      await Task.detached(priority: .userInitiated) {
+        Result { try coreEngine.registerBrowserCareHost(request) }
+      }.value
+
+    switch outcome {
+    case .success(let entries):
+      browserCareRefreshGeneration &+= 1
+      browserCareOverview = browserCareOverview.replacingHostInstallations(entries)
       hasLoadedBrowserCare = true
       let count = entries.filter(\.installed).count
       browserCareNotice = L10n.tr("perf.browserCare.host.registerSuccess", Int64(count))
       return true
-    } catch {
+    case .failure(let error):
       browserCareError = error.localizedDescription
       return false
     }
   }
 
-  /// 安全卸载选定 Chromium 浏览器的 Native Messaging Host 清单并更新展示状态。
+  /// 在后台线程异步安全卸载选定 Chromium 浏览器的 Native Messaging Host 清单并更新展示状态。
   @discardableResult
-  public func unregisterBrowserCareHost(browsers: [ChromiumBrowserKind]) -> Bool {
+  public func unregisterBrowserCareHost(browsers: [ChromiumBrowserKind]) async -> Bool {
     guard !isRunningBrowserCareAction else { return false }
     isRunningBrowserCareAction = true
+    browserCareNotice = nil
     browserCareError = nil
     defer { isRunningBrowserCareAction = false }
 
-    do {
-      let entries = try engine.unregisterBrowserCareHost(browsers: browsers)
-      browserCareOverview = BrowserCareOverview(
-        browsers: browserCareOverview.browsers,
-        hostInstallations: entries,
-        totalTabs: browserCareOverview.totalTabs,
-        totalDuplicateTabs: browserCareOverview.totalDuplicateTabs,
-        totalInactiveTabs: browserCareOverview.totalInactiveTabs,
-        totalDiscardedTabs: browserCareOverview.totalDiscardedTabs,
-        connectedBrowserCount: browserCareOverview.connectedBrowserCount,
-        staleThresholdSecs: browserCareOverview.staleThresholdSecs,
-        warnings: browserCareOverview.warnings
-      )
+    let coreEngine = engine
+    let outcome: Result<[BrowserCareHostInstallEntry], Error> =
+      await Task.detached(priority: .userInitiated) {
+        Result { try coreEngine.unregisterBrowserCareHost(browsers: browsers) }
+      }.value
+
+    switch outcome {
+    case .success(let entries):
+      browserCareRefreshGeneration &+= 1
+      browserCareOverview = browserCareOverview.replacingHostInstallations(entries)
       hasLoadedBrowserCare = true
       browserCareNotice = L10n.tr("perf.browserCare.host.unregisterSuccess")
       return true
-    } catch {
+    case .failure(let error):
       browserCareError = error.localizedDescription
       return false
     }
@@ -276,32 +279,29 @@ extension PerformanceStore {
     browserCareError = nil
   }
 
-  /// 带并发重入互斥锁地执行单次浏览器标签治理动作并刷新最新遥测总览。
+  /// 带无条件清理重入互斥锁地执行单次浏览器标签治理动作，并在后台线程刷新最新遥测总览。
   private func runBrowserCareAction(_ request: BrowserCareActionRequest) async {
     guard !isRunningBrowserCareAction else { return }
     isRunningBrowserCareAction = true
     browserCareNotice = nil
     browserCareError = nil
-    browserCareGeneration &+= 1
-    let generation = browserCareGeneration
-    defer {
-      if browserCareGeneration == generation {
-        isRunningBrowserCareAction = false
-      }
-    }
+    defer { isRunningBrowserCareAction = false }
 
     do {
       let result = try await engine.executeBrowserCareAction(request)
-      guard browserCareGeneration == generation else { return }
       if result.succeeded {
         browserCareNotice = result.summary
       } else {
         browserCareError = result.error ?? result.summary
       }
-      browserCareOverview = engine.browserCareOverview()
+      let coreEngine = engine
+      let refreshed = await Task.detached(priority: .userInitiated) {
+        coreEngine.browserCareOverview()
+      }.value
+      browserCareRefreshGeneration &+= 1
+      browserCareOverview = refreshed
       hasLoadedBrowserCare = true
     } catch {
-      guard browserCareGeneration == generation else { return }
       browserCareError = error.localizedDescription
     }
   }

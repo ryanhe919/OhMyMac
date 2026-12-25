@@ -198,6 +198,7 @@ public final class MenuBarStore {
     pendingTrashConfirmation = nil
     selectedCard = card
     cancelDetailFetch()
+    cancelBrowserCareFetch()
     switch card {
     case .memory:
       startProcessRefresh()
@@ -216,6 +217,7 @@ public final class MenuBarStore {
   /// 从二级详情页返回八大监控卡片总览并取消在途的瞬态详情拉取任务。
   public func closeDetail() {
     cancelDetailFetch()
+    cancelBrowserCareFetch()
     pendingTrashConfirmation = nil
     selectedCard = nil
   }

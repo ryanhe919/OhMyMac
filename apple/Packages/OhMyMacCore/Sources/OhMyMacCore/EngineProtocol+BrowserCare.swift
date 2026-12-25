@@ -23,7 +23,7 @@ extension OhMyMacEngineProtocol {
     )
   }
 
-  /// 默认校验扩展 ID 格式并在未实现时抛出不支持错误。
+  /// 默认校验 32 位扩展 ID 格式并返回空的 Native Messaging 宿主清单占位列表。
   public func registerBrowserCareHost(
     _ request: BrowserCareRegisterRequest
   ) throws -> [BrowserCareHostInstallEntry] {

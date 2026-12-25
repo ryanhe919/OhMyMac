@@ -79,13 +79,24 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
     }
 }
 
+/// 判断命令行参数是否为合法的 Chromium Native Messaging 扩展来源标识（`chrome-extension://<32-char a-p>/`）。
+fn is_valid_chrome_extension_origin(arg: &str) -> bool {
+    let Some(id_part) = arg
+        .strip_prefix("chrome-extension://")
+        .and_then(|rest| rest.strip_suffix('/'))
+    else {
+        return false;
+    };
+    omm_engine::validate_chromium_extension_id(id_part).is_ok()
+}
+
 /// 命令行工具异步主入口，完成参数解析、Chromium Native Messaging 宿主直启识别与子命令执行。
 #[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
     if std::env::args()
-        .nth(1)
-        .is_some_and(|arg| arg.starts_with("chrome-extension://"))
+        .skip(1)
+        .any(|arg| is_valid_chrome_extension_origin(&arg))
     {
         return run_host(BrowserCareHostArgs {
             browser: None,

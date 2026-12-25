@@ -14,6 +14,7 @@ import time
 
 REPO_ROOT = Path(__file__).resolve().parent.parent  # 仓库根目录路径
 REPORT_DIR = REPO_ROOT / "build"  # 测试报告输出目录
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")  # 终端 ANSI 颜色与控制转义序列正则
 
 
 @dataclass(frozen=True)
@@ -111,18 +112,19 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
 
 def extract_test_counts(output: str) -> tuple[int, int]:
   """从 Cargo、Swift Testing 或 Node 内置测试输出文本中解析通过与失败的用例总数。"""
+  clean = ANSI_ESCAPE_RE.sub("", output)
   passed = 0
   failed = 0
-  for match in re.finditer(r"test result:.*?(\d+) passed;\s*(\d+) failed", output):
+  for match in re.finditer(r"test result:.*?(\d+) passed;\s*(\d+) failed", clean):
     passed += int(match.group(1))
     failed += int(match.group(2))
-  for match in re.finditer(r"Test run with (\d+) tests? in \d+ suites? passed", output):
+  for match in re.finditer(r"Test run with (\d+) tests? in \d+ suites? passed", clean):
     passed += int(match.group(1))
-  for match in re.finditer(r"Test run with (\d+) tests? in \d+ suites? failed with (\d+)", output):
+  for match in re.finditer(r"Test run with (\d+) tests? in \d+ suites? failed with (\d+)", clean):
     failed += int(match.group(2))
-  for match in re.finditer(r"^\s*(?:ℹ|#)\s*pass\s+(\d+)\s*$", output, re.MULTILINE):
+  for match in re.finditer(r"^\s*(?:ℹ|#)\s*pass\s+(\d+)\s*$", clean, re.MULTILINE):
     passed += int(match.group(1))
-  for match in re.finditer(r"^\s*(?:ℹ|#)\s*fail\s+(\d+)\s*$", output, re.MULTILINE):
+  for match in re.finditer(r"^\s*(?:ℹ|#)\s*fail\s+(\d+)\s*$", clean, re.MULTILINE):
     failed += int(match.group(1))
   return passed, failed
 

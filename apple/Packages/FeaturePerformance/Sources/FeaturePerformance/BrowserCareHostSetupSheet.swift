@@ -1,4 +1,4 @@
-// Native Messaging Host 清单注册与状态配置弹窗，支持 Chrome、Arc、Edge、Brave 严格 32 位扩展 ID 校验与原子安装卸载。
+// Native Messaging Host 清单注册与状态配置弹窗，支持 Chrome、Arc、Edge、Brave 严格 32 位扩展 ID 校验、可选 omm 路径指定与内联反馈。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -11,12 +11,14 @@ public struct BrowserCareHostSetupSheet: View {
   @Bindable private var store: PerformanceStore
   private let onClose: () -> Void
   @State private var extensionIDInput: String
+  @State private var hostExecutablePathInput: String
   @State private var selectedBrowsers: Set<ChromiumBrowserKind>
 
   /// 初始化 Native Messaging Host 清单配置弹窗，并预填已有白名单扩展 ID。
   public init(
     store: PerformanceStore,
     initialExtensionID: String? = nil,
+    initialHostExecutablePath: String? = nil,
     onClose: @escaping () -> Void
   ) {
     self.store = store
@@ -28,6 +30,7 @@ public struct BrowserCareHostSetupSheet: View {
       .first
       ?? ""
     _extensionIDInput = State(initialValue: detectedID)
+    _hostExecutablePathInput = State(initialValue: initialHostExecutablePath ?? "")
     _selectedBrowsers = State(initialValue: Set(ChromiumBrowserKind.allCases))
   }
 
@@ -38,7 +41,9 @@ public struct BrowserCareHostSetupSheet: View {
   public var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       headerSection
+      inlineFeedbackSection
       extensionIDSection
+      hostExecutableSection
       browserSelectionSection
       installStatusList
       unpackedSetupHint
@@ -68,6 +73,35 @@ public struct BrowserCareHostSetupSheet: View {
         onClose()
       }
       .buttonStyle(MacButtonStyle(.secondary))
+    }
+  }
+
+  @ViewBuilder
+  private var inlineFeedbackSection: some View {
+    if let error = store.browserCareError {
+      GlassSurfaceCard(padding: 10, cornerRadius: 10, tint: Theme.dangerCoral) {
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(Theme.dangerCoral)
+          Text(error)
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 4)
+        }
+      }
+    } else if let notice = store.browserCareNotice {
+      GlassSurfaceCard(padding: 10, cornerRadius: 10, tint: Theme.safeEmerald) {
+        HStack(spacing: 8) {
+          Image(systemName: "checkmark.circle.fill")
+            .foregroundStyle(Theme.safeEmerald)
+          Text(notice)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 4)
+        }
+      }
     }
   }
 
@@ -102,6 +136,20 @@ public struct BrowserCareHostSetupSheet: View {
         .foregroundStyle(
           !extensionIDInput.isEmpty && !isExtensionIDValid ? Theme.dangerCoral : Theme.detail
         )
+    }
+  }
+
+  private var hostExecutableSection: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(L10n.tr("perf.browserCare.host.execPathLabel"))
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(Theme.ink)
+      TextField(
+        L10n.tr("perf.browserCare.host.execPathPlaceholder"),
+        text: $hostExecutablePathInput
+      )
+      .textFieldStyle(.roundedBorder)
+      .font(.system(size: 12, design: .monospaced))
     }
   }
 
@@ -193,7 +241,7 @@ public struct BrowserCareHostSetupSheet: View {
     HStack(spacing: 10) {
       Button(L10n.tr("perf.browserCare.host.unregister")) {
         let targets = ChromiumBrowserKind.allCases.filter { selectedBrowsers.contains($0) }
-        _ = store.unregisterBrowserCareHost(browsers: targets)
+        Task { _ = await store.unregisterBrowserCareHost(browsers: targets) }
       }
       .buttonStyle(MacButtonStyle(.secondary))
       .disabled(selectedBrowsers.isEmpty || store.isRunningBrowserCareAction)
@@ -202,7 +250,14 @@ public struct BrowserCareHostSetupSheet: View {
 
       Button(L10n.tr("perf.browserCare.host.register")) {
         let targets = ChromiumBrowserKind.allCases.filter { selectedBrowsers.contains($0) }
-        _ = store.registerBrowserCareHost(extensionID: extensionIDInput, browsers: targets)
+        let execOverride = hostExecutablePathInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+          _ = await store.registerBrowserCareHost(
+            extensionID: extensionIDInput,
+            browsers: targets,
+            hostExecutablePath: execOverride.isEmpty ? nil : execOverride
+          )
+        }
       }
       .buttonStyle(MacButtonStyle(.primary))
       .disabled(

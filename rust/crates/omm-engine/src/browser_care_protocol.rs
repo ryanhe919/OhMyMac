@@ -1,7 +1,7 @@
-//! 实现 Chromium Native Messaging 4 字节小端长度前缀 JSON 协议编解码与严格边界安全校验。
+//! 实现 Chromium Native Messaging 4 字节小端长度前缀 JSON 协议编解码、控制字符净化与严格边界安全校验。
 
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 
 use omm_domain::{BrowserCareDomainSummary, ChromiumBrowserKind, DomainError};
 use serde::{Deserialize, Serialize};
@@ -260,6 +260,18 @@ pub fn validate_request_id(raw: &str) -> Result<String, NativeProtocolError> {
     Ok(raw.to_string())
 }
 
+/// 校验协议动作操作码是否位于受控白名单内。
+pub fn validate_action_opcode(raw: &str) -> Result<(), NativeProtocolError> {
+    let valid = matches!(
+        raw,
+        "close_duplicates" | "discard_inactive" | "close_domain_tabs" | "ping"
+    );
+    if !valid {
+        return Err(NativeProtocolError::UnknownOpcode(raw.to_string()));
+    }
+    Ok(())
+}
+
 /// 校验并归一化休眠闲置分钟阈值。
 pub fn validate_idle_minutes(minutes: u32) -> Result<u32, NativeProtocolError> {
     if minutes == 0 || minutes > MAX_IDLE_MINUTES_BOUND {
@@ -270,20 +282,56 @@ pub fn validate_idle_minutes(minutes: u32) -> Result<u32, NativeProtocolError> {
     Ok(minutes)
 }
 
-/// 同步读取单帧 4 字节小端长度前缀的原始字节载荷，在分配内存前严格拦截至 256 KiB。
+/// 剥离 ANSI 转义序列与 ASCII 控制字符并按 UTF-8 边界安全截断展示文案。
+pub fn sanitize_display_text(raw: &str, max_bytes: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(max_bytes));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            skip_ansi_csi_sequence(&mut chars);
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        if cleaned.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        cleaned.push(ch);
+    }
+    cleaned
+}
+
+/// 跳过紧随 ESC 字符之后的 ANSI CSI 转义序列直至终止字节。
+fn skip_ansi_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    if chars.peek() != Some(&'[') {
+        return;
+    }
+    let _ = chars.next();
+    for seq_ch in chars.by_ref() {
+        if ('@'..='~').contains(&seq_ch) {
+            break;
+        }
+    }
+}
+
+/// 同步读取单帧 4 字节小端长度前缀的原始字节载荷（自动重试 EINTR 并在分配前严格拦截至 256 KiB）。
 pub fn read_raw_native_frame<R: Read>(
     reader: &mut R,
 ) -> Result<Option<Vec<u8>>, NativeProtocolError> {
     let mut first = [0u8; 1];
-    match reader.read(&mut first) {
-        Ok(0) => return Ok(None),
-        Ok(_) => {}
-        Err(err) => return Err(NativeProtocolError::Io(err)),
+    loop {
+        match reader.read(&mut first) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(NativeProtocolError::Io(err)),
+        }
     }
 
     let mut rest = [0u8; 3];
     reader.read_exact(&mut rest).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::UnexpectedEof {
+        if err.kind() == ErrorKind::UnexpectedEof {
             NativeProtocolError::TruncatedHeader
         } else {
             NativeProtocolError::Io(err)
@@ -296,7 +344,7 @@ pub fn read_raw_native_frame<R: Read>(
 
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::UnexpectedEof {
+        if err.kind() == ErrorKind::UnexpectedEof {
             NativeProtocolError::TruncatedPayload
         } else {
             NativeProtocolError::Io(err)
@@ -331,7 +379,7 @@ pub async fn read_async_native_frame<R: AsyncRead + Unpin>(
 
     let mut rest = [0u8; 3];
     reader.read_exact(&mut rest).await.map_err(|err| {
-        if err.kind() == std::io::ErrorKind::UnexpectedEof {
+        if err.kind() == ErrorKind::UnexpectedEof {
             NativeProtocolError::TruncatedHeader
         } else {
             NativeProtocolError::Io(err)
@@ -344,7 +392,7 @@ pub async fn read_async_native_frame<R: AsyncRead + Unpin>(
 
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf).await.map_err(|err| {
-        if err.kind() == std::io::ErrorKind::UnexpectedEof {
+        if err.kind() == ErrorKind::UnexpectedEof {
             NativeProtocolError::TruncatedPayload
         } else {
             NativeProtocolError::Io(err)
@@ -432,6 +480,76 @@ pub fn parse_native_inbound_bytes(
     }
 }
 
+/// 校验遥测快照中的全部标签计数、域名数组长度与各域名格式并清空非持久化临时数组。
+pub fn validate_telemetry_payload(
+    payload: &mut NativeTelemetryPayload,
+) -> Result<(), NativeProtocolError> {
+    let max_tabs = MAX_NATIVE_TABS_PER_SNAPSHOT as u32;
+    if payload.tabs.len() > MAX_NATIVE_TABS_PER_SNAPSHOT {
+        return Err(NativeProtocolError::InvalidPayload(format!(
+            "tabs count {} exceeds maximum {}",
+            payload.tabs.len(),
+            MAX_NATIVE_TABS_PER_SNAPSHOT
+        )));
+    }
+    let counters = [
+        payload.total_tabs,
+        payload.active_tabs,
+        payload.pinned_tabs,
+        payload.audible_tabs,
+        payload.discarded_tabs,
+        payload.duplicate_tabs,
+        payload.inactive_tabs,
+    ];
+    if counters.into_iter().any(|c| c > max_tabs) {
+        return Err(NativeProtocolError::InvalidPayload(format!(
+            "telemetry tab counter exceeds maximum {max_tabs}"
+        )));
+    }
+    if payload.domains.len() > MAX_NATIVE_DOMAINS_PER_SNAPSHOT {
+        return Err(NativeProtocolError::InvalidPayload(format!(
+            "domains count {} exceeds maximum {}",
+            payload.domains.len(),
+            MAX_NATIVE_DOMAINS_PER_SNAPSHOT
+        )));
+    }
+    for entry in &mut payload.domains {
+        entry.domain = validate_domain_label(&entry.domain)?;
+        if [
+            entry.tab_count,
+            entry.duplicate_count,
+            entry.inactive_count,
+            entry.closable_count,
+        ]
+        .into_iter()
+        .any(|c| c > max_tabs)
+        {
+            return Err(NativeProtocolError::InvalidPayload(format!(
+                "domain '{}' tab counter exceeds maximum {max_tabs}",
+                entry.domain
+            )));
+        }
+    }
+    payload.tabs.clear();
+    Ok(())
+}
+
+/// 校验扩展动作执行回执中的请求编号、白名单操作码、控制字符净化与内嵌快照。
+pub fn validate_action_result_payload(
+    payload: &mut NativeActionResultPayload,
+) -> Result<(), NativeProtocolError> {
+    payload.request_id = validate_request_id(&payload.request_id)?;
+    validate_action_opcode(&payload.action)?;
+    payload.summary = sanitize_display_text(&payload.summary, MAX_SUMMARY_LEN);
+    if let Some(ref err_text) = payload.error {
+        payload.error = Some(sanitize_display_text(err_text, MAX_SUMMARY_LEN));
+    }
+    if let Some(ref mut snapshot) = payload.snapshot {
+        validate_telemetry_payload(snapshot)?;
+    }
+    Ok(())
+}
+
 /// 在任何堆内存分配之前校验帧长度是否位于 1..=256 KiB 安全区间内。
 fn validate_frame_length(len: usize) -> Result<(), NativeProtocolError> {
     if len == 0 {
@@ -444,74 +562,4 @@ fn validate_frame_length(len: usize) -> Result<(), NativeProtocolError> {
         });
     }
     Ok(())
-}
-
-/// 校验遥测快照中的标签数、域名数组长度与各域名格式并清空非持久化临时数组。
-fn validate_telemetry_payload(
-    payload: &mut NativeTelemetryPayload,
-) -> Result<(), NativeProtocolError> {
-    if payload.tabs.len() > MAX_NATIVE_TABS_PER_SNAPSHOT {
-        return Err(NativeProtocolError::InvalidPayload(format!(
-            "tabs count {} exceeds maximum {}",
-            payload.tabs.len(),
-            MAX_NATIVE_TABS_PER_SNAPSHOT
-        )));
-    }
-    if payload.total_tabs as usize > MAX_NATIVE_TABS_PER_SNAPSHOT {
-        return Err(NativeProtocolError::InvalidPayload(format!(
-            "total_tabs {} exceeds maximum {}",
-            payload.total_tabs, MAX_NATIVE_TABS_PER_SNAPSHOT
-        )));
-    }
-    if payload.domains.len() > MAX_NATIVE_DOMAINS_PER_SNAPSHOT {
-        return Err(NativeProtocolError::InvalidPayload(format!(
-            "domains count {} exceeds maximum {}",
-            payload.domains.len(),
-            MAX_NATIVE_DOMAINS_PER_SNAPSHOT
-        )));
-    }
-    for entry in &mut payload.domains {
-        entry.domain = validate_domain_label(&entry.domain)?;
-    }
-    payload.tabs.clear();
-    Ok(())
-}
-
-/// 校验扩展动作执行回执中的请求编号、白名单操作码、长度上限与内嵌快照。
-fn validate_action_result_payload(
-    payload: &mut NativeActionResultPayload,
-) -> Result<(), NativeProtocolError> {
-    payload.request_id = validate_request_id(&payload.request_id)?;
-    let valid_action = matches!(
-        payload.action.as_str(),
-        "close_duplicates" | "discard_inactive" | "close_domain_tabs" | "ping"
-    );
-    if !valid_action {
-        return Err(NativeProtocolError::UnknownOpcode(payload.action.clone()));
-    }
-    if payload.summary.len() > MAX_SUMMARY_LEN {
-        payload.summary = truncate_utf8(&payload.summary, MAX_SUMMARY_LEN);
-    }
-    if let Some(ref err_text) = payload.error
-        && err_text.len() > MAX_SUMMARY_LEN
-    {
-        payload.error = Some(truncate_utf8(err_text, MAX_SUMMARY_LEN));
-    }
-    if let Some(ref mut snapshot) = payload.snapshot {
-        validate_telemetry_payload(snapshot)?;
-    }
-    Ok(())
-}
-
-/// 按 UTF-8 字符边界安全截断文本至指定字节上限内。
-fn truncate_utf8(text: &str, max_bytes: usize) -> String {
-    let mut end = 0usize;
-    for (idx, ch) in text.char_indices() {
-        let next = idx + ch.len_utf8();
-        if next > max_bytes {
-            break;
-        }
-        end = next;
-    }
-    text[..end].to_string()
 }

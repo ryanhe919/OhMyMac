@@ -168,7 +168,7 @@ public final class PerformanceStore {
   public var isShowingBrowserCareHostSheet = false
   public var browserCareNotice: String?
   public var browserCareError: String?
-  internal var browserCareGeneration: UInt64 = 0
+  internal var browserCareRefreshGeneration: UInt64 = 0
 
   /// 初始化性能维护状态容器；未注入初始数据时保持轻量零阻塞，待视图挂载后异步加载。
   public init(

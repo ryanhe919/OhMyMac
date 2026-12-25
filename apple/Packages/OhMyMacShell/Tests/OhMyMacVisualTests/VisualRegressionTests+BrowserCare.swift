@@ -22,7 +22,7 @@ private struct VisualBrowserCareHardwareStub: HardwareMetricsOverlayCollecting {
 
 extension VisualRegressionTests {
   private static let browserCareSheetSize =  // 宿主配置弹窗回归尺寸
-    CGSize(width: 560, height: 540)
+    CGSize(width: 560, height: 610)
   private static let browserCareMenuBarSize = CGSize(  // 菜单栏伴侣内存详情页回归尺寸
     width: MenuBarPopoverView.popoverWidth,
     height: MenuBarPopoverView.popoverHeight

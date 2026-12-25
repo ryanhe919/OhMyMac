@@ -438,6 +438,9 @@ public struct RootSplitView: View {
       && (normalized == "browser_care" || normalized == "browsercare")
     {
       performanceStore.mode = .browserCare
+      Task {
+        await performanceStore.refreshBrowserCare()
+      }
     } else if section == .protection {
       if normalized == "privacy" {
         protectionStore.workspaceMode = .privacy

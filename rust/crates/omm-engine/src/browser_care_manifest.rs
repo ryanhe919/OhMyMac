@@ -1,10 +1,10 @@
 //! 管理 Chromium 浏览器（Chrome/Arc/Edge/Brave）Native Messaging Host 清单的安全原子安装、查询与卸载。
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{
     BROWSER_CARE_HOST_NAME, BrowserCareHostInstallEntry, BrowserCareRegisterRequest,
@@ -16,6 +16,21 @@ const CHROMIUM_EXTENSION_ID_LEN: usize = 32; // Chromium 扩展 ID 固定 32 位
 const MAX_MANIFEST_FILE_BYTES: u64 = 64 * 1024; // 读取宿主清单文件时的安全字节上限（64 KiB）
 const MANIFEST_DESCRIPTION: &str = "OhMyMac Browser Care Native Messaging Host"; // 清单标准描述文本
 const MANIFEST_FILE_NAME: &str = "com.ohmymac.browser_care.json"; // 宿主清单固定文件名
+const OMM_CLI_BINARY_NAME: &str = "omm"; // 合法 Native Messaging 宿主命令行二进制文件名
+
+const DEFAULT_HOMEBREW_CLI_CANDIDATES: &[&str] = &[
+    // 自动探测常用 Homebrew 命令行工具的标准安装路径列表
+    "/opt/homebrew/bin/omm",
+    "/usr/local/bin/omm",
+];
+
+const TRUSTED_CELLAR_PREFIXES: &[&str] = &[
+    // 允许 Homebrew 符号链接解析落入的受信任 Cellar 目录前缀白名单
+    "/opt/homebrew/Cellar/",
+    "/usr/local/Cellar/",
+];
+
+static MANIFEST_TMP_SEQ: AtomicU64 = AtomicU64::new(1); // 宿主清单原子写入临时文件名递增序号
 
 /// 表示写入 Chromium NativeMessagingHosts 目录的标准 JSON 清单结构。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +61,7 @@ pub fn validate_chromium_extension_id(id: &str) -> Result<String, DomainError> {
     Ok(id.to_string())
 }
 
-/// 校验 Native Messaging 宿主可执行文件路径为绝对路径、非符号链接、常规文件且具备可执行权限。
+/// 校验宿主可执行文件为绝对路径、非符号链接常规文件、可执行、无组/他写权限且归属本人或 root。
 pub fn validate_host_executable_path(path: &Path) -> Result<PathBuf, DomainError> {
     let raw_str = path.to_str().ok_or_else(|| {
         DomainError::InvalidArgument("host executable path must be valid UTF-8".to_string())
@@ -62,22 +77,7 @@ pub fn validate_host_executable_path(path: &Path) -> Result<PathBuf, DomainError
         )));
     }
     ensure_no_symlink_components(path)?;
-    let meta = fs::symlink_metadata(path).map_err(|source| DomainError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(DomainError::ProtectedPath {
-            path: path.to_path_buf(),
-            reason: "host executable must be a regular non-symlink file".to_string(),
-        });
-    }
-    if meta.permissions().mode() & 0o111 == 0 {
-        return Err(DomainError::InvalidArgument(format!(
-            "host executable is not marked executable: {}",
-            path.display()
-        )));
-    }
+    validate_regular_executable_metadata(path)?;
     fs::canonicalize(path).map_err(|source| DomainError::Io {
         path: path.to_path_buf(),
         source,
@@ -136,6 +136,48 @@ pub fn manifest_path_for_browser(app_support_root: &Path, browser: ChromiumBrows
         .join(MANIFEST_FILE_NAME)
 }
 
+/// 按给定当前进程路径、显式覆写路径及受信任 Homebrew 候选列表安全解析真实的 `omm` 宿主二进制。
+pub fn resolve_host_executable_from(
+    current_exe: Option<&Path>,
+    explicit: Option<&str>,
+    well_known: &[&Path],
+) -> Result<PathBuf, DomainError> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_host_executable_path(Path::new(raw));
+    }
+
+    if let Some(current) = current_exe {
+        if current.file_name().and_then(|n| n.to_str()) == Some(OMM_CLI_BINARY_NAME)
+            && let Ok(valid) = validate_host_executable_path(current)
+        {
+            return Ok(valid);
+        }
+        if let Some(parent) = current.parent() {
+            let sibling = parent.join(OMM_CLI_BINARY_NAME);
+            if let Ok(valid) = validate_host_executable_path(&sibling) {
+                return Ok(valid);
+            }
+            if let Some(contents_dir) = parent.parent() {
+                let helper = contents_dir.join("Helpers").join(OMM_CLI_BINARY_NAME);
+                if let Ok(valid) = validate_host_executable_path(&helper) {
+                    return Ok(valid);
+                }
+            }
+        }
+    }
+
+    for candidate in well_known {
+        if let Ok(valid) = validate_well_known_cli_candidate(candidate) {
+            return Ok(valid);
+        }
+    }
+
+    Err(DomainError::InvalidArgument(
+        "Could not locate an installed 'omm' CLI binary for Native Messaging Host. Install 'omm' or specify the omm executable path explicitly."
+            .to_string(),
+    ))
+}
+
 /// 只读检查全部四款 Chromium 浏览器的 Native Messaging Host 清单注册现状。
 pub fn inspect_host_installations_in(app_support_root: &Path) -> Vec<BrowserCareHostInstallEntry> {
     ChromiumBrowserKind::all()
@@ -150,7 +192,16 @@ pub fn register_browser_care_host_in(
     request: &BrowserCareRegisterRequest,
 ) -> Result<Vec<BrowserCareHostInstallEntry>, DomainError> {
     let extension_id = validate_chromium_extension_id(&request.extension_id)?;
-    let host_exec = resolve_host_executable(request.host_executable_path.as_deref())?;
+    let current = std::env::current_exe().ok();
+    let well_known: Vec<&Path> = DEFAULT_HOMEBREW_CLI_CANDIDATES
+        .iter()
+        .map(Path::new)
+        .collect();
+    let host_exec = resolve_host_executable_from(
+        current.as_deref(),
+        request.host_executable_path.as_deref(),
+        &well_known,
+    )?;
     ensure_no_symlink_components(app_support_root)?;
 
     let targets = if request.browsers.is_empty() {
@@ -195,9 +246,16 @@ pub fn unregister_browser_care_host_in(
     for browser in targets {
         let manifest_path = manifest_path_for_browser(app_support_root, browser);
         ensure_no_symlink_components(&manifest_path)?;
-        if fs::symlink_metadata(&manifest_path).is_err() {
-            continue;
-        }
+        let meta = match fs::symlink_metadata(&manifest_path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(DomainError::Io {
+                    path: manifest_path,
+                    source,
+                });
+            }
+        };
         let file_name = manifest_path.file_name().and_then(|n| n.to_str());
         if file_name != Some(MANIFEST_FILE_NAME) {
             return Err(DomainError::ProtectedPath {
@@ -205,23 +263,88 @@ pub fn unregister_browser_care_host_in(
                 reason: "unexpected manifest filename".to_string(),
             });
         }
-        let meta = fs::symlink_metadata(&manifest_path).map_err(|source| DomainError::Io {
-            path: manifest_path.clone(),
-            source,
-        })?;
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return Err(DomainError::ProtectedPath {
                 path: manifest_path,
                 reason: "refusing to remove symlink or non-regular manifest target".to_string(),
             });
         }
-        fs::remove_file(&manifest_path).map_err(|source| DomainError::Io {
-            path: manifest_path,
-            source,
-        })?;
+        match fs::remove_file(&manifest_path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(DomainError::Io {
+                    path: manifest_path,
+                    source,
+                });
+            }
+        }
     }
 
     Ok(inspect_host_installations_in(app_support_root))
+}
+
+/// 校验非符号链接常规可执行文件的权限位（可执行且无组/他写）与属主（当前用户或 root）。
+fn validate_regular_executable_metadata(path: &Path) -> Result<(), DomainError> {
+    let meta = fs::symlink_metadata(path).map_err(|source| DomainError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "host executable must be a regular non-symlink file".to_string(),
+        });
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o111 == 0 {
+        return Err(DomainError::InvalidArgument(format!(
+            "host executable is not marked executable: {}",
+            path.display()
+        )));
+    }
+    if mode & 0o022 != 0 {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "host executable must not be group- or world-writable".to_string(),
+        });
+    }
+    let current_uid = unsafe { libc::geteuid() };
+    if meta.uid() != current_uid && meta.uid() != 0 {
+        return Err(DomainError::ProtectedPath {
+            path: path.to_path_buf(),
+            reason: "host executable must be owned by current user or root".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// 校验受信任标准 CLI 路径（允许指向 Homebrew Cellar 内部真实可执行 `omm` 二进制的符号链接）。
+fn validate_well_known_cli_candidate(candidate: &Path) -> Result<PathBuf, DomainError> {
+    let meta = fs::symlink_metadata(candidate).map_err(|source| DomainError::Io {
+        path: candidate.to_path_buf(),
+        source,
+    })?;
+    if !meta.file_type().is_symlink() {
+        return validate_host_executable_path(candidate);
+    }
+    let canonical = fs::canonicalize(candidate).map_err(|source| DomainError::Io {
+        path: candidate.to_path_buf(),
+        source,
+    })?;
+    let canonical_str = canonical.to_string_lossy();
+    let in_trusted_cellar = TRUSTED_CELLAR_PREFIXES
+        .iter()
+        .any(|prefix| canonical_str.starts_with(prefix));
+    let is_omm_name = canonical.file_name().and_then(|n| n.to_str()) == Some(OMM_CLI_BINARY_NAME);
+    if !in_trusted_cellar || !is_omm_name {
+        return Err(DomainError::ProtectedPath {
+            path: canonical,
+            reason: "symlinked CLI candidate resolves outside trusted Homebrew Cellar".to_string(),
+        });
+    }
+    validate_regular_executable_metadata(&canonical)?;
+    Ok(canonical)
 }
 
 /// 判断路径是否为 macOS 系统根级只读符号链接（/var、/tmp、/etc 指向 /private/*）。
@@ -237,37 +360,7 @@ fn is_allowed_macos_root_symlink(path: &Path) -> bool {
     }
 }
 
-/// 解析并校验最终写入宿主清单的 omm 可执行文件绝对路径。
-fn resolve_host_executable(explicit: Option<&str>) -> Result<PathBuf, DomainError> {
-    if let Some(raw) = explicit {
-        return validate_host_executable_path(Path::new(raw));
-    }
-
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(current) = std::env::current_exe() {
-        if current.file_name().and_then(|n| n.to_str()) == Some("omm") {
-            candidates.push(current.clone());
-        } else if let Some(parent) = current.parent() {
-            candidates.push(parent.join("omm"));
-        }
-        candidates.push(current);
-    }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/omm"));
-    candidates.push(PathBuf::from("/usr/local/bin/omm"));
-
-    for candidate in candidates {
-        if let Ok(valid) = validate_host_executable_path(&candidate) {
-            return Ok(valid);
-        }
-    }
-
-    Err(DomainError::InvalidArgument(
-        "could not locate a valid non-symlink executable for Native Messaging host; pass host_executable_path explicitly"
-            .to_string(),
-    ))
-}
-
-/// 逐级校验非符号链接并安全创建浏览器 NativeMessagingHosts 目标目录树。
+/// 逐级校验非符号链接并以 0700 安全模式创建浏览器 NativeMessagingHosts 目标目录树。
 fn create_dirs_nofollow(root: &Path, relative: &Path) -> Result<PathBuf, DomainError> {
     if let Ok(meta) = fs::symlink_metadata(root) {
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -292,24 +385,33 @@ fn create_dirs_nofollow(root: &Path, relative: &Path) -> Result<PathBuf, DomainE
             });
         };
         cursor.push(part);
-        match fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(DomainError::ProtectedPath {
-                        path: cursor,
-                        reason: "symlink detected in NativeMessagingHosts path".to_string(),
-                    });
-                }
-            }
-            Err(_) => {
-                fs::create_dir(&cursor).map_err(|source| DomainError::Io {
-                    path: cursor.clone(),
-                    source,
-                })?;
-            }
-        }
+        create_or_verify_dir_nofollow(&cursor)?;
     }
     Ok(cursor)
+}
+
+/// 安全创建单个 0700 目录或复验并发创建后的已存在目录非符号链接。
+fn create_or_verify_dir_nofollow(dir: &Path) -> Result<(), DomainError> {
+    match DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            let meta = fs::symlink_metadata(dir).map_err(|source| DomainError::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(DomainError::ProtectedPath {
+                    path: dir.to_path_buf(),
+                    reason: "symlink detected in NativeMessagingHosts path".to_string(),
+                });
+            }
+            Ok(())
+        }
+        Err(source) => Err(DomainError::Io {
+            path: dir.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// 使用 O_NOFOLLOW 私有临时文件与原子重命名安全写入宿主 JSON 清单。
@@ -327,11 +429,8 @@ fn write_manifest_atomic(
         });
     }
 
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_name = format!(".{MANIFEST_FILE_NAME}.tmp.{}.{nanos}", std::process::id());
+    let seq = MANIFEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".{MANIFEST_FILE_NAME}.tmp.{}.{seq}", std::process::id());
     let tmp_path = host_dir.join(tmp_name);
 
     let mut file = OpenOptions::new()
@@ -363,7 +462,7 @@ fn write_manifest_atomic(
     Ok(())
 }
 
-/// 读取并解析单个浏览器的宿主清单状态（跳过符号链接与超限异常文件）。
+/// 通过 O_NOFOLLOW 句柄无 TOCTOU 读取单个浏览器的宿主清单并要求全部来源均通过严格扩展 ID 校验。
 fn inspect_single_browser_manifest(
     app_support_root: &Path,
     browser: ChromiumBrowserKind,
@@ -381,37 +480,54 @@ fn inspect_single_browser_manifest(
     if ensure_no_symlink_components(&manifest_path).is_err() {
         return entry;
     }
-    let Ok(meta) = fs::symlink_metadata(&manifest_path) else {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&manifest_path)
+    else {
         return entry;
     };
-    if meta.file_type().is_symlink()
-        || !meta.file_type().is_file()
-        || meta.len() > MAX_MANIFEST_FILE_BYTES
-    {
+    let Ok(meta) = file.metadata() else {
+        return entry;
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_MANIFEST_FILE_BYTES {
         return entry;
     }
-    let Ok(raw) = fs::read_to_string(&manifest_path) else {
+    let mut raw = String::new();
+    let Ok(read_len) = file
+        .take(MAX_MANIFEST_FILE_BYTES + 1)
+        .read_to_string(&mut raw)
+    else {
         return entry;
     };
+    if read_len as u64 > MAX_MANIFEST_FILE_BYTES {
+        return entry;
+    }
     let Ok(parsed) = serde_json::from_str::<NativeMessagingHostManifest>(&raw) else {
         return entry;
     };
-    if parsed.name != BROWSER_CARE_HOST_NAME || parsed.transport_type != "stdio" {
+    if parsed.name != BROWSER_CARE_HOST_NAME
+        || parsed.transport_type != "stdio"
+        || parsed.allowed_origins.is_empty()
+    {
         return entry;
     }
 
-    let extension_ids: Vec<String> = parsed
-        .allowed_origins
-        .iter()
-        .filter_map(|origin| {
-            let trimmed = origin
-                .strip_prefix("chrome-extension://")?
-                .strip_suffix('/')?;
-            validate_chromium_extension_id(trimmed).ok()
-        })
-        .collect();
+    let mut extension_ids = Vec::with_capacity(parsed.allowed_origins.len());
+    for origin in &parsed.allowed_origins {
+        let Some(id_part) = origin
+            .strip_prefix("chrome-extension://")
+            .and_then(|rest| rest.strip_suffix('/'))
+        else {
+            return entry;
+        };
+        let Ok(valid_id) = validate_chromium_extension_id(id_part) else {
+            return entry;
+        };
+        extension_ids.push(valid_id);
+    }
 
-    entry.installed = !extension_ids.is_empty();
+    entry.installed = true;
     entry.executable_path = Some(parsed.path);
     entry.allowed_extension_ids = extension_ids;
     entry

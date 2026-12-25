@@ -9,10 +9,12 @@ use std::path::PathBuf;
 use omm_domain::{BrowserCareRegisterRequest, ChromiumBrowserKind, DomainError};
 use omm_engine::{
     MAX_NATIVE_DOMAINS_PER_SNAPSHOT, MAX_NATIVE_MESSAGE_BYTES, MAX_NATIVE_TABS_PER_SNAPSHOT,
-    NativeProtocolError, NativeTelemetryPayload, ensure_secure_bridge_dir,
-    parse_native_inbound_bytes, read_native_message, register_browser_care_host_in,
-    unregister_browser_care_host_in, validate_chromium_extension_id, validate_host_executable_path,
-    verify_unix_peer_uid, write_raw_native_frame, write_snapshot_atomic,
+    NativeActionResultPayload, NativeProtocolError, NativeTelemetryPayload,
+    ensure_secure_bridge_dir, inspect_host_installations_in, manifest_path_for_browser,
+    parse_native_inbound_bytes, read_browser_snapshots, read_native_message,
+    register_browser_care_host_in, unregister_browser_care_host_in, validate_action_result_payload,
+    validate_chromium_extension_id, validate_host_executable_path, verify_unix_peer_uid,
+    write_raw_native_frame, write_snapshot_atomic,
 };
 use tempfile::TempDir;
 use tokio::net::{UnixListener, UnixStream};
@@ -187,6 +189,14 @@ fn manifest_installer_rejects_bad_ids_non_exec_and_symlink_hijacking() -> TestRe
     fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644))?;
     assert!(validate_host_executable_path(&non_exec).is_err());
 
+    let group_writable = tmp.path().join("group-writable-omm");
+    fs::write(&group_writable, b"#!/bin/sh\n")?;
+    fs::set_permissions(&group_writable, fs::Permissions::from_mode(0o775))?;
+    assert!(matches!(
+        validate_host_executable_path(&group_writable),
+        Err(DomainError::ProtectedPath { .. })
+    ));
+
     let symlink_bin = tmp.path().join("omm-symlink");
     symlink(&valid_bin, &symlink_bin)?;
     assert!(matches!(
@@ -273,5 +283,98 @@ async fn bridge_dir_enforces_0700_no_symlinks_and_same_uid_socket_peer_cred() ->
     let client_stream = UnixStream::connect(&sock_path).await?;
     verify_unix_peer_uid(&client_stream)?;
     accept_task.await?.map_err(std::io::Error::other)?;
+    Ok(())
+}
+
+/// 验证被篡改权限、伪造浏览器身份与越界计数的磁盘快照会被安全丢弃并告警。
+#[test]
+fn tampered_disk_snapshots_with_wrong_mode_forged_browser_or_huge_counters_are_rejected()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let bridge = ensure_secure_bridge_dir(&tmp.path().join("bc"))?;
+    let now = 1_766_550_000i64;
+    let chrome_path = bridge.join("snapshot_chrome.json");
+
+    let forged_browser = serde_json::json!({
+        "browser": "arc",
+        "updated_epoch_secs": now,
+        "total_tabs": 4,
+        "domains": []
+    });
+    fs::write(&chrome_path, serde_json::to_vec(&forged_browser)?)?;
+    fs::set_permissions(&chrome_path, fs::Permissions::from_mode(0o600))?;
+    let (snaps_forged, warn_forged) = read_browser_snapshots(&bridge, now, 180);
+    assert!(snaps_forged.is_empty());
+    assert!(!warn_forged.is_empty());
+
+    let valid_chrome = serde_json::json!({
+        "browser": "chrome",
+        "updated_epoch_secs": now,
+        "total_tabs": 4,
+        "domains": []
+    });
+    fs::write(&chrome_path, serde_json::to_vec(&valid_chrome)?)?;
+    fs::set_permissions(&chrome_path, fs::Permissions::from_mode(0o644))?;
+    let (snaps_mode, warn_mode) = read_browser_snapshots(&bridge, now, 180);
+    assert!(snaps_mode.is_empty());
+    assert!(!warn_mode.is_empty());
+
+    let huge_counter = serde_json::json!({
+        "browser": "chrome",
+        "updated_epoch_secs": now,
+        "total_tabs": 4,
+        "duplicate_tabs": MAX_NATIVE_TABS_PER_SNAPSHOT + 5,
+        "domains": []
+    });
+    fs::write(&chrome_path, serde_json::to_vec(&huge_counter)?)?;
+    fs::set_permissions(&chrome_path, fs::Permissions::from_mode(0o600))?;
+    let (snaps_counter, warn_counter) = read_browser_snapshots(&bridge, now, 180);
+    assert!(snaps_counter.is_empty());
+    assert!(!warn_counter.is_empty());
+    Ok(())
+}
+
+/// 验证回执中的 ANSI 转义与控制字符被剥离，且含部分通配符的宿主清单被拒绝识别为有效安装。
+#[test]
+fn ansi_control_chars_are_stripped_and_partial_wildcard_manifest_is_rejected() -> TestResult {
+    let mut dirty_reply = NativeActionResultPayload {
+        request_id: "req-ansi".to_string(),
+        browser: ChromiumBrowserKind::Chrome,
+        action: "close_duplicates".to_string(),
+        succeeded: true,
+        affected_tabs: 2,
+        skipped_protected_tabs: 0,
+        summary: "\u{1b}[31mClosed 2\u{1b}[0m\r\n\u{0007}tabs".to_string(),
+        error: Some("\u{1b}[2Jhidden\u{001b}err".to_string()),
+        snapshot: None,
+    };
+    validate_action_result_payload(&mut dirty_reply)?;
+    assert_eq!(dirty_reply.summary, "Closed 2tabs");
+    assert_eq!(dirty_reply.error.as_deref(), Some("hiddenerr"));
+
+    let tmp = TempDir::new()?;
+    let app_support = tmp.path().join("as");
+    let manifest_path = manifest_path_for_browser(&app_support, ChromiumBrowserKind::Chrome);
+    if let Some(parent) = manifest_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let partial_wildcard = serde_json::json!({
+        "name": "com.ohmymac.browser_care",
+        "description": "test",
+        "path": "/opt/homebrew/bin/omm",
+        "type": "stdio",
+        "allowed_origins": [
+            format!("chrome-extension://{VALID_EXTENSION_ID}/"),
+            "*"
+        ]
+    });
+    fs::write(&manifest_path, serde_json::to_vec(&partial_wildcard)?)?;
+    let inspected = inspect_host_installations_in(&app_support);
+    assert!(
+        inspected
+            .iter()
+            .find(|e| e.browser == ChromiumBrowserKind::Chrome)
+            .is_some_and(|e| !e.installed)
+    );
     Ok(())
 }

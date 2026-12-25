@@ -4,7 +4,7 @@
  * Privacy invariant:
  * - Strictly strips username, password, query strings, and URL fragments.
  * - Never inspects cookies, DOM, webpage bodies, forms, or browsing history.
- * - Protects active, pinned, audible, and internal browser tabs from closure/discard.
+ * - Protects active, pinned, audible, non-auto-discardable, and internal browser tabs.
  */
 
 export const DEFAULT_MIN_IDLE_MINUTES = 30;
@@ -12,6 +12,7 @@ export const MIN_IDLE_MINUTES_BOUND = 1;
 export const MAX_IDLE_MINUTES_BOUND = 10080;
 
 const ALLOWED_WEB_PROTOCOLS = new Set(["http:", "https:"]);
+const SAFE_DOMAIN_REGEX = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const PROTECTED_SCHEMES = new Set([
   "chrome:",
   "arc:",
@@ -26,6 +27,20 @@ const PROTECTED_SCHEMES = new Set([
   "javascript:",
   "blob:",
 ]);
+
+/**
+ * Validate and normalize a DNS/IPv4 domain label consistently with the native host protocol.
+ *
+ * @param {unknown} rawDomain
+ * @returns {string | null}
+ */
+export function normalizeSafeDomain(rawDomain) {
+  if (typeof rawDomain !== "string") return null;
+  const normalized = rawDomain.trim().toLowerCase();
+  if (!normalized || normalized.length > 253) return null;
+  if (normalized.includes("..") || !SAFE_DOMAIN_REGEX.test(normalized)) return null;
+  return normalized;
+}
 
 /**
  * Clamp idle minutes threshold into safe positive integer bounds.
@@ -106,8 +121,8 @@ export function sanitizeTabUrl(rawUrl) {
     };
   }
 
-  const domain = parsed.hostname.toLowerCase();
-  if (!domain) {
+  const rawHost = parsed.hostname.toLowerCase();
+  if (!rawHost) {
     return {
       isWebUrl: false,
       isProtectedScheme: true,
@@ -117,13 +132,14 @@ export function sanitizeTabUrl(rawUrl) {
     };
   }
 
+  const domain = normalizeSafeDomain(rawHost) ?? "";
   const portSuffix = parsed.port ? `:${parsed.port}` : "";
   let pathname = parsed.pathname || "/";
   if (pathname.length > 1 && pathname.endsWith("/")) {
     pathname = pathname.slice(0, -1);
   }
 
-  const canonicalKey = `${protocol}//${domain}${portSuffix}${pathname}`;
+  const canonicalKey = `${protocol}//${rawHost}${portSuffix}${pathname}`;
   const displayPath = pathname;
 
   return {
@@ -172,7 +188,7 @@ function compareKeepPriority(a, b) {
 }
 
 /**
- * Determine if a normalized tab record is protected from automated closure or discard.
+ * Determine if a normalized tab record is protected from automated closure.
  *
  * @param {object} entry
  * @returns {boolean}
@@ -210,13 +226,14 @@ export function analyzeTabs(rawTabs, options = {}) {
   const byCanonicalKey = new Map();
 
   for (const tab of tabs) {
-    if (!tab || typeof tab.id !== "number") {
+    if (!tab || !Number.isInteger(tab.id) || tab.id < 0) {
       continue;
     }
     const active = Boolean(tab.active);
     const pinned = Boolean(tab.pinned);
     const audible = Boolean(tab.audible);
     const discarded = Boolean(tab.discarded);
+    const autoDiscardable = tab.autoDiscardable !== false;
     if (active) activeTabs += 1;
     if (pinned) pinnedTabs += 1;
     if (audible) audibleTabs += 1;
@@ -230,6 +247,7 @@ export function analyzeTabs(rawTabs, options = {}) {
       pinned,
       audible,
       discarded,
+      autoDiscardable,
       lastActiveMs,
       sanitized,
       isDuplicateCandidate: false,
@@ -272,7 +290,7 @@ export function analyzeTabs(rawTabs, options = {}) {
     const idleMs = entry.lastActiveMs > 0 ? Math.max(0, nowMs - entry.lastActiveMs) : 0;
     if (idleMs < minIdleMs) continue;
 
-    if (isProtectedEntry(entry)) {
+    if (isProtectedEntry(entry) || !entry.autoDiscardable) {
       skippedProtectedInactiveCount += 1;
     } else {
       entry.isInactiveCandidate = true;
@@ -357,7 +375,10 @@ export function selectTabsForAction(rawTabs, command, options = {}) {
         skippedProtectedCount: analysis.skippedProtectedInactiveCount,
       };
     case "close_domain_tabs": {
-      const targetDomain = String(command.domain ?? "").trim().toLowerCase();
+      const targetDomain = normalizeSafeDomain(command.domain);
+      if (!targetDomain) {
+        return { targetTabIds: [], skippedProtectedCount: 0 };
+      }
       const bucket = analysis.domains.find((item) => item.domain === targetDomain);
       if (!bucket) {
         return { targetTabIds: [], skippedProtectedCount: 0 };

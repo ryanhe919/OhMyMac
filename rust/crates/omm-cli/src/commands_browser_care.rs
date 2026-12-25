@@ -7,7 +7,9 @@ use omm_domain::{
     BrowserCareActionKind, BrowserCareActionRequest, BrowserCareHostInstallEntry,
     BrowserCareOverview, BrowserCareRegisterRequest, ChromiumBrowserKind,
 };
-use omm_engine::{OhMyMacEngine, resolve_bridge_dir, run_native_messaging_host};
+use omm_engine::{
+    OhMyMacEngine, default_app_support_root, resolve_bridge_dir, run_native_messaging_host,
+};
 
 use crate::args::{
     BrowserCareActionArgs, BrowserCareCommand, BrowserCareHostArgs, BrowserCareInstallArgs,
@@ -199,12 +201,18 @@ fn resolve_overview(
             };
         }
     };
-    let resolved_support = app_support_dir.unwrap_or_else(|| {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"))
-            .join("Library/Application Support")
-    });
+    let resolved_support = match app_support_dir {
+        Some(dir) => dir,
+        None => match default_app_support_root() {
+            Ok(dir) => dir,
+            Err(err) => {
+                return BrowserCareOverview {
+                    warnings: vec![err.to_string()],
+                    ..BrowserCareOverview::default()
+                };
+            }
+        },
+    };
     engine.browser_care_overview_with_dirs(&resolved_bridge, &resolved_support)
 }
 

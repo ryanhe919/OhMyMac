@@ -188,6 +188,23 @@ public struct BrowserCareOverview: Sendable, Equatable, Hashable, Codable {
     self.staleThresholdSecs = staleThresholdSecs
     self.warnings = warnings
   }
+
+  /// 返回仅替换 Native Messaging 宿主清单列表而保留其余实时遥测字段的新总览副本。
+  public func replacingHostInstallations(
+    _ entries: [BrowserCareHostInstallEntry]
+  ) -> BrowserCareOverview {
+    BrowserCareOverview(
+      browsers: browsers,
+      hostInstallations: entries,
+      totalTabs: totalTabs,
+      totalDuplicateTabs: totalDuplicateTabs,
+      totalInactiveTabs: totalInactiveTabs,
+      totalDiscardedTabs: totalDiscardedTabs,
+      connectedBrowserCount: connectedBrowserCount,
+      staleThresholdSecs: staleThresholdSecs,
+      warnings: warnings
+    )
+  }
 }
 
 /// 描述向在线 Chromium 扩展宿主派发单次标签治理动作的请求模型。

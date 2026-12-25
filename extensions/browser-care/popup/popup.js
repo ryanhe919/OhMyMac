@@ -15,6 +15,7 @@ const domainList = document.getElementById("domainList");
 const idleButtons = Array.from(document.querySelectorAll(".idle-btn"));
 
 let currentIdleMinutes = 30;
+let lastState = null;
 let isBusy = false;
 
 /**
@@ -30,6 +31,7 @@ function showFeedback(text) {
  */
 function renderState(state) {
   if (!state || !state.analysis) return;
+  lastState = state;
 
   currentIdleMinutes = state.idleMinutes ?? 30;
   for (const btn of idleButtons) {
@@ -109,13 +111,17 @@ async function refreshState() {
 }
 
 /**
- * Dispatch a cleanup action through the MV3 service worker and refresh view.
+ * Dispatch a cleanup action through the MV3 service worker and render its returned snapshot once.
  */
 async function runAction(action, extra = {}) {
   if (isBusy) return;
   isBusy = true;
-  closeDuplicatesBtn.disabled = true;
-  sleepInactiveBtn.disabled = true;
+  if (lastState) {
+    renderState(lastState);
+  } else {
+    closeDuplicatesBtn.disabled = true;
+    sleepInactiveBtn.disabled = true;
+  }
   try {
     const response = await chrome.runtime.sendMessage({
       type: "execute_action",
@@ -128,10 +134,23 @@ async function runAction(action, extra = {}) {
     } else {
       showFeedback(response?.error || "Action could not be completed.");
     }
-    await refreshState();
+    if (response?.analysis) {
+      lastState = {
+        ...(lastState ?? {}),
+        browser: response.browser ?? lastState?.browser,
+        nativeConnected: response.nativeConnected ?? lastState?.nativeConnected,
+        nativeLastError: response.nativeLastError ?? lastState?.nativeLastError,
+        idleMinutes: response.idleMinutes ?? currentIdleMinutes,
+        analysis: response.analysis,
+      };
+    } else {
+      await refreshState();
+    }
   } finally {
     isBusy = false;
-    await refreshState();
+    if (lastState) {
+      renderState(lastState);
+    }
   }
 }
 

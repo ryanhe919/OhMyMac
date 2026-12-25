@@ -32,6 +32,8 @@ struct BrowserCareView: View {
           && store.browserCareOverview.browsers.isEmpty
         {
           onboardingEmptyCard
+        } else if store.browserCareFilter != nil && store.filteredBrowserCareSnapshots.isEmpty {
+          filteredEmptyCard
         } else {
           connectedBrowsersSection
           domainsBreakdownSection
@@ -42,6 +44,31 @@ struct BrowserCareView: View {
     }
     .task {
       await store.loadBrowserCareIfNeeded()
+    }
+    .alert(
+      L10n.tr("perf.browserCare.domain.confirmTitle"),
+      isPresented: Binding(
+        get: { store.pendingCloseDomainRequest != nil },
+        set: { presented in
+          if !presented { store.cancelCloseDomainTabs() }
+        }
+      ),
+      presenting: store.pendingCloseDomainRequest
+    ) { request in
+      Button(L10n.tr("perf.browserCare.domain.confirmAction"), role: .destructive) {
+        Task { await store.confirmCloseDomainTabs(request) }
+      }
+      Button(L10n.tr("common.cancel"), role: .cancel) {
+        store.cancelCloseDomainTabs()
+      }
+    } message: { request in
+      Text(
+        L10n.tr(
+          "perf.browserCare.domain.confirmMessage",
+          Int64(request.closableCount),
+          request.domain
+        )
+      )
     }
   }
 
@@ -67,7 +94,7 @@ struct BrowserCareView: View {
         value: "\(store.displayedBrowserCareTotalTabs)",
         subtitle: L10n.tr(
           "perf.browserCare.metric.discardedSuffix",
-          Int64(store.browserCareOverview.totalDiscardedTabs)
+          Int64(store.displayedBrowserCareDiscardedTabs)
         ),
         systemImage: "macwindow.on.rectangle",
         tint: Theme.accentBlue
@@ -153,7 +180,8 @@ struct BrowserCareView: View {
           systemImage: "moon.zzz",
           tint: Theme.caskViolet,
           isDisabled: store.isRunningBrowserCareAction
-            || store.displayedBrowserCareInactiveTabs == 0
+            || store.displayedBrowserCareConnectedCount == 0
+            || store.displayedBrowserCareTotalTabs == 0
         ) {
           Task { await store.discardInactiveBrowserTabs() }
         }
@@ -208,6 +236,25 @@ struct BrowserCareView: View {
       actionIcon: "wrench.and.screwdriver"
     ) {
       store.isShowingBrowserCareHostSheet = true
+    }
+  }
+
+  private var filteredEmptyCard: some View {
+    GlassSurfaceCard(padding: 18, cornerRadius: 15) {
+      HStack(spacing: 10) {
+        Image(systemName: store.browserCareFilter?.systemImage ?? "globe")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(Theme.detail)
+        Text(
+          L10n.tr(
+            "perf.browserCare.filter.empty",
+            store.browserCareFilter?.displayName ?? ""
+          )
+        )
+        .font(.system(size: 12.5))
+        .foregroundStyle(Theme.detail)
+        Spacer()
+      }
     }
   }
 

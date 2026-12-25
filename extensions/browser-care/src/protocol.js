@@ -1,16 +1,19 @@
 /**
- * OhMyMac Browser Care — Native Messaging Wire Protocol Helpers & Schema Validators.
+ * OhMyMac Browser Care — Native Messaging Wire Protocol Helpers, Handshake Backoff & Validators.
  */
 
 import {
   DEFAULT_MIN_IDLE_MINUTES,
   MAX_IDLE_MINUTES_BOUND,
   MIN_IDLE_MINUTES_BOUND,
+  normalizeSafeDomain,
 } from "./tab_analyzer.js";
 
 export const NATIVE_HOST_NAME = "com.ohmymac.browser_care";
 export const MAX_NATIVE_PAYLOAD_BYTES = 262144;
 export const MAX_TELEMETRY_DOMAINS = 500;
+export const INITIAL_RECONNECT_DELAY_MS = 1_000;
+export const MAX_RECONNECT_DELAY_MS = 30_000;
 export const ALLOWED_BROWSERS = new Set(["chrome", "arc", "edge", "brave"]);
 export const ALLOWED_ACTIONS = new Set([
   "close_duplicates",
@@ -19,7 +22,6 @@ export const ALLOWED_ACTIONS = new Set([
   "ping",
 ]);
 
-const DOMAIN_REGEX = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const REQUEST_ID_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
 const TEXT_ENCODER = new TextEncoder();
 
@@ -40,15 +42,13 @@ export function utf8ByteLength(value) {
  * @returns {string | null}
  */
 export function validateSafeDomain(rawDomain) {
-  if (typeof rawDomain !== "string") return null;
-  const normalized = rawDomain.trim().toLowerCase();
-  if (!normalized || normalized.length > 253) return null;
-  if (normalized.includes("..") || !DOMAIN_REGEX.test(normalized)) return null;
-  return normalized;
+  return normalizeSafeDomain(rawDomain);
 }
 
 /**
  * Detect Chromium browser family from userAgent / navigator metadata.
+ * Note: The native host process performs authoritative macOS parent-bundle detection
+ * for Arc and Brave where browser User-Agent strings intentionally mimic Chrome.
  *
  * @param {string} [userAgent]
  * @param {boolean} [isBrave]
@@ -61,6 +61,64 @@ export function detectChromiumBrowser(userAgent = "", isBrave = false) {
   if (ua.includes("brave")) return "brave";
   if (ua.includes("arc/")) return "arc";
   return "chrome";
+}
+
+/**
+ * Create a pure state machine managing Native Messaging handshake verification and
+ * exponential reconnect backoff (only resetting backoff after a valid `pong` frame).
+ *
+ * @param {{ initialDelayMs?: number, maxDelayMs?: number }} [options]
+ */
+export function createNativeReconnectState(options = {}) {
+  const initialDelayMs = options.initialDelayMs ?? INITIAL_RECONNECT_DELAY_MS;
+  const maxDelayMs = options.maxDelayMs ?? MAX_RECONNECT_DELAY_MS;
+  let connected = false;
+  let delayMs = initialDelayMs;
+  let lastError = null;
+  let pendingHandshakeId = null;
+
+  return {
+    beginConnect(handshakeId) {
+      connected = false;
+      pendingHandshakeId = handshakeId;
+    },
+    confirmPong(receivedRequestId) {
+      if (
+        pendingHandshakeId !== null &&
+        receivedRequestId !== undefined &&
+        receivedRequestId !== null &&
+        receivedRequestId !== pendingHandshakeId
+      ) {
+        return false;
+      }
+      connected = true;
+      lastError = null;
+      delayMs = initialDelayMs;
+      pendingHandshakeId = null;
+      return true;
+    },
+    recordDisconnect(errorMessage) {
+      connected = false;
+      pendingHandshakeId = null;
+      lastError = errorMessage || "Native host disconnected";
+      const scheduledDelay = delayMs;
+      delayMs = Math.min(delayMs * 2, maxDelayMs);
+      return scheduledDelay;
+    },
+    resetForManualReconnect() {
+      connected = false;
+      pendingHandshakeId = null;
+      delayMs = initialDelayMs;
+    },
+    snapshot() {
+      return {
+        connected,
+        nextDelayMs: delayMs,
+        lastError,
+        pendingHandshakeId,
+      };
+    },
+  };
 }
 
 /**
@@ -127,28 +185,37 @@ export function buildTelemetryMessage(
  * Enforces payload byte size limit, opcode allowlist, and strict argument bounds.
  *
  * @param {unknown} message
- * @returns {{ valid: true, command: { requestId: string, action: string, minIdleMinutes: number, domain: string | null } } | { valid: false, error: string }}
+ * @returns {{ valid: true, command: { requestId: string, action: string, minIdleMinutes: number, domain: string | null } } | { valid: false, error: string, requestId: string | null }}
  */
 export function validateIncomingAction(message) {
   if (!message || typeof message !== "object" || Array.isArray(message)) {
-    return { valid: false, error: "Incoming command must be a JSON object" };
+    return { valid: false, error: "Incoming command must be a JSON object", requestId: null };
   }
+
+  const rawReqId =
+    typeof message.request_id === "string" && REQUEST_ID_REGEX.test(message.request_id)
+      ? message.request_id
+      : null;
 
   let encoded;
   try {
     encoded = JSON.stringify(message);
   } catch {
-    return { valid: false, error: "Incoming command is not serializable JSON" };
+    return { valid: false, error: "Incoming command is not serializable JSON", requestId: rawReqId };
   }
   if (utf8ByteLength(encoded) > MAX_NATIVE_PAYLOAD_BYTES) {
-    return { valid: false, error: "Incoming command exceeds 256 KiB payload limit" };
+    return {
+      valid: false,
+      error: "Incoming command exceeds 256 KiB payload limit",
+      requestId: rawReqId,
+    };
   }
 
   const msgType = message.type;
   if (msgType === "ping") {
     const reqId = typeof message.request_id === "string" ? message.request_id : "ping";
     if (!REQUEST_ID_REGEX.test(reqId)) {
-      return { valid: false, error: "Invalid request_id format" };
+      return { valid: false, error: "Invalid request_id format", requestId: null };
     }
     return {
       valid: true,
@@ -162,17 +229,24 @@ export function validateIncomingAction(message) {
   }
 
   if (msgType !== "execute_action") {
-    return { valid: false, error: `Unsupported message type: ${String(msgType)}` };
+    return {
+      valid: false,
+      error: `Unsupported message type: ${String(msgType)}`,
+      requestId: rawReqId,
+    };
   }
 
-  const requestId = message.request_id;
-  if (typeof requestId !== "string" || !REQUEST_ID_REGEX.test(requestId)) {
-    return { valid: false, error: "Missing or invalid request_id" };
+  if (!rawReqId) {
+    return { valid: false, error: "Missing or invalid request_id", requestId: null };
   }
 
   const action = message.action;
   if (typeof action !== "string" || !ALLOWED_ACTIONS.has(action)) {
-    return { valid: false, error: `Unknown action opcode: ${String(action)}` };
+    return {
+      valid: false,
+      error: `Unknown action opcode: ${String(action)}`,
+      requestId: rawReqId,
+    };
   }
 
   let minIdleMinutes = DEFAULT_MIN_IDLE_MINUTES;
@@ -183,7 +257,11 @@ export function validateIncomingAction(message) {
       parsed < MIN_IDLE_MINUTES_BOUND ||
       parsed > MAX_IDLE_MINUTES_BOUND
     ) {
-      return { valid: false, error: "min_idle_minutes must be an integer between 1 and 10080" };
+      return {
+        valid: false,
+        error: "min_idle_minutes must be an integer between 1 and 10080",
+        requestId: rawReqId,
+      };
     }
     minIdleMinutes = parsed;
   }
@@ -192,14 +270,18 @@ export function validateIncomingAction(message) {
   if (action === "close_domain_tabs") {
     domain = validateSafeDomain(message.domain);
     if (!domain) {
-      return { valid: false, error: "close_domain_tabs requires a valid normalized domain" };
+      return {
+        valid: false,
+        error: "close_domain_tabs requires a valid normalized domain",
+        requestId: rawReqId,
+      };
     }
   }
 
   return {
     valid: true,
     command: {
-      requestId,
+      requestId: rawReqId,
       action,
       minIdleMinutes,
       domain,

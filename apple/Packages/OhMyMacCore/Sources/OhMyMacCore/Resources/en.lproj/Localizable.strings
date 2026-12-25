@@ -2264,3 +2264,6 @@
 "menubar.browserCare.action.sleepIdle" = "Sleep Idle";
 "menubar.browserCare.emptyHint" = "Connect Chrome, Arc, Edge, or Brave extension to clean duplicate and idle tabs from here.";
 "menubar.browserCare.action.manageInApp" = "Manage in OhMyMac";
+"perf.browserCare.host.execPathLabel" = "omm Executable Path (Optional, auto-detected when blank)";
+"perf.browserCare.host.execPathPlaceholder" = "Auto-detect bundled Helpers/omm or Homebrew omm";
+"perf.browserCare.filter.empty" = "No live tab telemetry snapshot reported for %@ yet.";

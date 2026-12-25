@@ -2264,3 +2264,6 @@
 "menubar.browserCare.action.sleepIdle" = "休眠闲置";
 "menubar.browserCare.emptyHint" = "连接 Chrome、Arc、Edge 或 Brave 扩展后即可在此一键释放浏览器标签内存。";
 "menubar.browserCare.action.manageInApp" = "在 OhMyMac 中管理";
+"perf.browserCare.host.execPathLabel" = "omm 命令行可执行文件路径（可选，留空自动探测）";
+"perf.browserCare.host.execPathPlaceholder" = "自动探测内置 Helpers/omm 或 Homebrew 路径";
+"perf.browserCare.filter.empty" = "当前未检测到 %@ 的在线标签遥测快照。";

@@ -89,7 +89,12 @@ extension MenuBarStore {
 
     do {
       let result = try await engine.executeBrowserCareAction(request)
-      browserCareOverview = engine.browserCareOverview()
+      let coreEngine = engine
+      let refreshed = await Task.detached(priority: .userInitiated) {
+        coreEngine.browserCareOverview()
+      }.value
+      browserCareGeneration &+= 1
+      browserCareOverview = refreshed
       hasLoadedBrowserCare = true
       if result.succeeded {
         publishFeedback(tone: .success, message: result.summary)

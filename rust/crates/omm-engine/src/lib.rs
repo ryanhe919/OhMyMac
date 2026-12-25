@@ -7,7 +7,9 @@ mod brew_upgrade;
 mod browser_care;
 mod browser_care_host;
 mod browser_care_manifest;
+mod browser_care_process;
 mod browser_care_protocol;
+mod browser_care_store;
 mod cancellation;
 mod cloud;
 mod clutter;
@@ -33,23 +35,26 @@ mod tests;
 
 pub use askpass::SudoAskpassCallback;
 pub use brew_upgrade::{BrewAdoptCaskRequest, BrewInstallRequest};
-pub use browser_care::{
-    BROWSER_CARE_DIR_ENV, ensure_secure_bridge_dir, read_browser_snapshots, resolve_bridge_dir,
-    write_snapshot_atomic,
-};
 pub use browser_care_host::{
     run_native_messaging_host, socket_path_for_browser, verify_unix_peer_uid,
 };
 pub use browser_care_manifest::{
-    inspect_host_installations_in, manifest_path_for_browser, register_browser_care_host_in,
-    unregister_browser_care_host_in, validate_chromium_extension_id, validate_host_executable_path,
+    default_app_support_root, inspect_host_installations_in, manifest_path_for_browser,
+    register_browser_care_host_in, resolve_host_executable_from, unregister_browser_care_host_in,
+    validate_chromium_extension_id, validate_host_executable_path,
 };
+pub use browser_care_process::{detect_browser_from_process_path, detect_parent_chromium_browser};
 pub use browser_care_protocol::{
     MAX_NATIVE_DOMAINS_PER_SNAPSHOT, MAX_NATIVE_MESSAGE_BYTES, MAX_NATIVE_TABS_PER_SNAPSHOT,
     NativeActionResultPayload, NativeInboundMessage, NativeOutboundMessage, NativeProtocolError,
     NativeTelemetryDomain, NativeTelemetryPayload, parse_native_inbound_bytes,
-    read_async_native_frame, read_native_message, read_raw_native_frame, validate_domain_label,
+    read_async_native_frame, read_native_message, read_raw_native_frame, sanitize_display_text,
+    validate_action_result_payload, validate_domain_label, validate_telemetry_payload,
     write_async_native_frame, write_native_message, write_raw_native_frame,
+};
+pub use browser_care_store::{
+    BROWSER_CARE_DIR_ENV, ensure_secure_bridge_dir, read_browser_snapshots, resolve_bridge_dir,
+    write_snapshot_atomic,
 };
 pub use launchctl::LaunchItemToggleRequest;
 pub use omm_space::MAX_LEVEL_LIMIT as SPACE_LENS_MAX_LEVEL_LIMIT;

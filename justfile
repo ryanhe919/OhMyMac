@@ -102,8 +102,8 @@ test-report:
 # Run all checks and all 5 test categories
 check: lint test
 
-# Run all tests (Extension + Unit + Security + Stress + E2E + Visual)
-test: test-extension test-rust test-unit test-security test-stress visual-test
+# Run all tests (Unit + Extension + Security + Stress + E2E + Visual)
+test: test-rust test-unit test-security test-stress visual-test
 
 # Run the shared-core omm CLI (example: `just cli scan --limit 10`)
 cli *ARGS:

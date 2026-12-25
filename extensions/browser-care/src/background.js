@@ -1,8 +1,9 @@
 /**
  * OhMyMac Browser Care — MV3 Service Worker.
  *
- * Tracks local per-tab activity timestamps, streams sanitized telemetry to the
- * OhMyMac Native Messaging host, and executes user/desktop cleanup actions.
+ * Tracks local per-tab activity timestamps safely across service-worker cold starts,
+ * verifies Native Messaging connectivity via ping/pong before resetting backoff,
+ * and executes local & desktop tab cleanup actions.
  */
 
 import {
@@ -15,6 +16,7 @@ import {
   NATIVE_HOST_NAME,
   buildActionResultMessage,
   buildTelemetryMessage,
+  createNativeReconnectState,
   detectChromiumBrowser,
   validateIncomingAction,
 } from "./protocol.js";
@@ -22,17 +24,15 @@ import {
 const ALARM_NAME = "ohmymac_browser_care_heartbeat";
 const STORAGE_KEY_LAST_ACTIVE = "browser_care_last_active_v1";
 const STORAGE_KEY_IDLE_MINUTES = "browser_care_idle_minutes_v1";
-const INITIAL_RECONNECT_DELAY_MS = 1_000;
-const MAX_RECONNECT_DELAY_MS = 30_000;
 
+const reconnectState = createNativeReconnectState();
 let nativePort = null;
-let nativeConnected = false;
-let nativeLastError = null;
-let reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
 let reconnectTimer = null;
+let handshakeSeq = 0;
 let cachedLastActive = {};
 let configuredIdleMinutes = DEFAULT_MIN_IDLE_MINUTES;
 let telemetryTimer = null;
+let hydrationPromise = null;
 
 /**
  * Determine current Chromium browser variant using navigator metadata.
@@ -50,16 +50,26 @@ async function resolveBrowserKind() {
 }
 
 /**
+ * Single-flight memoized hydration preventing cold-start handlers from clobbering session storage.
+ */
+function ensureHydrated() {
+  if (!hydrationPromise) {
+    hydrationPromise = hydrateState();
+  }
+  return hydrationPromise;
+}
+
+/**
  * Hydrate session activity map and user idle threshold from extension storage.
  */
 async function hydrateState() {
   try {
     const sessionData = await chrome.storage.session.get(STORAGE_KEY_LAST_ACTIVE);
     if (sessionData && typeof sessionData[STORAGE_KEY_LAST_ACTIVE] === "object") {
-      cachedLastActive = { ...sessionData[STORAGE_KEY_LAST_ACTIVE] };
+      cachedLastActive = { ...sessionData[STORAGE_KEY_LAST_ACTIVE], ...cachedLastActive };
     }
   } catch {
-    cachedLastActive = {};
+    // Keep in-memory state if session storage is temporarily unavailable.
   }
 
   try {
@@ -84,10 +94,11 @@ async function persistLastActive() {
 }
 
 /**
- * Record activity timestamp for a tab ID.
+ * Record activity timestamp for a valid non-negative tab ID.
  */
 async function markTabActive(tabId) {
-  if (typeof tabId !== "number") return;
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  await ensureHydrated();
   cachedLastActive[String(tabId)] = Date.now();
   await persistLastActive();
 }
@@ -95,12 +106,15 @@ async function markTabActive(tabId) {
 /**
  * Query tabs, prune stale activity entries, and compute local analysis.
  */
-async function computeCurrentAnalysis(minIdleMinutes = configuredIdleMinutes) {
+async function computeCurrentAnalysis(minIdleMinutes) {
+  await ensureHydrated();
+  const effectiveIdle =
+    minIdleMinutes === undefined ? configuredIdleMinutes : normalizeIdleMinutes(minIdleMinutes);
   const tabs = await chrome.tabs.query({});
   const nowMs = Date.now();
   const liveIds = new Set();
   for (const tab of tabs) {
-    if (typeof tab.id !== "number") continue;
+    if (!Number.isInteger(tab.id) || tab.id < 0) continue;
     liveIds.add(String(tab.id));
     if (!cachedLastActive[String(tab.id)]) {
       cachedLastActive[String(tab.id)] =
@@ -115,26 +129,28 @@ async function computeCurrentAnalysis(minIdleMinutes = configuredIdleMinutes) {
   await persistLastActive();
   const analysis = analyzeTabs(tabs, {
     nowMs,
-    minIdleMinutes,
+    minIdleMinutes: effectiveIdle,
     lastActiveByTabId: cachedLastActive,
   });
   return { tabs, analysis };
 }
 
 /**
- * Send latest sanitized telemetry snapshot to the desktop Native Messaging host.
+ * Send latest sanitized telemetry snapshot to the verified Native Messaging host.
  */
 async function pushTelemetrySnapshot() {
-  if (!nativePort || !nativeConnected) return null;
+  const status = reconnectState.snapshot();
+  if (!nativePort || !status.connected) return null;
+  await ensureHydrated();
   const browser = await resolveBrowserKind();
   const { analysis } = await computeCurrentAnalysis(configuredIdleMinutes);
   const message = buildTelemetryMessage(browser, analysis);
+  const port = nativePort;
+  if (!port || !reconnectState.snapshot().connected) return null;
   try {
-    nativePort.postMessage(message);
+    port.postMessage(message);
   } catch (err) {
-    nativeConnected = false;
-    nativeLastError = err instanceof Error ? err.message : String(err);
-    scheduleReconnect();
+    handlePortFailure(port, err instanceof Error ? err.message : String(err));
   }
   return message;
 }
@@ -156,6 +172,7 @@ function scheduleTelemetryPush() {
  * Execute a validated Browser Care action against Chromium tabs.
  */
 async function executeBrowserCareCommand(command) {
+  await ensureHydrated();
   const browser = await resolveBrowserKind();
   if (command.action === "ping") {
     const { analysis } = await computeCurrentAnalysis(configuredIdleMinutes);
@@ -170,6 +187,15 @@ async function executeBrowserCareCommand(command) {
       summary: "Browser Care extension is alive",
       snapshot,
     });
+  }
+
+  if (command.action === "discard_inactive" && command.minIdleMinutes) {
+    configuredIdleMinutes = normalizeIdleMinutes(command.minIdleMinutes);
+    try {
+      await chrome.storage.local.set({ [STORAGE_KEY_IDLE_MINUTES]: configuredIdleMinutes });
+    } catch {
+      // Non-fatal if local storage is temporarily unavailable.
+    }
   }
 
   const { tabs } = await computeCurrentAnalysis(command.minIdleMinutes);
@@ -227,12 +253,23 @@ async function executeBrowserCareCommand(command) {
 }
 
 /**
- * Schedule a bounded-backoff Native Messaging reconnect attempt.
+ * Cancel any queued reconnect timer cleanly.
  */
-function scheduleReconnect() {
-  if (reconnectTimer !== null) return;
-  const delay = reconnectDelayMs;
-  reconnectDelayMs = Math.min(reconnectDelayMs * 2, MAX_RECONNECT_DELAY_MS);
+function clearReconnectTimer() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+/**
+ * Transition a disconnected or broken port and schedule bounded exponential backoff.
+ */
+function handlePortFailure(port, errorMessage) {
+  if (nativePort !== port) return;
+  nativePort = null;
+  const delay = reconnectState.recordDisconnect(errorMessage);
+  clearReconnectTimer();
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connectNativeHost();
@@ -240,57 +277,122 @@ function scheduleReconnect() {
 }
 
 /**
- * Connect (or reconnect) to the OhMyMac Native Messaging host process.
+ * Connect to the OhMyMac Native Messaging host and require a `pong` handshake
+ * before marking the bridge connected or resetting reconnect backoff.
  */
 function connectNativeHost() {
   if (nativePort) return;
+  clearReconnectTimer();
   try {
     const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    handshakeSeq += 1;
+    const handshakeId = `handshake-${Date.now()}-${handshakeSeq}`;
     nativePort = port;
-    nativeConnected = true;
-    nativeLastError = null;
-    reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+    reconnectState.beginConnect(handshakeId);
 
     port.onMessage.addListener((rawMessage) => {
-      const validation = validateIncomingAction(rawMessage);
-      if (!validation.valid) {
+      if (nativePort !== port) return;
+      if (rawMessage && typeof rawMessage === "object" && rawMessage.type === "pong") {
+        if (reconnectState.confirmPong(rawMessage.request_id)) {
+          void pushTelemetrySnapshot();
+        }
         return;
       }
-      void executeBrowserCareCommand(validation.command).then((resultMessage) => {
-        try {
-          port.postMessage(resultMessage);
-        } catch {
-          nativeConnected = false;
+      if (rawMessage && typeof rawMessage === "object" && rawMessage.type === "ack") {
+        return;
+      }
+
+      const validation = validateIncomingAction(rawMessage);
+      if (!validation.valid) {
+        if (validation.requestId) {
+          void resolveBrowserKind().then((browser) => {
+            if (nativePort !== port) return;
+            try {
+              port.postMessage(
+                buildActionResultMessage({
+                  requestId: validation.requestId,
+                  browser,
+                  action: typeof rawMessage?.action === "string" ? rawMessage.action : "ping",
+                  succeeded: false,
+                  affectedTabs: 0,
+                  skippedProtectedTabs: 0,
+                  summary: validation.error,
+                  error: validation.error,
+                  snapshot: null,
+                })
+              );
+            } catch {
+              // Ignore write errors on closing port.
+            }
+          });
         }
-      });
+        return;
+      }
+
+      void executeBrowserCareCommand(validation.command)
+        .then((resultMessage) => {
+          if (nativePort !== port) return;
+          try {
+            port.postMessage(resultMessage);
+          } catch (err) {
+            handlePortFailure(port, err instanceof Error ? err.message : String(err));
+          }
+        })
+        .catch(async (err) => {
+          if (nativePort !== port) return;
+          const browser = await resolveBrowserKind();
+          const msg = err instanceof Error ? err.message : String(err);
+          try {
+            port.postMessage(
+              buildActionResultMessage({
+                requestId: validation.command.requestId,
+                browser,
+                action: validation.command.action,
+                succeeded: false,
+                affectedTabs: 0,
+                skippedProtectedTabs: 0,
+                summary: msg,
+                error: msg,
+                snapshot: null,
+              })
+            );
+          } catch {
+            // Ignore write errors on closing port.
+          }
+        });
     });
 
     port.onDisconnect.addListener(() => {
       const errMsg = chrome.runtime.lastError?.message ?? "Native host disconnected";
-      nativePort = null;
-      nativeConnected = false;
-      nativeLastError = errMsg;
-      scheduleReconnect();
+      handlePortFailure(port, errMsg);
     });
 
-    void pushTelemetrySnapshot();
+    try {
+      port.postMessage({ type: "ping", request_id: handshakeId });
+    } catch (err) {
+      handlePortFailure(port, err instanceof Error ? err.message : String(err));
+    }
   } catch (err) {
     nativePort = null;
-    nativeConnected = false;
-    nativeLastError = err instanceof Error ? err.message : String(err);
-    scheduleReconnect();
+    const delay = reconnectState.recordDisconnect(
+      err instanceof Error ? err.message : String(err)
+    );
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectNativeHost();
+    }, delay);
   }
 }
 
 /**
- * Initialize alarms, hydrated storage, and native host connection.
+ * Initialize alarms, hydrated storage, and native host handshake.
  */
 async function initializeWorker() {
-  await hydrateState();
+  await ensureHydrated();
   try {
     await chrome.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
   } catch {
-    // Ignore alarm registration failures in constrained test runtimes.
+    // Ignore alarm registration failures in constrained runtimes.
   }
   connectNativeHost();
 }
@@ -305,11 +407,13 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== ALARM_NAME) return;
-  if (!nativeConnected) {
-    connectNativeHost();
-  } else {
-    void pushTelemetrySnapshot();
-  }
+  void ensureHydrated().then(() => {
+    if (!reconnectState.snapshot().connected) {
+      connectNativeHost();
+    } else {
+      void pushTelemetrySnapshot();
+    }
+  });
 });
 
 chrome.tabs.onActivated.addListener((info) => {
@@ -317,102 +421,138 @@ chrome.tabs.onActivated.addListener((info) => {
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
-  if (typeof tab.id === "number") {
+  if (Number.isInteger(tab.id) && tab.id >= 0) {
     void markTabActive(tab.id).then(() => scheduleTelemetryPush());
   }
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
   if (changeInfo.url || changeInfo.status === "complete" || changeInfo.discarded !== undefined) {
     scheduleTelemetryPush();
   }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  delete cachedLastActive[String(tabId)];
-  void persistLastActive().then(() => scheduleTelemetryPush());
+  void ensureHydrated()
+    .then(() => {
+      delete cachedLastActive[String(tabId)];
+      return persistLastActive();
+    })
+    .then(() => scheduleTelemetryPush());
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
 
   if (message.type === "get_state") {
-    void computeCurrentAnalysis(configuredIdleMinutes).then(async ({ analysis }) => {
-      const browser = await resolveBrowserKind();
-      sendResponse({
-        browser,
-        nativeConnected,
-        nativeLastError,
-        idleMinutes: configuredIdleMinutes,
-        analysis,
+    void computeCurrentAnalysis()
+      .then(async ({ analysis }) => {
+        const browser = await resolveBrowserKind();
+        const bridge = reconnectState.snapshot();
+        sendResponse({
+          browser,
+          nativeConnected: bridge.connected,
+          nativeLastError: bridge.lastError,
+          idleMinutes: configuredIdleMinutes,
+          analysis,
+        });
+      })
+      .catch((err) => {
+        sendResponse({
+          succeeded: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
-    });
     return true;
   }
 
   if (message.type === "set_idle_minutes") {
-    configuredIdleMinutes = normalizeIdleMinutes(message.idleMinutes);
-    void chrome.storage.local
-      .set({ [STORAGE_KEY_IDLE_MINUTES]: configuredIdleMinutes })
-      .then(() => computeCurrentAnalysis(configuredIdleMinutes))
-      .then(async ({ analysis }) => {
+    void ensureHydrated()
+      .then(async () => {
+        configuredIdleMinutes = normalizeIdleMinutes(message.idleMinutes);
+        await chrome.storage.local.set({ [STORAGE_KEY_IDLE_MINUTES]: configuredIdleMinutes });
+        const { analysis } = await computeCurrentAnalysis(configuredIdleMinutes);
         void pushTelemetrySnapshot();
         const browser = await resolveBrowserKind();
+        const bridge = reconnectState.snapshot();
         sendResponse({
           browser,
-          nativeConnected,
-          nativeLastError,
+          nativeConnected: bridge.connected,
+          nativeLastError: bridge.lastError,
           idleMinutes: configuredIdleMinutes,
           analysis,
+        });
+      })
+      .catch((err) => {
+        sendResponse({
+          succeeded: false,
+          error: err instanceof Error ? err.message : String(err),
         });
       });
     return true;
   }
 
   if (message.type === "reconnect_native") {
+    clearReconnectTimer();
     if (nativePort) {
+      const oldPort = nativePort;
+      nativePort = null;
       try {
-        nativePort.disconnect();
+        oldPort.disconnect();
       } catch {
         // Ignore disconnect failure.
       }
-      nativePort = null;
     }
-    reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+    reconnectState.resetForManualReconnect();
     connectNativeHost();
-    sendResponse({ ok: true, nativeConnected, nativeLastError });
+    const bridge = reconnectState.snapshot();
+    sendResponse({ ok: true, nativeConnected: bridge.connected, nativeLastError: bridge.lastError });
     return false;
   }
 
   if (message.type === "execute_action") {
-    const validation = validateIncomingAction({
-      type: "execute_action",
-      request_id: `popup-${Date.now()}`,
-      action: message.action,
-      min_idle_minutes: message.minIdleMinutes ?? configuredIdleMinutes,
-      domain: message.domain ?? null,
-    });
-    if (!validation.valid) {
-      sendResponse({ succeeded: false, error: validation.error });
-      return false;
-    }
-    void executeBrowserCareCommand(validation.command).then(async (result) => {
-      if (nativePort && nativeConnected && result.snapshot) {
-        try {
-          nativePort.postMessage(result.snapshot);
-        } catch {
-          nativeConnected = false;
+    void ensureHydrated()
+      .then(async () => {
+        const validation = validateIncomingAction({
+          type: "execute_action",
+          request_id: `popup-${Date.now()}`,
+          action: message.action,
+          min_idle_minutes: message.minIdleMinutes ?? configuredIdleMinutes,
+          domain: message.domain ?? null,
+        });
+        if (!validation.valid) {
+          sendResponse({ succeeded: false, error: validation.error });
+          return;
         }
-      }
-      const { analysis } = await computeCurrentAnalysis(configuredIdleMinutes);
-      sendResponse({
-        succeeded: result.succeeded,
-        affectedTabs: result.affected_tabs,
-        skippedProtectedTabs: result.skipped_protected_tabs,
-        summary: result.summary,
-        analysis,
+        const result = await executeBrowserCareCommand(validation.command);
+        const bridge = reconnectState.snapshot();
+        if (nativePort && bridge.connected && result.snapshot) {
+          try {
+            nativePort.postMessage(result.snapshot);
+          } catch (err) {
+            handlePortFailure(nativePort, err instanceof Error ? err.message : String(err));
+          }
+        }
+        const { analysis } = await computeCurrentAnalysis(configuredIdleMinutes);
+        const updatedBridge = reconnectState.snapshot();
+        sendResponse({
+          succeeded: result.succeeded,
+          affectedTabs: result.affected_tabs,
+          skippedProtectedTabs: result.skipped_protected_tabs,
+          summary: result.summary,
+          browser: result.browser,
+          nativeConnected: updatedBridge.connected,
+          nativeLastError: updatedBridge.lastError,
+          idleMinutes: configuredIdleMinutes,
+          analysis,
+        });
+      })
+      .catch((err) => {
+        sendResponse({
+          succeeded: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
-    });
     return true;
   }
 

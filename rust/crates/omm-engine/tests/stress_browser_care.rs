@@ -5,8 +5,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use omm_domain::{BrowserCareActionKind, BrowserCareActionRequest, ChromiumBrowserKind};
 use omm_engine::{
-    NativeActionResultPayload, NativeInboundMessage, NativeTelemetryDomain, NativeTelemetryPayload,
-    OhMyMacEngine, ensure_secure_bridge_dir, parse_native_inbound_bytes, read_async_native_frame,
+    NativeActionResultPayload, NativeInboundMessage, NativeTelemetryDomain, OhMyMacEngine,
+    ensure_secure_bridge_dir, parse_native_inbound_bytes, read_async_native_frame,
     read_browser_snapshots, socket_path_for_browser, verify_unix_peer_uid,
     write_async_native_frame, write_snapshot_atomic,
 };
@@ -150,18 +150,5 @@ async fn concurrent_socket_action_dispatch_completes_without_deadlock() -> TestR
         elapsed < Duration::from_secs(3),
         "concurrent socket action dispatch exceeded 3s budget: {elapsed:?}"
     );
-    let _ = NativeTelemetryPayload {
-        browser: ChromiumBrowserKind::Chrome,
-        updated_epoch_secs: 0,
-        total_tabs: 0,
-        active_tabs: 0,
-        pinned_tabs: 0,
-        audible_tabs: 0,
-        discarded_tabs: 0,
-        duplicate_tabs: 0,
-        inactive_tabs: 0,
-        domains: Vec::new(),
-        tabs: Vec::new(),
-    };
     Ok(())
 }

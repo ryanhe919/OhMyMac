@@ -358,3 +358,54 @@ test("validateIncomingAction rejects oversized payloads, unknown opcodes, and ma
   assert.equal(actionRes.affected_tabs, 3);
   assert.equal(actionRes.skipped_protected_tabs, 1);
 });
+
+test("native reconnect state machine strictly escalates backoff on immediate disconnects and resets only after pong", async () => {
+  const { createNativeReconnectState } = await import("../src/protocol.js");
+  const state = createNativeReconnectState({ initialDelayMs: 1_000, maxDelayMs: 8_000 });
+
+  state.beginConnect("hs-1");
+  assert.equal(state.snapshot().connected, false);
+  assert.equal(state.recordDisconnect("Specified native messaging host not found"), 1_000);
+  assert.equal(state.snapshot().connected, false);
+
+  state.beginConnect("hs-2");
+  assert.equal(state.recordDisconnect("Host exited immediately"), 2_000);
+
+  state.beginConnect("hs-3");
+  assert.equal(state.recordDisconnect("Host exited immediately"), 4_000);
+
+  state.beginConnect("hs-4");
+  assert.equal(state.recordDisconnect("Host exited immediately"), 8_000);
+
+  state.beginConnect("hs-5");
+  assert.equal(state.recordDisconnect("Host exited immediately"), 8_000);
+
+  state.beginConnect("hs-6");
+  assert.equal(state.confirmPong("wrong-id"), false);
+  assert.equal(state.snapshot().connected, false);
+  assert.equal(state.confirmPong("hs-6"), true);
+  assert.equal(state.snapshot().connected, true);
+  assert.equal(state.snapshot().nextDelayMs, 1_000);
+  assert.equal(state.snapshot().lastError, null);
+});
+
+test("analyzeTabs skips negative/non-integer tab IDs, respects autoDiscardable=false, and aligns IPv6 hosts safely", () => {
+  const now = 1_766_550_000_000;
+  const twoHoursAgo = now - 120 * 60_000;
+  const tabs = [
+    { id: -1, url: "https://invalid.example.com", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+    { id: 1.5, url: "https://float.example.com", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+    { id: 10, url: "https://keep-awake.example.com/editor", active: false, pinned: false, audible: false, discarded: false, autoDiscardable: false, lastAccessed: twoHoursAgo },
+    { id: 11, url: "http://[::1]:8080/dashboard", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+    { id: 12, url: "https://ok.example.com/page", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+  ];
+
+  const analysis = analyzeTabs(tabs, { nowMs: now, minIdleMinutes: 30 });
+  assert.equal(analysis.summary.totalTabs, 3);
+  assert.deepEqual([...analysis.inactiveTabIds].sort((a, b) => a - b), [11, 12]);
+  assert.equal(analysis.skippedProtectedInactiveCount, 1);
+  assert.deepEqual(
+    analysis.domains.map((d) => d.domain),
+    ["keep-awake.example.com", "ok.example.com"]
+  );
+});

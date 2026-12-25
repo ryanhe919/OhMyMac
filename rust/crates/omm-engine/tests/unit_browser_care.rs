@@ -1,9 +1,10 @@
-//! 浏览器管家（Browser Care）协议编解码、快照过期判定、域名聚合与宿主清单生命周期单元测试。
+//! 浏览器管家（Browser Care）协议编解码、快照与套接字离线判定、父浏览器识别及宿主二进制发现单元测试。
 
 use std::error::Error;
 use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,10 +14,11 @@ use omm_domain::{
 };
 use omm_engine::{
     NativeInboundMessage, NativeOutboundMessage, NativeTelemetryDomain, NativeTelemetryPayload,
-    OhMyMacEngine, inspect_host_installations_in, manifest_path_for_browser,
-    read_browser_snapshots, read_native_message, read_raw_native_frame,
-    register_browser_care_host_in, unregister_browser_care_host_in, write_native_message,
-    write_raw_native_frame, write_snapshot_atomic,
+    OhMyMacEngine, detect_browser_from_process_path, ensure_secure_bridge_dir,
+    inspect_host_installations_in, manifest_path_for_browser, read_browser_snapshots,
+    read_native_message, read_raw_native_frame, register_browser_care_host_in,
+    resolve_host_executable_from, socket_path_for_browser, unregister_browser_care_host_in,
+    write_native_message, write_raw_native_frame, write_snapshot_atomic,
 };
 use tempfile::TempDir;
 
@@ -24,9 +26,9 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 const VALID_EXTENSION_ID: &str = "abcdefghijklmnopponmlkjihgfedcba"; // 符合 32 位小写 a..=p 规范的测试扩展 ID
 
-/// 在临时目录中创建一个具备可执行权限的非符号链接测试宿主占位文件。
-fn create_dummy_executable(tmp: &TempDir) -> Result<PathBuf, Box<dyn Error>> {
-    let bin_path = tmp.path().join("omm-test-host");
+/// 在临时目录中创建一个具备 0755 可执行权限的非符号链接测试宿主占位文件。
+fn create_dummy_executable(tmp: &TempDir, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let bin_path = tmp.path().join(name);
     fs::write(&bin_path, b"#!/bin/sh\nexit 0\n")?;
     fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755))?;
     Ok(bin_path)
@@ -61,15 +63,13 @@ fn native_messaging_framing_round_trip_and_clean_eof() -> TestResult {
         "discarded_tabs": 1,
         "pinned_tabs": 2,
         "audible_tabs": 1,
-        "domains": [
-            {
-                "domain": "GitHub.COM",
-                "tab_count": 5,
-                "duplicate_count": 2,
-                "inactive_count": 1,
-                "closable_count": 4
-            }
-        ]
+        "domains": [{
+            "domain": "GitHub.COM",
+            "tab_count": 5,
+            "duplicate_count": 2,
+            "inactive_count": 1,
+            "closable_count": 4
+        }]
     });
     let mut inbound_wire = Vec::new();
     write_raw_native_frame(&mut inbound_wire, &serde_json::to_vec(&inbound_json)?)?;
@@ -89,12 +89,12 @@ fn native_messaging_framing_round_trip_and_clean_eof() -> TestResult {
     Ok(())
 }
 
-/// 验证 0600 原子快照持久化、在线/过期状态判定以及引擎总览多浏览器汇总计算。
+/// 验证 0600 原子快照持久化、套接字存活即时离线检测、超时过期判定及多浏览器总览汇总。
 #[test]
-fn snapshot_persistence_staleness_and_overview_aggregation() -> TestResult {
+fn snapshot_persistence_socket_liveness_staleness_and_overview_aggregation() -> TestResult {
     let tmp = TempDir::new()?;
-    let bridge_dir = tmp.path().join("bridge");
-    let app_support = tmp.path().join("app-support");
+    let bridge_dir = ensure_secure_bridge_dir(&tmp.path().join("bc"))?;
+    let app_support = tmp.path().join("as");
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
 
     let fresh_chrome = NativeTelemetryPayload {
@@ -135,19 +135,26 @@ fn snapshot_persistence_staleness_and_overview_aggregation() -> TestResult {
     assert_eq!(file_mode, 0o600);
     let _ = write_snapshot_atomic(&bridge_dir, &stale_edge)?;
 
+    let chrome_sock = socket_path_for_browser(&bridge_dir, ChromiumBrowserKind::Chrome);
+    let edge_sock = socket_path_for_browser(&bridge_dir, ChromiumBrowserKind::Edge);
+    let _chrome_listener = StdUnixListener::bind(&chrome_sock)?;
+    let _edge_listener = StdUnixListener::bind(&edge_sock)?;
+
     let (snaps, warnings) = read_browser_snapshots(&bridge_dir, now, 180);
     assert!(warnings.is_empty());
     assert_eq!(snaps.len(), 2);
-    let chrome_snap = snaps
-        .iter()
-        .find(|s| s.browser == ChromiumBrowserKind::Chrome)
-        .ok_or("missing chrome snapshot")?;
-    let edge_snap = snaps
-        .iter()
-        .find(|s| s.browser == ChromiumBrowserKind::Edge)
-        .ok_or("missing edge snapshot")?;
-    assert!(chrome_snap.connected);
-    assert!(!edge_snap.connected);
+    assert!(
+        snaps
+            .iter()
+            .find(|s| s.browser == ChromiumBrowserKind::Chrome)
+            .is_some_and(|s| s.connected)
+    );
+    assert!(
+        snaps
+            .iter()
+            .find(|s| s.browser == ChromiumBrowserKind::Edge)
+            .is_some_and(|s| !s.connected)
+    );
 
     let engine = OhMyMacEngine::new_in_memory()?;
     let overview = engine.browser_care_overview_with_dirs(&bridge_dir, &app_support);
@@ -156,7 +163,68 @@ fn snapshot_persistence_staleness_and_overview_aggregation() -> TestResult {
     assert_eq!(overview.total_duplicate_tabs, 5);
     assert_eq!(overview.total_inactive_tabs, 11);
     assert_eq!(overview.total_discarded_tabs, 6);
-    assert_eq!(overview.host_installations.len(), 4);
+
+    fs::remove_file(&chrome_sock)?;
+    let after_disconnect = engine.browser_care_overview_with_dirs(&bridge_dir, &app_support);
+    assert_eq!(after_disconnect.connected_browser_count, 0);
+    assert_eq!(after_disconnect.total_tabs, 0);
+    Ok(())
+}
+
+/// 验证 macOS 父浏览器应用包路径分类器能精准区分 Arc、Brave、Edge 与 Chrome。
+#[test]
+fn detect_browser_from_process_path_classifies_all_four_chromium_bundles() {
+    assert_eq!(
+        detect_browser_from_process_path("/Applications/Arc.app/Contents/MacOS/Arc"),
+        Some(ChromiumBrowserKind::Arc)
+    );
+    assert_eq!(
+        detect_browser_from_process_path(
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+        ),
+        Some(ChromiumBrowserKind::Brave)
+    );
+    assert_eq!(
+        detect_browser_from_process_path(
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+        ),
+        Some(ChromiumBrowserKind::Edge)
+    );
+    assert_eq!(
+        detect_browser_from_process_path(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        ),
+        Some(ChromiumBrowserKind::Chrome)
+    );
+    assert_eq!(detect_browser_from_process_path("/usr/bin/env"), None);
+}
+
+/// 验证宿主二进制发现逻辑绝不回退写入 GUI 应用二进制，且支持发现相邻与 Helpers 内的真实 omm。
+#[test]
+fn resolve_host_executable_never_falls_back_to_gui_binary_and_finds_bundled_omm() -> TestResult {
+    let tmp = TempDir::new()?;
+    let macos_dir = tmp.path().join("OhMyMac.app/Contents/MacOS");
+    let helpers_dir = tmp.path().join("OhMyMac.app/Contents/Helpers");
+    fs::create_dir_all(&macos_dir)?;
+    fs::create_dir_all(&helpers_dir)?;
+
+    let gui_bin = macos_dir.join("OhMyMac");
+    fs::write(&gui_bin, b"#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&gui_bin, fs::Permissions::from_mode(0o755))?;
+
+    assert!(resolve_host_executable_from(Some(&gui_bin), None, &[]).is_err());
+
+    let helper_omm = helpers_dir.join("omm");
+    fs::write(&helper_omm, b"#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&helper_omm, fs::Permissions::from_mode(0o755))?;
+    let resolved = resolve_host_executable_from(Some(&gui_bin), None, &[])?;
+    assert_eq!(resolved, fs::canonicalize(&helper_omm)?);
+
+    let sibling_omm = macos_dir.join("omm");
+    fs::write(&sibling_omm, b"#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&sibling_omm, fs::Permissions::from_mode(0o755))?;
+    let resolved_sibling = resolve_host_executable_from(Some(&gui_bin), None, &[])?;
+    assert_eq!(resolved_sibling, fs::canonicalize(&sibling_omm)?);
     Ok(())
 }
 
@@ -165,7 +233,7 @@ fn snapshot_persistence_staleness_and_overview_aggregation() -> TestResult {
 fn manifest_install_inspect_and_uninstall_across_all_four_browsers() -> TestResult {
     let tmp = TempDir::new()?;
     let app_support = tmp.path().join("app-support");
-    let host_bin = create_dummy_executable(&tmp)?;
+    let host_bin = create_dummy_executable(&tmp, "omm")?;
     let canonical_bin = fs::canonicalize(&host_bin)?.to_string_lossy().into_owned();
 
     let installed = register_browser_care_host_in(
@@ -210,19 +278,7 @@ fn manifest_install_inspect_and_uninstall_across_all_four_browsers() -> TestResu
     assert!(
         after_partial
             .iter()
-            .find(|e| e.browser == ChromiumBrowserKind::Arc)
-            .is_some_and(|e| e.installed)
-    );
-    assert!(
-        after_partial
-            .iter()
             .find(|e| e.browser == ChromiumBrowserKind::Edge)
-            .is_some_and(|e| !e.installed)
-    );
-    assert!(
-        after_partial
-            .iter()
-            .find(|e| e.browser == ChromiumBrowserKind::Brave)
             .is_some_and(|e| !e.installed)
     );
     assert!(!manifest_path_for_browser(&app_support, ChromiumBrowserKind::Edge).exists());

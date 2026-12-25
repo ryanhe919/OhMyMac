@@ -83,8 +83,9 @@ build_release_app() {
   local skip_rust_build="$4"
 
   if [[ "$skip_rust_build" -eq 0 ]]; then
-    echo "==> [1/6] Building Rust core in release mode..."
+    echo "==> [1/6] Building Rust core and omm CLI in release mode..."
     OHMYMAC_RELEASE_VERSION="$version" "$ROOT_DIR/scripts/build-rust-core.sh" --release
+    (cd "$ROOT_DIR/rust" && cargo build --release -p omm-cli --target aarch64-apple-darwin)
   else
     echo "==> [1/6] Reusing pre-built Rust XCFramework..."
   fi
@@ -104,6 +105,13 @@ build_release_app() {
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     build
+
+  local omm_cli_bin="$ROOT_DIR/rust/target/aarch64-apple-darwin/release/omm"
+  if [[ -f "$omm_cli_bin" ]]; then
+    mkdir -p "$derived_data_dir/Build/Products/Release/OhMyMac.app/Contents/Helpers"
+    cp "$omm_cli_bin" "$derived_data_dir/Build/Products/Release/OhMyMac.app/Contents/Helpers/omm"
+    chmod 0755 "$derived_data_dir/Build/Products/Release/OhMyMac.app/Contents/Helpers/omm"
+  fi
 }
 
 # 核验应用包 Info.plist 中的版本号与仓库元数据
