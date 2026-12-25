@@ -70,7 +70,7 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
               "swift",
               "test",
               "--filter",
-              "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RemoteCloudOAuthSecurityTests",
+              "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests",
           ],
           "apple/Packages/OhMyMacCore",
       ),

@@ -88,21 +88,35 @@ struct RemoteCloudOAuthSecurityTests {
     #expect(!String(describing: record).contains(accessSecret))
     #expect(!String(reflecting: record).contains(refreshSecret))
 
+    let jwtToken =
+      "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEyMzQ1In0.signature_segment_secret_99"
     let leakyError = RemoteCloudError.httpFailure(
       401,
-      "Authorization: Bearer \(accessSecret) {\"refresh_token\":\"\(refreshSecret)\"}"
+      "Authorization: Bearer \(accessSecret) {\"refresh_token\":\"\(refreshSecret)\",\"code\":\"auth_code_55\",\"token\":\"tok_66\"} ?token=qry_77&state=st_88#access_token=frag_99 \(jwtToken)"
     )
     let errText = leakyError.localizedDescription
     #expect(!errText.contains(accessSecret))
     #expect(!errText.contains(refreshSecret))
+    #expect(!errText.contains("auth_code_55"))
+    #expect(!errText.contains("tok_66"))
+    #expect(!errText.contains("qry_77"))
+    #expect(!errText.contains("st_88"))
+    #expect(!errText.contains("frag_99"))
+    #expect(!errText.contains(jwtToken))
     #expect(errText.contains("[REDACTED]"))
+    #expect(!String(describing: leakyError).contains(accessSecret))
+    #expect(!String(reflecting: leakyError).contains(refreshSecret))
 
     let callbackURL = try #require(
-      URL(string: "ohmymac://oauth/callback/google-drive?code=secret_code_7733&state=csrf_9944")
+      URL(
+        string:
+          "ohmymac://oauth/callback/onedrive?code=secret_code_7733&state=csrf_9944#access_token=frag_secret_11"
+      )
     )
     let redactedCallback = CloudTokenRedactor.redactedURL(callbackURL)
     #expect(!redactedCallback.contains("secret_code_7733"))
     #expect(!redactedCallback.contains("csrf_9944"))
+    #expect(!redactedCallback.contains("frag_secret_11"))
 
     let credStore = InMemoryCloudOAuthCredentialStore(initialRecords: [.googleDrive: record])
     let configStore = CloudOAuthClientConfigStore(
@@ -287,12 +301,9 @@ struct RemoteCloudOAuthSecurityTests {
     #expect(persisted.expiresAtEpochSecs == 1_700_003_600)
   }
 
-  /// 验证路径穿越远端文件 ID 在发网前被拒绝，且三大云盘清理动作严格只调用可逆回收站端点。
-  @Test(
-    "Path traversal remote IDs are blocked and trash mutations strictly call reversible endpoints")
-  func pathTraversalBlockedAndTrashStrictlyReversible() async throws {
-    let engine = try RustOhMyMacEngine(inMemory: true)
-    let credStore = InMemoryCloudOAuthCredentialStore(
+  /// 构造包含三大云盘测试令牌的内存凭证存储以复用于多提供方路径穿越与可逆端点测试。
+  private func makeAllProviderCredStore() -> InMemoryCloudOAuthCredentialStore {
+    InMemoryCloudOAuthCredentialStore(
       initialRecords: [
         .googleDrive: CloudOAuthCredentialRecord(
           accessToken: "ya29.gd_tok_111",
@@ -317,75 +328,89 @@ struct RemoteCloudOAuthSecurityTests {
         ),
       ]
     )
+  }
+
+  /// 构造单条紧凑测试云端文件元数据模型。
+  private func makeRemoteFile(
+    _ remoteID: String,
+    provider: RemoteCloudProvider,
+    name: String,
+    size: UInt64
+  ) -> RemoteCloudFile {
+    RemoteCloudFile(
+      remoteID: remoteID,
+      provider: provider,
+      name: name,
+      pathDisplay: "/\(name)",
+      sizeBytes: size,
+      modifiedEpochSecs: 1_760_000_000
+    )
+  }
+
+  /// 验证路径穿越与单点远端文件 ID 在发网前被三大云盘拦截，且清理动作严格只调用可逆回收站端点。
+  @Test(
+    "Path traversal remote IDs are blocked and trash mutations strictly call reversible endpoints")
+  func pathTraversalBlockedAndTrashStrictlyReversible() async throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let transport = SecurityStubHTTPTransport { req in
       let url = try #require(req.url)
       return (Data("{}".utf8), try makeSecurityHTTPResponse(url: url, statusCode: 200))
     }
     let client = RemoteCloudAPIClient(
       engine: engine,
-      credentialStore: credStore,
+      credentialStore: makeAllProviderCredStore(),
       configStore: CloudOAuthClientConfigStore(engine: engine, infoDictionary: [:]),
       transport: transport
     )
 
-    let badFile = RemoteCloudFile(
-      remoteID: "../permanent?force=true",
-      provider: .googleDrive,
-      name: "Malicious.bin",
-      pathDisplay: "/Malicious.bin",
-      sizeBytes: 100,
-      modifiedEpochSecs: 1_760_000_000
+    let gdReport = try await client.trashItems(
+      [
+        makeRemoteFile(".", provider: .googleDrive, name: "Dot.bin", size: 50),
+        makeRemoteFile(
+          "../permanent?force=true", provider: .googleDrive, name: "Bad.bin", size: 99),
+        makeRemoteFile("gd_file_ok_1", provider: .googleDrive, name: "GoodGD.mov", size: 500),
+      ],
+      provider: .googleDrive
     )
-    let gdGood = RemoteCloudFile(
-      remoteID: "gd_file_ok_1",
-      provider: .googleDrive,
-      name: "GoodGD.mov",
-      pathDisplay: "My Drive/GoodGD.mov",
-      sizeBytes: 500,
-      modifiedEpochSecs: 1_760_000_000
-    )
-    let gdReport = try await client.trashItems([badFile, gdGood], provider: .googleDrive)
     #expect(gdReport.trashedCount == 1)
-    #expect(gdReport.failedCount == 1)
+    #expect(gdReport.failedCount == 2)
 
-    let odGood = RemoteCloudFile(
-      remoteID: "OD_ITEM_001",
-      provider: .oneDrive,
-      name: "GoodOD.pptx",
-      pathDisplay: "/GoodOD.pptx",
-      sizeBytes: 600,
-      modifiedEpochSecs: 1_760_000_000
+    let odReport = try await client.trashItems(
+      [
+        makeRemoteFile(".", provider: .oneDrive, name: "DotOD.bin", size: 50),
+        makeRemoteFile("item/permanentDelete", provider: .oneDrive, name: "BadOD.bin", size: 99),
+        makeRemoteFile("OD_ITEM_001", provider: .oneDrive, name: "GoodOD.pptx", size: 600),
+      ],
+      provider: .oneDrive
     )
-    _ = try await client.trashItems([odGood], provider: .oneDrive)
+    #expect(odReport.trashedCount == 1)
+    #expect(odReport.failedCount == 2)
 
-    let dbxGood = RemoteCloudFile(
-      remoteID: "id:dbx_item_001",
-      provider: .dropbox,
-      name: "GoodDBX.wav",
-      pathDisplay: "/GoodDBX.wav",
-      sizeBytes: 700,
-      modifiedEpochSecs: 1_760_000_000
+    let dbxReport = try await client.trashItems(
+      [
+        makeRemoteFile(".", provider: .dropbox, name: "DotDBX.bin", size: 50),
+        makeRemoteFile("/folder/../secret.txt", provider: .dropbox, name: "Bad1.bin", size: 99),
+        makeRemoteFile("/folder/./secret.txt", provider: .dropbox, name: "Bad2.bin", size: 99),
+        makeRemoteFile("id:dbx_item_001", provider: .dropbox, name: "GoodDBX.wav", size: 700),
+      ],
+      provider: .dropbox
     )
-    _ = try await client.trashItems([dbxGood], provider: .dropbox)
+    #expect(dbxReport.trashedCount == 1)
+    #expect(dbxReport.failedCount == 3)
 
     let sent = transport.requests()
     #expect(sent.count == 3)
-
-    let gdReq = sent[0]
-    #expect(gdReq.httpMethod == "PATCH")
-    #expect(gdReq.url?.absoluteString == "https://www.googleapis.com/drive/v3/files/gd_file_ok_1")
-    #expect(String(data: gdReq.httpBody ?? Data(), encoding: .utf8) == #"{"trashed":true}"#)
-
-    let odReq = sent[1]
-    #expect(odReq.httpMethod == "DELETE")
+    #expect(sent[0].httpMethod == "PATCH")
+    #expect(sent[0].url?.absoluteString == "https://www.googleapis.com/drive/v3/files/gd_file_ok_1")
+    #expect(String(data: sent[0].httpBody ?? Data(), encoding: .utf8) == #"{"trashed":true}"#)
+    #expect(sent[1].httpMethod == "DELETE")
     #expect(
-      odReq.url?.absoluteString == "https://graph.microsoft.com/v1.0/me/drive/items/OD_ITEM_001")
-    #expect(!(odReq.url?.absoluteString.contains("permanentDelete") ?? true))
-
-    let dbxReq = sent[2]
-    #expect(dbxReq.httpMethod == "POST")
-    #expect(dbxReq.url?.absoluteString == "https://api.dropboxapi.com/2/files/delete_v2")
-    #expect(!(dbxReq.url?.absoluteString.contains("permanently_delete") ?? true))
+      sent[1].url?.absoluteString == "https://graph.microsoft.com/v1.0/me/drive/items/OD_ITEM_001"
+    )
+    #expect(!(sent[1].url?.absoluteString.contains("permanentDelete") ?? true))
+    #expect(sent[2].httpMethod == "POST")
+    #expect(sent[2].url?.absoluteString == "https://api.dropboxapi.com/2/files/delete_v2")
+    #expect(!(sent[2].url?.absoluteString.contains("permanently_delete") ?? true))
   }
 
   /// 验证恶意 OneDrive `@odata.nextLink` 与 HTTP 3xx 重定向均在发送令牌前被强制阻断。

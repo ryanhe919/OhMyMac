@@ -42,6 +42,23 @@ impl OhMyMacCoreHandle {
             .validate_remote_cloud_client_id(provider.into(), &client_id)?)
     }
 
+    /// 校验第三方云盘 OAuth 回调地址是否符合提供方安全白名单规则。
+    pub fn validate_remote_cloud_redirect_uri(
+        &self,
+        provider: FfiRemoteCloudProvider,
+        raw_uri: String,
+    ) -> Result<String, FfiError> {
+        Ok(self
+            .engine
+            .validate_remote_cloud_redirect_uri(provider.into(), &raw_uri)?)
+    }
+
+    /// 校验 PKCE code_verifier 是否满足 RFC 7636 长度与字符集要求。
+    pub fn validate_remote_cloud_pkce_verifier(&self, verifier: String) -> Result<bool, FfiError> {
+        self.engine.validate_remote_cloud_pkce_verifier(&verifier)?;
+        Ok(true)
+    }
+
     /// 校验远端云盘文件标识不含路径穿越或查询参数注入。
     pub fn validate_remote_cloud_file_id(
         &self,

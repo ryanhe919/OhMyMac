@@ -297,6 +297,10 @@ extension VisualRegressionTests {
     selectDuplicates: Bool = false
   ) -> RootSplitView {
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: connected)
+    if !connected {
+      service.setOfficialClientID(nil, for: .dropbox)
+      _ = service.clearBYOClientID(for: .dropbox)
+    }
     let reports = connected ? MockRemoteCloudService.makeAllSampleReports() : [:]
     let accounts: [RemoteCloudAccountSnapshot] = RemoteCloudProvider.allCases.map { provider in
       let config = service.oauthClientStatus(for: provider)

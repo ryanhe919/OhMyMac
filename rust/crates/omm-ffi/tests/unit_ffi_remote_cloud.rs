@@ -40,7 +40,36 @@ fn unit_ffi_remote_cloud_validation_and_redaction() -> TestResult {
 
     let desc = handle.get_remote_cloud_oauth_descriptor(FfiRemoteCloudProvider::GoogleDrive);
     assert!(desc.pkce_required);
-    assert_eq!(desc.redirect_uri, "ohmymac://oauth/callback/google-drive");
+    assert_eq!(desc.redirect_uri, "http://127.0.0.1/oauth/callback");
+
+    assert!(
+        handle
+            .validate_remote_cloud_redirect_uri(
+                FfiRemoteCloudProvider::GoogleDrive,
+                "http://127.0.0.1:51234/oauth/callback".to_string()
+            )
+            .is_ok()
+    );
+    assert!(
+        handle
+            .validate_remote_cloud_redirect_uri(
+                FfiRemoteCloudProvider::OneDrive,
+                "ohmymac://oauth/callback/onedrive".to_string()
+            )
+            .is_ok()
+    );
+    assert!(
+        handle
+            .validate_remote_cloud_pkce_verifier(
+                "aB3_~-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZx".to_string()
+            )
+            .is_ok()
+    );
+    assert!(
+        handle
+            .validate_remote_cloud_pkce_verifier("short".to_string())
+            .is_err()
+    );
 
     assert!(
         handle

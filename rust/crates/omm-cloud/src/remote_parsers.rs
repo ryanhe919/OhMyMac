@@ -13,6 +13,8 @@ use crate::remote_parsers_dto::{
 
 pub const MAX_REMOTE_JSON_BYTES: usize = 16 * 1024 * 1024; // 单页第三方云盘 JSON 响应允许的最大字节上限（16 MiB）
 const GOOGLE_FOLDER_MIME: &str = "application/vnd.google-apps.folder"; // Google Drive 文件夹专用 MIME 类型
+const ONEDRIVE_NEXT_LINK_V1_PREFIX: &str = "https://graph.microsoft.com/v1.0/me/drive/"; // OneDrive v1 分页链接允许前缀
+const ONEDRIVE_NEXT_LINK_BETA_PREFIX: &str = "https://graph.microsoft.com/beta/me/drive/"; // OneDrive beta 分页链接允许前缀
 
 /// 解析任意受支持第三方云盘提供方的账号配额 JSON 响应。
 pub fn parse_remote_cloud_quota_json(
@@ -123,11 +125,10 @@ fn parse_google_drive_page(
             .as_deref()
             .and_then(parse_rfc3339_epoch_secs)
             .unwrap_or(0);
-        let content_hash = entry
-            .sha256_checksum
-            .or(entry.md5_checksum)
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty());
+        let content_hash = format_google_hash(
+            entry.sha256_checksum.as_deref(),
+            entry.md5_checksum.as_deref(),
+        );
         files.push(RemoteCloudFile {
             remote_id,
             provider: RemoteCloudProvider::GoogleDrive,
@@ -193,10 +194,7 @@ fn parse_onedrive_page(
             message: format!("invalid OneDrive files JSON: {err}"),
         })?;
     let validated_next_link = match parsed.next_link.filter(|url| !url.trim().is_empty()) {
-        Some(url) => Some(validate_provider_endpoint_url(
-            RemoteCloudProvider::OneDrive,
-            &url,
-        )?),
+        Some(url) => Some(validate_onedrive_next_link(&url)?),
         None => None,
     };
     let mut files = Vec::with_capacity(parsed.value.len());
@@ -313,22 +311,34 @@ fn parse_dropbox_page(
             "deleted" => true,
             _ => continue,
         };
+        let path_candidate = entry
+            .path_display
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| entry.path_lower.clone().filter(|p| !p.trim().is_empty()));
         let remote_id = entry
             .id
             .filter(|id| !id.trim().is_empty())
-            .or_else(|| entry.path_display.clone().filter(|p| !p.trim().is_empty()));
+            .or_else(|| path_candidate.clone());
         let Some(remote_id) = remote_id else {
-            warnings.push("Skipped Dropbox entry without id or path_display".to_string());
+            warnings.push("Skipped Dropbox entry without id or path".to_string());
             continue;
         };
+        let path_display = path_candidate.unwrap_or_else(|| {
+            let fallback_name = entry.name.as_deref().unwrap_or(&remote_id);
+            format!("/{fallback_name}")
+        });
         let name = entry
             .name
             .filter(|n| !n.trim().is_empty())
+            .or_else(|| {
+                path_display
+                    .rsplit('/')
+                    .next()
+                    .filter(|seg| !seg.is_empty())
+                    .map(str::to_string)
+            })
             .unwrap_or_else(|| remote_id.clone());
-        let path_display = entry
-            .path_display
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or_else(|| format!("/{name}"));
         let modified_epoch_secs = entry
             .server_modified
             .as_deref()
@@ -338,7 +348,8 @@ fn parse_dropbox_page(
         let content_hash = entry
             .content_hash
             .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty());
+            .filter(|h| !h.is_empty())
+            .map(|h| format!("dropbox:{h}"));
         files.push(RemoteCloudFile {
             remote_id,
             provider: RemoteCloudProvider::Dropbox,
@@ -368,16 +379,59 @@ fn parse_dropbox_page(
     })
 }
 
-/// 提取 OneDrive 文件特征中优先级最高的内容校验和。
+/// 校验 OneDrive `@odata.nextLink` 既命中白名单又严格锁定于 Microsoft Graph Drive API 路径前缀。
+fn validate_onedrive_next_link(raw_url: &str) -> Result<String, DomainError> {
+    let validated = validate_provider_endpoint_url(RemoteCloudProvider::OneDrive, raw_url)?;
+    if !validated.starts_with(ONEDRIVE_NEXT_LINK_V1_PREFIX)
+        && !validated.starts_with(ONEDRIVE_NEXT_LINK_BETA_PREFIX)
+    {
+        return Err(DomainError::InvalidArgument(
+            "OneDrive @odata.nextLink must stay under graph.microsoft.com /v1.0/me/drive/ or /beta/me/drive/"
+                .to_string(),
+        ));
+    }
+    Ok(validated)
+}
+
+/// 为 Google Drive SHA-256 或 MD5 校验和添加显式算法前缀并规范化十六进制小写。
+fn format_google_hash(sha256: Option<&str>, md5: Option<&str>) -> Option<String> {
+    if let Some(raw) = sha256.map(str::trim).filter(|h| !h.is_empty()) {
+        return Some(format!("sha256:{}", raw.to_ascii_lowercase()));
+    }
+    if let Some(raw) = md5.map(str::trim).filter(|h| !h.is_empty()) {
+        return Some(format!("md5:{}", raw.to_ascii_lowercase()));
+    }
+    None
+}
+
+/// 提取 OneDrive 校验和并附带算法前缀，其中 Base64 编码的 quickXorHash 严格保留原始大小写。
 fn extract_onedrive_hash(facet: Option<&OneDriveFileFacet>) -> Option<String> {
     let hashes = facet?.hashes.as_ref()?;
-    hashes
+    if let Some(raw) = hashes
         .sha256_hash
-        .as_ref()
-        .or(hashes.quick_xor_hash.as_ref())
-        .or(hashes.sha1_hash.as_ref())
-        .map(|h| h.trim().to_ascii_lowercase())
+        .as_deref()
+        .map(str::trim)
         .filter(|h| !h.is_empty())
+    {
+        return Some(format!("sha256:{}", raw.to_ascii_lowercase()));
+    }
+    if let Some(raw) = hashes
+        .quick_xor_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        return Some(format!("qxh:{raw}"));
+    }
+    if let Some(raw) = hashes
+        .sha1_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        return Some(format!("sha1:{}", raw.to_ascii_lowercase()));
+    }
+    None
 }
 
 /// 将 OneDrive 父引用路径规整为清晰的云端逻辑展示路径。

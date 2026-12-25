@@ -57,7 +57,7 @@ fn unit_oauth_provider_descriptors_cover_all_three_providers() {
         gdrive.revoke_endpoint.as_deref(),
         Some("https://oauth2.googleapis.com/revoke")
     );
-    assert_eq!(gdrive.redirect_uri, "ohmymac://oauth/callback/google-drive");
+    assert_eq!(gdrive.redirect_uri, "http://127.0.0.1/oauth/callback");
 
     let onedrive = oauth_provider_descriptor(RemoteCloudProvider::OneDrive);
     assert!(onedrive.pkce_required);
@@ -92,6 +92,8 @@ fn unit_rfc3339_parser_handles_utc_offsets_leap_years_and_rejects_invalid() -> T
     );
 
     assert!(parse_rfc3339_epoch_secs("2023-02-29T00:00:00Z").is_none());
+    assert!(parse_rfc3339_epoch_secs("+202-01-01T00:00:00Z").is_none());
+    assert!(parse_rfc3339_epoch_secs("2024-+1-01T00:00:00Z").is_none());
     assert!(parse_rfc3339_epoch_secs("2024-13-01T00:00:00Z").is_none());
     assert!(parse_rfc3339_epoch_secs("2024-01-01T24:00:00Z").is_none());
     assert!(parse_rfc3339_epoch_secs("not-a-timestamp").is_none());
@@ -152,7 +154,10 @@ fn unit_google_drive_quota_and_files_page_parser() -> TestResult {
     assert!(page.has_more);
     assert_eq!(page.next_cursor.as_deref(), Some("page_tok_002"));
     assert_eq!(page.files[0].remote_id, "gd_file_1");
-    assert_eq!(page.files[0].content_hash.as_deref(), Some("aabbcc112233"));
+    assert_eq!(
+        page.files[0].content_hash.as_deref(),
+        Some("md5:aabbcc112233")
+    );
     assert!(!page.files[0].is_trashed);
     assert!(page.files[0].age_days >= 300);
     assert!(page.files[1].is_trashed);
@@ -218,7 +223,10 @@ fn unit_onedrive_quota_and_files_page_parser() -> TestResult {
         page.files[0].path_display,
         "/Finance/2025/Quarterly_Deck.pptx"
     );
-    assert_eq!(page.files[0].content_hash.as_deref(), Some("qxhash99=="));
+    assert_eq!(
+        page.files[0].content_hash.as_deref(),
+        Some("qxh:QXhAsh99==")
+    );
     Ok(())
 }
 
@@ -255,10 +263,9 @@ fn unit_dropbox_quota_and_files_page_parser() -> TestResult {
             },
             {
                 ".tag": "deleted",
-                "id": "id:dbx_del_1",
                 "name": "ScratchTake.wav",
                 "path_display": "/Studio/ScratchTake.wav",
-                "size": 50000000
+                "path_lower": "/studio/scratchtake.wav"
             }
         ],
         "cursor": "dbx_cursor_page2",
@@ -274,11 +281,71 @@ fn unit_dropbox_quota_and_files_page_parser() -> TestResult {
     assert_eq!(page.next_cursor.as_deref(), Some("dbx_cursor_page2"));
     assert_eq!(
         page.files[0].content_hash.as_deref(),
-        Some("deadbeef01234567")
+        Some("dropbox:deadbeef01234567")
     );
     assert!(!page.files[0].is_trashed);
     assert!(page.files[1].is_trashed);
+    assert_eq!(page.files[1].remote_id, "/Studio/ScratchTake.wav");
     Ok(())
+}
+
+/// 验证 OneDrive Base64 quickXorHash 严格区分大小写且增量 delta 流采用最新记录覆盖语义。
+#[test]
+fn unit_onedrive_quickxorhash_preserves_case_and_delta_last_wins() {
+    let quota = RemoteCloudQuota {
+        provider: RemoteCloudProvider::OneDrive,
+        account_email: "delta@contoso.com".to_string(),
+        account_display_name: "Delta".to_string(),
+        used_bytes: 500_000_000,
+        total_bytes: 1_000_000_000,
+        trash_bytes: 0,
+    };
+    let files = vec![
+        sample_file(
+            "od_case_1",
+            "Alpha.bin",
+            150_000_000,
+            10,
+            Some("qxh:QXhAsh99=="),
+            false,
+        ),
+        sample_file(
+            "od_case_2",
+            "Beta.bin",
+            150_000_000,
+            20,
+            Some("qxh:qxhash99=="),
+            false,
+        ),
+        sample_file(
+            "od_delta_1",
+            "Draft.pdf",
+            200_000_000,
+            30,
+            Some("qxh:AAA111=="),
+            false,
+        ),
+        sample_file(
+            "od_delta_1",
+            "Draft.pdf",
+            200_000_000,
+            5,
+            Some("qxh:AAA111=="),
+            true,
+        ),
+    ];
+    let config = RemoteCloudScanConfig {
+        large_file_min_bytes: 100_000_000,
+        stale_min_age_days: 180,
+        max_items: 5_000,
+        now_epoch_secs: FIXED_NOW_EPOCH,
+    };
+    let report = analyze_remote_cloud_files(RemoteCloudProvider::OneDrive, quota, files, &config);
+    assert!(report.duplicate_groups.is_empty());
+    assert_eq!(report.total_scanned_files, 3);
+    assert_eq!(report.trashed_files.len(), 1);
+    assert_eq!(report.trashed_files[0].remote_id, "od_delta_1");
+    assert_eq!(report.large_files.len(), 2);
 }
 
 /// 构造分析器单元测试使用的混合云端文件样本集。
@@ -305,7 +372,7 @@ fn sample_analysis_files() -> Vec<RemoteCloudFile> {
             "Design_v1.fig",
             150_000_000,
             210,
-            Some("HASH_AAA"),
+            Some("md5:hash_aaa"),
             false,
         ),
         sample_file(
@@ -313,7 +380,7 @@ fn sample_analysis_files() -> Vec<RemoteCloudFile> {
             "Design_v2.fig",
             150_000_000,
             10,
-            Some("hash_aaa"),
+            Some("md5:hash_aaa"),
             false,
         ),
         sample_file("f_name_old", "Report.pdf", 80_000_000, 190, None, false),

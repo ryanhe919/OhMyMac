@@ -16,7 +16,6 @@ public final class MockRemoteCloudService: RemoteCloudServicing, @unchecked Send
   private var reports: [RemoteCloudProvider: RemoteCloudAnalysisReport]
   private var scanErrorByProvider: [RemoteCloudProvider: String] = [:]
   private var trashFailureIDs: Set<String> = []
-  private var failDisconnect = false
   private var simulatedDelayMs: UInt64
 
   /// 初始化支持预设已连接或全部断连状态的模拟第三方云盘直连服务。
@@ -46,6 +45,17 @@ public final class MockRemoteCloudService: RemoteCloudServicing, @unchecked Send
       self.connectedProviders = []
       self.authModes = [:]
       self.reports = [:]
+    }
+  }
+
+  /// 配置指定提供方的官方预留槽位 Client ID（传 nil 表示清空官方槽位）。
+  public func setOfficialClientID(_ clientID: String?, for provider: RemoteCloudProvider) {
+    lock.withLock {
+      if let clientID, !clientID.isEmpty {
+        officialClientIDs[provider] = clientID
+      } else {
+        officialClientIDs.removeValue(forKey: provider)
+      }
     }
   }
 
@@ -144,13 +154,10 @@ public final class MockRemoteCloudService: RemoteCloudServicing, @unchecked Send
     if simulatedDelayMs > 0 {
       try await Task.sleep(for: .milliseconds(simulatedDelayMs))
     }
-    return try lock.withLock {
+    return lock.withLock {
       connectedProviders.remove(provider)
       authModes.removeValue(forKey: provider)
       reports.removeValue(forKey: provider)
-      if failDisconnect {
-        throw RemoteCloudError.networkFailure("Simulated revoke failure")
-      }
       return snapshotLocked(for: provider)
     }
   }
@@ -196,7 +203,7 @@ public final class MockRemoteCloudService: RemoteCloudServicing, @unchecked Send
 
       for item in items {
         if trashFailureIDs.contains(item.remoteID) {
-          failedCount &+= 1
+          failedCount = RemoteCloudMath.saturatingAdd(failedCount, 1)
           outcomes.append(
             RemoteCloudTrashItemOutcome(
               remoteID: item.remoteID,
@@ -207,8 +214,8 @@ public final class MockRemoteCloudService: RemoteCloudServicing, @unchecked Send
             )
           )
         } else {
-          trashedCount &+= 1
-          reclaimedBytes = reclaimedBytes &+ item.sizeBytes
+          trashedCount = RemoteCloudMath.saturatingAdd(trashedCount, 1)
+          reclaimedBytes = RemoteCloudMath.saturatingAdd(reclaimedBytes, item.sizeBytes)
           trashedIDs.insert(item.remoteID)
           outcomes.append(
             RemoteCloudTrashItemOutcome(
@@ -221,7 +228,7 @@ public final class MockRemoteCloudService: RemoteCloudServicing, @unchecked Send
         }
       }
       if !trashedIDs.isEmpty, let existing = reports[provider] {
-        reports[provider] = Self.applyTrashedIDs(trashedIDs, to: existing)
+        reports[provider] = existing.applyingTrashedRemoteIDs(trashedIDs)
       }
       return RemoteCloudTrashReport(
         provider: provider,
@@ -250,7 +257,7 @@ public final class MockRemoteCloudService: RemoteCloudServicing, @unchecked Send
         Int64(result.failedCount)
       ),
       reclaimedBytes: result.totalReclaimedBytes,
-      itemCount: result.trashedCount &+ result.failedCount,
+      itemCount: RemoteCloudMath.saturatingAdd(result.trashedCount, result.failedCount),
       status: status
     )
     _ = try? engine.recordActivity(event)
@@ -310,79 +317,6 @@ public final class MockRemoteCloudService: RemoteCloudServicing, @unchecked Send
       quota: report?.quota,
       clientConfig: config,
       lastScannedEpochSecs: report != nil ? Self.fixedEpochSecs : nil
-    )
-  }
-
-  /// 将已移入云端回收站的条目从活跃大旧与重复分组中移至回收站列表并重算统计。
-  private static func applyTrashedIDs(
-    _ trashedIDs: Set<String>,
-    to report: RemoteCloudAnalysisReport
-  ) -> RemoteCloudAnalysisReport {
-    var movedFiles: [RemoteCloudFile] = []
-    var seenMoved: Set<String> = []
-    let allActive =
-      report.largeFiles
-      + report.staleFiles
-      + report.duplicateGroups.flatMap(\.files)
-    for file in allActive
-    where trashedIDs.contains(file.remoteID) && seenMoved.insert(file.remoteID).inserted {
-      movedFiles.append(
-        RemoteCloudFile(
-          remoteID: file.remoteID,
-          provider: file.provider,
-          name: file.name,
-          pathDisplay: file.pathDisplay,
-          sizeBytes: file.sizeBytes,
-          modifiedEpochSecs: file.modifiedEpochSecs,
-          ageDays: file.ageDays,
-          contentHash: file.contentHash,
-          mimeType: file.mimeType,
-          isTrashed: true,
-          webURL: file.webURL
-        )
-      )
-    }
-    let nextLarge = report.largeFiles.filter { !trashedIDs.contains($0.remoteID) }
-    let nextStale = report.staleFiles.filter { !trashedIDs.contains($0.remoteID) }
-    let nextGroups: [RemoteCloudDuplicateGroup] = report.duplicateGroups.compactMap { group in
-      let remaining = group.files.filter { !trashedIDs.contains($0.remoteID) }
-      guard remaining.count >= 2 else { return nil }
-      let reclaimable = group.sizeBytes &* UInt64(remaining.count - 1)
-      return RemoteCloudDuplicateGroup(
-        groupID: group.groupID,
-        provider: group.provider,
-        matchKind: group.matchKind,
-        matchKey: group.matchKey,
-        sizeBytes: group.sizeBytes,
-        reclaimableBytes: reclaimable,
-        files: remaining
-      )
-    }
-    let nextTrashed = movedFiles + report.trashedFiles
-    let addedTrashBytes = movedFiles.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-    return RemoteCloudAnalysisReport(
-      provider: report.provider,
-      quota: RemoteCloudQuota(
-        provider: report.quota.provider,
-        accountEmail: report.quota.accountEmail,
-        accountDisplayName: report.quota.accountDisplayName,
-        usedBytes: report.quota.usedBytes,
-        totalBytes: report.quota.totalBytes,
-        trashBytes: report.quota.trashBytes &+ addedTrashBytes
-      ),
-      totalScannedFiles: report.totalScannedFiles,
-      totalScannedBytes: report.totalScannedBytes,
-      largeFiles: nextLarge,
-      staleFiles: nextStale,
-      duplicateGroups: nextGroups,
-      trashedFiles: nextTrashed,
-      reclaimableLargeBytes: nextLarge.reduce(UInt64(0)) { $0 &+ $1.sizeBytes },
-      reclaimableStaleBytes: nextStale.reduce(UInt64(0)) { $0 &+ $1.sizeBytes },
-      reclaimableDuplicateBytes: nextGroups.reduce(UInt64(0)) { $0 &+ $1.reclaimableBytes },
-      trashBytes: report.trashBytes &+ addedTrashBytes,
-      truncated: report.truncated,
-      warnings: report.warnings,
-      durationMs: report.durationMs
     )
   }
 

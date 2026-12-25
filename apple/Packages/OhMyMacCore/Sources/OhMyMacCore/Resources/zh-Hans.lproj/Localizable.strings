@@ -2431,6 +2431,8 @@
 "cloud.direct.error.notConnected" = "%@ 尚未授权连接，请先完成 OAuth 2.0 PKCE 登录。";
 "cloud.direct.error.refreshUnavailable" = "%@ 的访问令牌已过期且无可用刷新令牌，请重新授权连接。";
 "cloud.direct.error.redirectBlocked" = "安全护栏已阻断异常 HTTP 重定向以防止授权令牌外泄（%@）。";
+"cloud.direct.error.responseTooLarge" = "云盘接口响应体积超过安全上限（%lld MB），已中止读取。";
+"cloud.direct.error.loopbackFailed" = "本地回环 OAuth 回调监听失败：%@";
 "cloud.direct.error.httpFailure" = "云盘接口返回异常状态码 HTTP %lld：%@";
 "cloud.direct.error.keychainFailure" = "macOS 钥匙串存取 OAuth 凭证失败（状态码 %lld）。";
 "cloud.direct.activity.trashTitle" = "%@ 云端清理（%lld 项移入云端回收站）";
@@ -2454,6 +2456,7 @@
 "cloud.direct.account.needsClientID" = "需配置公开 BYO Client ID";
 "cloud.direct.action.connect" = "连接";
 "cloud.direct.action.configureBYO" = "配置 BYO";
+"cloud.direct.action.editOAuthSetup" = "配置 OAuth / BYO";
 "cloud.direct.action.scan" = "扫描";
 "cloud.direct.action.scanAll" = "扫描云端";
 "cloud.direct.action.disconnect" = "断开并吊销";
@@ -2498,11 +2501,14 @@
 "cloud.direct.setup.providerLabel" = "选择云盘提供方";
 "cloud.direct.setup.officialSlotTitle" = "官方 OAuth 凭证槽位";
 "cloud.direct.setup.officialConfigured" = "已内置官方 Client ID";
+"cloud.direct.setup.byoConfigured" = "已配置自备公开 BYO Client ID，可直接浏览器 PKCE 登录";
 "cloud.direct.setup.officialPending" = "开源/自编译版未内置，推荐使用下方 BYO 模式";
 "cloud.direct.setup.byoLabel" = "自备公开 BYO OAuth Client ID（无密钥）";
 "cloud.direct.setup.byoPlaceholder" = "粘贴公开 Client ID（勿填密钥）";
 "cloud.direct.setup.byoHint" = "仅保存非敏感公开 Client ID 至偏好设置；访问与刷新令牌始终独占加密存于 macOS 钥匙串。";
 "cloud.direct.setup.redirectLabel" = "桌面端 PKCE 回调地址（Redirect URI）";
+"cloud.direct.setup.googleLoopbackHint" = "Google Desktop OAuth 采用 RFC 8252 本地回环（授权时自动绑定 127.0.0.1 随机临时端口），无需注册自定义 URL Scheme。";
+"cloud.direct.setup.customSchemeHint" = "请将该自定义桌面回调 URI 添加至对应开发者应用的 Redirect URI 白名单中。";
 "cloud.direct.setup.copyURI" = "复制";
 "cloud.direct.setup.copied" = "已复制";
 "cloud.direct.setup.saveBYO" = "保存 BYO ID";

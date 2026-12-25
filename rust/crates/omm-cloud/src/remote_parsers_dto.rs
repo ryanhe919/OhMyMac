@@ -194,6 +194,7 @@ pub(crate) struct DropboxEntry {
     pub(crate) id: Option<String>,
     pub(crate) name: Option<String>,
     pub(crate) path_display: Option<String>,
+    pub(crate) path_lower: Option<String>,
     pub(crate) size: Option<u64>,
     pub(crate) server_modified: Option<String>,
     pub(crate) client_modified: Option<String>,
@@ -216,12 +217,12 @@ pub fn parse_rfc3339_epoch_secs(raw: &str) -> Option<i64> {
     {
         return None;
     }
-    let year: i64 = trimmed.get(0..4)?.parse().ok()?;
-    let month: u32 = trimmed.get(5..7)?.parse().ok()?;
-    let day: u32 = trimmed.get(8..10)?.parse().ok()?;
-    let hour: i64 = trimmed.get(11..13)?.parse().ok()?;
-    let minute: i64 = trimmed.get(14..16)?.parse().ok()?;
-    let second: i64 = trimmed.get(17..19)?.parse().ok()?;
+    let year: i64 = parse_strict_ascii_digits(trimmed.get(0..4)?)?;
+    let month: u32 = parse_strict_ascii_digits(trimmed.get(5..7)?)?;
+    let day: u32 = parse_strict_ascii_digits(trimmed.get(8..10)?)?;
+    let hour: i64 = parse_strict_ascii_digits(trimmed.get(11..13)?)?;
+    let minute: i64 = parse_strict_ascii_digits(trimmed.get(14..16)?)?;
+    let second: i64 = parse_strict_ascii_digits(trimmed.get(17..19)?)?;
     if !(1..=12).contains(&month)
         || day == 0
         || day > days_in_month(year, month)
@@ -282,12 +283,20 @@ fn parse_rfc3339_tz_offset(tz: &str) -> Option<i64> {
         b'-' => -1_i64,
         _ => return None,
     };
-    let hours: i64 = tz.get(1..3)?.parse().ok()?;
-    let minutes: i64 = tz.get(4..6)?.parse().ok()?;
+    let hours: i64 = parse_strict_ascii_digits(tz.get(1..3)?)?;
+    let minutes: i64 = parse_strict_ascii_digits(tz.get(4..6)?)?;
     if !(0..=23).contains(&hours) || !(0..=59).contains(&minutes) {
         return None;
     }
     Some(sign * (hours * 3600 + minutes * 60))
+}
+
+/// 严格校验切片全部由 ASCII 数字字符组成后再解析整数，拒绝前置正负号混入。
+fn parse_strict_ascii_digits<T: std::str::FromStr>(raw: &str) -> Option<T> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
 }
 
 /// 返回公历指定年份和月份的天数（含闰年规则）。

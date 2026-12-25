@@ -41,6 +41,9 @@ public struct RemoteCloudDirectView: View {
               let target = RemoteCloudProviderFilter.from(provider)
               store.providerFilter = store.providerFilter == target ? .all : target
             },
+            onConnectDirect: { provider in
+              Task { await store.connect(provider: provider) }
+            },
             onConnectOrSetup: { provider in
               store.openOAuthSetup(for: provider)
             },
@@ -81,6 +84,9 @@ public struct RemoteCloudDirectView: View {
         },
         onConnect: { target in
           Task { await store.connect(provider: target) }
+        },
+        onProviderChanged: {
+          store.clearSheetError()
         },
         onClose: {
           store.closeOAuthSetup()
@@ -161,7 +167,7 @@ public struct RemoteCloudDirectView: View {
         value: CloudFormatting.formatBytes(store.totalCloudUsedBytes),
         subtitle: L10n.tr(
           "cloud.direct.metric.cloudUsedSub",
-          Int64(store.connectedAccounts.count)
+          Int64(store.scopedConnectedAccounts.count)
         ),
         systemImage: "cloud.fill",
         tint: Theme.accentBlue
@@ -213,11 +219,12 @@ public struct RemoteCloudDirectView: View {
         ScrollView(.horizontal, showsIndicators: false) {
           tabsBar
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
         HStack(spacing: 8) {
           providerFilterMenu
           searchField
+            .frame(minWidth: 0, maxWidth: .infinity)
         }
 
         if store.selectedTab != .cloudTrash {
@@ -229,6 +236,7 @@ public struct RemoteCloudDirectView: View {
           Spacer(minLength: 6)
           providerFilterMenu
           searchField
+            .frame(minWidth: 180, maxWidth: 260)
         }
         if store.selectedTab != .cloudTrash {
           actionsRow
@@ -266,7 +274,6 @@ public struct RemoteCloudDirectView: View {
       text: $store.searchText,
       prompt: L10n.tr("cloud.direct.search.placeholder")
     )
-    .frame(minWidth: layout.narrow ? 140 : 180, maxWidth: 260)
   }
 
   private var actionsRow: some View {

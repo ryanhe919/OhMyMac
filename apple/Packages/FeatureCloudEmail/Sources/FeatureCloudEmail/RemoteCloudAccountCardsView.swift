@@ -14,6 +14,7 @@ struct RemoteCloudAccountCardsView: View {
   let connectingProvider: RemoteCloudProvider?
   let isLocked: Bool
   let onSelectProvider: (RemoteCloudProvider) -> Void
+  let onConnectDirect: (RemoteCloudProvider) -> Void
   let onConnectOrSetup: (RemoteCloudProvider) -> Void
   let onScanProvider: (RemoteCloudProvider) -> Void
   let onDisconnectProvider: (RemoteCloudProvider) -> Void
@@ -170,7 +171,7 @@ struct RemoteCloudAccountCardsView: View {
 
       GlassBubbleButton(
         L10n.tr("cloud.direct.action.disconnect"),
-        systemImage: "link.badge.plus",
+        systemImage: "person.crop.circle.badge.xmark",
         tint: Theme.dangerCoral,
         isDisabled: isLocked || isProviderScanning
       ) {
@@ -208,9 +209,24 @@ struct RemoteCloudAccountCardsView: View {
           isSpinning: isConnecting,
           isDisabled: isLocked || isConnecting
         ) {
-          onConnectOrSetup(account.provider)
+          if isReady {
+            onConnectDirect(account.provider)
+          } else {
+            onConnectOrSetup(account.provider)
+          }
         }
         .fixedSize()
+
+        if isReady {
+          MacIconButton(
+            L10n.tr("cloud.direct.action.editOAuthSetup"),
+            symbol: "key.fill",
+            style: .quiet
+          ) {
+            onConnectOrSetup(account.provider)
+          }
+          .disabled(isLocked || isConnecting)
+        }
 
         Spacer(minLength: 0)
       }

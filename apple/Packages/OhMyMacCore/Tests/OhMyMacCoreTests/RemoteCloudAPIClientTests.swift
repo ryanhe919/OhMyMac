@@ -1,12 +1,14 @@
-// 验证 RemoteCloudAPIClient 与真实 Rust UniFFI 引擎在三大云盘的 BYO 配置、分页扫描与可逆清理契约。
+// 验证 RemoteCloudAPIClient 与真实 Rust UniFFI 引擎在三大云盘的 BYO 配置、分页扫描、缓存同步与截断传播契约。
 
 import Foundation
 import Testing
 
 @testable import OhMyMacCore
 
-/// 支持按路由响应队列返回多页模拟数据的单元测试 HTTP 传输替身。
+/// 支持记录全部出站请求并按路由返回模拟数据的单元测试 HTTP 传输替身。
 private final class APITestHTTPTransport: CloudHTTPTransporting, @unchecked Sendable {
+  private let lock = NSLock()
+  private var recordedRequests: [URLRequest] = []
   private let handler: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
   /// 初始化按请求路由的模拟 HTTP 传输。
@@ -14,9 +16,15 @@ private final class APITestHTTPTransport: CloudHTTPTransporting, @unchecked Send
     self.handler = handler
   }
 
-  /// 转发请求给路由处理器并返回模拟响应。
+  /// 记录请求并转发给路由处理器返回模拟响应。
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-    try await handler(request)
+    lock.withLock { recordedRequests.append(request) }
+    return try await handler(request)
+  }
+
+  /// 返回已捕获的全部出站 HTTP 请求列表。
+  func requests() -> [URLRequest] {
+    lock.withLock { recordedRequests }
   }
 }
 
@@ -55,6 +63,7 @@ struct RemoteCloudAPIClientTests {
     let initialGD = store.status(for: .googleDrive)
     #expect(initialGD.effectiveMode == .official)
     #expect(initialGD.effectiveClientID == "official-gdrive-01.apps.googleusercontent.com")
+    #expect(initialGD.redirectURI == "http://127.0.0.1/oauth/callback")
 
     let initialOD = store.status(for: .oneDrive)
     #expect(initialOD.effectiveMode == .unconfigured)
@@ -79,9 +88,11 @@ struct RemoteCloudAPIClientTests {
     #expect(rejectedSecret)
   }
 
-  /// 验证 Google Drive 多页拉取经由真实 Rust 核心解析并准确输出大旧、重复与回收站分组报告。
-  @Test("Google Drive multi-page scan parses via Rust engine and orders duplicates newest-first")
-  func googleDriveMultiPageScanViaRustEngine() async throws {
+  /// 验证 Google Drive 扫描携带所有者过滤与 1000 分页，且 trashItems 立即同步更新内存报告与配额缓存。
+  @Test(
+    "Google Drive scan uses owner filter and trashItems immediately updates cachedReport and quota"
+  )
+  func googleDriveScanThenTrashUpdatesCachedReportImmediately() async throws {
     let engine = try RustOhMyMacEngine(inMemory: true)
     let credStore = InMemoryCloudOAuthCredentialStore(
       initialRecords: [
@@ -97,6 +108,9 @@ struct RemoteCloudAPIClientTests {
     let transport = APITestHTTPTransport { req in
       let url = try #require(req.url)
       let abs = url.absoluteString
+      if req.httpMethod == "PATCH" {
+        return (Data("{}".utf8), try makeTestHTTPResponse(url: url, statusCode: 200))
+      }
       if abs.contains("/drive/v3/about") {
         let json =
           #"{"user":{"emailAddress":"drive@example.com","displayName":"Drive Owner"},"storageQuota":{"usage":"900000000","limit":"15000000000","usageInDriveTrash":"50000000"}}"#
@@ -128,11 +142,82 @@ struct RemoteCloudAPIClientTests {
     #expect(report.duplicateGroups.count == 1)
     #expect(report.duplicateGroups[0].files.first?.remoteID == "gd_2")
     #expect(report.trashedFiles.count == 1)
-    #expect(client.cachedReport(for: .googleDrive)?.totalScannedFiles == 3)
+
+    let listReq = try #require(
+      transport.requests().first { $0.url?.path.contains("/drive/v3/files") == true }
+    )
+    let queryItems =
+      URLComponents(url: try #require(listReq.url), resolvingAgainstBaseURL: false)?.queryItems
+      ?? []
+    #expect(queryItems.first(where: { $0.name == "q" })?.value == "'me' in owners")
+    #expect(queryItems.first(where: { $0.name == "pageSize" })?.value == "1000")
+
+    let oldDup = try #require(report.duplicateGroups[0].redundantFiles.first)
+    let trashResult = try await client.trashItems([oldDup], provider: .googleDrive)
+    #expect(trashResult.trashedCount == 1)
+    #expect(trashResult.failedCount == 0)
+
+    let updatedCache = try #require(client.cachedReport(for: .googleDrive))
+    #expect(!updatedCache.largeFiles.contains { $0.remoteID == oldDup.remoteID })
+    #expect(!updatedCache.staleFiles.contains { $0.remoteID == oldDup.remoteID })
+    #expect(updatedCache.duplicateGroups.isEmpty)
+    #expect(updatedCache.trashedFiles.contains { $0.remoteID == oldDup.remoteID && $0.isTrashed })
+    #expect(updatedCache.trashBytes == 200_000_000)
+    #expect(updatedCache.quota.trashBytes == 200_000_000)
   }
 
-  /// 验证 Dropbox 双配额接口聚合与 list_folder/continue 翻页扫描经由真实 Rust 核心正确分析。
-  @Test("Dropbox dual quota endpoints and paginated list_folder parse cleanly via Rust engine")
+  /// 验证 OneDrive 缺失邮箱自动回退 /v1.0/me 补全，且命中分页上限时准确传播 truncated 标记与告警。
+  @Test("OneDrive falls back to /v1.0/me for missing email and propagates pagination truncation")
+  func oneDriveFallbackProfileAndPaginationTruncation() async throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
+    let credStore = InMemoryCloudOAuthCredentialStore(
+      initialRecords: [
+        .oneDrive: CloudOAuthCredentialRecord(
+          accessToken: "eyJ_unit_od_tok",
+          refreshToken: "od_unit_ref",
+          expiresAtEpochSecs: 2_000_000_000,
+          authMode: .byo,
+          clientID: "12345678-1234-1234-1234-1234567890ab"
+        )
+      ]
+    )
+    let transport = APITestHTTPTransport { req in
+      let url = try #require(req.url)
+      let abs = url.absoluteString
+      if abs.contains("/v1.0/me/drive?") {
+        let json =
+          #"{"owner":{"user":{"displayName":"Consumer Owner"}},"quota":{"used":500,"total":1000,"deleted":0}}"#
+        return (Data(json.utf8), try makeTestHTTPResponse(url: url, statusCode: 200))
+      }
+      if abs.contains("/v1.0/me?") {
+        let json = #"{"mail":"consumer@outlook.com","displayName":"Consumer Owner"}"#
+        return (Data(json.utf8), try makeTestHTTPResponse(url: url, statusCode: 200))
+      }
+      let page =
+        "{\"@odata.nextLink\":\"https://graph.microsoft.com/v1.0/me/drive/root/delta?token=more\",\"value\":[{\"id\":\"od_1\",\"name\":\"A.zip\",\"size\":120000000,\"lastModifiedDateTime\":\"2024-01-01T00:00:00Z\",\"file\":{\"hashes\":{\"quickXorHash\":\"CaseSens==\"}}}]}"
+      return (Data(page.utf8), try makeTestHTTPResponse(url: url, statusCode: 200))
+    }
+    let client = RemoteCloudAPIClient(
+      engine: engine,
+      credentialStore: credStore,
+      configStore: CloudOAuthClientConfigStore(engine: engine, infoDictionary: [:]),
+      transport: transport,
+      nowProvider: { 1_766_550_000 }
+    )
+    let config = RemoteCloudScanConfig(maxItems: 1)
+    let report = try await client.scanProvider(.oneDrive, config: config)
+    #expect(report.quota.accountEmail == "consumer@outlook.com")
+    #expect(report.truncated)
+    #expect(!report.warnings.isEmpty)
+    #expect(
+      transport.requests().contains {
+        $0.url?.absoluteString.contains("$top=500") == true
+      }
+    )
+  }
+
+  /// 验证 Dropbox 发送 include_deleted 与 limit=500、结构化组合配额并正确解析无 id 的已删条目。
+  @Test("Dropbox sends include_deleted, parses DeletedMetadata, and structures quota envelope")
   func dropboxQuotaAndPaginatedScan() async throws {
     let engine = try RustOhMyMacEngine(inMemory: true)
     let credStore = InMemoryCloudOAuthCredentialStore(
@@ -159,7 +244,7 @@ struct RemoteCloudAPIClientTests {
       }
       if abs.hasSuffix("/list_folder/continue") {
         let json =
-          #"{"entries":[{"tag_ignored":true,".tag":"file","id":"id:dbx_2","name":"Stem_B.wav","path_display":"/Mix/Stem_B.wav","size":120000000,"server_modified":"2025-11-01T00:00:00Z","content_hash":"dbx_h1"}],"has_more":false}"#
+          #"{"entries":[{".tag":"file","id":"id:dbx_2","name":"Stem_B.wav","path_display":"/Mix/Stem_B.wav","size":120000000,"server_modified":"2025-11-01T00:00:00Z","content_hash":"dbx_h1"},{".tag":"deleted","name":"Removed.zip","path_display":"/Archive/Removed.zip","path_lower":"/archive/removed.zip"}],"has_more":false}"#
         return (Data(json.utf8), try makeTestHTTPResponse(url: url, statusCode: 200))
       }
       let json =
@@ -180,5 +265,14 @@ struct RemoteCloudAPIClientTests {
     #expect(report.duplicateGroups.count == 1)
     #expect(report.duplicateGroups[0].matchKind == .contentHash)
     #expect(report.duplicateGroups[0].files.first?.remoteID == "id:dbx_2")
+    #expect(report.trashedFiles.count == 1)
+    #expect(report.trashedFiles[0].remoteID == "/Archive/Removed.zip")
+
+    let listReq = try #require(
+      transport.requests().first { $0.url?.path.hasSuffix("/list_folder") == true }
+    )
+    let reqBody = String(data: listReq.httpBody ?? Data(), encoding: .utf8) ?? ""
+    #expect(reqBody.contains("\"include_deleted\":true"))
+    #expect(reqBody.contains("\"limit\":500"))
   }
 }

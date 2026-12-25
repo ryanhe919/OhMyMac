@@ -1,153 +1,57 @@
-// 实现纯客户端 OAuth 2.0 PKCE (S256) 授权、无重定向安全传输、令牌自动刷新与吊销清理。
+// 实现纯客户端 OAuth 2.0 PKCE (S256) 授权、回调强校验、刷新合并、吊销与 Keychain 持久化。
 
-import AppKit
-import AuthenticationServices
 import CryptoKit
 import Foundation
 import Security
 
-/// 抽象第三方云盘 OAuth 与 REST API 请求所使用的底层 HTTP 安全传输通道。
-public protocol CloudHTTPTransporting: Sendable {
-  /// 发送已通过白名单校验的 HTTPS 请求并返回原始响应数据与 HTTP 响应头。
-  func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
-}
+/// 按云盘提供方合并并发刷新请求，避免多个并行接口同时使用轮换型 refresh_token 导致令牌失效。
+private actor TokenRefreshCoalescer {
+  private var inFlight: [RemoteCloudProvider: Task<String, any Error>] = [:]
 
-/// 拦截并拒绝一切 HTTP 3xx 自动重定向的 URLSession 任务代理，防止携带 Authorization 头泄露至外部主机。
-private final class RedirectBlockingSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-  /// 始终拒绝跟随 HTTP 重定向以便调用方识别 3xx 状态并按安全策略阻断。
-  func urlSession(
-    _ session: URLSession,
-    task: URLSessionTask,
-    willPerformHTTPRedirection response: HTTPURLResponse,
-    newRequest request: URLRequest,
-    completionHandler: @escaping @Sendable (URLRequest?) -> Void
-  ) {
-    completionHandler(nil)
-  }
-}
-
-/// 基于无缓存无 Cookie 临时 URLSession 与重定向阻断代理的生产级安全 HTTPS 传输实现。
-public final class RedirectBlockingCloudHTTPTransport: CloudHTTPTransporting, Sendable {
-  public static let defaultRequestTimeoutSeconds: TimeInterval = 30  // 单次云盘 HTTPS 请求超时秒数
-  private static let resourceTimeoutSeconds: TimeInterval = 60  // 单次云盘资源传输超时秒数
-
-  private let session: URLSession
-  private let delegate: RedirectBlockingSessionDelegate
-
-  /// 创建启用零缓存、零 Cookie 与零重定向跟随策略的安全传输实例。
-  public init(timeoutInterval: TimeInterval = defaultRequestTimeoutSeconds) {
-    let config = URLSessionConfiguration.ephemeral
-    config.urlCache = nil
-    config.httpCookieStorage = nil
-    config.httpShouldSetCookies = false
-    config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-    config.timeoutIntervalForRequest = timeoutInterval
-    config.timeoutIntervalForResource = Self.resourceTimeoutSeconds
-    config.waitsForConnectivity = false
-    let blockingDelegate = RedirectBlockingSessionDelegate()
-    self.delegate = blockingDelegate
-    self.session = URLSession(configuration: config, delegate: blockingDelegate, delegateQueue: nil)
-  }
-
-  /// 执行 HTTPS 请求并在收到任何 3xx 重定向响应时直接失败以防止凭据转发泄露。
-  public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-    let data: Data
-    let response: URLResponse
-    do {
-      (data, response) = try await session.data(for: request)
-    } catch {
-      throw RemoteCloudError.networkFailure(CloudTokenRedactor.redactedError(error))
+  /// 复用同提供方已在途的令牌刷新任务，若无在途任务则发起单次刷新并共享结果。
+  func coalesce(
+    for provider: RemoteCloudProvider,
+    operation: @escaping @Sendable () async throws -> String
+  ) async throws -> String {
+    if let existing = inFlight[provider] {
+      return try await existing.value
     }
-    guard let http = response as? HTTPURLResponse else {
-      throw RemoteCloudError.invalidResponse("Non-HTTP response received from cloud provider")
+    let task = Task { try await operation() }
+    inFlight[provider] = task
+    defer {
+      inFlight.removeValue(forKey: provider)
     }
-    if (300..<400).contains(http.statusCode) {
-      let location = http.value(forHTTPHeaderField: "Location") ?? "unknown"
-      throw RemoteCloudError.redirectBlocked("HTTP \(http.statusCode) -> \(location)")
-    }
-    return (data, http)
+    return try await task.value
   }
 }
 
-/// 抽象系统浏览器 OAuth 2.0 交互式授权会话启动能力，便于安全与单元测试注入可控回调。
-public protocol CloudOAuthWebAuthenticating: Sendable {
-  /// 拉起临时隐私浏览器会话完成用户登录并返回自定义回调协议 URL。
-  func authenticate(url: URL, callbackScheme: String) async throws -> URL
-}
-
-/// 为 macOS `ASWebAuthenticationSession` 提供主窗口锚点的呈现上下文代理。
-@MainActor
-private final class MacWebAuthPresentationAnchor: NSObject,
-  ASWebAuthenticationPresentationContextProviding
-{
-  /// 返回当前活跃主窗口或兜底空窗口作为系统授权弹层锚点。
-  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-    NSApplication.shared.keyWindow
-      ?? NSApplication.shared.mainWindow
-      ?? NSApplication.shared.windows.first
-      ?? ASPresentationAnchor()
-  }
-}
-
-/// 基于 Apple `ASWebAuthenticationSession` 且强制开启临时隐私会话的生产级授权启动器。
-public final class ASWebAuthenticationSessionLauncher: CloudOAuthWebAuthenticating, Sendable {
-  /// 初始化系统浏览器 OAuth 授权启动器。
-  public init() {}
-
-  /// 在主线程启动开启 `prefersEphemeralWebBrowserSession` 的系统 OAuth 授权会话。
-  @MainActor
-  public func authenticate(url: URL, callbackScheme: String) async throws -> URL {
-    try await withCheckedThrowingContinuation { continuation in
-      let anchor = MacWebAuthPresentationAnchor()
-      let session = ASWebAuthenticationSession(
-        url: url,
-        callbackURLScheme: callbackScheme
-      ) { callbackURL, error in
-        _ = anchor
-        if let callbackURL {
-          continuation.resume(returning: callbackURL)
-          return
-        }
-        if let authError = error as? ASWebAuthenticationSessionError,
-          authError.code == .canceledLogin
-        {
-          continuation.resume(throwing: RemoteCloudError.authorizationCancelled)
-          return
-        }
-        let message = error.map { CloudTokenRedactor.redactedError($0) } ?? "Authorization failed"
-        continuation.resume(throwing: RemoteCloudError.authorizationDenied(message))
-      }
-      session.presentationContextProvider = anchor
-      session.prefersEphemeralWebBrowserSession = true
-      if !session.start() {
-        continuation.resume(
-          throwing: RemoteCloudError.authorizationDenied("Failed to launch authentication session"))
-      }
-    }
-  }
-}
-
-/// 编排第三方云盘纯客户端 OAuth 2.0 PKCE S256 授权、令牌刷新、吊销与 Keychain 独占持久化。
+/// 编排第三方云盘纯客户端 OAuth 2.0 PKCE S256 授权、令牌刷新合并、吊销与 Keychain 独占持久化。
 public final class CloudOAuthPKCEClient: Sendable {
   private static let pkceRandomByteCount = 32  // PKCE verifier 与 CSRF state 随机熵字节数
   private static let tokenExpiryMarginSecs: Int64 = 60  // 访问令牌提前触发静默刷新的到期安全余量（秒）
   private static let defaultTokenTTLSecs: Int64 = 3600  // 提供方未返回 expires_in 时的默认有效期（秒）
-  private static let customCallbackScheme = "ohmymac"  // 桌面端自定义 OAuth 回调协议头
+  private static let loopbackTimeoutSeconds: TimeInterval = 120  // Google 本地回环回调监听超时秒数
+  private static let customCallbackScheme = "ohmymac"  // OneDrive 与 Dropbox 自定义 OAuth 回调协议头
 
   private let engine: any OhMyMacEngineProtocol
   private let credentialStore: any CloudOAuthCredentialStoring
   private let configStore: CloudOAuthClientConfigStore
   private let transport: any CloudHTTPTransporting
   private let webAuthenticator: any CloudOAuthWebAuthenticating
+  private let loopbackListener: any CloudOAuthLoopbackListening
+  private let externalURLOpener: any CloudOAuthExternalURLOpening
   private let nowProvider: @Sendable () -> Int64
+  private let refreshCoalescer = TokenRefreshCoalescer()
 
-  /// 初始化 OAuth 2.0 PKCE 客户端，支持注入引擎、Keychain 存储、HTTP 传输与浏览器会话替身。
+  /// 初始化 OAuth 2.0 PKCE 客户端，支持注入引擎、Keychain、HTTP 传输与回环/浏览器替身。
   public init(
     engine: any OhMyMacEngineProtocol,
     credentialStore: any CloudOAuthCredentialStoring = KeychainCloudOAuthStore(),
     configStore: CloudOAuthClientConfigStore? = nil,
     transport: any CloudHTTPTransporting = RedirectBlockingCloudHTTPTransport(),
     webAuthenticator: any CloudOAuthWebAuthenticating = ASWebAuthenticationSessionLauncher(),
+    loopbackListener: any CloudOAuthLoopbackListening = POSIXLoopbackOAuthListener(),
+    externalURLOpener: any CloudOAuthExternalURLOpening = WorkspaceExternalURLOpener(),
     nowProvider: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
   ) {
     self.engine = engine
@@ -155,6 +59,8 @@ public final class CloudOAuthPKCEClient: Sendable {
     self.configStore = configStore ?? CloudOAuthClientConfigStore(engine: engine)
     self.transport = transport
     self.webAuthenticator = webAuthenticator
+    self.loopbackListener = loopbackListener
+    self.externalURLOpener = externalURLOpener
     self.nowProvider = nowProvider
   }
 
@@ -188,20 +94,25 @@ public final class CloudOAuthPKCEClient: Sendable {
     return diff == 0
   }
 
-  /// 构造并通过 Rust SSRF 白名单校验指定提供方的 OAuth 2.0 PKCE S256 授权地址。
+  /// 构造并通过 Rust SSRF 白名单与回调地址约束校验的 OAuth 2.0 PKCE S256 授权地址。
   public func buildAuthorizationURL(
     provider: RemoteCloudProvider,
     clientID: String,
     codeChallenge: String,
-    state: String
+    state: String,
+    redirectURI: String? = nil
   ) throws -> URL {
     let descriptor = engine.remoteCloudOAuthDescriptor(provider: provider)
+    let validatedRedirect = try validateRedirectURI(
+      provider: provider,
+      rawURI: redirectURI ?? descriptor.redirectURI
+    )
     guard var components = URLComponents(string: descriptor.authorizeEndpoint) else {
       throw RemoteCloudError.invalidEndpointURL("Invalid authorize endpoint")
     }
     var queryItems: [URLQueryItem] = [
       URLQueryItem(name: "client_id", value: clientID),
-      URLQueryItem(name: "redirect_uri", value: descriptor.redirectURI),
+      URLQueryItem(name: "redirect_uri", value: validatedRedirect),
       URLQueryItem(name: "response_type", value: "code"),
       URLQueryItem(name: "scope", value: descriptor.defaultScopes.joined(separator: " ")),
       URLQueryItem(name: "code_challenge", value: codeChallenge),
@@ -225,59 +136,67 @@ public final class CloudOAuthPKCEClient: Sendable {
     return finalURL
   }
 
-  /// 发起完整 OAuth 2.0 PKCE 浏览器授权、常数时间 state 校验、换取令牌并独占写入 Keychain。
+  /// 发起完整 OAuth 2.0 PKCE 授权（Google 使用 RFC 8252 本地回环，OneDrive/Dropbox 使用系统会话）。
   public func connect(provider: RemoteCloudProvider) async throws -> CloudOAuthCredentialRecord {
     let status = configStore.status(for: provider)
     guard let clientID = status.effectiveClientID, status.effectiveMode != .unconfigured else {
       throw RemoteCloudError.clientIDNotConfigured(provider)
     }
     let verifier = try Self.generateCodeVerifier()
+    try validatePKCEVerifier(verifier)
     let challenge = Self.codeChallengeS256(for: verifier)
     let state = try Self.generateState()
-    let authURL = try buildAuthorizationURL(
+
+    let (callbackURL, redirectURI) = try await acquireCallbackURL(
       provider: provider,
       clientID: clientID,
       codeChallenge: challenge,
       state: state
     )
-    let callbackURL = try await webAuthenticator.authenticate(
-      url: authURL,
-      callbackScheme: Self.customCallbackScheme
-    )
     let authCode = try extractValidatedAuthorizationCode(
       from: callbackURL,
-      expectedState: state
+      expectedState: state,
+      expectedRedirectURI: redirectURI
     )
-    let record = try await exchangeAuthorizationCode(
+    let exchangeInput = TokenExchangeInput(
       provider: provider,
       clientID: clientID,
       authMode: status.effectiveMode,
       code: authCode,
-      codeVerifier: verifier
+      codeVerifier: verifier,
+      redirectURI: redirectURI
     )
+    let record = try await exchangeAuthorizationCode(exchangeInput)
     try credentialStore.save(record, for: provider)
     return record
   }
 
-  /// 返回指定提供方当前有效的访问令牌，若临近过期则自动使用 refresh_token 刷新并轮换写回 Keychain。
+  /// 返回有效访问令牌；临近过期时通过按提供方合并的协程单次刷新并原子轮换写回 Keychain。
   public func validAccessToken(for provider: RemoteCloudProvider) async throws -> String {
     guard let record = try credentialStore.load(for: provider) else {
       throw RemoteCloudError.notConnected(provider)
     }
-    let now = nowProvider()
-    if record.expiresAtEpochSecs > now + Self.tokenExpiryMarginSecs {
+    if record.expiresAtEpochSecs > nowProvider() + Self.tokenExpiryMarginSecs {
       return record.accessToken
     }
-    guard let refreshToken = record.refreshToken, !refreshToken.isEmpty else {
-      throw RemoteCloudError.tokenRefreshUnavailable(provider)
+    return try await refreshCoalescer.coalesce(for: provider) { [self] in
+      guard let latest = try credentialStore.load(for: provider) else {
+        throw RemoteCloudError.notConnected(provider)
+      }
+      if latest.expiresAtEpochSecs > nowProvider() + Self.tokenExpiryMarginSecs {
+        return latest.accessToken
+      }
+      guard let refreshToken = latest.refreshToken, !refreshToken.isEmpty else {
+        throw RemoteCloudError.tokenRefreshUnavailable(provider)
+      }
+      let refreshed = try await refreshAccessToken(
+        provider: provider,
+        existing: latest,
+        refreshToken: refreshToken
+      )
+      try credentialStore.save(refreshed, for: provider)
+      return refreshed.accessToken
     }
-    let refreshed = try await refreshAccessToken(
-      provider: provider,
-      existing: record,
-      refreshToken: refreshToken
-    )
-    try credentialStore.save(refreshed, for: provider)
-    return refreshed.accessToken
   }
 
   /// 尽力向提供方官方端点发起令牌吊销，并在任何网络或错误场景下无条件立即删除本地 Keychain 凭证。
@@ -289,54 +208,110 @@ public final class CloudOAuthPKCEClient: Sendable {
     try credentialStore.delete(for: provider)
   }
 
-  /// 从回调 URL 严格校验 CSRF state 与错误码并提取一次性授权码。
-  private func extractValidatedAuthorizationCode(
+  /// 根据提供方类型选择本地回环监听器或系统隐私浏览器会话完成交互授权并返回回调链接与绑定 URI。
+  private func acquireCallbackURL(
+    provider: RemoteCloudProvider,
+    clientID: String,
+    codeChallenge: String,
+    state: String
+  ) async throws -> (URL, String) {
+    if provider == .googleDrive {
+      let session = try loopbackListener.startSession(timeoutSeconds: Self.loopbackTimeoutSeconds)
+      defer { session.close() }
+      let redirectURI = try validateRedirectURI(provider: provider, rawURI: session.redirectURI)
+      let authURL = try buildAuthorizationURL(
+        provider: provider,
+        clientID: clientID,
+        codeChallenge: codeChallenge,
+        state: state,
+        redirectURI: redirectURI
+      )
+      let opened = await MainActor.run { externalURLOpener.open(authURL) }
+      guard opened else {
+        throw RemoteCloudError.authorizationDenied(
+          "Failed to open default browser for Google OAuth"
+        )
+      }
+      let callbackURL = try await session.waitForCallbackURL()
+      return (callbackURL, redirectURI)
+    }
+
+    let descriptor = engine.remoteCloudOAuthDescriptor(provider: provider)
+    let redirectURI = try validateRedirectURI(provider: provider, rawURI: descriptor.redirectURI)
+    let authURL = try buildAuthorizationURL(
+      provider: provider,
+      clientID: clientID,
+      codeChallenge: codeChallenge,
+      state: state,
+      redirectURI: redirectURI
+    )
+    let callbackURL = try await webAuthenticator.authenticate(
+      url: authURL,
+      callbackScheme: Self.customCallbackScheme
+    )
+    return (callbackURL, redirectURI)
+  }
+
+  /// 严格比对回调 URI 的 scheme/host/port/path、拒绝重复 state/code 并提取一次性授权码。
+  func extractValidatedAuthorizationCode(
     from callbackURL: URL,
-    expectedState: String
+    expectedState: String,
+    expectedRedirectURI: String
   ) throws -> String {
-    guard let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false) else {
+    guard
+      let actual = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
+      let expected = URLComponents(string: expectedRedirectURI),
+      actual.user == nil,
+      actual.password == nil,
+      (actual.fragment ?? "").isEmpty,
+      actual.scheme?.lowercased() == expected.scheme?.lowercased(),
+      actual.host?.lowercased() == expected.host?.lowercased(),
+      actual.port == expected.port,
+      actual.path == expected.path
+    else {
       throw RemoteCloudError.invalidCallbackState
     }
-    let items = components.queryItems ?? []
-    let returnedState = items.first(where: { $0.name == "state" })?.value ?? ""
-    guard Self.constantTimeEquals(returnedState, expectedState) else {
+
+    let items = actual.queryItems ?? []
+    let stateValues = items.filter { $0.name == "state" }.compactMap(\.value)
+    guard stateValues.count == 1, Self.constantTimeEquals(stateValues[0], expectedState) else {
       throw RemoteCloudError.invalidCallbackState
     }
+
     if let oauthError = items.first(where: { $0.name == "error" })?.value, !oauthError.isEmpty {
       let desc = items.first(where: { $0.name == "error_description" })?.value
       let combined = desc.map { "\(oauthError): \($0)" } ?? oauthError
       throw RemoteCloudError.authorizationDenied(CloudTokenRedactor.redact(combined))
     }
-    guard let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
-      throw RemoteCloudError.authorizationDenied("Missing OAuth authorization code")
+
+    let codeValues = items.filter { $0.name == "code" }.compactMap(\.value)
+    guard codeValues.count == 1, !codeValues[0].isEmpty else {
+      throw RemoteCloudError.authorizationDenied("Missing or duplicate OAuth authorization code")
     }
-    return code
+    return codeValues[0]
   }
 
-  /// 向官方令牌端点提交授权码与 PKCE code_verifier 以换取访问与刷新令牌。
+  /// 向官方令牌端点提交授权码、PKCE code_verifier 与完全一致的 redirect_uri 换取访问与刷新令牌。
   private func exchangeAuthorizationCode(
-    provider: RemoteCloudProvider,
-    clientID: String,
-    authMode: RemoteCloudAuthMode,
-    code: String,
-    codeVerifier: String
+    _ input: TokenExchangeInput
   ) async throws -> CloudOAuthCredentialRecord {
-    let descriptor = engine.remoteCloudOAuthDescriptor(provider: provider)
-    let validatedURL = try validateEndpoint(provider: provider, rawURL: descriptor.tokenEndpoint)
+    let descriptor = engine.remoteCloudOAuthDescriptor(provider: input.provider)
+    let validatedURL = try validateEndpoint(
+      provider: input.provider, rawURL: descriptor.tokenEndpoint)
     guard let endpointURL = URL(string: validatedURL) else {
       throw RemoteCloudError.invalidEndpointURL("Invalid token endpoint")
     }
     let bodyParams: [(String, String)] = [
       ("grant_type", "authorization_code"),
-      ("client_id", clientID),
-      ("code", code),
-      ("code_verifier", codeVerifier),
-      ("redirect_uri", descriptor.redirectURI),
+      ("client_id", input.clientID),
+      ("code", input.code),
+      ("code_verifier", input.codeVerifier),
+      ("redirect_uri", input.redirectURI),
     ]
     let response = try await sendTokenFormRequest(
       url: endpointURL,
       params: bodyParams,
-      secrets: [code, codeVerifier]
+      secrets: [input.code, input.codeVerifier]
     )
     return CloudOAuthCredentialRecord(
       accessToken: response.accessToken,
@@ -345,8 +320,8 @@ public final class CloudOAuthPKCEClient: Sendable {
         + Int64(response.expiresIn ?? Int(Self.defaultTokenTTLSecs)),
       tokenType: response.tokenType ?? "Bearer",
       scope: response.scope,
-      authMode: authMode,
-      clientID: clientID
+      authMode: input.authMode,
+      clientID: input.clientID
     )
   }
 
@@ -457,6 +432,34 @@ public final class CloudOAuthPKCEClient: Sendable {
     }
   }
 
+  /// 经由 Rust 核心校验指定提供方的 OAuth 回调地址。
+  private func validateRedirectURI(
+    provider: RemoteCloudProvider,
+    rawURI: String
+  ) throws -> String {
+    do {
+      return try engine.validateRemoteCloudRedirectURI(provider: provider, rawURI: rawURI)
+    } catch {
+      throw RemoteCloudError.invalidEndpointURL(CloudTokenRedactor.redactedError(error))
+    }
+  }
+
+  /// 经由 Rust 核心校验 PKCE code_verifier 满足 RFC 7636 熵长与字符集要求。
+  private func validatePKCEVerifier(_ verifier: String) throws {
+    do {
+      let ok = try engine.validateRemoteCloudPKCEVerifier(verifier)
+      guard ok else {
+        throw RemoteCloudError.invalidResponse("PKCE verifier failed RFC 7636 validation")
+      }
+    } catch let err as RemoteCloudError {
+      throw err
+    } catch {
+      throw RemoteCloudError.invalidResponse(
+        CloudTokenRedactor.redactedError(error, extraSecrets: [verifier])
+      )
+    }
+  }
+
   /// 将表单键值对按 RFC 3986 编码为 `application/x-www-form-urlencoded` 字节流。
   private func formEncodedBody(_ params: [(String, String)]) -> Data {
     var allowed = CharacterSet.alphanumerics
@@ -486,6 +489,16 @@ public final class CloudOAuthPKCEClient: Sendable {
       .replacingOccurrences(of: "/", with: "_")
       .replacingOccurrences(of: "=", with: "")
   }
+}
+
+/// 封装授权码换取令牌所需的紧凑参数结构以保持函数签名简洁。
+private struct TokenExchangeInput {
+  let provider: RemoteCloudProvider
+  let clientID: String
+  let authMode: RemoteCloudAuthMode
+  let code: String
+  let codeVerifier: String
+  let redirectURI: String
 }
 
 /// 解析 OAuth 2.0 令牌端点返回的 JSON 令牌载荷。

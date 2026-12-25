@@ -30,8 +30,16 @@ public struct CloudCleanupDashboardView: View {
       }
     }
     .onAppear {
+      store.remoteStore.loadIfNeeded()
       if store.workspaceMode == .localDrives {
         store.loadIfNeeded()
+      }
+    }
+    .onChange(of: store.workspaceMode) { _, mode in
+      if mode == .localDrives {
+        store.loadIfNeeded()
+      } else {
+        store.remoteStore.loadIfNeeded()
       }
     }
     .focusable()
@@ -176,7 +184,7 @@ public struct CloudCleanupDashboardView: View {
         tooltip: L10n.tr("cloud.direct.action.configureBYO"),
         isDisabled: remote.isMutationLocked
       ) {
-        remote.openOAuthSetup(for: .googleDrive)
+        remote.openOAuthSetup(for: remote.providerFilter.provider ?? .googleDrive)
       }
       .fixedSize()
 

@@ -1,13 +1,29 @@
 //! 编排第三方云盘 OAuth 2.0 描述符查询、SSRF 校验、JSON 解析、脱敏与云端文件分析接口。
 
+use std::path::Path;
+use std::sync::Arc;
+
 use omm_domain::{
     DomainError, OAuthProviderDescriptor, RemoteCloudAnalysisReport, RemoteCloudFile,
     RemoteCloudPageParseResult, RemoteCloudProvider, RemoteCloudQuota, RemoteCloudScanConfig,
+    SoftwareProvider,
 };
+use omm_providers::{AppBundleProvider, HomebrewProvider};
+use omm_storage::SqliteStorage;
 
 use crate::OhMyMacEngine;
 
 impl OhMyMacEngine {
+    /// 使用指定路径的真实文件 SQLite 数据库初始化核心引擎（适用于隔离持久化测试）。
+    pub fn new_with_db_path(path: &Path) -> Result<Self, DomainError> {
+        let providers: Vec<Arc<dyn SoftwareProvider>> = vec![
+            Arc::new(AppBundleProvider::default_macos()),
+            Arc::new(HomebrewProvider::default_apple_silicon()),
+        ];
+        let persistent_store = Arc::new(SqliteStorage::open(path)?);
+        Ok(Self::with_storage(providers, persistent_store))
+    }
+
     /// 返回指定第三方云盘提供方的官方 OAuth 2.0 PKCE 端点描述符。
     pub fn remote_cloud_oauth_descriptor(
         &self,
@@ -37,6 +53,20 @@ impl OhMyMacEngine {
         client_id: &str,
     ) -> Result<String, DomainError> {
         omm_cloud::validate_oauth_client_id(provider, client_id)
+    }
+
+    /// 校验第三方云盘 OAuth 回调地址符合桌面端自定义协议或 Google Drive 本地回环约束。
+    pub fn validate_remote_cloud_redirect_uri(
+        &self,
+        provider: RemoteCloudProvider,
+        raw_uri: &str,
+    ) -> Result<String, DomainError> {
+        omm_cloud::validate_redirect_uri(provider, raw_uri)
+    }
+
+    /// 校验 PKCE code_verifier 满足 RFC 7636 长度与非保留字符集要求。
+    pub fn validate_remote_cloud_pkce_verifier(&self, verifier: &str) -> Result<(), DomainError> {
+        omm_cloud::validate_pkce_verifier(verifier)
     }
 
     /// 校验远端云盘文件唯一标识不含路径穿越或查询注入字符。

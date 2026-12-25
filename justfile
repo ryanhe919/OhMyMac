@@ -69,7 +69,7 @@ test-unit: test-extension build-core
 # Run all Security test suites across Rust and Swift
 test-security: build-core
     cd rust && cargo test --workspace --test 'security_*'
-    cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RemoteCloudOAuthSecurityTests"
+    cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests"
     cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditSecurityTests|MalwareSecurityTests"
     cd apple/Packages/FeatureCloudEmail && swift test --filter "RemoteCloudStoreSecurityTests"
 

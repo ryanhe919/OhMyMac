@@ -77,11 +77,34 @@ fn e2e_cli_cloud_oauth_providers_json() -> TestResult {
             .iter()
             .any(|d| d.provider == RemoteCloudProvider::OneDrive)
     );
-    assert!(
-        descriptors
-            .iter()
-            .any(|d| d.provider == RemoteCloudProvider::Dropbox)
-    );
+    let table_out = run_omm_isolated(tmp.path(), &["cloud", "oauth-providers"])?;
+    assert_eq!(table_out.status.code(), Some(0));
+    let table_text = String::from_utf8_lossy(&table_out.stdout);
+    assert!(table_text.contains("SCOPES"));
+    assert!(table_text.contains("Files.ReadWrite"));
+
+    let empty_fixture = tmp.path().join("empty_files.json");
+    let mut empty_fh = File::create(&empty_fixture)?;
+    empty_fh.write_all(br#"{"files": []}"#)?;
+    empty_fh.sync_all()?;
+    let empty_str = empty_fixture
+        .to_str()
+        .ok_or("empty fixture path must be valid UTF-8")?;
+    let empty_dbx_out = run_omm_isolated(
+        tmp.path(),
+        &[
+            "cloud",
+            "analyze-remote",
+            "--provider",
+            "dropbox",
+            "--input",
+            empty_str,
+            "--json",
+        ],
+    )?;
+    assert_eq!(empty_dbx_out.status.code(), Some(0));
+    let empty_report: RemoteCloudAnalysisReport = serde_json::from_slice(&empty_dbx_out.stdout)?;
+    assert_eq!(empty_report.total_scanned_files, 0);
     Ok(())
 }
 

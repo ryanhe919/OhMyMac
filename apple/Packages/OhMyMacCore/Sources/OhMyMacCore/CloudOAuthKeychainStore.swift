@@ -75,67 +75,108 @@ public protocol CloudOAuthCredentialStoring: Sendable {
   func connectedProviders() throws -> [RemoteCloudProvider]
 }
 
+/// 封装 Security.framework 底层 Keychain C 接口调用以便单元测试直接验证属性字典与并发重试路径。
+struct KeychainOperations: Sendable {
+  let add: @Sendable (CFDictionary) -> OSStatus
+  let copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+  let update: @Sendable (CFDictionary, CFDictionary) -> OSStatus
+  let delete: @Sendable (CFDictionary) -> OSStatus
+
+  static let live = KeychainOperations(  // 生产环境调用系统 Security Framework 的默认操作集合
+    add: { query in SecItemAdd(query, nil) },
+    copyMatching: { query, result in SecItemCopyMatching(query, result) },
+    update: { query, attrs in SecItemUpdate(query, attrs) },
+    delete: { query in SecItemDelete(query) }
+  )
+}
+
 /// 基于 macOS Security Framework Keychain 的本机独占 OAuth 令牌存储实现。
-public final class KeychainCloudOAuthStore: CloudOAuthCredentialStoring, Sendable {
+public final class KeychainCloudOAuthStore: CloudOAuthCredentialStoring, @unchecked Sendable {
   public static let defaultServiceName = "dev.ohmymac.cloud.oauth.v1"  // macOS Keychain 通用密码服务标识
 
   private let serviceName: String
+  private let operations: KeychainOperations
+  private let lock = NSLock()
 
   /// 初始化基于指定 Keychain 服务名称的本机凭证存储。
-  public init(serviceName: String = defaultServiceName) {
-    self.serviceName = serviceName
+  public convenience init(serviceName: String = defaultServiceName) {
+    self.init(serviceName: serviceName, operations: .live)
   }
 
-  /// 将 OAuth 凭证以仅本机解锁可用且禁止 iCloud 同步的安全策略写入 macOS Keychain。
+  /// 内部构造器，支持注入 Keychain 操作替身以验证属性契约与并发重试逻辑。
+  init(serviceName: String = defaultServiceName, operations: KeychainOperations) {
+    self.serviceName = serviceName
+    self.operations = operations
+  }
+
+  /// 将 OAuth 凭证以仅本机解锁可用且禁止 iCloud 同步的安全策略串行化写入 macOS Keychain。
   public func save(
     _ record: CloudOAuthCredentialRecord,
     for provider: RemoteCloudProvider
   ) throws {
     let encoded = try JSONEncoder().encode(record)
-    let baseQuery = baseQueryDictionary(for: provider)
-    let updateAttributes: [String: Any] = [
-      kSecValueData as String: encoded,
-      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-      kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-    ]
-    let updateStatus = SecItemUpdate(baseQuery as CFDictionary, updateAttributes as CFDictionary)
-    if updateStatus == errSecSuccess {
-      return
-    }
-    if updateStatus != errSecItemNotFound {
-      throw RemoteCloudError.keychainFailure(updateStatus)
-    }
-    var addQuery = baseQuery
-    addQuery[kSecValueData as String] = encoded
-    addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-    let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-    guard addStatus == errSecSuccess else {
+    try lock.withLock {
+      let baseQuery = baseQueryDictionary(for: provider)
+      let updateAttributes: [String: Any] = [
+        kSecValueData as String: encoded
+      ]
+      let updateStatus = operations.update(
+        baseQuery as CFDictionary,
+        updateAttributes as CFDictionary
+      )
+      if updateStatus == errSecSuccess {
+        return
+      }
+      if updateStatus != errSecItemNotFound {
+        throw RemoteCloudError.keychainFailure(updateStatus)
+      }
+      var addQuery = baseQuery
+      addQuery[kSecValueData as String] = encoded
+      addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+      let addStatus = operations.add(addQuery as CFDictionary)
+      if addStatus == errSecSuccess {
+        return
+      }
+      if addStatus == errSecDuplicateItem {
+        let retryStatus = operations.update(
+          baseQuery as CFDictionary,
+          updateAttributes as CFDictionary
+        )
+        guard retryStatus == errSecSuccess else {
+          throw RemoteCloudError.keychainFailure(retryStatus)
+        }
+        return
+      }
       throw RemoteCloudError.keychainFailure(addStatus)
     }
   }
 
   /// 从 macOS Keychain 读取并解码指定提供方的 OAuth 凭证记录。
   public func load(for provider: RemoteCloudProvider) throws -> CloudOAuthCredentialRecord? {
-    var query = baseQueryDictionary(for: provider)
-    query[kSecReturnData as String] = kCFBooleanTrue
-    query[kSecMatchLimit as String] = kSecMatchLimitOne
-    var result: AnyObject?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
-    if status == errSecItemNotFound {
-      return nil
+    try lock.withLock {
+      var query = baseQueryDictionary(for: provider)
+      query[kSecReturnData as String] = kCFBooleanTrue
+      query[kSecMatchLimit as String] = kSecMatchLimitOne
+      var result: AnyObject?
+      let status = operations.copyMatching(query as CFDictionary, &result)
+      if status == errSecItemNotFound {
+        return nil
+      }
+      guard status == errSecSuccess, let data = result as? Data else {
+        throw RemoteCloudError.keychainFailure(status)
+      }
+      return try JSONDecoder().decode(CloudOAuthCredentialRecord.self, from: data)
     }
-    guard status == errSecSuccess, let data = result as? Data else {
-      throw RemoteCloudError.keychainFailure(status)
-    }
-    return try JSONDecoder().decode(CloudOAuthCredentialRecord.self, from: data)
   }
 
   /// 立即从 macOS Keychain 删除指定提供方的全部凭证项。
   public func delete(for provider: RemoteCloudProvider) throws {
-    let query = baseQueryDictionary(for: provider)
-    let status = SecItemDelete(query as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else {
-      throw RemoteCloudError.keychainFailure(status)
+    try lock.withLock {
+      let query = baseQueryDictionary(for: provider)
+      let status = operations.delete(query as CFDictionary)
+      guard status == errSecSuccess || status == errSecItemNotFound else {
+        throw RemoteCloudError.keychainFailure(status)
+      }
     }
   }
 

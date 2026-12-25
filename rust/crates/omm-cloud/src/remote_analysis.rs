@@ -1,6 +1,6 @@
 //! 执行第三方云盘文件元数据去重、大文件与陈旧文件筛选、重复分组及回收站分离统计分析。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Instant;
 
 use omm_domain::{
@@ -91,29 +91,35 @@ fn resolve_remote_max_items(requested: u32) -> usize {
     clamped as usize
 }
 
-/// 按远端文件唯一标识去重、补算闲置天数并在超过上限时执行确定性截断。
+/// 按远端文件唯一标识采用“最新出现覆盖”语义去重（适配 delta 增量流）、补算闲置天数并按上限截断。
 fn deduplicate_and_cap_files(
     provider: RemoteCloudProvider,
     files: Vec<RemoteCloudFile>,
     limit: usize,
     now_secs: i64,
 ) -> (Vec<RemoteCloudFile>, bool, Vec<String>) {
-    let mut seen_ids = HashSet::with_capacity(files.len().min(limit));
+    let mut index_by_id: HashMap<String, usize> = HashMap::with_capacity(files.len().min(limit));
     let mut accepted = Vec::with_capacity(files.len().min(limit));
     let mut truncated = false;
     let mut warnings = Vec::new();
 
     for mut file in files {
         let trimmed_id = file.remote_id.trim();
-        if trimmed_id.is_empty() || !seen_ids.insert(trimmed_id.to_string()) {
+        if trimmed_id.is_empty() {
+            continue;
+        }
+        file.provider = provider;
+        file.age_days = compute_age_days(now_secs, file.modified_epoch_secs);
+        if let Some(&existing_idx) = index_by_id.get(trimmed_id) {
+            accepted[existing_idx] = file;
             continue;
         }
         if accepted.len() >= limit {
             truncated = true;
             continue;
         }
-        file.provider = provider;
-        file.age_days = compute_age_days(now_secs, file.modified_epoch_secs);
+        let next_idx = accepted.len();
+        index_by_id.insert(trimmed_id.to_string(), next_idx);
         accepted.push(file);
     }
 
@@ -176,7 +182,7 @@ fn build_duplicate_groups(
             .as_deref()
             .map(str::trim)
             .filter(|h| !h.is_empty())
-            .map(str::to_ascii_lowercase);
+            .map(str::to_string);
         if let Some(hash) = normalized_hash {
             by_hash
                 .entry((hash, file.size_bytes))

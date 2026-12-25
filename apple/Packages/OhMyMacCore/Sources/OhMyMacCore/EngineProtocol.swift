@@ -303,6 +303,13 @@ public protocol OhMyMacEngineProtocol: Sendable {
     provider: RemoteCloudProvider,
     remoteID: String
   ) throws -> String
+  /// 校验第三方云盘 OAuth 回调地址是否符合提供方桌面端白名单规范
+  func validateRemoteCloudRedirectURI(
+    provider: RemoteCloudProvider,
+    rawURI: String
+  ) throws -> String
+  /// 校验 PKCE code_verifier 是否满足 RFC 7636 字符集与熵长要求
+  func validateRemoteCloudPKCEVerifier(_ verifier: String) throws -> Bool
   /// 对错误或诊断文本中的敏感 OAuth 令牌与指定密钥执行全量脱敏
   func redactRemoteCloudText(_ input: String, extraSecrets: [String]) -> String
   /// 解析第三方云盘账号存储配额 JSON 响应

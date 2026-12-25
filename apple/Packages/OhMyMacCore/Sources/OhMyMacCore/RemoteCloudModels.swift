@@ -449,7 +449,9 @@ public struct RemoteCloudTrashReport: Sendable, Equatable, Hashable, Codable {
 }
 
 /// 枚举第三方云盘 OAuth 2.0 授权、Keychain 存取、SSRF 校验与远端 API 操作的脱敏错误类型。
-public enum RemoteCloudError: LocalizedError, Sendable, Equatable {
+public enum RemoteCloudError:
+  LocalizedError, Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible
+{
   case clientIDNotConfigured(RemoteCloudProvider)
   case invalidClientID(String)
   case invalidEndpointURL(String)
@@ -460,10 +462,20 @@ public enum RemoteCloudError: LocalizedError, Sendable, Equatable {
   case notConnected(RemoteCloudProvider)
   case tokenRefreshUnavailable(RemoteCloudProvider)
   case redirectBlocked(String)
+  case responseTooLarge(Int)
+  case loopbackListenerFailed(String)
   case httpFailure(Int, String)
   case keychainFailure(Int32)
   case networkFailure(String)
   case invalidResponse(String)
+
+  public var description: String {
+    errorDescription ?? "[REDACTED RemoteCloudError]"
+  }
+
+  public var debugDescription: String {
+    errorDescription ?? "[REDACTED RemoteCloudError]"
+  }
 
   public var errorDescription: String? {
     switch self {
@@ -487,6 +499,10 @@ public enum RemoteCloudError: LocalizedError, Sendable, Equatable {
       L10n.tr("cloud.direct.error.refreshUnavailable", provider.displayName)
     case .redirectBlocked(let detail):
       L10n.tr("cloud.direct.error.redirectBlocked", CloudTokenRedactor.redact(detail))
+    case .responseTooLarge(let limitBytes):
+      L10n.tr("cloud.direct.error.responseTooLarge", Int64(limitBytes / (1024 * 1024)))
+    case .loopbackListenerFailed(let detail):
+      L10n.tr("cloud.direct.error.loopbackFailed", CloudTokenRedactor.redact(detail))
     case .httpFailure(let status, let detail):
       L10n.tr("cloud.direct.error.httpFailure", Int64(status), CloudTokenRedactor.redact(detail))
     case .keychainFailure(let status):

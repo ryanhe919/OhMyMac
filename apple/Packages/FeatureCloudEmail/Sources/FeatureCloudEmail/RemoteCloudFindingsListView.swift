@@ -108,8 +108,8 @@ struct RemoteCloudFindingsListView: View {
           .frame(width: 20, height: 20)
       }
       .buttonStyle(.plain)
-      .disabled(isLocked || isPrimaryNewest)
-      .opacity(isPrimaryNewest ? 0.35 : 1)
+      .disabled(isLocked || (isPrimaryNewest && !isSelected))
+      .opacity(isPrimaryNewest && !isSelected ? 0.35 : 1)
       .accessibilityLabel(file.name)
 
       VStack(alignment: .leading, spacing: 2) {
@@ -162,7 +162,7 @@ struct RemoteCloudFindingsListView: View {
     .padding(.vertical, 8)
     .contentShape(Rectangle())
     .onTapGesture {
-      if !isPrimaryNewest {
+      if !isPrimaryNewest || isSelected {
         onToggleSelect(file)
       }
     }

@@ -16,6 +16,7 @@ public struct CloudOAuthSetupSheet: View {
   let onSaveBYO: (String, RemoteCloudProvider) -> Bool
   let onClearBYO: (RemoteCloudProvider) -> Void
   let onConnect: (RemoteCloudProvider) -> Void
+  let onProviderChanged: () -> Void
   let onClose: () -> Void
 
   @State private var selectedProvider: RemoteCloudProvider
@@ -31,6 +32,7 @@ public struct CloudOAuthSetupSheet: View {
     onSaveBYO: @escaping (String, RemoteCloudProvider) -> Bool,
     onClearBYO: @escaping (RemoteCloudProvider) -> Void,
     onConnect: @escaping (RemoteCloudProvider) -> Void,
+    onProviderChanged: @escaping () -> Void = {},
     onClose: @escaping () -> Void
   ) {
     self.initialProvider = initialProvider
@@ -40,6 +42,7 @@ public struct CloudOAuthSetupSheet: View {
     self.onSaveBYO = onSaveBYO
     self.onClearBYO = onClearBYO
     self.onConnect = onConnect
+    self.onProviderChanged = onProviderChanged
     self.onClose = onClose
     _selectedProvider = State(initialValue: initialProvider)
     _byoInput = State(initialValue: statusProvider(initialProvider).byoClientID ?? "")
@@ -79,6 +82,7 @@ public struct CloudOAuthSetupSheet: View {
     .onChange(of: selectedProvider) { _, next in
       byoInput = statusProvider(next).byoClientID ?? ""
       didCopyURI = false
+      onProviderChanged()
     }
   }
 
@@ -123,24 +127,29 @@ public struct CloudOAuthSetupSheet: View {
   }
 
   private var officialSlotCard: some View {
-    let hasOfficial = currentStatus.officialClientID != nil
-    let tint = hasOfficial ? Theme.safeEmerald : Theme.brewAmber
+    let isReady = currentStatus.effectiveMode != .unconfigured
+    let tint = isReady ? Theme.safeEmerald : Theme.brewAmber
+    let subtitle: String =
+      if currentStatus.byoClientID != nil {
+        L10n.tr("cloud.direct.setup.byoConfigured")
+      } else if currentStatus.officialClientID != nil {
+        L10n.tr("cloud.direct.setup.officialConfigured")
+      } else {
+        L10n.tr("cloud.direct.setup.officialPending")
+      }
+
     return GlassSurfaceCard(padding: 11, cornerRadius: 13, tint: tint) {
       HStack(spacing: 10) {
-        Image(systemName: hasOfficial ? "checkmark.seal.fill" : "wrench.and.screwdriver.fill")
+        Image(systemName: isReady ? "checkmark.seal.fill" : "wrench.and.screwdriver.fill")
           .foregroundStyle(tint)
         VStack(alignment: .leading, spacing: 2) {
           Text(L10n.tr("cloud.direct.setup.officialSlotTitle"))
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(Theme.ink)
-          Text(
-            hasOfficial
-              ? L10n.tr("cloud.direct.setup.officialConfigured")
-              : L10n.tr("cloud.direct.setup.officialPending")
-          )
-          .font(.system(size: 11.5))
-          .foregroundStyle(Theme.detail)
-          .fixedSize(horizontal: false, vertical: true)
+          Text(subtitle)
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.detail)
+            .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 4)
         StatusBadge(
@@ -222,6 +231,15 @@ public struct CloudOAuthSetupSheet: View {
         .buttonStyle(MacButtonStyle(.secondary))
         .fixedSize()
       }
+
+      Text(
+        selectedProvider == .googleDrive
+          ? L10n.tr("cloud.direct.setup.googleLoopbackHint")
+          : L10n.tr("cloud.direct.setup.customSchemeHint")
+      )
+      .font(.system(size: 11))
+      .foregroundStyle(Theme.detail)
+      .fixedSize(horizontal: false, vertical: true)
     }
   }
 

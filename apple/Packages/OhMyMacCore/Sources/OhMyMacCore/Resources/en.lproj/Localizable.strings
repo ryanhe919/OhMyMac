@@ -2431,6 +2431,8 @@
 "cloud.direct.error.notConnected" = "%@ is not connected yet. Sign in with OAuth 2.0 PKCE first.";
 "cloud.direct.error.refreshUnavailable" = "%@ access token expired with no refresh token available. Please reconnect.";
 "cloud.direct.error.redirectBlocked" = "Security guard blocked an HTTP redirect to protect OAuth credentials (%@).";
+"cloud.direct.error.responseTooLarge" = "Cloud API response exceeded the %lld MB safety limit and was aborted.";
+"cloud.direct.error.loopbackFailed" = "Local loopback OAuth callback listener failed: %@";
 "cloud.direct.error.httpFailure" = "Cloud API returned HTTP %lld: %@";
 "cloud.direct.error.keychainFailure" = "macOS Keychain operation failed for OAuth credentials (status %lld).";
 "cloud.direct.activity.trashTitle" = "%@ Cloud Trash (%lld items)";
@@ -2454,6 +2456,7 @@
 "cloud.direct.account.needsClientID" = "Configure public BYO Client ID";
 "cloud.direct.action.connect" = "Connect";
 "cloud.direct.action.configureBYO" = "Configure BYO";
+"cloud.direct.action.editOAuthSetup" = "Configure OAuth / BYO";
 "cloud.direct.action.scan" = "Scan";
 "cloud.direct.action.scanAll" = "Scan Cloud";
 "cloud.direct.action.disconnect" = "Disconnect & Revoke";
@@ -2498,11 +2501,14 @@
 "cloud.direct.setup.providerLabel" = "Cloud Provider";
 "cloud.direct.setup.officialSlotTitle" = "Official OAuth Credential Slot";
 "cloud.direct.setup.officialConfigured" = "Bundled Official Client ID Available";
+"cloud.direct.setup.byoConfigured" = "Public BYO Client ID configured; ready for browser PKCE sign-in";
 "cloud.direct.setup.officialPending" = "Not bundled in open-source build; use BYO Client ID below";
 "cloud.direct.setup.byoLabel" = "BYO Public OAuth Client ID (No Secret)";
 "cloud.direct.setup.byoPlaceholder" = "Paste public Client ID (no secret)";
 "cloud.direct.setup.byoHint" = "Only the non-secret public Client ID is saved in Preferences; OAuth tokens stay strictly in local macOS Keychain.";
 "cloud.direct.setup.redirectLabel" = "Desktop PKCE Callback Redirect URI";
+"cloud.direct.setup.googleLoopbackHint" = "Google Desktop OAuth uses an RFC 8252 loopback redirect (an ephemeral 127.0.0.1 port is bound automatically during sign-in).";
+"cloud.direct.setup.customSchemeHint" = "Register this desktop custom-scheme Redirect URI in your OAuth app settings.";
 "cloud.direct.setup.copyURI" = "Copy";
 "cloud.direct.setup.copied" = "Copied";
 "cloud.direct.setup.saveBYO" = "Save BYO ID";

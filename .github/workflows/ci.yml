@@ -309,7 +309,7 @@ jobs:
           print(f"- **OhMyMacCore Line Coverage**: `{totals['percent']:.2f}%` ({totals['covered']}/{totals['count']})")
           PY
           fi
-          swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RemoteCloudOAuthSecurityTests"
+          swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests"
           swift test --filter "CoreE2ETests"
           swift test --filter "CoreStressTests"
 

@@ -4,6 +4,16 @@ import Foundation
 internal import OhMyMacCoreBindings
 
 extension RustOhMyMacEngine {
+  /// 使用指定路径的真实文件 SQLite 数据库初始化核心引擎实例（便于持久化隔离审计）。
+  public convenience init(databasePath: String) throws {
+    do {
+      let dbHandle = try OhMyMacCoreHandle.newWithDbPath(dbPath: databasePath)
+      self.init(handle: dbHandle)
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
   /// 返回 Rust 核心维护的第三方云盘官方 OAuth 2.0 PKCE 端点描述符。
   public func remoteCloudOAuthDescriptor(
     provider: RemoteCloudProvider
@@ -54,6 +64,30 @@ extension RustOhMyMacEngine {
         provider: Self.toFfiRemoteCloudProvider(provider),
         remoteId: remoteID
       )
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
+  /// 经由 Rust 核心校验第三方云盘桌面端 OAuth 回调地址。
+  public func validateRemoteCloudRedirectURI(
+    provider: RemoteCloudProvider,
+    rawURI: String
+  ) throws -> String {
+    do {
+      return try handle.validateRemoteCloudRedirectUri(
+        provider: Self.toFfiRemoteCloudProvider(provider),
+        rawUri: rawURI
+      )
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
+  /// 经由 Rust 核心校验 PKCE code_verifier 是否满足 RFC 7636 约束。
+  public func validateRemoteCloudPKCEVerifier(_ verifier: String) throws -> Bool {
+    do {
+      return try handle.validateRemoteCloudPkceVerifier(verifier: verifier)
     } catch let error as FfiError {
       throw Self.mapError(error)
     }

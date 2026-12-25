@@ -98,11 +98,11 @@ struct RemoteFixtureEnvelope {
     now_epoch_secs: Option<i64>,
 }
 
-/// 以 `O_NOFOLLOW` 拒绝符号链接并按 16 MiB 上限读取本地常规 JSON 文件文本。
+/// 以 `O_NOFOLLOW | O_NONBLOCK` 拒绝符号链接与阻塞 FIFO 并按 16 MiB 上限读取常规 JSON 文件文本。
 fn read_bounded_no_follow(path: &Path) -> Result<String, String> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|err| {
             format!(
@@ -141,13 +141,10 @@ fn decode_remote_fixture(
         serde_json::from_str(raw_json).map_err(|err| format!("invalid JSON input: {err}"))?;
     let is_envelope = root.get("quota").is_some()
         || root.get("pages").is_some()
-        || (root.get("files").is_some()
-            && root
-                .get("files")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .and_then(|first| first.get("remote_id"))
-                .is_some());
+        || root
+            .get("files")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.is_empty() || arr[0].get("remote_id").is_some());
 
     if is_envelope {
         let envelope: RemoteFixtureEnvelope = serde_json::from_value(root)
@@ -240,21 +237,22 @@ fn current_epoch_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// 以表格形式打印第三方云盘官方 OAuth 2.0 PKCE 端点描述符。
+/// 以表格形式打印第三方云盘官方 OAuth 2.0 PKCE 端点描述符与最小作用域列表。
 fn print_oauth_providers_table(descriptors: &[OAuthProviderDescriptor]) {
     println!("OhMyMac Cloud Direct — Official OAuth 2.0 PKCE Providers (Zero Relay Server)");
     println!(
-        "\n{:<14} {:<6} {:<40} REDIRECT URI",
-        "PROVIDER", "PKCE", "API BASE"
+        "\n{:<14} {:<6} {:<30} {:<36} SCOPES",
+        "PROVIDER", "PKCE", "API BASE", "REDIRECT URI"
     );
     println!("{}", "-".repeat(REMOTE_TABLE_WIDTH));
     for desc in descriptors {
         println!(
-            "{:<14} {:<6} {:<40} {}",
+            "{:<14} {:<6} {:<30} {:<36} {}",
             desc.provider.display_name(),
             if desc.pkce_required { "S256" } else { "NO" },
-            truncate(&desc.api_base_url, 40),
-            desc.redirect_uri
+            truncate(&desc.api_base_url, 30),
+            truncate(&desc.redirect_uri, 36),
+            desc.default_scopes.join(", ")
         );
     }
 }

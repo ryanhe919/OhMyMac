@@ -1,4 +1,4 @@
-// 第三方云盘直连状态容器的异步动作扩展：账号加载、BYO 配置、PKCE 授权、分代扫描与可逆回收站清理。
+// 第三方云盘直连状态容器的异步动作扩展：账号加载、BYO 响应式配置、PKCE 授权、分代扫描与回收站清理。
 
 import Foundation
 import OhMyMacCore
@@ -11,18 +11,21 @@ extension RemoteCloudStore {
     Task { await refreshAccounts() }
   }
 
-  /// 刷新三大第三方云盘的实时账号连接状态与缓存报告。
+  /// 刷新三大第三方云盘的实时账号连接状态、响应式配置字典与缓存报告。
   public func refreshAccounts() async {
     isLoadingAccounts = true
     let snapshots = await service.accountSnapshots()
     accounts = snapshots
+    var nextStatuses: [RemoteCloudProvider: RemoteCloudClientConfigStatus] = [:]
     for snapshot in snapshots {
+      nextStatuses[snapshot.provider] = snapshot.clientConfig
       if snapshot.isConnected, let cached = service.cachedReport(for: snapshot.provider) {
         reportsByProvider[snapshot.provider] = cached
       } else if !snapshot.isConnected {
         reportsByProvider.removeValue(forKey: snapshot.provider)
       }
     }
+    clientConfigStatuses = nextStatuses
     isLoadingAccounts = false
   }
 
@@ -40,13 +43,13 @@ extension RemoteCloudStore {
     sheetErrorMessage = nil
   }
 
-  /// 校验并持久化保存指定提供方的公开 BYO Client ID。
+  /// 校验并持久化保存指定提供方的公开 BYO Client ID，同时同步刷新可观察配置与账号快照。
   @discardableResult
   public func saveBYOClientID(_ rawClientID: String, for provider: RemoteCloudProvider) -> Bool {
     sheetErrorMessage = nil
     do {
-      _ = try service.saveBYOClientID(rawClientID, for: provider)
-      Task { await refreshAccounts() }
+      let updated = try service.saveBYOClientID(rawClientID, for: provider)
+      syncLocalClientConfig(updated)
       setNotice(
         L10n.tr("cloud.direct.notice.byoSaved", provider.displayName),
         severity: .info
@@ -58,11 +61,11 @@ extension RemoteCloudStore {
     }
   }
 
-  /// 清除指定提供方已保存的用户自备 BYO Client ID。
+  /// 清除指定提供方已保存的用户自备 BYO Client ID 并同步刷新可观察配置与账号快照。
   public func clearBYOClientID(for provider: RemoteCloudProvider) {
     sheetErrorMessage = nil
-    _ = service.clearBYOClientID(for: provider)
-    Task { await refreshAccounts() }
+    let updated = service.clearBYOClientID(for: provider)
+    syncLocalClientConfig(updated)
     setNotice(
       L10n.tr("cloud.direct.notice.byoCleared", provider.displayName),
       severity: .info
@@ -145,11 +148,15 @@ extension RemoteCloudStore {
     lastError = nil
     activeScanTasks[provider] = Task { [weak self] in
       guard let self else { return }
-      await self.performProviderScan(provider: provider, generation: generation)
+      _ = await self.performProviderScan(
+        provider: provider,
+        generation: generation,
+        publishError: true
+      )
     }
   }
 
-  /// 同步等待单个已连接云盘完成元数据扫描分析，便于界面刷新与确定性单元测试。
+  /// 同步等待单个已连接云盘完成元数据扫描分析并注册至可取消任务表，确保 cancelScan 可中断。
   public func scanProvider(
     _ provider: RemoteCloudProvider,
     config: RemoteCloudScanConfig = RemoteCloudScanConfig()
@@ -159,15 +166,47 @@ extension RemoteCloudStore {
     let generation = nextScanGeneration(for: provider)
     scanningProviders.insert(provider)
     lastError = nil
-    await performProviderScan(provider: provider, generation: generation, config: config)
+    let task = Task { [weak self] in
+      guard let self else { return }
+      _ = await self.performProviderScan(
+        provider: provider,
+        generation: generation,
+        config: config,
+        publishError: true
+      )
+    }
+    activeScanTasks[provider] = task
+    await task.value
   }
 
-  /// 依次或并行扫描全部已连接第三方云盘账号的元数据与重复文件。
+  /// 依次扫描全部已连接第三方云盘账号并汇总保留全部提供方的扫描错误（互不覆盖）。
   public func scanAllConnectedProviders() async {
     guard !isMutationLocked else { return }
+    lastError = nil
     let targets = connectedAccounts.map(\.provider)
+    var aggregatedErrors: [String] = []
     for provider in targets {
-      await scanProvider(provider)
+      guard !isMutationLocked else { break }
+      cancelScan(for: provider)
+      let generation = nextScanGeneration(for: provider)
+      scanningProviders.insert(provider)
+      var providerError: String?
+      let task = Task { [weak self] in
+        guard let self else { return }
+        providerError = await self.performProviderScan(
+          provider: provider,
+          generation: generation,
+          publishError: false
+        )
+      }
+      activeScanTasks[provider] = task
+      await task.value
+      if let providerError {
+        aggregatedErrors.append("\(provider.displayName): \(providerError)")
+      }
+    }
+    if !aggregatedErrors.isEmpty {
+      lastError = aggregatedErrors.joined(separator: " · ")
     }
   }
 
@@ -219,9 +258,9 @@ extension RemoteCloudStore {
       guard let batch = grouped[provider], !batch.isEmpty else { continue }
       do {
         let result = try await service.trashItems(batch, provider: provider)
-        totalTrashed &+= result.trashedCount
-        totalFailed &+= result.failedCount
-        totalBytes = totalBytes &+ result.totalReclaimedBytes
+        totalTrashed = RemoteCloudMath.saturatingAdd(totalTrashed, result.trashedCount)
+        totalFailed = RemoteCloudMath.saturatingAdd(totalFailed, result.failedCount)
+        totalBytes = RemoteCloudMath.saturatingAdd(totalBytes, result.totalReclaimedBytes)
         let succeededRemoteIDs = Set(result.outcomes.filter(\.succeeded).map(\.remoteID))
         if !succeededRemoteIDs.isEmpty {
           applyTrashedItemsLocally(provider: provider, trashedRemoteIDs: succeededRemoteIDs)
@@ -230,7 +269,7 @@ extension RemoteCloudStore {
           firstError = result.outcomes.first(where: { !$0.succeeded })?.error
         }
       } catch {
-        totalFailed &+= UInt32(batch.count)
+        totalFailed = RemoteCloudMath.saturatingAdd(totalFailed, UInt32(clamping: batch.count))
         if firstError == nil {
           firstError = CloudTokenRedactor.redactedError(error)
         }
@@ -267,34 +306,63 @@ extension RemoteCloudStore {
     }
   }
 
-  /// 执行单个提供方的底层扫描并在代际一致且未取消时提交分析报告。
+  /// 同步将单个提供方更新后的 OAuth Client ID 配置写入可观察字典与对应账号卡片快照。
+  private func syncLocalClientConfig(_ status: RemoteCloudClientConfigStatus) {
+    clientConfigStatuses[status.provider] = status
+    accounts = accounts.map { snapshot in
+      guard snapshot.provider == status.provider else { return snapshot }
+      return RemoteCloudAccountSnapshot(
+        provider: snapshot.provider,
+        isConnected: snapshot.isConnected,
+        authMode: snapshot.isConnected ? snapshot.authMode : status.effectiveMode,
+        accountEmail: snapshot.accountEmail,
+        accountDisplayName: snapshot.accountDisplayName,
+        quota: snapshot.quota,
+        clientConfig: status,
+        lastScannedEpochSecs: snapshot.lastScannedEpochSecs
+      )
+    }
+  }
+
+  /// 执行单个提供方的底层扫描并在代际一致且未取消时提交分析报告，失败时返回脱敏错误文本。
   private func performProviderScan(
     provider: RemoteCloudProvider,
     generation: UInt64,
-    config: RemoteCloudScanConfig = RemoteCloudScanConfig()
-  ) async {
+    config: RemoteCloudScanConfig = RemoteCloudScanConfig(),
+    publishError: Bool
+  ) async -> String? {
     do {
       let report = try await service.scanProvider(provider, config: config)
-      guard scanGenerations[provider] == generation, !Task.isCancelled else { return }
+      guard scanGenerations[provider] == generation, !Task.isCancelled else { return nil }
       reportsByProvider[provider] = report
       scanningProviders.remove(provider)
       activeScanTasks.removeValue(forKey: provider)
-      accounts = await service.accountSnapshots()
+      let snapshots = await service.accountSnapshots()
+      accounts = snapshots
+      for snapshot in snapshots {
+        clientConfigStatuses[snapshot.provider] = snapshot.clientConfig
+      }
+      return nil
     } catch is CancellationError {
-      guard scanGenerations[provider] == generation else { return }
+      guard scanGenerations[provider] == generation else { return nil }
       scanningProviders.remove(provider)
       activeScanTasks.removeValue(forKey: provider)
+      return nil
     } catch {
-      guard scanGenerations[provider] == generation, !Task.isCancelled else { return }
+      guard scanGenerations[provider] == generation, !Task.isCancelled else { return nil }
       scanningProviders.remove(provider)
       activeScanTasks.removeValue(forKey: provider)
-      lastError = CloudTokenRedactor.redactedError(error)
+      let redacted = CloudTokenRedactor.redactedError(error)
+      if publishError {
+        lastError = redacted
+      }
+      return redacted
     }
   }
 
   /// 递增指定提供方的扫描代际号以作废在途陈旧任务。
   private func nextScanGeneration(for provider: RemoteCloudProvider) -> UInt64 {
-    let next = (scanGenerations[provider] ?? 0) &+ 1
+    let next = RemoteCloudMath.saturatingAdd(scanGenerations[provider] ?? 0, 1)
     scanGenerations[provider] = next
     return next
   }
@@ -305,7 +373,7 @@ extension RemoteCloudStore {
     selectedFileIDs = selectedFileIDs.filter { !$0.hasPrefix(prefix) }
   }
 
-  /// 将成功移入云端回收站的条目从本地内存报告中迁移至回收站列表并清除勾选。
+  /// 复用共享纯函数将成功移入云端回收站的条目投影至本地内存报告并清除勾选。
   private func applyTrashedItemsLocally(
     provider: RemoteCloudProvider,
     trashedRemoteIDs: Set<String>
@@ -318,38 +386,7 @@ extension RemoteCloudStore {
       return
     }
     guard let current = reportsByProvider[provider] else { return }
-    let nextLarge = current.largeFiles.filter { !trashedRemoteIDs.contains($0.remoteID) }
-    let nextStale = current.staleFiles.filter { !trashedRemoteIDs.contains($0.remoteID) }
-    let nextGroups: [RemoteCloudDuplicateGroup] = current.duplicateGroups.compactMap { group in
-      let remaining = group.files.filter { !trashedRemoteIDs.contains($0.remoteID) }
-      guard remaining.count >= 2 else { return nil }
-      return RemoteCloudDuplicateGroup(
-        groupID: group.groupID,
-        provider: group.provider,
-        matchKind: group.matchKind,
-        matchKey: group.matchKey,
-        sizeBytes: group.sizeBytes,
-        reclaimableBytes: group.sizeBytes &* UInt64(remaining.count - 1),
-        files: remaining
-      )
-    }
-    reportsByProvider[provider] = RemoteCloudAnalysisReport(
-      provider: current.provider,
-      quota: current.quota,
-      totalScannedFiles: current.totalScannedFiles,
-      totalScannedBytes: current.totalScannedBytes,
-      largeFiles: nextLarge,
-      staleFiles: nextStale,
-      duplicateGroups: nextGroups,
-      trashedFiles: current.trashedFiles,
-      reclaimableLargeBytes: nextLarge.reduce(UInt64(0)) { $0 &+ $1.sizeBytes },
-      reclaimableStaleBytes: nextStale.reduce(UInt64(0)) { $0 &+ $1.sizeBytes },
-      reclaimableDuplicateBytes: nextGroups.reduce(UInt64(0)) { $0 &+ $1.reclaimableBytes },
-      trashBytes: current.trashBytes,
-      truncated: current.truncated,
-      warnings: current.warnings,
-      durationMs: current.durationMs
-    )
+    reportsByProvider[provider] = current.applyingTrashedRemoteIDs(trashedRemoteIDs)
   }
 
   /// 更新顶部通知横幅文案与视觉严重度。

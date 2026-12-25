@@ -84,9 +84,9 @@ public struct RemoteCloudTrashConfirmation: Identifiable, Equatable, Sendable {
     self.items = items
   }
 
-  /// 计算冻结快照中全部待移入云端回收站文件的总字节大小。
+  /// 计算冻结快照中全部待移入云端回收站文件的总字节大小（饱和防溢出）。
   public var totalBytes: UInt64 {
-    items.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+    items.reduce(UInt64(0)) { RemoteCloudMath.saturatingAdd($0, $1.sizeBytes) }
   }
 }
 
@@ -95,6 +95,8 @@ public struct RemoteCloudTrashConfirmation: Identifiable, Equatable, Sendable {
 @MainActor
 public final class RemoteCloudStore {
   public internal(set) var accounts: [RemoteCloudAccountSnapshot]
+  public internal(set) var clientConfigStatuses:
+    [RemoteCloudProvider: RemoteCloudClientConfigStatus]
   public internal(set) var reportsByProvider: [RemoteCloudProvider: RemoteCloudAnalysisReport]
   public var selectedTab: RemoteCloudFindingsTab = .largeFiles
   public var providerFilter: RemoteCloudProviderFilter = .all
@@ -136,7 +138,7 @@ public final class RemoteCloudStore {
         : RemoteCloudAPIClient(engine: engine))
     self.engine = engine
     self.service = resolvedService
-    self.accounts =
+    let resolvedAccounts =
       initialAccounts
       ?? RemoteCloudProvider.allCases.map { provider in
         let status = resolvedService.oauthClientStatus(for: provider)
@@ -147,6 +149,12 @@ public final class RemoteCloudStore {
           clientConfig: status
         )
       }
+    self.accounts = resolvedAccounts
+    var statusMap: [RemoteCloudProvider: RemoteCloudClientConfigStatus] = [:]
+    for snapshot in resolvedAccounts {
+      statusMap[snapshot.provider] = snapshot.clientConfig
+    }
+    self.clientConfigStatuses = statusMap
     self.reportsByProvider = initialReports
     self.selectedTab = initialTab
     self.autoLoadOnAppear = autoLoadOnAppear
@@ -171,18 +179,31 @@ public final class RemoteCloudStore {
     accounts.filter(\.isConnected)
   }
 
+  public var scopedConnectedAccounts: [RemoteCloudAccountSnapshot] {
+    if let provider = providerFilter.provider {
+      return connectedAccounts.filter { $0.provider == provider }
+    }
+    return connectedAccounts
+  }
+
   public var hasAnyReport: Bool {
     !reportsByProvider.isEmpty
   }
 
   public var totalCloudUsedBytes: UInt64 {
-    connectedAccounts.reduce(UInt64(0)) { acc, account in
-      acc &+ (account.quota?.usedBytes ?? reportsByProvider[account.provider]?.quota.usedBytes ?? 0)
+    scopedConnectedAccounts.reduce(UInt64(0)) { acc, account in
+      let bytes =
+        account.quota?.usedBytes
+        ?? reportsByProvider[account.provider]?.quota.usedBytes
+        ?? 0
+      return RemoteCloudMath.saturatingAdd(acc, bytes)
     }
   }
 
   public var totalReclaimableLargeBytes: UInt64 {
-    scopedReports.reduce(UInt64(0)) { $0 &+ $1.reclaimableLargeBytes }
+    scopedReports.reduce(UInt64(0)) {
+      RemoteCloudMath.saturatingAdd($0, $1.reclaimableLargeBytes)
+    }
   }
 
   public var totalLargeCount: Int {
@@ -190,7 +211,9 @@ public final class RemoteCloudStore {
   }
 
   public var totalReclaimableStaleBytes: UInt64 {
-    scopedReports.reduce(UInt64(0)) { $0 &+ $1.reclaimableStaleBytes }
+    scopedReports.reduce(UInt64(0)) {
+      RemoteCloudMath.saturatingAdd($0, $1.reclaimableStaleBytes)
+    }
   }
 
   public var totalStaleCount: Int {
@@ -198,7 +221,9 @@ public final class RemoteCloudStore {
   }
 
   public var totalReclaimableDuplicateBytes: UInt64 {
-    scopedReports.reduce(UInt64(0)) { $0 &+ $1.reclaimableDuplicateBytes }
+    scopedReports.reduce(UInt64(0)) {
+      RemoteCloudMath.saturatingAdd($0, $1.reclaimableDuplicateBytes)
+    }
   }
 
   public var totalDuplicateGroupCount: Int {
@@ -206,7 +231,9 @@ public final class RemoteCloudStore {
   }
 
   public var totalTrashBytes: UInt64 {
-    scopedReports.reduce(UInt64(0)) { $0 &+ $1.trashBytes }
+    scopedReports.reduce(UInt64(0)) {
+      RemoteCloudMath.saturatingAdd($0, $1.trashBytes)
+    }
   }
 
   public var filteredLargeFiles: [RemoteCloudFile] {
@@ -281,11 +308,11 @@ public final class RemoteCloudStore {
     return !visible.isEmpty && visible.allSatisfy { selectedFileIDs.contains($0.id) }
   }
 
-  /// 返回指定提供方当前 OAuth Client ID 配置状态。
+  /// 从响应式状态字典读取指定提供方的当前 OAuth Client ID 配置状态。
   public func clientConfigStatus(
     for provider: RemoteCloudProvider
   ) -> RemoteCloudClientConfigStatus {
-    service.oauthClientStatus(for: provider)
+    clientConfigStatuses[provider] ?? service.oauthClientStatus(for: provider)
   }
 
   /// 切换单条活跃云端文件的勾选状态（已位于回收站的文件不可勾选）。
@@ -327,6 +354,11 @@ public final class RemoteCloudStore {
   public func clearSelection() {
     guard !isMutationLocked else { return }
     selectedFileIDs.removeAll()
+  }
+
+  /// 清除弹窗内联错误信息（例如用户在 OAuth 配置弹窗切换云盘提供方时）。
+  public func clearSheetError() {
+    sheetErrorMessage = nil
   }
 
   /// 关闭当前顶部操作通知横幅。

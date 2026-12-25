@@ -20,6 +20,8 @@ const SENSITIVE_JSON_KEYS: &[&str] = &[
     "client_secret",
     "code_verifier",
     "authorization",
+    "code",
+    "token",
 ]; // 需要自动脱敏的 JSON 凭证字段键名集合
 
 const SENSITIVE_QUERY_KEYS: &[&str] = &[
@@ -29,7 +31,9 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "client_secret",
     "code_verifier",
     "code",
-]; // 需要自动脱敏的查询参数与表单凭证键名集合
+    "token",
+    "state",
+]; // 需要自动脱敏的查询参数、片段与表单凭证键名集合
 
 const FORBIDDEN_CLIENT_ID_PREFIXES: &[&str] = &["gocspx-", "ya29.", "sl.", "1//0", "eyj"]; // 禁止误填入 Client ID 栏位的敏感密钥或令牌前缀
 
@@ -50,7 +54,7 @@ pub fn oauth_provider_descriptor(provider: RemoteCloudProvider) -> OAuthProvider
                 "oauth2.googleapis.com".to_string(),
                 "www.googleapis.com".to_string(),
             ],
-            redirect_uri: "ohmymac://oauth/callback/google-drive".to_string(),
+            redirect_uri: "http://127.0.0.1/oauth/callback".to_string(),
             pkce_required: true,
         },
         RemoteCloudProvider::OneDrive => OAuthProviderDescriptor {
@@ -102,22 +106,22 @@ pub fn all_oauth_provider_descriptors() -> Vec<OAuthProviderDescriptor> {
         .collect()
 }
 
-/// 严格校验目标 URL 满足 HTTPS、禁 IP、禁 userinfo、禁非 443 端口及官方主机白名单约束。
+/// 严格校验目标 URL 满足纯 ASCII、HTTPS、无片段、带路径斜杠、无尾部点与官方主机白名单约束。
 pub fn validate_provider_endpoint_url(
     provider: RemoteCloudProvider,
     raw_url: &str,
 ) -> Result<String, DomainError> {
-    if raw_url.is_empty() || raw_url.len() > MAX_URL_LEN {
+    if raw_url.is_empty() || raw_url.len() > MAX_URL_LEN || !raw_url.is_ascii() {
         return Err(DomainError::InvalidArgument(
-            "remote cloud URL is empty or exceeds maximum length".to_string(),
+            "remote cloud URL is empty, non-ASCII, or exceeds maximum length".to_string(),
         ));
     }
     if raw_url
         .bytes()
-        .any(|b| b <= 0x20 || b == 0x7f || b == b'\\')
+        .any(|b| b <= 0x20 || b == 0x7f || b == b'\\' || b == b'#')
     {
         return Err(DomainError::InvalidArgument(
-            "remote cloud URL contains forbidden control, whitespace, or backslash characters"
+            "remote cloud URL contains forbidden control, whitespace, fragment, or backslash characters"
                 .to_string(),
         ));
     }
@@ -127,6 +131,11 @@ pub fn validate_provider_endpoint_url(
         ));
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if authority_end == rest.len() || rest.as_bytes()[authority_end] != b'/' {
+        return Err(DomainError::InvalidArgument(
+            "remote cloud URL must include an explicit '/' path after authority".to_string(),
+        ));
+    }
     let authority = &rest[..authority_end];
     let host_lower = parse_and_validate_authority(authority)?;
     let descriptor = oauth_provider_descriptor(provider);
@@ -195,12 +204,13 @@ pub fn validate_pkce_verifier(verifier: &str) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// 校验 OAuth 回调地址仅限当前提供方的专属自定义协议或本机 127.0.0.1 高位端口回环路径。
+/// 校验 OAuth 回调地址：Google Drive 仅限本机 127.0.0.1 高位端口回环，OneDrive/Dropbox 仅限专属自定义协议。
 pub fn validate_redirect_uri(
     provider: RemoteCloudProvider,
     raw_uri: &str,
 ) -> Result<String, DomainError> {
     if raw_uri.is_empty()
+        || !raw_uri.is_ascii()
         || raw_uri
             .bytes()
             .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'\\' | b'?' | b'#' | b'@'))
@@ -209,16 +219,23 @@ pub fn validate_redirect_uri(
             "redirect URI contains forbidden characters".to_string(),
         ));
     }
+    if provider == RemoteCloudProvider::GoogleDrive {
+        if let Some(rest) = raw_uri.strip_prefix("http://127.0.0.1:")
+            && let Some(port_str) = rest.strip_suffix("/oauth/callback")
+            && port_str.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(port) = port_str.parse::<u16>()
+            && port >= MIN_LOOPBACK_PORT
+            && port.to_string() == port_str
+        {
+            return Ok(raw_uri.to_string());
+        }
+        return Err(DomainError::InvalidArgument(
+            "Google Drive desktop OAuth requires http://127.0.0.1:<port>/oauth/callback"
+                .to_string(),
+        ));
+    }
     let descriptor = oauth_provider_descriptor(provider);
     if raw_uri == descriptor.redirect_uri {
-        return Ok(raw_uri.to_string());
-    }
-    if let Some(rest) = raw_uri.strip_prefix("http://127.0.0.1:")
-        && let Some(port_str) = rest.strip_suffix("/oauth/callback")
-        && let Ok(port) = port_str.parse::<u16>()
-        && port >= MIN_LOOPBACK_PORT
-        && port.to_string() == port_str
-    {
         return Ok(raw_uri.to_string());
     }
     Err(DomainError::InvalidArgument(format!(
@@ -227,7 +244,7 @@ pub fn validate_redirect_uri(
     )))
 }
 
-/// 校验远端文件标识不含路径穿越、查询注入或非法控制字符以防 REST API 路径拼接逃逸。
+/// 校验远端文件标识不含单点/双点路径穿越、查询注入或非法控制空白字符以防 API 路径逃逸。
 pub fn validate_remote_file_id(
     provider: RemoteCloudProvider,
     remote_id: &str,
@@ -237,22 +254,22 @@ pub fn validate_remote_file_id(
             "remote file ID is empty or exceeds maximum length".to_string(),
         ));
     }
-    if remote_id
-        .bytes()
-        .any(|b| b < 0x20 || b == 0x7f || matches!(b, b'?' | b'#' | b'\\' | b'%'))
-    {
+    if remote_id.chars().any(|ch| {
+        ch.is_control() || (ch.is_whitespace() && ch != ' ') || matches!(ch, '?' | '#' | '\\' | '%')
+    }) {
         return Err(DomainError::InvalidArgument(
-            "remote file ID contains forbidden control or URL delimiter characters".to_string(),
+            "remote file ID contains forbidden control, whitespace, or URL delimiter characters"
+                .to_string(),
         ));
     }
-    if remote_id.contains("..") {
+    if remote_id == "." || remote_id == ".." || remote_id.contains("..") {
         return Err(DomainError::InvalidArgument(
-            "remote file ID must not contain path traversal segments".to_string(),
+            "remote file ID must not contain relative path traversal segments".to_string(),
         ));
     }
     match provider {
         RemoteCloudProvider::GoogleDrive | RemoteCloudProvider::OneDrive => {
-            if remote_id.contains('/') || remote_id.bytes().any(|b| b.is_ascii_whitespace()) {
+            if remote_id.contains('/') || remote_id.contains(' ') {
                 return Err(DomainError::InvalidArgument(
                     "Google Drive and OneDrive remote IDs must not contain slashes or whitespace"
                         .to_string(),
@@ -261,9 +278,10 @@ pub fn validate_remote_file_id(
         }
         RemoteCloudProvider::Dropbox => {
             let valid_dropbox = remote_id.starts_with("id:") || remote_id.starts_with('/');
-            if !valid_dropbox || remote_id == "/" {
+            let has_dot_segment = remote_id.split('/').any(|seg| seg == "." || seg == "..");
+            if !valid_dropbox || remote_id == "/" || has_dot_segment {
                 return Err(DomainError::InvalidArgument(
-                    "Dropbox remote identifier must be an 'id:' handle or non-root path"
+                    "Dropbox remote identifier must be an 'id:' handle or non-root normalized path"
                         .to_string(),
                 ));
             }
@@ -272,7 +290,7 @@ pub fn validate_remote_file_id(
     Ok(remote_id.to_string())
 }
 
-/// 对任意文本中的 OAuth Bearer 令牌、JSON/查询参数凭证及调用方指定敏感串执行全量脱敏。
+/// 对任意文本中的 OAuth Bearer 令牌、JSON/查询/片段凭证、JWT 与调用方指定敏感串执行全量脱敏。
 pub fn redact_sensitive_text(input: &str, extra_secrets: &[String]) -> String {
     let mut output = input.to_string();
     let mut sorted_secrets: Vec<&str> = extra_secrets
@@ -287,10 +305,11 @@ pub fn redact_sensitive_text(input: &str, extra_secrets: &[String]) -> String {
     output = scrub_bearer_tokens(&output);
     output = scrub_json_secret_fields(&output);
     output = scrub_query_secret_params(&output);
+    output = scrub_jwt_tokens(&output);
     scrub_known_token_prefixes(&output)
 }
 
-/// 解析并校验 URL authority 段，拒绝 userinfo、IPv4/IPv6/数字简写 IP 与非 443 端口。
+/// 解析并校验 URL authority 段，拒绝 userinfo、IPv4/IPv6/数字简写 IP、尾部点与非 443 端口。
 fn parse_and_validate_authority(authority: &str) -> Result<String, DomainError> {
     if authority.is_empty() {
         return Err(DomainError::InvalidArgument(
@@ -317,18 +336,17 @@ fn parse_and_validate_authority(authority: &str) -> Result<String, DomainError> 
     } else {
         authority
     };
-    let host_stripped = host_raw.strip_suffix('.').unwrap_or(host_raw);
-    if host_stripped.is_empty() || host_stripped.ends_with('.') || host_stripped.contains("..") {
+    if host_raw.is_empty() || host_raw.ends_with('.') || host_raw.contains("..") {
         return Err(DomainError::InvalidArgument(
-            "remote cloud URL has malformed host".to_string(),
+            "remote cloud URL has malformed or trailing-dot host".to_string(),
         ));
     }
-    if is_ip_or_numeric_host(host_stripped) {
+    if is_ip_or_numeric_host(host_raw) {
         return Err(DomainError::InvalidArgument(
             "IP literal hosts are forbidden for remote cloud endpoints".to_string(),
         ));
     }
-    Ok(host_stripped.to_ascii_lowercase())
+    Ok(host_raw.to_ascii_lowercase())
 }
 
 /// 判断主机名是否为 IPv4 字面量、八进制/十六进制或纯数字简写 IP 形式。
@@ -368,8 +386,7 @@ fn scrub_bearer_tokens(input: &str) -> String {
         while token_start < bytes.len() && bytes[token_start] == b' ' {
             token_start += 1;
         }
-        let token_end = find_token_boundary(bytes, token_start);
-        cursor = token_end;
+        cursor = find_token_boundary(bytes, token_start);
     }
     result.push_str(&input[cursor..]);
     result
@@ -413,8 +430,7 @@ fn scrub_single_json_key(input: &str, key: &str) -> String {
         }
         result.push_str(&input[cursor..=idx]);
         result.push_str(REDACTED_MARKER);
-        let val_end = find_json_string_end(bytes, idx + 1);
-        cursor = val_end;
+        cursor = find_json_string_end(bytes, idx + 1);
     }
     result.push_str(&input[cursor..]);
     result
@@ -436,7 +452,7 @@ fn find_json_string_end(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
-/// 脱敏 URL 查询字符串或表单键值对中的 OAuth 敏感参数值。
+/// 脱敏 URL 查询字符串、片段或表单键值对中的 OAuth 敏感参数值。
 fn scrub_query_secret_params(input: &str) -> String {
     let mut current = input.to_string();
     for key in SENSITIVE_QUERY_KEYS {
@@ -445,7 +461,7 @@ fn scrub_query_secret_params(input: &str) -> String {
     current
 }
 
-/// 定位并脱敏单个查询或表单参数键对应的明文值。
+/// 定位并脱敏单个查询、片段或表单参数键对应的明文值。
 fn scrub_single_query_key(input: &str, key: &str) -> String {
     let needle = format!("{key}=");
     let lower = input.to_ascii_lowercase();
@@ -457,7 +473,7 @@ fn scrub_single_query_key(input: &str, key: &str) -> String {
         let is_boundary = match_start == 0
             || matches!(
                 bytes[match_start - 1],
-                b'?' | b'&' | b';' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\''
+                b'?' | b'&' | b';' | b'#' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\''
             );
         let val_start = match_start + needle.len();
         if !is_boundary {
@@ -471,6 +487,44 @@ fn scrub_single_query_key(input: &str, key: &str) -> String {
     }
     result.push_str(&input[cursor..]);
     result
+}
+
+/// 脱敏文本中裸露的三段式 JWT 令牌明文（`eyJ<h>.<p>.<s>`）。
+fn scrub_jwt_tokens(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut result = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some(rel) = input[cursor..].find("eyJ") {
+        let start = cursor + rel;
+        let end = find_token_boundary(bytes, start);
+        let candidate = &input[start..end];
+        if is_three_segment_jwt(candidate) {
+            result.push_str(&input[cursor..start]);
+            result.push_str(REDACTED_MARKER);
+            cursor = end;
+        } else {
+            result.push_str(&input[cursor..start + 3]);
+            cursor = start + 3;
+        }
+    }
+    result.push_str(&input[cursor..]);
+    result
+}
+
+/// 判断候选切片是否为合法的三段式 base64url JWT 令牌格式。
+fn is_three_segment_jwt(candidate: &str) -> bool {
+    let mut parts = candidate.split('.');
+    let (Some(seg1), Some(seg2), Some(seg3), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    [seg1, seg2, seg3].iter().all(|seg| {
+        !seg.is_empty()
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
 }
 
 /// 脱敏文本中裸露的常见 Google 与 Dropbox 令牌前缀明文。

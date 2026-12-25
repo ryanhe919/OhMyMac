@@ -242,8 +242,8 @@ struct RemoteCloudStoreUnitTests {
     #expect(store.filteredLargeFiles.contains(where: { $0.remoteID == failTarget.remoteID }))
   }
 
-  /// 验证 BYO Client ID 保存、校验拒绝与清除操作正确更新状态并展示通知或内联错误。
-  @Test("BYO Client ID save, invalid rejection, and clear update store state cleanly")
+  /// 验证 BYO Client ID 保存、校验拒绝、同步响应式状态字典更新与错误清理契约。
+  @Test("BYO Client ID save, invalid rejection, and clear update observable store state cleanly")
   func byoClientIDSaveRejectAndClear() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: false)
@@ -253,13 +253,61 @@ struct RemoteCloudStoreUnitTests {
     let rejected = store.saveBYOClientID("GOCSPX-secret_token", for: .oneDrive)
     #expect(!rejected)
     #expect(store.sheetErrorMessage != nil)
+    store.clearSheetError()
+    #expect(store.sheetErrorMessage == nil)
 
     let saved = store.saveBYOClientID("12345678-1234-1234-1234-1234567890ab", for: .oneDrive)
     #expect(saved)
     #expect(store.sheetErrorMessage == nil)
+    #expect(store.clientConfigStatuses[.oneDrive]?.effectiveMode == .byo)
     #expect(store.clientConfigStatus(for: .oneDrive).effectiveMode == .byo)
+    #expect(
+      store.accounts.first(where: { $0.provider == .oneDrive })?.clientConfig.effectiveMode == .byo
+    )
 
     store.clearBYOClientID(for: .oneDrive)
+    #expect(store.clientConfigStatuses[.oneDrive]?.effectiveMode == .unconfigured)
     #expect(store.clientConfigStatus(for: .oneDrive).effectiveMode == .unconfigured)
+  }
+
+  /// 验证 totalCloudUsedBytes 遵循提供方过滤，且批量扫描聚合保留全部失败提供方错误。
+  @Test("Cloud used KPI respects providerFilter and scanAllConnectedProviders aggregates errors")
+  func cloudUsedFilterAndAggregatedScanErrors() async {
+    let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
+    let service = MockRemoteCloudService(engine: engine, initiallyConnected: true)
+    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    await store.refreshAccounts()
+
+    let allUsed = store.totalCloudUsedBytes
+    store.providerFilter = .googleDrive
+    let gdriveUsed = store.totalCloudUsedBytes
+    #expect(gdriveUsed > 0)
+    #expect(gdriveUsed < allUsed)
+    #expect(store.scopedConnectedAccounts.count == 1)
+
+    service.setScanError("Google quota throttled", for: .googleDrive)
+    await store.scanAllConnectedProviders()
+    let combinedErr = store.lastError ?? ""
+    #expect(combinedErr.contains("Google quota throttled"))
+  }
+
+  /// 验证 cancelScan 可直接中止在途的 scanProvider 异步等待任务。
+  @Test("cancelScan cancels an in-flight scanProvider task cleanly")
+  func cancelScanAbortsInFlightScanProvider() async {
+    let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
+    let controlled = ControlledRemoteCloudService()
+    let store = RemoteCloudStore(engine: engine, service: controlled, autoLoadOnAppear: false)
+    await store.refreshAccounts()
+
+    let waiter = Task {
+      await store.scanProvider(.dropbox)
+    }
+    await controlled.waitForStartedScans(1)
+    #expect(store.scanningProviders.contains(.dropbox))
+    store.cancelScan(for: .dropbox)
+    #expect(!store.scanningProviders.contains(.dropbox))
+    controlled.resumeScan(at: 0, with: .failure(CancellationError()))
+    await waiter.value
+    #expect(!store.isScanning)
   }
 }
