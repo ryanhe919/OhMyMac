@@ -367,7 +367,7 @@ fn e2e_smart_care_cli_outputs_five_cards_health_score_and_recommendations() -> T
     assert_eq!(report.cards[0].status, SmartCareDimensionStatus::Skipped);
     assert_eq!(report.cards[1].dimension, SmartCareDimension::Protect);
     assert_eq!(report.cards[1].target_section, "protection");
-    assert_eq!(
+    assert_ne!(
         report.cards[1].status,
         SmartCareDimensionStatus::PlannedSlot
     );
@@ -399,7 +399,8 @@ fn e2e_smart_care_cli_outputs_five_cards_health_score_and_recommendations() -> T
     let stdout = String::from_utf8_lossy(&table_out.stdout);
     assert!(stdout.contains("Mac Health Score:"));
     assert!(stdout.contains("Smart Care Dimensions:"));
-    assert!(stdout.contains("planned_slot"));
+    assert!(stdout.contains("protect"));
+    assert!(!stdout.contains("planned_slot"));
     Ok(())
 }
 

@@ -33,10 +33,10 @@ extension MockOhMyMacEngine {
         detail: "发现约 32.77 GB 可回收缓存与冗余文件。"
       ),
       HealthScoreFactor(
-        key: "future_slots",
-        title: "安全保护扩展槽位",
+        key: "malware_protection",
+        title: "恶意软件安全防护",
         impact: 0,
-        detail: "安全防护（M6）已预留标准接入槽位；性能优化维护（M4）已正式接入实时维护概览。"
+        detail: "本地特征规则库 v20260401 与启发式持久化检查已就绪，当前未检出活跃威胁。"
       ),
     ]
   )
@@ -71,10 +71,10 @@ extension MockOhMyMacEngine {
         detail: "当前待回收空间仅 0 B，系统保持清爽。"
       ),
       HealthScoreFactor(
-        key: "future_slots",
-        title: "安全保护扩展槽位",
+        key: "malware_protection",
+        title: "恶意软件安全防护",
         impact: 0,
-        detail: "安全防护（M6）已预留标准接入槽位；性能优化维护（M4）已正式接入实时维护概览。"
+        detail: "本地特征规则库 v20260401 与启发式持久化检查已就绪，当前未检出活跃威胁。"
       ),
     ]
   )
@@ -133,9 +133,9 @@ extension MockOhMyMacEngine {
       ),
       SmartCareCard(
         dimension: .protect,
-        status: .plannedSlot,
-        headline: "M6 保护模块预留槽位",
-        detail: "恶意软件查杀、隐私痕迹与权限审计将于 M6 里程碑接入，当前不生成虚构威胁计数。",
+        status: .clean,
+        headline: "未发现恶意软件威胁",
+        detail: "已查杀 1,428 个文件；规则库 v20260401（7 条规则）；隔离区 2 项。",
         targetSection: "protection"
       ),
       SmartCareCard(
@@ -193,9 +193,9 @@ extension MockOhMyMacEngine {
         ),
         SmartCareCard(
           dimension: .protect,
-          status: .plannedSlot,
-          headline: "M6 保护模块预留槽位",
-          detail: "恶意软件查杀与隐私保护将于 M6 里程碑接入。",
+          status: .clean,
+          headline: "未发现恶意软件威胁",
+          detail: "已查杀 128 个文件；规则库 v20260401（7 条规则）；隔离区 0 项。",
           targetSection: "protection"
         ),
         SmartCareCard(

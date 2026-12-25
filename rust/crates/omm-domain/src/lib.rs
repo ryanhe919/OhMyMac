@@ -7,6 +7,7 @@ mod clutter;
 mod error;
 mod extensions;
 mod maintenance;
+mod malware;
 mod metrics;
 mod privacy;
 mod processes;
@@ -46,6 +47,13 @@ pub use maintenance::{
     MaintenanceLogEvent, MaintenanceOverview, MaintenanceRiskLevel, MaintenanceRunReport,
     MaintenanceRunRequest, MaintenanceTaskDescriptor, MaintenanceTaskId, MaintenanceTaskResult,
     MaintenanceTaskStatus, MaintenanceVolumeOption,
+};
+pub use malware::{
+    MalwareDetectionLayer, MalwareRuleDbInfo, MalwareRuleUpdateResult, MalwareScanMode,
+    MalwareScanReport, MalwareScanRequest, MalwareSeverity, MalwareStatusOverview, MalwareThreat,
+    MalwareWhitelistEntry, MalwareWhitelistMatchKind, QuarantineActionOutcome, QuarantineEntry,
+    normalize_malware_whitelist_value, normalize_sha256_hex, normalize_whitelist_note,
+    validate_quarantine_id,
 };
 pub use metrics::{
     BatteryMetricsSnapshot, CpuMetricsSnapshot, DiskMetricsSnapshot, ExternalDeviceMetric,

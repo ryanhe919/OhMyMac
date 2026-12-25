@@ -230,11 +230,10 @@ extension OhMyMacEngineProtocol {
   ) async throws -> SmartCareReport {
     SmartCareReport(
       cards: SmartCareDimension.allCases.map { dimension in
-        let status: SmartCareDimensionStatus = dimension == .protect ? .plannedSlot : .clean
-        return SmartCareCard(
+        SmartCareCard(
           dimension: dimension,
-          status: status,
-          headline: status.displayName,
+          status: .clean,
+          headline: SmartCareDimensionStatus.clean.displayName,
           detail: "",
           targetSection: dimension.targetSection
         )

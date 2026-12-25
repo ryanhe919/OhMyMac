@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::args_protect::{ProtectCommand, QuarantineCommand};
+
 /// OhMyMac 命令行工具顶层参数定义。
 #[derive(Debug, Parser)]
 #[command(
@@ -97,6 +99,16 @@ pub enum Command {
     Privacy {
         #[command(subcommand)]
         action: PrivacyCommand,
+    },
+    /// Scan macOS files for malware, check protection status, and verify signed rule updates
+    Protect {
+        #[command(subcommand)]
+        action: ProtectCommand,
+    },
+    /// Manage the 0700 malware quarantine vault and persisted whitelist
+    Quarantine {
+        #[command(subcommand)]
+        action: QuarantineCommand,
     },
     /// Analyze local iCloud Drive and FileProvider cloud storage without triggering cloud downloads
     Cloud {

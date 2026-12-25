@@ -43,6 +43,8 @@ pub struct HealthScoreSignals {
     pub safe_reclaimable_bytes: u64,
     /// 杂乱整理维度检出的可处理条目数量。
     pub declutter_issue_count: u32,
+    /// 安全防护维度检出的恶意软件威胁数量。
+    pub malware_threat_count: u32,
     /// 扫描过程中是否遇到完全磁盘访问权限或受限目录提示。
     pub has_permission_warnings: bool,
 }
@@ -94,7 +96,7 @@ pub fn compute_health_score_from_signals(signals: &HealthScoreSignals) -> MacHea
         evaluate_cleanup_recency_factor(signals.days_since_last_cleanup),
         evaluate_outdated_software_factor(signals.outdated_count),
         evaluate_reclaimable_junk_factor(signals.reclaimable_bytes),
-        evaluate_future_slots_factor(),
+        evaluate_malware_protection_factor(signals.malware_threat_count),
     ];
 
     let total_impact: i32 = factors.iter().map(|factor| factor.impact).sum();
@@ -113,6 +115,7 @@ pub fn compute_health_score_from_signals(signals: &HealthScoreSignals) -> MacHea
 /// 基于真实扫描结果生成按优先级排序的智能助手建议清单。
 pub fn build_recommendations(signals: &HealthScoreSignals) -> Vec<SmartCareRecommendation> {
     let mut recs = Vec::new();
+    append_malware_recommendation(signals, &mut recs);
     append_disk_recommendation(signals, &mut recs);
     append_junk_recommendation(signals, &mut recs);
     append_update_recommendation(signals, &mut recs);
@@ -287,14 +290,25 @@ fn evaluate_reclaimable_junk_factor(reclaimable_bytes: u64) -> HealthScoreFactor
     }
 }
 
-/// 返回说明未来安全保护预留槽位透明性的零扣分因子。
-fn evaluate_future_slots_factor() -> HealthScoreFactor {
+/// 评估本地恶意软件安全防护实时查杀状态对应的健康评分因子。
+fn evaluate_malware_protection_factor(threat_count: u32) -> HealthScoreFactor {
+    let (impact, detail) = if threat_count == 0 {
+        (
+            0,
+            "本地恶意软件特征库与持久化启发式检查已就绪，当前未检出活跃威胁。".to_string(),
+        )
+    } else {
+        let penalty = (threat_count.saturating_mul(25)).min(45) as i32;
+        (
+            -penalty,
+            format!("检出 {threat_count} 项恶意软件或持久化威胁，请立即前往安全与隐私隔离处置。"),
+        )
+    };
     HealthScoreFactor {
-        key: "future_slots".to_string(),
-        title: "安全保护扩展槽位".to_string(),
-        impact: 0,
-        detail: "安全防护（M6）已预留标准接入槽位；性能优化维护（M4）已正式接入实时维护概览。"
-            .to_string(),
+        key: "malware_protection".to_string(),
+        title: "恶意软件安全防护".to_string(),
+        impact,
+        detail,
     }
 }
 
@@ -316,6 +330,27 @@ fn build_health_summary(score: u8, grade: HealthGrade, signals: &HealthScoreSign
             signals.outdated_count
         ),
     }
+}
+
+/// 当本地查杀引擎检出恶意软件威胁时追加最高优先级隔离处置建议。
+fn append_malware_recommendation(
+    signals: &HealthScoreSignals,
+    recs: &mut Vec<SmartCareRecommendation>,
+) {
+    if signals.malware_threat_count == 0 {
+        return;
+    }
+    recs.push(SmartCareRecommendation {
+        id: "rec:malware_threats".to_string(),
+        priority: RecommendationPriority::High,
+        title: format!(
+            "发现 {} 项恶意软件威胁需立即处理",
+            signals.malware_threat_count
+        ),
+        detail: "前往安全与隐私的恶意软件查杀视图复核威胁详情，并一键移入 0700 安全隔离区。"
+            .to_string(),
+        target_section: "malware".to_string(),
+    });
 }
 
 /// 当系统盘剩余空间偏低时追加高优先级空间释放建议。
@@ -484,6 +519,7 @@ mod tests {
             reclaimable_bytes: 50_000_000,
             safe_reclaimable_bytes: 0,
             declutter_issue_count: 0,
+            malware_threat_count: 0,
             has_permission_warnings: false,
         };
         let score = compute_health_score_from_signals(&signals);
@@ -504,6 +540,7 @@ mod tests {
             reclaimable_bytes: 25_000_000_000,
             safe_reclaimable_bytes: 5_000_000_000,
             declutter_issue_count: 6,
+            malware_threat_count: 0,
             has_permission_warnings: true,
         };
         let score = compute_health_score_from_signals(&signals);

@@ -81,7 +81,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
     case "smart_care", "smartcare": .smartCare
     case "deep_cleanup", "cleanup": .deepCleanup
-    case "protection", "protect", "permissions", "privacy": .protection
+    case "protection", "protect", "malware", "quarantine", "permissions", "privacy": .protection
     case "clutter", "declutter", "my_clutter": .clutter
     case "space_lens", "spacelens": .spaceLens
     case "cloud", "cloud_cleanup", "cloudcleanup", "icloud": .cloudCleanup

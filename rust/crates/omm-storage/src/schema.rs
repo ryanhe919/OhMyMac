@@ -7,7 +7,7 @@ use std::time::Duration;
 use omm_domain::DomainError;
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i32 = 2; // 当前 SQLite 数据库结构版本号
+const SCHEMA_VERSION: i32 = 3; // 当前 SQLite 数据库结构版本号
 const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000; // 数据库锁等待超时毫秒数
 const DB_DIR_MODE: u32 = 0o700; // 数据库父目录权限位
 const DB_FILE_MODE: u32 = 0o600; // 数据库文件权限位
@@ -75,6 +75,21 @@ CREATE INDEX IF NOT EXISTS idx_privacy_cookie_whitelist_created
     ON privacy_cookie_whitelist (created_at_epoch_secs DESC, domain ASC);
 ";
 
+const MIGRATION_V3_SQL: &str = // 版本 3 恶意软件误报白名单持久化建表与索引语句
+    "
+CREATE TABLE IF NOT EXISTS malware_whitelist (
+    id TEXT PRIMARY KEY NOT NULL,
+    match_kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    note TEXT,
+    created_at_epoch_secs INTEGER NOT NULL,
+    UNIQUE(match_kind, value)
+);
+
+CREATE INDEX IF NOT EXISTS idx_malware_whitelist_created
+    ON malware_whitelist (created_at_epoch_secs DESC, id ASC);
+";
+
 /// 返回默认持久化数据库文件路径。
 pub fn default_db_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
@@ -129,6 +144,9 @@ pub fn configure_and_migrate(
         }
         if current_version < 2 {
             tx.execute_batch(MIGRATION_V2_SQL).map_err(map_sqlite_err)?;
+        }
+        if current_version < 3 {
+            tx.execute_batch(MIGRATION_V3_SQL).map_err(map_sqlite_err)?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(map_sqlite_err)?;

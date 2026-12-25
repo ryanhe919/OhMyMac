@@ -55,6 +55,7 @@ impl OhMyMacEngine {
         let clean_card = build_clean_card(clean_enabled, &clean_metrics);
         let declutter_card = build_declutter_card(declutter_enabled, &declutter_metrics);
         let update_issues = card_issue_count(&current.cards, SmartCareDimension::Update);
+        let protect_issues = card_issue_count(&current.cards, SmartCareDimension::Protect);
         let speed_up_issues = card_issue_count(&current.cards, SmartCareDimension::SpeedUp);
 
         let cards: Vec<_> = current
@@ -75,6 +76,7 @@ impl OhMyMacEngine {
             .saturating_add(declutter_card.safe_reclaimable_bytes);
         let total_issue_count = clean_card
             .issue_count
+            .saturating_add(protect_issues)
             .saturating_add(declutter_card.issue_count)
             .saturating_add(update_issues)
             .saturating_add(speed_up_issues);
@@ -171,6 +173,7 @@ pub(crate) fn collect_engine_health_signals(
         reclaimable_bytes,
         safe_reclaimable_bytes,
         declutter_issue_count,
+        malware_threat_count: engine.latest_malware_threat_count(),
         has_permission_warnings,
     }
 }
