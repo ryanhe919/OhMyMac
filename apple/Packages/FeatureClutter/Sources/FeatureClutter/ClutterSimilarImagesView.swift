@@ -44,12 +44,12 @@ struct ClutterSimilarImagesView: View {
           ClutterSelectionBar(
             countText: L10n.tr(
               "clutter.similar.summary.scanned",
-              Int64(report.totalImagesScanned),
+              Int64(clamping: report.totalImagesScanned),
               groups.count,
               ClutterFormatting.formatBytes(store.totalSimilarReclaimableBytes)
             ),
             selectTitle: L10n.tr("clutter.similar.action.selectRedundant"),
-            isDisabled: store.similarState.isTrashing || store.similarState.isScanning,
+            isDisabled: store.isAnyTrashing || store.similarState.isScanning,
             onSelectSafe: { store.selectAllRedundantSimilarPhotos() },
             onClearSelection: { store.clearSimilarPhotoSelection() }
           )
@@ -74,9 +74,9 @@ struct ClutterSimilarImagesView: View {
       }
     }
     .focusable()
+    .focusEffectDisabled()
     .onKeyPress(.space) {
-      store.quickLookFocusedSimilarPhoto()
-      return .handled
+      store.quickLookFocusedSimilarPhoto() ? .handled : .ignored
     }
   }
 
@@ -101,7 +101,7 @@ struct ClutterSimilarImagesView: View {
                 level.displayName,
                 systemImage: level.systemImage,
                 isSelected: store.similarState.sensitivity == level,
-                isDisabled: store.similarState.isTrashing || store.similarState.isScanning,
+                isDisabled: store.isAnyTrashing || store.similarState.isScanning,
                 tint: Theme.accentBlue
               ) {
                 store.selectSimilarSensitivity(level)
@@ -238,7 +238,7 @@ struct ClutterSimilarImagesView: View {
           store.toggleSimilarPhotoSelection(photo, in: group)
         }
         .background(.ultraThinMaterial, in: Circle())
-        .disabled(store.similarState.isTrashing)
+        .disabled(store.isAnyTrashing || store.similarState.isScanning)
 
         Spacer(minLength: 4)
 

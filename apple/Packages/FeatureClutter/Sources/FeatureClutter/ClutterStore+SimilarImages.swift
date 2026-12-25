@@ -8,7 +8,11 @@ import OhMyMacCore
 @Observable
 @MainActor
 public final class SimilarImagesState {
-  public var report: SimilarImagesReport?
+  public var report: SimilarImagesReport? {
+    didSet {
+      lockedPrimaryPaths = Self.buildLockedPrimaryPaths(from: report)
+    }
+  }
   public var sensitivity: SimilarImageSensitivity = .balanced
   public var isScanning = false
   public var isTrashing = false
@@ -19,6 +23,7 @@ public final class SimilarImagesState {
   public var activeComparisonCandidateID: String?
   public var focusedPhotoPath: String?
 
+  var lockedPrimaryPaths: Set<String>
   var appliedSensitivity: SimilarImageSensitivity = .balanced
   var scanGeneration: UInt64 = 0
   var activeScanTask: Task<Void, Never>?
@@ -27,9 +32,22 @@ public final class SimilarImagesState {
   /// 初始化相似图片子标签页的可观察状态容器。
   public init(initialReport: SimilarImagesReport? = nil) {
     self.report = initialReport
+    self.lockedPrimaryPaths = Self.buildLockedPrimaryPaths(from: initialReport)
     if let firstGroup = initialReport?.groups.first {
       self.focusedPhotoPath = firstGroup.primaryPhoto?.path ?? firstGroup.photos.first?.path
     }
+  }
+
+  /// 提取相似图片报告中全部已锁定最佳主图的规范绝对路径集合供跨标签保护使用。
+  static func buildLockedPrimaryPaths(from report: SimilarImagesReport?) -> Set<String> {
+    guard let report else { return [] }
+    var paths = Set<String>()
+    for group in report.groups {
+      for photo in group.photos where photo.isGroupPrimary {
+        paths.insert(ClutterStore.canonicalPath(photo.path))
+      }
+    }
+    return paths
   }
 }
 
@@ -118,12 +136,12 @@ extension ClutterStore {
     selectedSimilarTrashTargets.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
   }
 
-  /// 校验单张相似照片是否允许被勾选移入废纸篓（严格禁止推荐主图、受保护项与组内最后一张）。
+  /// 校验单张相似照片是否允许被勾选移入废纸篓（严格禁止推荐主图、受保护项、清理或扫描中及组内最后一张）。
   public func canSelectSimilarPhoto(
     _ photo: SimilarPhotoItem,
     in group: SimilarPhotoGroup
   ) -> Bool {
-    guard !isTrashing, !similarState.isTrashing else { return false }
+    guard !isAnyTrashing, !similarState.isScanning else { return false }
     guard !photo.isGroupPrimary, !photo.isProtected else { return false }
     guard !isLockedByDuplicatePrimary(path: photo.path) else { return false }
     if similarState.selectedPhotoIDs.contains(photo.id) {
@@ -140,7 +158,7 @@ extension ClutterStore {
     _ photo: SimilarPhotoItem,
     in group: SimilarPhotoGroup
   ) {
-    guard !isTrashing, !similarState.isTrashing else { return }
+    guard !isAnyTrashing, !similarState.isScanning else { return }
     guard canSelectSimilarPhoto(photo, in: group) else {
       guardNotice = L10n.tr("clutter.similar.guard.primaryBlocked")
       return
@@ -156,7 +174,7 @@ extension ClutterStore {
 
   /// 勾选当前筛选视图下全部非主图且非受保护的冗余相似照片。
   public func selectAllRedundantSimilarPhotos() {
-    guard !isTrashing, !similarState.isTrashing else { return }
+    guard !isAnyTrashing, !similarState.isScanning else { return }
     guardNotice = nil
     for group in filteredSimilarGroups {
       for photo in group.photos where canSelectSimilarPhoto(photo, in: group) {
@@ -167,14 +185,14 @@ extension ClutterStore {
 
   /// 清空相似图片子标签页的全部勾选状态。
   public func clearSimilarPhotoSelection() {
-    guard !isTrashing, !similarState.isTrashing else { return }
+    guard !isAnyTrashing, !similarState.isScanning else { return }
     guardNotice = nil
     similarState.selectedPhotoIDs.removeAll()
   }
 
   /// 切换相似度灵敏度并在已有扫描结果时重新执行两阶段聚类扫描。
   public func selectSimilarSensitivity(_ next: SimilarImageSensitivity) {
-    guard !similarState.isTrashing, !isTrashing, similarState.sensitivity != next else { return }
+    guard !isAnyTrashing, similarState.sensitivity != next else { return }
     similarState.sensitivity = next
     if similarState.report != nil {
       startSimilarImagesScan()
@@ -214,24 +232,25 @@ extension ClutterStore {
     similarState.focusedPhotoPath = photo.path
   }
 
-  /// 为当前获得焦点的相似照片拉起原生 macOS Quick Look 预览面板。
-  public func quickLookFocusedSimilarPhoto() {
-    if let path = similarState.focusedPhotoPath {
-      quickLookFile(at: path)
-      return
+  /// 为当前获得焦点的相似照片拉起原生 macOS Quick Look 预览面板并返回是否存在可预览目标。
+  @discardableResult
+  public func quickLookFocusedSimilarPhoto() -> Bool {
+    let candidatePath =
+      similarState.focusedPhotoPath
+      ?? activeComparisonCandidate?.path
+      ?? filteredSimilarGroups.first?.primaryPhoto?.path
+    guard let path = candidatePath, path.hasPrefix("/"),
+      FileManager.default.fileExists(atPath: path)
+    else {
+      return false
     }
-    if let candidatePath = activeComparisonCandidate?.path {
-      quickLookFile(at: candidatePath)
-      return
-    }
-    if let firstPath = filteredSimilarGroups.first?.primaryPhoto?.path {
-      quickLookFile(at: firstPath)
-    }
+    quickLookFile(at: path)
+    return true
   }
 
   /// 启动新的异步两阶段相似图片混合扫描任务并自动取消上一轮未完成扫描。
   public func startSimilarImagesScan() {
-    guard !similarState.isTrashing, !isTrashing else { return }
+    guard !isAnyTrashing else { return }
     cancelSimilarImagesScan(revertPendingSensitivity: false)
     let task = Task { [weak self] in
       guard let self else { return }
@@ -242,7 +261,7 @@ extension ClutterStore {
 
   /// 立即执行 Rust 第一阶段预分桶与 Apple Vision 第二阶段高精度聚类扫描，支持代际防竞态与取消。
   public func scanSimilarImagesNow() async {
-    guard !similarState.isTrashing, !isTrashing else { return }
+    guard !isAnyTrashing else { return }
     if let prevOpID = similarState.activeOperationID {
       _ = engine.cancelOperation(operationID: prevOpID)
     }
@@ -327,7 +346,7 @@ extension ClutterStore {
   /// 脱离主线程执行已选冗余相似照片的可逆移入废纸篓操作，立即剪枝分组并持久化记录活动历史。
   public func trashSelectedSimilarPhotos() async -> ClutterTrashSummary {
     let targets = selectedSimilarTrashTargets
-    guard !targets.isEmpty, !similarState.isTrashing, !similarState.isScanning, !isTrashing else {
+    guard !targets.isEmpty, !isAnyTrashing, !similarState.isScanning else {
       return ClutterTrashSummary(movedCount: 0, failedCount: 0, freedBytes: 0)
     }
 
@@ -374,15 +393,23 @@ extension ClutterStore {
     return summary
   }
 
-  /// 从相似图片报告中立即剪枝已移入废纸篓的照片路径并自动移除不足两张的分组。
-  private func pruneTrashedSimilarPhotos(_ trashedPaths: Set<String>) {
+  /// 从相似图片报告中按精确路径及祖先目录前缀剪枝已移入废纸篓照片，维持唯一主图不变量并刷新焦点。
+  func pruneTrashedSimilarPhotos(_ trashedPaths: Set<String>) {
     guard let current = similarState.report else { return }
+    let isTrashed: (String) -> Bool = { rawPath in
+      let canon = Self.canonicalPath(rawPath)
+      return trashedPaths.contains(canon)
+        || trashedPaths.contains { trashed in canon.hasPrefix(trashed + "/") }
+    }
     var remainingGroups: [SimilarPhotoGroup] = []
     var validIDs = Set<String>()
 
     for group in current.groups {
-      let remaining = group.photos.filter { !trashedPaths.contains(Self.canonicalPath($0.path)) }
+      var remaining = group.photos.filter { !isTrashed($0.path) }
       guard remaining.count >= 2 else { continue }
+      if !remaining.contains(where: \.isGroupPrimary) {
+        remaining[0] = Self.promoteAsPrimary(remaining[0])
+      }
       for photo in remaining {
         validIDs.insert(photo.id)
       }
@@ -403,6 +430,9 @@ extension ClutterStore {
     }
 
     similarState.selectedPhotoIDs.formIntersection(validIDs)
+    if let focused = similarState.focusedPhotoPath, isTrashed(focused) {
+      similarState.focusedPhotoPath = remainingGroups.first?.primaryPhoto?.path
+    }
     let totalBytes = remainingGroups.reduce(UInt64(0)) { $0 &+ $1.reclaimableBytes }
     similarState.report = SimilarImagesReport(
       scannedRoots: current.scannedRoots,
@@ -413,6 +443,27 @@ extension ClutterStore {
       durationMs: current.durationMs
     )
     syncComparisonSelectionAfterPrune(remainingGroups: remainingGroups)
+  }
+
+  /// 将剩余照片副本提升为组内唯一推荐保留主图以维持 isGroupPrimary 唯一不变量。
+  private static func promoteAsPrimary(_ photo: SimilarPhotoItem) -> SimilarPhotoItem {
+    SimilarPhotoItem(
+      id: photo.id,
+      path: photo.path,
+      fileName: photo.fileName,
+      sizeBytes: photo.sizeBytes,
+      width: photo.width,
+      height: photo.height,
+      capturedEpochSecs: photo.capturedEpochSecs,
+      modifiedEpochSecs: photo.modifiedEpochSecs,
+      sharpnessScore: photo.sharpnessScore,
+      exifScore: photo.exifScore,
+      qualityScore: photo.qualityScore,
+      isGroupPrimary: true,
+      distanceFromPrimary: 0.0,
+      format: photo.format,
+      isProtected: photo.isProtected
+    )
   }
 
   /// 在分组剪枝后同步并排对比面板焦点，防止保留已删除照片的悬空引用。

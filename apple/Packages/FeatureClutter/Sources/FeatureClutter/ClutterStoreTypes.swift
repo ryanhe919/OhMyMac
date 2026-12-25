@@ -157,12 +157,15 @@ public enum ClutterFormatting {
     return path
   }
 
-  /// 将秒级 Unix 时间戳格式化为固定时区的紧凑日期时间文本以保障跨环境视觉一致性。
-  public static func formatEpochDate(_ epochSecs: Int64) -> String {
+  /// 将秒级 Unix 时间戳格式化为本地墙钟时区的紧凑日期时间文本（与 macOS 访达展示一致）。
+  public static func formatEpochDate(
+    _ epochSecs: Int64,
+    timeZone: TimeZone = .current
+  ) -> String {
     guard epochSecs > 0 else { return "—" }
     let date = Date(timeIntervalSince1970: TimeInterval(epochSecs))
     var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+    calendar.timeZone = timeZone
     let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
     let year = parts.year ?? 1970
     let month = parts.month ?? 1

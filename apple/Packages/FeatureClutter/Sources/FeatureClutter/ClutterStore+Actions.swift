@@ -4,19 +4,32 @@ import Foundation
 import OhMyMacCore
 
 extension ClutterStore {
+  /// 返回任意标签页是否正处于废纸篓清理执行中，用于跨标签页对称互斥锁定。
+  public var isAnyTrashing: Bool {
+    isTrashing || similarState.isTrashing
+  }
+
+  /// 返回被重复文件策略或相似图片主图评分锁定的唯一主副本规范路径集合，跨标签页禁止删除。
+  public var lockedPrimaryPaths: Set<String> {
+    if similarState.lockedPrimaryPaths.isEmpty {
+      return cachedLockedPrimaryPaths
+    }
+    return cachedLockedPrimaryPaths.union(similarState.lockedPrimaryPaths)
+  }
+
   /// 判断指定路径是否已被重复文件保留策略锁定为不可删除主副本。
   public func isLockedByDuplicatePrimary(path: String) -> Bool {
     lockedPrimaryPaths.contains(Self.canonicalPath(path))
   }
 
-  /// 判断单条下载文件记录是否允许被勾选移入废纸篓（跨标签阻断重复主副本与清理态并发修改）。
+  /// 判断单条下载文件记录是否允许被勾选移入废纸篓（跨标签阻断重复/相似主图与清理态并发修改）。
   public func canSelectDownload(_ item: DownloadClutterItem) -> Bool {
-    !isTrashing && !item.isProtected && !isLockedByDuplicatePrimary(path: item.path)
+    !isAnyTrashing && !item.isProtected && !isLockedByDuplicatePrimary(path: item.path)
   }
 
   /// 判断单条重复、大旧或 AI 清理条目是否允许被勾选移入废纸篓。
   public func canSelectCleanupItem(_ item: CleanupItem) -> Bool {
-    !isTrashing
+    !isAnyTrashing
       && !item.isGroupPrimary
       && item.isSelectable
       && item.action == .moveToTrash
@@ -25,7 +38,7 @@ extension ClutterStore {
 
   /// 切换指定下载条目的勾选状态，受保护或已锁定主副本将被护栏拦截。
   public func toggleDownloadSelection(_ item: DownloadClutterItem) {
-    guard !isTrashing else { return }
+    guard !isAnyTrashing else { return }
     guard canSelectDownload(item) else {
       guardNotice = L10n.tr("clutter.guard.primaryBlocked")
       return
@@ -40,7 +53,7 @@ extension ClutterStore {
 
   /// 切换指定重复、大旧或 AI 条目的勾选状态，主副本、受保护项与 CLI 专属项将被护栏拦截。
   public func toggleCleanupItemSelection(_ item: CleanupItem) {
-    guard !isTrashing else { return }
+    guard !isAnyTrashing else { return }
     guard canSelectCleanupItem(item) else {
       guardNotice =
         item.action == .ollamaModelRemove
@@ -58,7 +71,7 @@ extension ClutterStore {
 
   /// 在当前激活子标签页内勾选全部符合安全边界与跨标签主副本锁的推荐项。
   public func selectSafeInCurrentTab() {
-    guard !isTrashing else { return }
+    guard !isAnyTrashing else { return }
     guardNotice = nil
     switch activeTab {
     case .downloads:
@@ -86,11 +99,12 @@ extension ClutterStore {
 
   /// 仅清空当前激活子标签页对应的已勾选条目，不影响其余标签页勾选状态。
   public func clearSelectionInCurrentTab() {
+    guard !isAnyTrashing else { return }
     if activeTab == .similarImages {
       clearSimilarPhotoSelection()
       return
     }
-    guard !isTrashing, let report else { return }
+    guard let report else { return }
     guardNotice = nil
     let idsToRemove: [String] =
       switch activeTab {
@@ -105,15 +119,16 @@ extension ClutterStore {
 
   /// 清空全部标签页的勾选条目并重置护栏提示。
   public func clearSelection() {
-    guard !isTrashing else { return }
+    guard !isAnyTrashing else { return }
     selectedIDs.removeAll()
+    similarState.selectedPhotoIDs.removeAll()
     guardNotice = nil
   }
 
-  /// 在后台脱离主线程按去重后的规范路径移入系统废纸篓，跨标签剪枝并记录 clutter 活动历史。
+  /// 在后台脱离主线程按去重后的规范路径移入系统废纸篓，全标签剪枝并记录 clutter 活动历史。
   public func trashSelectedItems() async -> ClutterTrashSummary {
     let targets = selectedTrashTargets
-    guard !targets.isEmpty, !isTrashing, !isScanning else {
+    guard !targets.isEmpty, !isAnyTrashing, !isScanning else {
       return ClutterTrashSummary(movedCount: 0, failedCount: 0, freedBytes: 0)
     }
 
@@ -145,6 +160,7 @@ extension ClutterStore {
 
     if !outcome.trashedPaths.isEmpty {
       pruneTrashedPaths(outcome.trashedPaths)
+      pruneTrashedSimilarPhotos(outcome.trashedPaths)
     }
 
     let summary = ClutterTrashSummary(

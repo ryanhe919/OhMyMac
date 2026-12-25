@@ -123,6 +123,11 @@ struct SimilarImagesUnitTests {
     #expect(group.primaryPhotoID == "c:sharp")
     #expect(primaries[0].risk == .protected)
     #expect(group.redundantPhotos.allSatisfy { $0.risk == .reviewRequired })
+    #expect(
+      group.redundantPhotos.allSatisfy {
+        $0.distanceFromPrimary <= SimilarImageSensitivity.balanced.visionMaxDistance
+      }
+    )
   }
 
   /// 验证单张损坏图片不会导致 Vision 聚类崩溃，而是记录告警并优雅降级至感知哈希距离。
@@ -230,23 +235,171 @@ struct SimilarImagesUnitTests {
     #expect(similarEvent.status == .succeeded)
   }
 
-  /// 验证灵敏度档位切换会重新扫描并同步更新分组列表且完整记录引擎调用参数。
-  @Test("Switching sensitivity rescan updates grouped results cleanly")
-  func sensitivitySwitchingUpdatesGroups() async {
+  /// 验证调用 selectSimilarSensitivity 直接触发灵敏度切换重扫并更新分组与引擎调用历史。
+  @Test("Switching sensitivity via selectSimilarSensitivity updates grouped results cleanly")
+  func sensitivitySwitchingUpdatesGroups() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let store = ClutterStore(engine: engine, initialTab: .similarImages)
 
     await store.scanSimilarImagesNow()
     #expect(store.filteredSimilarGroups.count == 2)
 
-    store.similarState.sensitivity = .strict
-    await store.scanSimilarImagesNow()
+    store.selectSimilarSensitivity(.strict)
+    try await Task.sleep(for: .milliseconds(60))
+    #expect(store.similarState.sensitivity == .strict)
     #expect(store.filteredSimilarGroups.count == 1)
 
-    store.similarState.sensitivity = .broad
-    await store.scanSimilarImagesNow()
+    store.selectSimilarSensitivity(.broad)
+    try await Task.sleep(for: .milliseconds(60))
+    #expect(store.similarState.sensitivity == .broad)
     #expect(store.filteredSimilarGroups.count == 3)
     #expect(engine.similarImagesMock.capturedSensitivities() == [.balanced, .strict, .broad])
+  }
+
+  /// 验证反向跨标签剪枝、相似主图跨标签锁定、范围切换清脏报告及对称 isAnyTrashing 互斥锁。
+  @Test(
+    "Reverse cross-tab pruning, Best Shot cross-tab lock, scope clearing, and symmetric isAnyTrashing"
+  )
+  func crossTabPruningBestShotLockAndSymmetricTrashMutex() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let primaryPath = "/Users/demo/Pictures/Studio/DSC09102.PNG"
+    let redundantPath = "/Users/demo/Pictures/Studio/DSC09103_soft.PNG"
+    let dlPrimary = DownloadClutterItem(
+      id: "dl:sim-primary",
+      title: "DSC09102.PNG",
+      path: primaryPath,
+      sizeBytes: 12_400_000,
+      sourceKind: .airDrop,
+      sourceLabel: "AirDrop",
+      itemKind: .media,
+      isProtected: false
+    )
+    let dlRedundant = DownloadClutterItem(
+      id: "dl:sim-redundant",
+      title: "DSC09103_soft.PNG",
+      path: redundantPath,
+      sizeBytes: 11_800_000,
+      sourceKind: .airDrop,
+      sourceLabel: "AirDrop",
+      itemKind: .media,
+      isProtected: false
+    )
+    let clutterReport = ClutterScanReport(
+      scannedRoots: ["/Users/demo/Pictures"],
+      downloads: [dlPrimary, dlRedundant],
+      totalReclaimableBytes: 11_800_000
+    )
+    let similarReport = MockOhMyMacEngine.makeSampleSimilarImagesReport(sensitivity: .balanced)
+    let store = ClutterStore(
+      engine: engine,
+      initialReport: clutterReport,
+      initialSimilarReport: similarReport,
+      initialTab: .downloads,
+      trashExecutor: { _ in }
+    )
+
+    #expect(!store.canSelectDownload(dlPrimary))
+    #expect(store.canSelectDownload(dlRedundant))
+
+    store.similarState.isTrashing = true
+    #expect(store.isAnyTrashing)
+    #expect(!store.canSelectDownload(dlRedundant))
+    store.similarState.isTrashing = false
+
+    store.toggleDownloadSelection(dlRedundant)
+    let summary = await store.trashSelectedItems()
+    #expect(summary.movedCount == 1)
+    #expect(store.filteredSimilarGroups.count == 1)
+    #expect(!store.filteredSimilarGroups.contains { $0.id == "sim:group:studio-portrait" })
+
+    store.selectScope(.customFolder(path: "/Users/demo/Desktop"), rescan: false)
+    #expect(store.similarState.report == nil)
+  }
+
+  /// 验证父目录级删除剪枝同时移除子目录照片、晋升替代主图并清空已失效焦点路径。
+  @Test(
+    "Directory-prefix pruning promotes a new isGroupPrimary and clears trashed focusedPhotoPath")
+  func directoryPrefixPruningPromotesPrimaryAndClearsFocus() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let p1 = SimilarPhotoItem(
+      id: "p1",
+      path: "/Users/demo/Pictures/Batch/primary.jpg",
+      fileName: "primary.jpg",
+      sizeBytes: 5_000,
+      width: 2000,
+      height: 1500,
+      isGroupPrimary: true,
+      distanceFromPrimary: 0
+    )
+    let p2 = SimilarPhotoItem(
+      id: "p2",
+      path: "/Users/demo/Pictures/Keep/alt1.jpg",
+      fileName: "alt1.jpg",
+      sizeBytes: 4_500,
+      width: 2000,
+      height: 1500,
+      isGroupPrimary: false,
+      distanceFromPrimary: 0.25
+    )
+    let p3 = SimilarPhotoItem(
+      id: "p3",
+      path: "/Users/demo/Pictures/Keep/alt2.jpg",
+      fileName: "alt2.jpg",
+      sizeBytes: 4_000,
+      width: 2000,
+      height: 1500,
+      isGroupPrimary: false,
+      distanceFromPrimary: 0.35
+    )
+    let group = SimilarPhotoGroup(
+      id: "g:dir-prune",
+      photos: [p1, p2, p3],
+      primaryPhotoID: p1.id,
+      reclaimableBytes: 8_500,
+      averageSimilarity: 0.8
+    )
+    let similarReport = SimilarImagesReport(
+      scannedRoots: ["/Users/demo/Pictures"],
+      totalImagesScanned: 3,
+      groups: [group],
+      totalReclaimableBytes: 8_500
+    )
+    let folderItem = CleanupItem(
+      id: "dir:batch",
+      category: .largeOldFiles,
+      subcategory: "folder",
+      title: "Batch",
+      targetPath: "/Users/demo/Pictures/Batch",
+      resourceID: "dir:batch",
+      sizeBytes: 5_000,
+      risk: .reviewRequired,
+      action: .moveToTrash,
+      recommendedSelected: false,
+      reason: "Old batch folder"
+    )
+    let clutterReport = ClutterScanReport(
+      scannedRoots: ["/Users/demo/Pictures"],
+      largeOldFiles: [folderItem],
+      totalReclaimableBytes: 5_000
+    )
+    let store = ClutterStore(
+      engine: engine,
+      initialReport: clutterReport,
+      initialSimilarReport: similarReport,
+      initialTab: .largeOld,
+      trashExecutor: { _ in }
+    )
+    store.similarState.focusedPhotoPath = p1.path
+    store.toggleCleanupItemSelection(folderItem)
+    _ = await store.trashSelectedItems()
+
+    let updated = try #require(store.filteredSimilarGroups.first)
+    #expect(updated.photos.count == 2)
+    #expect(updated.photos.filter(\.isGroupPrimary).count == 1)
+    #expect(updated.primaryPhotoID == p2.id)
+    #expect(updated.photos[0].isGroupPrimary)
+    #expect(updated.photos[0].distanceFromPrimary == 0)
+    #expect(store.similarState.focusedPhotoPath == p2.path)
   }
 
   /// 创建独立临时图片目录用于存放真实合成 PNG 测试样本。

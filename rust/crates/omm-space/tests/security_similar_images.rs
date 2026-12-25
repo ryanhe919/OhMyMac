@@ -1,4 +1,4 @@
-//! 验证相似图片第一阶段扫描对符号链接环、系统保护目录、路径穿越及敏感包的严格安全免疫能力。
+//! 验证相似图片第一阶段扫描对符号链接环、系统保护目录、macOS 文档包、AI 数据与重叠根的安全防护。
 
 use std::error::Error;
 use std::fs;
@@ -114,9 +114,9 @@ fn prescan_is_immune_to_symlink_loops_and_never_follows_symlinks() -> TestResult
     Ok(())
 }
 
-/// 验证 SIP 系统目录、相对路径、路径穿越及敏感凭据根目录均被安全校验拒绝。
+/// 验证 SIP、Homebrew、偏好目录、路径穿越、符号链接根与错误信息隔离（不泄漏 space lens 文案）。
 #[test]
-fn scan_root_validation_blocks_system_traversal_and_symlink_roots() -> TestResult {
+fn scan_root_validation_blocks_system_traversal_ai_and_symlink_roots() -> TestResult {
     let guard = MacOsSafetyGuard;
     let blocked = [
         "/",
@@ -126,22 +126,40 @@ fn scan_root_validation_blocks_system_traversal_and_symlink_roots() -> TestResul
         "/etc",
         "/private/etc",
         "/Volumes",
+        "/opt/homebrew",
+        "/Library/Preferences",
         "relative/photos",
         "/tmp/../System",
         "/tmp/bad\0path",
     ];
     for raw in blocked {
+        let err = validate_similar_scan_root(Path::new(raw), &guard)
+            .err()
+            .ok_or_else(|| format!("expected blocked root: {raw}"))?;
+        let msg = err.to_string().to_ascii_lowercase();
         assert!(
-            validate_similar_scan_root(Path::new(raw), &guard).is_err(),
-            "expected blocked root: {raw}"
+            !msg.contains("space lens"),
+            "unexpected space lens wording in error for {raw}: {msg}"
         );
     }
 
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         assert!(validate_similar_scan_root(&home, &guard).is_err());
-        let ssh = home.join(".ssh");
-        if ssh.exists() {
-            assert!(validate_similar_scan_root(&ssh, &guard).is_err());
+        for sensitive in [
+            ".ssh",
+            ".claude",
+            ".codex",
+            ".gemini",
+            "Library/Preferences",
+        ] {
+            let target = home.join(sensitive);
+            if target.exists() {
+                assert!(
+                    validate_similar_scan_root(&target, &guard).is_err(),
+                    "expected blocked home sensitive dir: {}",
+                    target.display()
+                );
+            }
         }
     }
 
@@ -168,33 +186,57 @@ fn scan_root_validation_blocks_system_traversal_and_symlink_roots() -> TestResul
     Ok(())
 }
 
-/// 验证扫描过程会自动跳过用户目录内的 .git、.photoslibrary 与 .app 托管包内部图片。
+/// 验证扫描过程跳过 .key/.pages/.numbers/.rtfd/.photoslibrary/.app/.git 与 AI 隐藏目录且禁止直扫包内路径。
 #[test]
-fn prescan_skips_git_photoslibrary_and_app_bundle_internals() -> TestResult {
+fn prescan_skips_macos_document_packages_ai_dirs_and_blocks_direct_package_roots() -> TestResult {
+    let guard = MacOsSafetyGuard;
     let tmp = tempfile::tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
 
     let git_dir = root.join(".git/objects");
     let photos_lib = root.join("Photos Library.photoslibrary/originals");
     let app_dir = root.join("Demo.app/Contents/Resources");
+    let keynote_pkg = root.join("Q4Review.key/Data");
+    let pages_pkg = root.join("Proposal.pages/Data");
+    let claude_dir = root.join(".claude/projects");
     let normal_dir = root.join("CameraRoll");
-    fs::create_dir_all(&git_dir)?;
-    fs::create_dir_all(&photos_lib)?;
-    fs::create_dir_all(&app_dir)?;
-    fs::create_dir_all(&normal_dir)?;
+    for dir in [
+        &git_dir,
+        &photos_lib,
+        &app_dir,
+        &keynote_pkg,
+        &pages_pkg,
+        &claude_dir,
+        &normal_dir,
+    ] {
+        fs::create_dir_all(dir)?;
+    }
 
-    write_minimal_png(&git_dir.join("g1.png"))?;
-    write_minimal_png(&git_dir.join("g2.png"))?;
-    write_minimal_png(&photos_lib.join("p1.png"))?;
-    write_minimal_png(&photos_lib.join("p2.png"))?;
-    write_minimal_png(&app_dir.join("a1.png"))?;
-    write_minimal_png(&app_dir.join("a2.png"))?;
+    assert!(
+        validate_similar_scan_root(&root.join("Photos Library.photoslibrary"), &guard).is_err()
+    );
+    assert!(validate_similar_scan_root(&photos_lib, &guard).is_err());
+    assert!(validate_similar_scan_root(&root.join("Q4Review.key"), &guard).is_err());
+    assert!(validate_similar_scan_root(&pages_pkg, &guard).is_err());
+    assert!(validate_similar_scan_root(&root.join(".claude"), &guard).is_err());
+
+    for dir in [
+        &git_dir,
+        &photos_lib,
+        &app_dir,
+        &keynote_pkg,
+        &pages_pkg,
+        &claude_dir,
+    ] {
+        write_minimal_png(&dir.join("p1.png"))?;
+        write_minimal_png(&dir.join("p2.png"))?;
+    }
     write_minimal_png(&normal_dir.join("n1.png"))?;
     write_minimal_png(&normal_dir.join("n2.png"))?;
 
     let report = SimilarImagesService::prescan_blocking(
         SimilarImagesScanOptions {
-            scan_roots: vec![root],
+            scan_roots: vec![root.clone(), normal_dir],
             time_window_secs: 86_400,
             max_hamming_distance: 12,
             cancel_flag: Arc::new(AtomicBool::new(false)),

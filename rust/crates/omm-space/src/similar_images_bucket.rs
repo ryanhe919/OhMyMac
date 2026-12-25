@@ -276,9 +276,18 @@ fn collect_buckets(
     buckets
         .into_iter()
         .enumerate()
-        .map(|(index, members)| SimilarImageBucket {
-            bucket_id: format!("bucket:{index:04}:{}", &members[0].id[7..15]),
-            candidates: members,
+        .map(|(index, members)| {
+            let suffix: String = members[0]
+                .id
+                .strip_prefix("simimg:")
+                .unwrap_or(&members[0].id)
+                .chars()
+                .take(8)
+                .collect();
+            SimilarImageBucket {
+                bucket_id: format!("bucket:{index:04}:{suffix}"),
+                candidates: members,
+            }
         })
         .collect()
 }

@@ -11,6 +11,7 @@ mod shredder_lsof;
 mod similar_images;
 mod similar_images_bucket;
 mod similar_images_decoder;
+mod similar_images_guard;
 mod similar_images_hash;
 #[cfg(target_os = "macos")]
 mod similar_images_imageio;
@@ -25,10 +26,9 @@ pub use shredder::{
 };
 pub use shredder_guard::APFS_COW_PHYSICAL_NOTICE;
 pub use shredder_inspect::inspect_shred_targets;
-pub use similar_images::{
-    SimilarImagesScanOptions, SimilarImagesService, validate_similar_scan_root,
-};
+pub use similar_images::{SimilarImagesScanOptions, SimilarImagesService};
 pub use similar_images_decoder::{DecodedImageMeta, decode_image_for_hashing};
+pub use similar_images_guard::validate_similar_scan_root;
 pub use similar_images_hash::{
     DHASH_HEIGHT, DHASH_WIDTH, PHASH_GRID_SIZE, PHASH_LOW_FREQ_SIZE, canonical_image_format,
     compute_dhash_and_phash, compute_dhash_from_9x8_luma, compute_phash_from_32x32_luma,

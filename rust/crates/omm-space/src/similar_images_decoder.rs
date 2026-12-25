@@ -1,18 +1,12 @@
-//! 提供跨平台缩略图灰度解码分发、光栅重采样工具以及非 macOS 平台的纯 Rust 头部与亮度回退实现。
+//! 提供跨平台缩略图灰度解码分发以及非 macOS 平台的纯 Rust 图片头与亮度投影回退实现。
 
 use std::path::Path;
 
 #[cfg(not(target_os = "macos"))]
 use std::fs;
 
+#[cfg(not(target_os = "macos"))]
 use crate::similar_images_hash::PHASH_GRID_SIZE;
-
-#[cfg(target_os = "macos")]
-const CG_BITMAP_ALPHA_MASK: u32 = 0x1F; // CoreGraphics 像素透明通道掩码
-#[cfg(target_os = "macos")]
-const CG_BITMAP_BYTE_ORDER_MASK: u32 = 0x7000; // CoreGraphics 字节序标志掩码
-#[cfg(target_os = "macos")]
-const CG_BITMAP_BYTE_ORDER_32_LITTLE: u32 = 2 << 12; // CoreGraphics 32 位小端像素字节序标志
 
 #[cfg(not(target_os = "macos"))]
 const NON_MACOS_MIN_IMAGE_BYTES: usize = 16; // 非 macOS 兼容解码允许的最小有效图片字节数
@@ -36,17 +30,6 @@ pub struct DecodedImageMeta {
     pub exif_score: u32,
 }
 
-#[cfg(target_os = "macos")]
-/// 封装从 CGImage 光栅数据提取灰度所需的步幅与像素布局参数。
-pub(crate) struct RasterLayout {
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-    pub(crate) bytes_per_row: usize,
-    pub(crate) bytes_per_pixel: usize,
-    pub(crate) bits_per_component: usize,
-    pub(crate) bitmap_info: u32,
-}
-
 /// 解码目标图片为轻量 32x32 灰度网格并提取像素分辨率与 EXIF 信息，无法解析时返回 None。
 pub fn decode_image_for_hashing(path: &Path) -> Option<DecodedImageMeta> {
     #[cfg(target_os = "macos")]
@@ -59,91 +42,7 @@ pub fn decode_image_for_hashing(path: &Path) -> Option<DecodedImageMeta> {
     }
 }
 
-/// 将任意尺寸的解码光栅缓冲区按区域平均下采样为 32x32 BT.601 灰度亮度网格。
-#[cfg(target_os = "macos")]
-pub(crate) fn resample_raster_to_32x32_luma(raw: &[u8], layout: &RasterLayout) -> [u8; 1024] {
-    let mut out = [0u8; 1024];
-    for dst_y in 0..PHASH_GRID_SIZE {
-        let y0 = (dst_y * layout.height) / PHASH_GRID_SIZE;
-        let y1 = (((dst_y + 1) * layout.height) / PHASH_GRID_SIZE)
-            .max(y0 + 1)
-            .min(layout.height);
-        for dst_x in 0..PHASH_GRID_SIZE {
-            let x0 = (dst_x * layout.width) / PHASH_GRID_SIZE;
-            let x1 = (((dst_x + 1) * layout.width) / PHASH_GRID_SIZE)
-                .max(x0 + 1)
-                .min(layout.width);
-            out[dst_y * PHASH_GRID_SIZE + dst_x] =
-                average_raster_cell_luma(raw, layout, x0, x1, y0, y1);
-        }
-    }
-    out
-}
-
-/// 计算光栅矩形区域内的平均灰度亮度值。
-#[cfg(target_os = "macos")]
-fn average_raster_cell_luma(
-    raw: &[u8],
-    layout: &RasterLayout,
-    x0: usize,
-    x1: usize,
-    y0: usize,
-    y1: usize,
-) -> u8 {
-    let mut sum: u32 = 0;
-    let mut count: u32 = 0;
-    for y in y0..y1 {
-        let row_start = y * layout.bytes_per_row;
-        for x in x0..x1 {
-            let px_start = row_start + x * layout.bytes_per_pixel;
-            if let Some(pixel) = raw.get(px_start..px_start + layout.bytes_per_pixel) {
-                sum += u32::from(pixel_bytes_to_luma(pixel, layout));
-                count += 1;
-            }
-        }
-    }
-    (sum + count / 2).checked_div(count).unwrap_or(0) as u8
-}
-
-/// 按像素分量宽度、字节序与透明通道排布提取单像素 BT.601 灰度亮度。
-#[cfg(target_os = "macos")]
-fn pixel_bytes_to_luma(pixel: &[u8], layout: &RasterLayout) -> u8 {
-    let stride = layout.bits_per_component / 8;
-    let channels = pixel.len() / stride;
-    if channels == 0 {
-        return 0;
-    }
-    if channels <= 2 {
-        return pixel[0];
-    }
-    let alpha_info = layout.bitmap_info & CG_BITMAP_ALPHA_MASK;
-    let alpha_first = matches!(alpha_info, 2 | 4 | 6);
-    let is_32_little = (layout.bitmap_info & CG_BITMAP_BYTE_ORDER_MASK)
-        == CG_BITMAP_BYTE_ORDER_32_LITTLE
-        && stride == 1
-        && channels == 4;
-
-    let (r, g, b) = if is_32_little {
-        if alpha_first {
-            (pixel[2], pixel[1], pixel[0])
-        } else {
-            (pixel[3], pixel[2], pixel[1])
-        }
-    } else {
-        let base = if alpha_first && channels >= 4 {
-            stride
-        } else {
-            0
-        };
-        let r = pixel.get(base).copied().unwrap_or(0);
-        let g = pixel.get(base + stride).copied().unwrap_or(r);
-        let b = pixel.get(base + 2 * stride).copied().unwrap_or(g);
-        (r, g, b)
-    };
-    ((77u32 * u32::from(r) + 150u32 * u32::from(g) + 29u32 * u32::from(b)) >> 8) as u8
-}
-
-/// 在非 macOS 平台上使用纯 Rust 头部识别与确定性字节投影构造 32x32 灰度网格。
+/// 在非 macOS 平台上使用纯 Rust 头部识别、无压缩 PNG 解码与确定性字节投影构造 32x32 灰度网格。
 #[cfg(not(target_os = "macos"))]
 fn decode_image_fallback(path: &Path) -> Option<DecodedImageMeta> {
     let bytes = fs::read(path).ok()?;
@@ -151,7 +50,8 @@ fn decode_image_fallback(path: &Path) -> Option<DecodedImageMeta> {
         return None;
     }
     let (width, height) = parse_fallback_dimensions(&bytes)?;
-    let luma_32x32 = project_bytes_to_luma(&bytes);
+    let luma_32x32 = decode_stored_rgb8_png(&bytes, width as usize, height as usize)
+        .unwrap_or_else(|| project_bytes_to_luma(&bytes));
     Some(DecodedImageMeta {
         width,
         height,
@@ -159,6 +59,93 @@ fn decode_image_fallback(path: &Path) -> Option<DecodedImageMeta> {
         captured_epoch_secs: None,
         exif_score: 0,
     })
+}
+
+/// 在非 macOS 平台上无依赖解码标准无压缩 8 位 RGB PNG 的真实像素并重采样为 32x32 灰度网格。
+#[cfg(not(target_os = "macos"))]
+fn decode_stored_rgb8_png(bytes: &[u8], width: usize, height: usize) -> Option<[u8; 1024]> {
+    if bytes.len() < 33 || bytes[0..8] != PNG_SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    if bytes[24] != 8 || bytes[25] != 2 || width == 0 || height == 0 {
+        return None;
+    }
+    let zlib = extract_png_idat_payload(bytes)?;
+    let raw = inflate_stored_zlib_blocks(&zlib)?;
+    let stride = 1usize.checked_add(width.checked_mul(3)?)?;
+    if raw.len() != height.checked_mul(stride)? {
+        return None;
+    }
+    let mut out = [0u8; 1024];
+    for dy in 0..PHASH_GRID_SIZE {
+        let sy = (dy * height) / PHASH_GRID_SIZE;
+        let row_base = sy * stride + 1;
+        for dx in 0..PHASH_GRID_SIZE {
+            let sx = (dx * width) / PHASH_GRID_SIZE;
+            let off = row_base + sx * 3;
+            let r = u32::from(raw[off]);
+            let g = u32::from(raw[off + 1]);
+            let b = u32::from(raw[off + 2]);
+            out[dy * PHASH_GRID_SIZE + dx] = ((77 * r + 150 * g + 29 * b) >> 8) as u8;
+        }
+    }
+    Some(out)
+}
+
+/// 按标准 PNG 块结构提取并拼接所有 IDAT 有效载荷字节。
+#[cfg(not(target_os = "macos"))]
+fn extract_png_idat_payload(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut offset = 8usize;
+    let mut zlib = Vec::new();
+    while offset + 12 <= bytes.len() {
+        let chunk_len = u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as usize;
+        let tag = &bytes[offset + 4..offset + 8];
+        let data_start = offset + 8;
+        let data_end = data_start.checked_add(chunk_len)?;
+        if data_end + 4 > bytes.len() {
+            return None;
+        }
+        if tag == b"IDAT" {
+            zlib.extend_from_slice(&bytes[data_start..data_end]);
+        } else if tag == b"IEND" {
+            break;
+        }
+        offset = data_end + 4;
+    }
+    if zlib.len() >= 7 { Some(zlib) } else { None }
+}
+
+/// 解包仅包含无压缩存储块（BTYPE=00）的 zlib 数据流。
+#[cfg(not(target_os = "macos"))]
+fn inflate_stored_zlib_blocks(zlib: &[u8]) -> Option<Vec<u8>> {
+    if (zlib[0] & 0x0F) != 8 {
+        return None;
+    }
+    let mut pos = 2usize;
+    let mut raw = Vec::new();
+    while pos + 5 <= zlib.len() {
+        let header = zlib[pos];
+        if (header & 0x06) != 0 {
+            return None;
+        }
+        let block_len = u16::from_le_bytes([zlib[pos + 1], zlib[pos + 2]]) as usize;
+        let start = pos + 5;
+        let end = start.checked_add(block_len)?;
+        if end > zlib.len() {
+            return None;
+        }
+        raw.extend_from_slice(&zlib[start..end]);
+        pos = end;
+        if (header & 0x01) != 0 {
+            return Some(raw);
+        }
+    }
+    None
 }
 
 /// 在非 macOS 平台上校验主流图片格式头并解析基本像素宽高尺寸。

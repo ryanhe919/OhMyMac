@@ -1,19 +1,55 @@
-//! 在 macOS 平台通过 CoreFoundation、ImageIO 与 CoreGraphics 原生解码轻量缩略图并提取 EXIF 元数据。
+//! 在 macOS 平台通过 CoreFoundation、ImageIO 与 CGBitmapContext 8 位灰度渲染解码缩略图并提取 EXIF 元数据。
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::OnceLock;
 
-use crate::similar_images_decoder::{
-    DecodedImageMeta, RasterLayout, resample_raster_to_32x32_luma,
-};
-use crate::similar_images_hash::parse_exif_datetime_to_epoch;
+use crate::similar_images_decoder::DecodedImageMeta;
+use crate::similar_images_hash::{PHASH_GRID_SIZE, parse_exif_datetime_to_epoch};
 
 const THUMBNAIL_MAX_PIXEL_SIZE: i32 = 64; // macOS ImageIO 缩略图解码长边像素上限
 const CF_NUMBER_SINT32_TYPE: isize = 3; // CoreFoundation 32 位有符号整数类型常量
 const CF_NUMBER_SINT64_TYPE: isize = 4; // CoreFoundation 64 位有符号整数类型常量
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100; // CoreFoundation UTF-8 编码常量
-const CG_BITMAP_FLOAT_COMPONENTS: u32 = 1 << 8; // CoreGraphics 浮点像素分量标志位
+const CG_INTERPOLATION_MEDIUM: i32 = 2; // CoreGraphics 中等质量抗锯齿插值常量
+const CG_IMAGE_ALPHA_NONE: u32 = 0; // CoreGraphics 8 位无透明通道灰度位图标志
 const EXIF_STRING_BUF_LEN: usize = 64; // EXIF 日期字符串 C 缓冲区最大字节长度
+
+type CgBitmapContextCreateFn = unsafe extern "C" fn(
+    *mut libc::c_void,
+    usize,
+    usize,
+    usize,
+    usize,
+    *const libc::c_void,
+    u32,
+) -> *const libc::c_void;
+
+static CG_BITMAP_CTX_CREATE: OnceLock<Option<CgBitmapContextCreateFn>> = OnceLock::new(); // 缓存解析后的 CGBitmapContextCreate 函数符号指针
+
+/// 对应 CoreGraphics 64 位二维点坐标布局结构体。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgPoint {
+    x: f64,
+    y: f64,
+}
+
+/// 对应 CoreGraphics 64 位二维尺寸布局结构体。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgSize {
+    width: f64,
+    height: f64,
+}
+
+/// 对应 CoreGraphics 64 位矩形绘制区域布局结构体。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgRect {
+    origin: CgPoint,
+    size: CgSize,
+}
 
 /// 持有并在离开作用域时自动释放 CoreFoundation 对象的 RAII 守卫。
 struct CfRef(*const libc::c_void);
@@ -59,6 +95,54 @@ impl Drop for CgImageRef {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe { cg_image_release(self.0) };
+        }
+    }
+}
+
+/// 持有并在离开作用域时自动释放 CGColorSpace 对象的 RAII 守卫。
+struct CgColorSpaceRef(*const libc::c_void);
+
+impl CgColorSpaceRef {
+    /// 接管原始 CGColorSpace 指针并在空指针时返回 None。
+    fn from_raw(ptr: *const libc::c_void) -> Option<Self> {
+        if ptr.is_null() { None } else { Some(Self(ptr)) }
+    }
+
+    /// 返回内部受管 CGColorSpace 指针。
+    fn as_ptr(&self) -> *const libc::c_void {
+        self.0
+    }
+}
+
+impl Drop for CgColorSpaceRef {
+    /// 释放受管的 CGColorSpace 对象引用。
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { cg_color_space_release(self.0) };
+        }
+    }
+}
+
+/// 持有并在离开作用域时自动释放 CGContext 对象的 RAII 守卫。
+struct CgContextRef(*const libc::c_void);
+
+impl CgContextRef {
+    /// 接管原始 CGContext 指针并在空指针时返回 None。
+    fn from_raw(ptr: *const libc::c_void) -> Option<Self> {
+        if ptr.is_null() { None } else { Some(Self(ptr)) }
+    }
+
+    /// 返回内部受管 CGContext 指针。
+    fn as_ptr(&self) -> *const libc::c_void {
+        self.0
+    }
+}
+
+impl Drop for CgContextRef {
+    /// 释放受管的 CGContext 位图上下文引用。
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { cg_context_release(self.0) };
         }
     }
 }
@@ -130,12 +214,6 @@ unsafe extern "C" {
     /// 返回 CFDictionary 类型对应的运行时类型编号。
     #[link_name = "CFDictionaryGetTypeID"]
     fn cf_dictionary_get_type_id() -> usize;
-    /// 返回 CFData 字节缓冲区的起始只读指针。
-    #[link_name = "CFDataGetBytePtr"]
-    fn cf_data_get_byte_ptr(data: *const libc::c_void) -> *const u8;
-    /// 返回 CFData 字节缓冲区的总字节长度。
-    #[link_name = "CFDataGetLength"]
-    fn cf_data_get_length(data: *const libc::c_void) -> isize;
     /// 释放已持有的 CoreFoundation 对象引用。
     #[link_name = "CFRelease"]
     fn cf_release(cf: *const libc::c_void);
@@ -206,36 +284,37 @@ unsafe extern "C" {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
+    /// 创建 8 位设备灰度颜色空间对象。
+    #[link_name = "CGColorSpaceCreateDeviceGray"]
+    fn cg_color_space_create_device_gray() -> *const libc::c_void;
+    /// 释放已持有的 CGColorSpace 对象引用。
+    #[link_name = "CGColorSpaceRelease"]
+    fn cg_color_space_release(space: *const libc::c_void);
+    /// 设置 CoreGraphics 位图绘制上下文的缩放插值质量。
+    #[link_name = "CGContextSetInterpolationQuality"]
+    fn cg_context_set_interpolation_quality(context: *const libc::c_void, quality: i32);
+    /// 将指定 CGImage 缩放并色彩空间转换后绘制到目标矩形区域。
+    #[link_name = "CGContextDrawImage"]
+    fn cg_context_draw_image(
+        context: *const libc::c_void,
+        rect: CgRect,
+        image: *const libc::c_void,
+    );
+    /// 释放已持有的 CGContext 对象引用。
+    #[link_name = "CGContextRelease"]
+    fn cg_context_release(context: *const libc::c_void);
     /// 读取 CGImage 的像素宽度。
     #[link_name = "CGImageGetWidth"]
     fn cg_image_get_width(image: *const libc::c_void) -> usize;
     /// 读取 CGImage 的像素高度。
     #[link_name = "CGImageGetHeight"]
     fn cg_image_get_height(image: *const libc::c_void) -> usize;
-    /// 读取 CGImage 每个颜色分量的位数。
-    #[link_name = "CGImageGetBitsPerComponent"]
-    fn cg_image_get_bits_per_component(image: *const libc::c_void) -> usize;
-    /// 读取 CGImage 每个像素占用的总位数。
-    #[link_name = "CGImageGetBitsPerPixel"]
-    fn cg_image_get_bits_per_pixel(image: *const libc::c_void) -> usize;
-    /// 读取 CGImage 单行光栅占用的字节步幅。
-    #[link_name = "CGImageGetBytesPerRow"]
-    fn cg_image_get_bytes_per_row(image: *const libc::c_void) -> usize;
-    /// 读取 CGImage 的像素透明通道与字节序标志。
-    #[link_name = "CGImageGetBitmapInfo"]
-    fn cg_image_get_bitmap_info(image: *const libc::c_void) -> u32;
-    /// 获取 CGImage 关联的只读数据提供器引用。
-    #[link_name = "CGImageGetDataProvider"]
-    fn cg_image_get_data_provider(image: *const libc::c_void) -> *const libc::c_void;
-    /// 复制数据提供器中的解码光栅字节数据为 CFData。
-    #[link_name = "CGDataProviderCopyData"]
-    fn cg_data_provider_copy_data(provider: *const libc::c_void) -> *const libc::c_void;
     /// 释放已持有的 CGImage 对象引用。
     #[link_name = "CGImageRelease"]
     fn cg_image_release(image: *const libc::c_void);
 }
 
-/// 在 macOS 上通过 ImageIO 高效解码 64px 缩略图并提取像素尺寸、拍摄时间与 EXIF 评分。
+/// 在 macOS 上通过 ImageIO 解码 64px 缩略图并经由 CGBitmapContext 统一渲染为 32x32 8 位灰度网格。
 pub(crate) fn decode_image_macos(path: &Path) -> Option<DecodedImageMeta> {
     let bytes = path.as_os_str().as_bytes();
     let url = CfRef::from_raw(unsafe {
@@ -251,7 +330,7 @@ pub(crate) fn decode_image_macos(path: &Path) -> Option<DecodedImageMeta> {
         cg_image_source_create_thumbnail(source.as_ptr(), 0, thumb_opts.as_ptr())
     })?;
 
-    let luma_32x32 = rasterize_cg_image_to_32x32_luma(&cg_image)?;
+    let luma_32x32 = render_cg_image_to_32x32_luma(&cg_image)?;
     let fallback_w = unsafe { cg_image_get_width(cg_image.as_ptr()) } as u32;
     let fallback_h = unsafe { cg_image_get_height(cg_image.as_ptr()) } as u32;
 
@@ -261,6 +340,49 @@ pub(crate) fn decode_image_macos(path: &Path) -> Option<DecodedImageMeta> {
         luma_32x32,
         captured_epoch_secs,
         exif_score,
+    })
+}
+
+/// 通过 CoreGraphics DeviceGray CGBitmapContext 将任意位深/色域/HDR/CMYK/索引色 CGImage 归一为 32x32 8 位灰度图。
+fn render_cg_image_to_32x32_luma(image: &CgImageRef) -> Option<[u8; 1024]> {
+    let create_ctx = resolve_cg_bitmap_context_create()?;
+    let color_space = CgColorSpaceRef::from_raw(unsafe { cg_color_space_create_device_gray() })?;
+    let mut luma = [0u8; 1024];
+    let ctx = CgContextRef::from_raw(unsafe {
+        create_ctx(
+            luma.as_mut_ptr().cast::<libc::c_void>(),
+            PHASH_GRID_SIZE,
+            PHASH_GRID_SIZE,
+            8,
+            PHASH_GRID_SIZE,
+            color_space.as_ptr(),
+            CG_IMAGE_ALPHA_NONE,
+        )
+    })?;
+    let rect = CgRect {
+        origin: CgPoint { x: 0.0, y: 0.0 },
+        size: CgSize {
+            width: PHASH_GRID_SIZE as f64,
+            height: PHASH_GRID_SIZE as f64,
+        },
+    };
+    unsafe {
+        cg_context_set_interpolation_quality(ctx.as_ptr(), CG_INTERPOLATION_MEDIUM);
+        cg_context_draw_image(ctx.as_ptr(), rect, image.as_ptr());
+    }
+    drop(ctx);
+    Some(luma)
+}
+
+/// 惰性解析已链接 CoreGraphics 框架中的 CGBitmapContextCreate 函数符号指针。
+fn resolve_cg_bitmap_context_create() -> Option<CgBitmapContextCreateFn> {
+    *CG_BITMAP_CTX_CREATE.get_or_init(|| {
+        let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGBitmapContextCreate".as_ptr()) };
+        if sym.is_null() {
+            None
+        } else {
+            Some(unsafe { std::mem::transmute::<*mut libc::c_void, CgBitmapContextCreateFn>(sym) })
+        }
     })
 }
 
@@ -438,43 +560,4 @@ fn dict_get_string(dict: *const libc::c_void, key: *const libc::c_void) -> Optio
     }
     let nul_pos = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     std::str::from_utf8(&buf[..nul_pos]).ok().map(String::from)
-}
-
-/// 从 CGImage 原始解码像素数据中采样生成 32x32 8 位灰度亮度网格。
-fn rasterize_cg_image_to_32x32_luma(image: &CgImageRef) -> Option<[u8; 1024]> {
-    let width = unsafe { cg_image_get_width(image.as_ptr()) };
-    let height = unsafe { cg_image_get_height(image.as_ptr()) };
-    let bpc = unsafe { cg_image_get_bits_per_component(image.as_ptr()) };
-    let bpp = unsafe { cg_image_get_bits_per_pixel(image.as_ptr()) };
-    let bytes_per_row = unsafe { cg_image_get_bytes_per_row(image.as_ptr()) };
-    let bitmap_info = unsafe { cg_image_get_bitmap_info(image.as_ptr()) };
-
-    if width == 0 || height == 0 || bpp < 8 || (bitmap_info & CG_BITMAP_FLOAT_COMPONENTS) != 0 {
-        return None;
-    }
-    let bytes_per_pixel = bpp / 8;
-    if bytes_per_pixel == 0 || (bpc != 8 && bpc != 16) {
-        return None;
-    }
-
-    let provider = unsafe { cg_image_get_data_provider(image.as_ptr()) };
-    if provider.is_null() {
-        return None;
-    }
-    let data = CfRef::from_raw(unsafe { cg_data_provider_copy_data(provider) })?;
-    let data_len = usize::try_from(unsafe { cf_data_get_length(data.as_ptr()) }).ok()?;
-    let ptr = unsafe { cf_data_get_byte_ptr(data.as_ptr()) };
-    if ptr.is_null() || data_len < height.saturating_sub(1).saturating_mul(bytes_per_row) {
-        return None;
-    }
-    let raw = unsafe { std::slice::from_raw_parts(ptr, data_len) };
-    let layout = RasterLayout {
-        width,
-        height,
-        bytes_per_row,
-        bytes_per_pixel,
-        bits_per_component: bpc,
-        bitmap_info,
-    };
-    Some(resample_raster_to_32x32_luma(raw, &layout))
 }

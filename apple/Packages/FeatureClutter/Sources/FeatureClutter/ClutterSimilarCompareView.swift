@@ -6,6 +6,13 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 标识单行元数据对比中的优胜方，支持相等数值与双空时间戳的中立平局态。
+private enum MetricComparisonWinner {
+  case primary
+  case candidate
+  case tie
+}
+
 /// 渲染左主图、右候选图的并排高清对比视图与分辨率/体积/清晰度/拍摄时间/EXIF 对照表。
 struct ClutterSimilarCompareView: View {
   @Bindable var store: ClutterStore
@@ -166,7 +173,7 @@ struct ClutterSimilarCompareView: View {
           .frame(maxWidth: .infinity)
         }
         .buttonStyle(MacButtonStyle(isMarked ? .quiet : .destructive))
-        .disabled(!selectable || store.similarState.isTrashing)
+        .disabled(!selectable || store.isAnyTrashing || store.similarState.isScanning)
       }
     }
     .frame(maxWidth: .infinity)
@@ -178,47 +185,76 @@ struct ClutterSimilarCompareView: View {
         label: L10n.tr("clutter.similar.compare.resolution"),
         primaryValue: primary.resolutionText,
         candidateValue: candidate.resolutionText,
-        primaryBetter: primary.pixelCount >= candidate.pixelCount
+        winner: compareOrderable(primary.pixelCount, candidate.pixelCount)
       )
       diffRow(
         label: L10n.tr("clutter.similar.compare.size"),
         primaryValue: ClutterFormatting.formatBytes(primary.sizeBytes),
         candidateValue: ClutterFormatting.formatBytes(candidate.sizeBytes),
-        primaryBetter: primary.sizeBytes >= candidate.sizeBytes
+        winner: compareOrderable(primary.sizeBytes, candidate.sizeBytes)
       )
       diffRow(
         label: L10n.tr("clutter.similar.compare.sharpness"),
         primaryValue: ClutterFormatting.formatSharpness(primary.sharpnessScore),
         candidateValue: ClutterFormatting.formatSharpness(candidate.sharpnessScore),
-        primaryBetter: primary.sharpnessScore >= candidate.sharpnessScore
+        winner: compareSharpness(primary.sharpnessScore, candidate.sharpnessScore)
       )
       diffRow(
         label: L10n.tr("clutter.similar.compare.captured"),
         primaryValue: ClutterFormatting.formatEpochDate(primary.effectiveTimestamp),
         candidateValue: ClutterFormatting.formatEpochDate(candidate.effectiveTimestamp),
-        primaryBetter: primary.capturedEpochSecs != nil
+        winner: compareCapturedPresence(primary.capturedEpochSecs, candidate.capturedEpochSecs)
       )
       diffRow(
         label: L10n.tr("clutter.similar.compare.exif"),
         primaryValue: "\(primary.exifScore) / 100",
         candidateValue: "\(candidate.exifScore) / 100",
-        primaryBetter: primary.exifScore >= candidate.exifScore
+        winner: compareOrderable(primary.exifScore, candidate.exifScore)
       )
       diffRow(
         label: L10n.tr("clutter.similar.compare.format"),
         primaryValue: "\(primary.format) · 100%",
         candidateValue: "\(candidate.format) · \(candidate.similarityPercent)%",
-        primaryBetter: true
+        winner: .tie
       )
     }
   }
 
-  /// 渲染单行左右双栏元数据指标对比条目并高亮优胜侧。
+  /// 比较两个可排序指标并返回主图胜出、候选胜出或平局结果。
+  private func compareOrderable<T: Comparable>(
+    _ lhs: T,
+    _ rhs: T
+  ) -> MetricComparisonWinner {
+    if lhs > rhs { return .primary }
+    if rhs > lhs { return .candidate }
+    return .tie
+  }
+
+  /// 在浮点容差内比较两张照片的拉普拉斯清晰度评分。
+  private func compareSharpness(_ lhs: Double, _ rhs: Double) -> MetricComparisonWinner {
+    if lhs - rhs > 0.05 { return .primary }
+    if rhs - lhs > 0.05 { return .candidate }
+    return .tie
+  }
+
+  /// 比较 EXIF 原始拍摄时间完整度，双有或双无均按平局中立展示。
+  private func compareCapturedPresence(
+    _ lhs: Int64?,
+    _ rhs: Int64?
+  ) -> MetricComparisonWinner {
+    switch (lhs != nil, rhs != nil) {
+    case (true, false): .primary
+    case (false, true): .candidate
+    default: .tie
+    }
+  }
+
+  /// 渲染单行左右双栏元数据指标对比条目并仅在存在明确优胜方时高亮勾标。
   private func diffRow(
     label: String,
     primaryValue: String,
     candidateValue: String,
-    primaryBetter: Bool
+    winner: MetricComparisonWinner
   ) -> some View {
     HStack(spacing: 10) {
       Text(label)
@@ -227,28 +263,32 @@ struct ClutterSimilarCompareView: View {
         .frame(width: layout.narrow ? 96 : 124, alignment: .leading)
 
       HStack(spacing: 4) {
-        if primaryBetter {
+        if winner == .primary {
           Image(systemName: "checkmark.circle.fill")
             .font(.system(size: 10.5))
             .foregroundStyle(Theme.safeEmerald)
         }
         Text(primaryValue)
-          .font(.system(size: 11.5, weight: primaryBetter ? .semibold : .regular).monospacedDigit())
-          .foregroundStyle(primaryBetter ? Theme.ink : Theme.detail)
+          .font(
+            .system(size: 11.5, weight: winner == .primary ? .semibold : .regular)
+              .monospacedDigit()
+          )
+          .foregroundStyle(winner == .candidate ? Theme.detail : Theme.ink)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
 
       HStack(spacing: 4) {
-        if !primaryBetter {
+        if winner == .candidate {
           Image(systemName: "checkmark.circle.fill")
             .font(.system(size: 10.5))
             .foregroundStyle(Theme.accentBlue)
         }
         Text(candidateValue)
           .font(
-            .system(size: 11.5, weight: !primaryBetter ? .semibold : .regular).monospacedDigit()
+            .system(size: 11.5, weight: winner == .candidate ? .semibold : .regular)
+              .monospacedDigit()
           )
-          .foregroundStyle(!primaryBetter ? Theme.ink : Theme.detail)
+          .foregroundStyle(winner == .primary ? Theme.detail : Theme.ink)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }

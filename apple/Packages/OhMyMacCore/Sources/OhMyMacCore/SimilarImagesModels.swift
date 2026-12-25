@@ -49,9 +49,9 @@ public enum SimilarImageSensitivity: String, CaseIterable, Identifiable, Hashabl
   /// 返回第二阶段 Apple Vision 特征向量距离的最大聚类阈值。
   public var visionMaxDistance: Float {
     switch self {
-    case .strict: 0.42
-    case .balanced: 0.62
-    case .broad: 0.85
+    case .strict: 0.45
+    case .balanced: 0.72
+    case .broad: 0.84
     }
   }
 }

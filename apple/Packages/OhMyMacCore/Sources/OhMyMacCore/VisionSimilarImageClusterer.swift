@@ -1,4 +1,4 @@
-// 实现基于 Apple Vision 特征向量与拉普拉斯方差清晰度评分的第二阶段相似图片高精度聚类与主图锁定引擎。
+// 实现基于 Apple Vision 特征向量、质量优先锚点链接聚类与拉普拉斯方差清晰度评分的第二阶段聚类引擎。
 
 import CoreGraphics
 import Foundation
@@ -18,36 +18,7 @@ private struct ExtractedPhotoFeature: Sendable {
   let warning: String?
 }
 
-/// 维护第二阶段高精度聚类连通分量合并的轻量并查集。
-private struct ClusterDisjointSet {
-  private var parent: [Int]
-
-  /// 初始化指定元素数量的独立并查集。
-  init(count: Int) {
-    self.parent = Array(0..<count)
-  }
-
-  /// 查找元素所属集合代表根并压缩路径。
-  mutating func find(_ index: Int) -> Int {
-    var cursor = index
-    while parent[cursor] != cursor {
-      parent[cursor] = parent[parent[cursor]]
-      cursor = parent[cursor]
-    }
-    return cursor
-  }
-
-  /// 合并两个元素所在的相似集合。
-  mutating func union(_ lhs: Int, _ rhs: Int) {
-    let rootL = find(lhs)
-    let rootR = find(rhs)
-    if rootL != rootR {
-      parent[rootR] = rootL
-    }
-  }
-}
-
-/// 提供基于 Apple Vision FeaturePrint、拉普拉斯清晰度方差与最佳照片评分的第二阶段聚类引擎。
+/// 提供基于 Apple Vision FeaturePrint、质量优先锚点聚类与拉普拉斯清晰度评分的第二阶段聚类引擎。
 public struct VisionSimilarImageClusterer: Sendable {
   private static let maxConcurrentWorkers = 4  // 限制同时解码与推理的并发上限以控制内存峰值
   private static let visionThumbnailMaxEdge = 299  // 供 Vision 特征提取使用的缩略图最大边长像素
@@ -61,7 +32,7 @@ public struct VisionSimilarImageClusterer: Sendable {
   /// 初始化无状态的 Vision 相似图片聚类引擎实例。
   public init() {}
 
-  /// 对第一阶段预分桶结果执行受控并发 Vision 特征提取、高精度聚类与唯一主图锁定。
+  /// 对第一阶段预分桶结果执行受控并发 Vision 特征提取、质量优先锚点聚类与唯一主图锁定。
   public func cluster(
     preScan: SimilarImagePreScanReport,
     sensitivity: SimilarImageSensitivity,
@@ -104,7 +75,7 @@ public struct VisionSimilarImageClusterer: Sendable {
       try Task.checkCancellation()
       let bucketFeatures = bucket.candidates.compactMap { featuresByID[$0.id] }
       guard bucketFeatures.count >= 2 else { continue }
-      let refined = buildRefinedGroups(
+      let refined = try buildRefinedGroups(
         from: bucketFeatures,
         threshold: sensitivity.visionMaxDistance,
         startIndex: &clusterIndex
@@ -127,7 +98,9 @@ public struct VisionSimilarImageClusterer: Sendable {
     let stage2Ms = UInt64(
       max(
         0,
-        elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+        elapsed.components.seconds * 1_000
+          + elapsed.components.attoseconds / 1_000_000_000_000_000
+      )
     )
 
     onProgress?(
@@ -221,8 +194,8 @@ public struct VisionSimilarImageClusterer: Sendable {
       for x in 1..<(width - 1) {
         let center = Int(gray[row + x])
         let lap =
-          Int(gray[up + x]) + Int(gray[down + x]) + Int(gray[row + x - 1]) + Int(gray[row + x + 1])
-          - 4 * center
+          Int(gray[up + x]) + Int(gray[down + x]) + Int(gray[row + x - 1])
+          + Int(gray[row + x + 1]) - 4 * center
         let value = Double(lap)
         sum += value
         sumSq += value * value
@@ -310,7 +283,9 @@ public struct VisionSimilarImageClusterer: Sendable {
     autoreleasepool {
       guard
         let cgImage = loadThumbnailCGImage(
-          atPath: candidate.path, maxPixelSize: visionThumbnailMaxEdge)
+          atPath: candidate.path,
+          maxPixelSize: visionThumbnailMaxEdge
+        )
       else {
         return ExtractedPhotoFeature(
           candidate: candidate,
@@ -364,32 +339,43 @@ public struct VisionSimilarImageClusterer: Sendable {
     return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
   }
 
-  /// 在单个第一阶段候选桶内部按 Vision 特征距离（缺失时降级至感知哈希距离）细分精确相似组。
+  /// 采用质量优先锚点链接在候选桶内确定性聚类，确保每组成员均严格落于主图阈值半径内且杜绝链式漂移。
   private func buildRefinedGroups(
     from features: [ExtractedPhotoFeature],
     threshold: Float,
     startIndex: inout Int
-  ) -> [SimilarPhotoGroup] {
-    var dsu = ClusterDisjointSet(count: features.count)
-    for i in 0..<features.count {
-      for j in (i + 1)..<features.count {
-        let distance = Self.featureDistance(features[i], features[j])
+  ) throws -> [SimilarPhotoGroup] {
+    let ranked = rankMembersByQuality(features)
+    var assigned = [Bool](repeating: false, count: ranked.count)
+    var groups: [SimilarPhotoGroup] = []
+
+    for anchorIdx in 0..<ranked.count {
+      try Task.checkCancellation()
+      if assigned[anchorIdx] { continue }
+      let anchor = ranked[anchorIdx]
+      var matchedIndices: [(index: Int, distance: Float)] = []
+
+      for candIdx in (anchorIdx + 1)..<ranked.count where !assigned[candIdx] {
+        let distance = Self.featureDistance(anchor.feature, ranked[candIdx].feature)
         if distance <= threshold {
-          dsu.union(i, j)
+          matchedIndices.append((index: candIdx, distance: distance))
         }
       }
-    }
+      guard !matchedIndices.isEmpty else { continue }
 
-    var bucketsByRoot: [Int: [ExtractedPhotoFeature]] = [:]
-    for (idx, feature) in features.enumerated() {
-      bucketsByRoot[dsu.find(idx), default: []].append(feature)
-    }
-
-    var groups: [SimilarPhotoGroup] = []
-    for members in bucketsByRoot.values where members.count >= 2 {
+      assigned[anchorIdx] = true
+      var members: [(feature: ExtractedPhotoFeature, quality: Double, distance: Float)] = [
+        (anchor.feature, anchor.quality, 0.0)
+      ]
+      for match in matchedIndices {
+        assigned[match.index] = true
+        let entry = ranked[match.index]
+        members.append((entry.feature, entry.quality, match.distance))
+      }
       startIndex += 1
-      groups.append(scoreAndLockGroup(members: members, groupNumber: startIndex))
+      groups.append(buildLockedGroup(anchoredMembers: members, groupNumber: startIndex))
     }
+
     return groups
   }
 
@@ -435,23 +421,20 @@ public struct VisionSimilarImageClusterer: Sendable {
     }
   }
 
-  /// 综合分辨率、拉普拉斯清晰度、文件体积与 EXIF 完整度为组内照片打分并严格锁定唯一最佳主图。
-  private func scoreAndLockGroup(
-    members: [ExtractedPhotoFeature],
+  /// 将锚点主图与已匹配成员封装为严格锁定唯一主图的相似照片分组。
+  private func buildLockedGroup(
+    anchoredMembers: [(feature: ExtractedPhotoFeature, quality: Double, distance: Float)],
     groupNumber: Int
   ) -> SimilarPhotoGroup {
-    let ordered = rankMembersByQuality(members)
-    let winner = ordered[0]
+    let winner = anchoredMembers[0]
     var photos: [SimilarPhotoItem] = []
-    photos.reserveCapacity(ordered.count)
+    photos.reserveCapacity(anchoredMembers.count)
     var similaritySum = 0.0
 
-    for (idx, entry) in ordered.enumerated() {
+    for (idx, entry) in anchoredMembers.enumerated() {
       let isPrimary = idx == 0
-      let distance: Float =
-        isPrimary ? 0.0 : Self.featureDistance(winner.feature, entry.feature)
       if !isPrimary {
-        similaritySum += max(0.0, min(1.0, 1.0 - Double(distance) / 1.5))
+        similaritySum += max(0.0, min(1.0, 1.0 - Double(entry.distance) / 1.5))
       }
       let cand = entry.feature.candidate
       photos.append(
@@ -468,7 +451,7 @@ public struct VisionSimilarImageClusterer: Sendable {
           exifScore: Int(cand.exifScore),
           qualityScore: entry.quality,
           isGroupPrimary: isPrimary,
-          distanceFromPrimary: distance,
+          distanceFromPrimary: entry.distance,
           format: cand.format,
           isProtected: false
         )

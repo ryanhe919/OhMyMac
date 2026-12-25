@@ -1,6 +1,6 @@
 //! 实现纯 Rust 64 位 dHash、基于 2D DCT 的 64 位 pHash、汉明距离与 EXIF 时间解析工具。
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -112,15 +112,16 @@ pub fn compute_dhash_and_phash(luma_32x32: &[u8; 1024]) -> (u64, u64) {
     (dhash, phash)
 }
 
-/// 获取并缓存 8x32 离散余弦变换基函数矩阵。
+/// 获取并缓存包含正交归一化直流因子的 8x32 离散余弦变换基函数矩阵。
 fn dct_cosine_table() -> &'static [[f64; PHASH_GRID_SIZE]; PHASH_LOW_FREQ_SIZE] {
     DCT_COSINE_TABLE.get_or_init(|| {
         let mut table = [[0.0f64; PHASH_GRID_SIZE]; PHASH_LOW_FREQ_SIZE];
         let denom = (2 * PHASH_GRID_SIZE) as f64;
         for (freq, row) in table.iter_mut().enumerate() {
+            let alpha = if freq == 0 { FRAC_1_SQRT_2 } else { 1.0 };
             for (pos, cell) in row.iter_mut().enumerate() {
                 let angle = ((2 * pos + 1) as f64) * (freq as f64) * PI / denom;
-                *cell = angle.cos();
+                *cell = alpha * angle.cos();
             }
         }
         table
@@ -168,7 +169,8 @@ pub fn parse_exif_datetime_to_epoch(raw: &str) -> Option<i64> {
     let second: u32 = trimmed.get(17..19)?.parse().ok()?;
     if !(1970..=2200).contains(&year)
         || !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || day == 0
+        || day > max_days_in_month(year, month)
         || hour > 23
         || minute > 59
         || second > 60
@@ -180,6 +182,19 @@ pub fn parse_exif_datetime_to_epoch(raw: &str) -> Option<i64> {
         .checked_mul(SECONDS_PER_DAY)?
         .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))?;
     Some(secs)
+}
+
+/// 返回指定公历年份与月份对应的真实最大天数（含闰年规则校验）。
+fn max_days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+            if is_leap { 29 } else { 28 }
+        }
+        _ => 0,
+    }
 }
 
 /// 使用公历线性历法换算公式将年月日转换为距离 1970-01-01 的天数。

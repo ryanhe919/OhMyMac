@@ -48,7 +48,7 @@ public struct ClutterDashboardView: View {
   private var toolbar: some View {
     let onSimilarTab = store.activeTab == .similarImages
     let isTabScanning = onSimilarTab ? store.similarState.isScanning : store.isScanning
-    let isTabTrashing = onSimilarTab ? store.similarState.isTrashing : store.isTrashing
+    let isTabTrashing = store.isAnyTrashing
     let hasTabReport = onSimilarTab ? (store.similarState.report != nil) : (store.report != nil)
     let tabSelectedCount = onSimilarTab ? store.selectedSimilarCount : store.selectedCount
 
@@ -121,7 +121,7 @@ public struct ClutterDashboardView: View {
 
         HStack(spacing: 8) {
           scopeMenu
-            .disabled(store.isTrashing || store.similarState.isTrashing)
+            .disabled(store.isAnyTrashing)
           Spacer(minLength: 4)
           GlassSearchField(
             text: $store.searchText,
@@ -142,7 +142,7 @@ public struct ClutterDashboardView: View {
         Spacer(minLength: 4)
 
         scopeMenu
-          .disabled(store.isTrashing || store.similarState.isTrashing)
+          .disabled(store.isAnyTrashing)
 
         GlassSearchField(
           text: $store.searchText,
@@ -164,7 +164,7 @@ public struct ClutterDashboardView: View {
       } label: {
         Label(L10n.tr("clutter.scope.home"), systemImage: "house.fill")
       }
-      .disabled(store.isTrashing)
+      .disabled(store.isAnyTrashing)
 
       if !store.availableVolumes.isEmpty {
         Divider()
@@ -177,7 +177,7 @@ public struct ClutterDashboardView: View {
               systemImage: volume.isRemovable ? "externaldrive.fill.badge.eject" : "externaldrive"
             )
           }
-          .disabled(store.isTrashing)
+          .disabled(store.isAnyTrashing)
         }
       }
 
@@ -187,7 +187,7 @@ public struct ClutterDashboardView: View {
       } label: {
         Label(L10n.tr("clutter.scope.chooseFolder"), systemImage: "folder.badge.plus")
       }
-      .disabled(store.isTrashing)
+      .disabled(store.isAnyTrashing)
     }
   }
 
@@ -241,7 +241,7 @@ public struct ClutterDashboardView: View {
       }
     }
 
-    if let warnings = store.report?.warnings, !warnings.isEmpty {
+    if store.activeTab != .similarImages, let warnings = store.report?.warnings, !warnings.isEmpty {
       GlassSurfaceCard(padding: 11, cornerRadius: 14, tint: Theme.brewAmber) {
         VStack(alignment: .leading, spacing: 4) {
           Text(L10n.tr("clutter.warnings.title", warnings.count))
@@ -321,7 +321,7 @@ public struct ClutterDashboardView: View {
           L10n.tr("clutter.scope.home"),
           systemImage: "house.fill",
           isSelected: store.scope == .home,
-          isDisabled: store.isTrashing,
+          isDisabled: store.isAnyTrashing,
           tint: Theme.accentBlue
         ) {
           store.selectScope(.home)
@@ -334,7 +334,7 @@ public struct ClutterDashboardView: View {
             systemImage: volume.isRemovable
               ? "externaldrive.fill.badge.eject" : "externaldrive.fill",
             isSelected: selected,
-            isDisabled: store.isTrashing,
+            isDisabled: store.isAnyTrashing,
             tint: Theme.caskViolet
           ) {
             store.selectScope(.externalVolume(volume))
@@ -459,7 +459,7 @@ public struct ClutterDashboardView: View {
 
   /// 通过原生目录选择面板选取自定义扫描根目录并切换扫描范围。
   private func chooseCustomFolder() {
-    guard !store.isTrashing else { return }
+    guard !store.isAnyTrashing else { return }
     let panel = NSOpenPanel()
     panel.title = L10n.tr("clutter.scope.panelTitle")
     panel.canChooseDirectories = true
