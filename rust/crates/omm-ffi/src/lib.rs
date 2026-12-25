@@ -6,6 +6,7 @@ mod conversions_cloud;
 mod conversions_clutter;
 mod conversions_extensions;
 mod conversions_maintenance;
+mod conversions_malware;
 mod conversions_metrics;
 mod conversions_privacy;
 mod conversions_processes;
@@ -20,6 +21,7 @@ mod handle_browser_care;
 mod handle_cloud;
 mod handle_clutter;
 mod handle_extensions;
+mod handle_malware;
 mod handle_metrics;
 mod handle_privacy;
 mod handle_processes;
@@ -32,6 +34,7 @@ mod models_cloud;
 mod models_clutter;
 mod models_extensions;
 mod models_maintenance;
+mod models_malware;
 mod models_metrics;
 mod models_privacy;
 mod models_processes;
@@ -72,6 +75,12 @@ pub use models_maintenance::{
     FfiMaintenanceRunReport, FfiMaintenanceRunRequest, FfiMaintenanceTaskDescriptor,
     FfiMaintenanceTaskId, FfiMaintenanceTaskResult, FfiMaintenanceTaskStatus,
     FfiMaintenanceVolumeOption, MaintenanceLogListener,
+};
+pub use models_malware::{
+    FfiMalwareDetectionLayer, FfiMalwareRuleDbInfo, FfiMalwareRuleUpdateResult, FfiMalwareScanMode,
+    FfiMalwareScanReport, FfiMalwareScanRequest, FfiMalwareSeverity, FfiMalwareStatusOverview,
+    FfiMalwareThreat, FfiMalwareWhitelistEntry, FfiMalwareWhitelistMatchKind,
+    FfiQuarantineActionOutcome, FfiQuarantineEntry, FfiQuarantineFileRequest,
 };
 pub use models_metrics::{
     FfiBatteryMetricsSnapshot, FfiCpuMetricsSnapshot, FfiDiskMetricsSnapshot,

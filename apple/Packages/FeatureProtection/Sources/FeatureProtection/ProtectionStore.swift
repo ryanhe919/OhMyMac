@@ -28,6 +28,7 @@ public final class ProtectionStore {
   private let revealFinderHandler: RevealFinderHandler
   private let autoScanOnAppear: Bool
 
+  public let malwareStore: MalwareStore
   public let privacyStore: PrivacyStore
   public var workspaceMode: ProtectionWorkspaceMode
   public var groupingMode: PermissionsGroupingMode
@@ -54,6 +55,7 @@ public final class ProtectionStore {
     initialSearchText: String = "",
     initialReport: TccGlobalAuditReport? = nil,
     privacyStore: PrivacyStore? = nil,
+    malwareStore: MalwareStore? = nil,
     autoScanOnAppear: Bool = true,
     auditProvider: AuditProvider? = nil,
     settingsURLOpener: SettingsURLOpener? = nil,
@@ -63,6 +65,14 @@ public final class ProtectionStore {
     self.engine = engine
     let resolvedFdaOpener =
       fullDiskAccessOpener ?? { MacOSHostServices.openFullDiskAccessSettings() }
+    let resolvedReveal = revealFinderHandler ?? { MacOSHostServices.revealInFinder(path: $0) }
+    self.malwareStore =
+      malwareStore
+      ?? MalwareStore(
+        engine: engine,
+        autoLoadOnAppear: autoScanOnAppear,
+        revealFinderHandler: resolvedReveal
+      )
     self.privacyStore =
       privacyStore
       ?? PrivacyStore(
@@ -79,13 +89,17 @@ public final class ProtectionStore {
     self.auditProvider = auditProvider ?? { await engine.auditGlobalTccPermissions() }
     self.settingsURLOpener = settingsURLOpener ?? { MacOSHostServices.openExternalURL($0) }
     self.fullDiskAccessOpener = resolvedFdaOpener
-    self.revealFinderHandler =
-      revealFinderHandler ?? { MacOSHostServices.revealInFinder(path: $0) }
+    self.revealFinderHandler = resolvedReveal
   }
 
-  /// 判断当前工作区是否存在正在进行的权限扫描、撤销或隐私痕迹清理任务。
+  /// 判断当前工作区是否存在正在进行的查杀、隔离区变更、权限扫描撤销或隐私痕迹清理任务。
   public var hasActiveOperations: Bool {
-    isScanning || isRevoking || privacyStore.hasActiveOperations
+    isScanning || isRevoking || privacyStore.hasActiveOperations || malwareStore.hasActiveOperations
+  }
+
+  /// 返回供侧边栏展示的综合安全告警徽章数（高危权限应用数与活跃恶意威胁数之和）。
+  public var totalProtectionBadgeCount: Int {
+    highRiskAppCount + malwareStore.threatCount
   }
 
   /// 返回全机已生效授权条目总数。

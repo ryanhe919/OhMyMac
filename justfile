@@ -61,7 +61,7 @@ test-unit: test-extension build-core
     cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests|SimilarImagesUnitTests"
     cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests"
     cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreUnitTests"
-    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests|PrivacyTracesUnitTests"
+    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests|PrivacyTracesUnitTests|MalwareUnitTests"
     cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests|ShredderUnitTests"
     cd apple/Packages/FeatureCloudEmail && swift test --filter "CloudCleanupStoreUnitTests"
     cd apple/Packages/FeatureMenuBar && swift test --filter "MenuBarStoreUnitTests"
@@ -70,7 +70,7 @@ test-unit: test-extension build-core
 test-security: build-core
     cd rust && cargo test --workspace --test 'security_*'
     cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests"
-    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditSecurityTests"
+    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditSecurityTests|MalwareSecurityTests"
 
 # Run all Stress & Performance test suites across Rust and Swift
 test-stress: build-core

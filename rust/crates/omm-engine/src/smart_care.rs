@@ -142,10 +142,20 @@ impl<'a> SmartCareOrchestrator<'a> {
         emit_stage(
             on_progress,
             "protect",
-            "正在核对安全保护槽位与系统维护状态…",
+            "正在执行恶意软件快速查杀与系统维护状态核对…",
             3,
             found_after_update,
         );
+        let protect_outcome = if prefs.include_protection {
+            Some(
+                self.engine
+                    .run_smart_care_protect_check(cancel_signal)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        ensure_not_cancelled(cancel_signal)?;
         let maintenance_overview = if prefs.include_performance {
             Some(self.engine.maintenance_overview().await)
         } else {
@@ -156,6 +166,7 @@ impl<'a> SmartCareOrchestrator<'a> {
             &clean_metrics,
             &declutter_metrics,
             &update_outcome,
+            protect_outcome.as_ref(),
             maintenance_overview.as_ref(),
         );
         ensure_not_cancelled(cancel_signal)?;
@@ -165,7 +176,9 @@ impl<'a> SmartCareOrchestrator<'a> {
             "scoring",
             "正在综合计算 Mac 健康评分与智能建议…",
             4,
-            found_after_update.saturating_add(built_cards.speed_up.issue_count),
+            found_after_update
+                .saturating_add(built_cards.protect.issue_count)
+                .saturating_add(built_cards.speed_up.issue_count),
         );
 
         let mut safe_actionable_item_ids = clean_metrics.safe_item_ids;
@@ -191,6 +204,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         let total_issue_count = built_cards
             .clean
             .issue_count
+            .saturating_add(built_cards.protect.issue_count)
             .saturating_add(built_cards.declutter.issue_count)
             .saturating_add(built_cards.update.issue_count)
             .saturating_add(built_cards.speed_up.issue_count);

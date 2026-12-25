@@ -385,7 +385,7 @@ struct CoreE2ETests {
       progressEvents.withLock { $0.append(event) }
     }
     #expect(report.cards.count == 5)
-    #expect(report.cards[1].status == .plannedSlot)
+    #expect(report.cards[1].status != .plannedSlot)
     #expect(report.cards[2].status != .plannedSlot)
     #expect(report.cards[1].targetSection == "protection")
     #expect(report.cards[2].targetSection == "performance")

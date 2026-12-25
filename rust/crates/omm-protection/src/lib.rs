@@ -5,8 +5,18 @@ mod browser_firefox;
 mod browser_privacy;
 mod browser_safari;
 mod browser_sqlite;
+mod malware_archive;
+mod malware_crypto;
+mod malware_heuristics;
+mod malware_rules;
+mod malware_scanner;
+mod malware_signatures;
+mod malware_targets;
+mod malware_updater;
 mod path_safety;
 mod process_guard;
+mod quarantine;
+mod quarantine_io;
 mod recent_items;
 mod safari_cookies;
 mod wifi_history;
@@ -23,11 +33,34 @@ use omm_domain::{
 
 pub use browser_clean::PROCESS_GUARD_UNAVAILABLE_SKIP_REASON;
 pub use browser_privacy::RUNNING_BROWSER_SKIP_REASON;
+pub use malware_crypto::{
+    Sha256Hasher, ct_eq_bytes, hex_decode, hex_encode, sha256_bytes, sha256_hex,
+    sign_ed25519_with_seed, transform_quarantine_payload, verify_ed25519_signature,
+};
+pub use malware_rules::{
+    CompiledMalwareRuleSet, MaliciousHashRecord, MalwareRule, MalwareRuleSetPayload, RuleCondition,
+    RuleEvaluationMatch, validate_ruleset_payload,
+};
+pub use malware_scanner::{
+    MAX_SCAN_FILE_BYTES, MalwareScanConfig, scan_malware, scan_malware_default,
+    scan_smart_care_quick_malware,
+};
+pub use malware_signatures::{
+    BASELINE_KEY_ID, BASELINE_PUBLISHED_EPOCH_SECS, BASELINE_RULESET_VERSION, TrustedRulePublicKey,
+    build_baseline_ruleset_payload, compile_baseline_ruleset, default_trusted_rule_public_keys,
+};
+pub use malware_updater::{
+    MAX_RULE_BUNDLE_BYTES, SignedRuleBundleEnvelope, apply_rule_bundle_from_file,
+    build_rule_signing_message, default_rules_dir, load_active_ruleset,
+    load_active_ruleset_default, sign_rule_bundle_with_seed, update_rules_from_https_url,
+    validate_https_update_url, verify_and_apply_rule_bundle,
+};
 pub use path_safety::{AtomicFileBackup, is_real_login_home, validate_sqlite_sidecars_no_symlink};
 pub use process_guard::{
     detect_running_browsers_strict, parse_running_browsers_from_ps_output,
     resolve_running_browsers_from_ps_result,
 };
+pub use quarantine::{QuarantineMetadataInput, QuarantineVault};
 pub use safari_cookies::{
     build_binary_cookies_bytes, inspect_binary_cookies, verify_binary_cookies_checksum,
 };

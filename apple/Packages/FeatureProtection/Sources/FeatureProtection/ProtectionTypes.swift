@@ -7,6 +7,8 @@ import SwiftUI
 
 /// 标识安全与隐私主工作区的顶部分段功能模块。
 public enum ProtectionWorkspaceMode: String, CaseIterable, Identifiable, Sendable, Hashable {
+  case malware = "malware"
+  case quarantine = "quarantine"
   case permissions = "permissions"
   case privacy = "privacy"
 
@@ -15,6 +17,8 @@ public enum ProtectionWorkspaceMode: String, CaseIterable, Identifiable, Sendabl
   /// 返回工作区模式面向界面展示的本地化标题。
   public var displayName: String {
     switch self {
+    case .malware: return L10n.tr("protection.mode.malware")
+    case .quarantine: return L10n.tr("protection.mode.quarantine")
     case .permissions: return L10n.tr("protection.mode.permissions")
     case .privacy: return L10n.tr("protection.mode.privacy")
     }
@@ -139,6 +143,26 @@ public enum ProtectionFormatting {
     case .high: return OhMyMacTheme.brewAmber
     case .standard: return OhMyMacTheme.accentBlue
     }
+  }
+
+  /// 返回恶意软件威胁风险等级对应的语义强调色。
+  public static func malwareSeverityTint(_ severity: MalwareSeverity) -> Color {
+    switch severity {
+    case .critical: return OhMyMacTheme.dangerCoral
+    case .high: return OhMyMacTheme.brewAmber
+    case .medium: return OhMyMacTheme.caskViolet
+    case .low: return OhMyMacTheme.accentBlue
+    }
+  }
+
+  /// 将 Unix 秒级时间戳格式化为跨时区确定性的紧凑日期时间文本。
+  public static func formatTimestamp(_ epochSecs: Int64) -> String {
+    guard epochSecs > 0 else { return "—" }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSecs)))
   }
 
   /// 返回用户级与系统级 TCC 权限作用域对应的语义胶囊着色。

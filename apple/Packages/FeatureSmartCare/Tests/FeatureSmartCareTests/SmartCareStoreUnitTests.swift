@@ -27,7 +27,7 @@ struct SmartCareStoreUnitTests {
 
     #expect(store.report == nil)
     #expect(store.displayCards.count == 5)
-    #expect(store.displayCards[1].status == .plannedSlot)
+    #expect(store.displayCards[1].status == .clean)
     #expect(store.displayCards[2].status == .clean)
     #expect(store.displayCards[2].targetSection == "performance")
     #expect(store.safeExecutableItems.isEmpty)

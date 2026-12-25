@@ -3,6 +3,7 @@
 mod activity;
 mod cookie_whitelist;
 mod ignore_list;
+mod malware_store;
 mod schema;
 mod snapshots;
 
@@ -13,7 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use omm_domain::{
     ActivityEvent, ActivityModule, ActivitySummary, DomainError, IgnoreRule, IgnoreScope,
-    NewActivityEvent, NewIgnoreRule, ScanSnapshotRecord, SmartCarePreferences, SoftwareItem,
+    MalwareWhitelistEntry, MalwareWhitelistMatchKind, NewActivityEvent, NewIgnoreRule,
+    ScanSnapshotRecord, SmartCarePreferences, SoftwareItem,
 };
 use rusqlite::Connection;
 use serde::Serialize;
@@ -246,6 +248,28 @@ impl SqliteStorage {
     /// 按规范化域名从持久化白名单中移除对应站点。
     pub fn remove_cookie_whitelist_domain(&self, domain: &str) -> Result<bool, DomainError> {
         self.with_conn(|conn| cookie_whitelist::remove_cookie_whitelist_domain(conn, domain))
+    }
+
+    /// 按创建时间倒序查询持久化保存的全部恶意软件误报白名单记录。
+    pub fn list_malware_whitelist(&self) -> Result<Vec<MalwareWhitelistEntry>, DomainError> {
+        self.with_conn(malware_store::list_malware_whitelist)
+    }
+
+    /// 规范化校验并幂等新增一条恶意软件误报白名单记录。
+    pub fn add_malware_whitelist(
+        &self,
+        match_kind: MalwareWhitelistMatchKind,
+        raw_value: &str,
+        note: Option<String>,
+    ) -> Result<MalwareWhitelistEntry, DomainError> {
+        self.with_conn(|conn| {
+            malware_store::add_malware_whitelist(conn, match_kind, raw_value, note)
+        })
+    }
+
+    /// 按唯一标识从持久化白名单中移除对应恶意软件白名单记录。
+    pub fn remove_malware_whitelist(&self, id: &str) -> Result<bool, DomainError> {
+        self.with_conn(|conn| malware_store::remove_malware_whitelist(conn, id))
     }
 
     /// 获取底层数据库连接锁并执行闭包操作。

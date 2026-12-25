@@ -11,6 +11,7 @@ use omm_domain::{
 };
 
 use crate::maintenance::build_live_speed_up_card;
+use crate::malware::{ProtectCheckOutcome, build_live_protect_card};
 use crate::smart_care_score::format_compact_bytes;
 
 const DEEP_SCAN_STALE_DAYS_CAP: u32 = 14; // 深度扫描模式下休眠项目天数上限
@@ -222,11 +223,12 @@ pub(crate) fn build_all_dimension_cards(
     clean_metrics: &PartitionMetrics,
     declutter_metrics: &PartitionMetrics,
     update_outcome: &UpdateCheckOutcome,
+    protect_outcome: Option<&ProtectCheckOutcome>,
     maintenance_overview: Option<&MaintenanceOverview>,
 ) -> BuiltDimensionCards {
     BuiltDimensionCards {
         clean: build_clean_card(prefs.include_cleanup, clean_metrics),
-        protect: build_protect_card(prefs.include_protection),
+        protect: build_protect_card(prefs.include_protection, protect_outcome),
         speed_up: build_speed_up_card(prefs.include_performance, maintenance_overview),
         update: build_update_card(prefs.include_updates, update_outcome),
         declutter: build_declutter_card(prefs.include_clutter, declutter_metrics),
@@ -391,25 +393,27 @@ fn accumulate_partition_item(bucket: &mut PartitionMetrics, item: &CleanupItem) 
     }
 }
 
-/// 构建安全防护维度的标准未来里程碑扩展槽位卡片。
-fn build_protect_card(enabled: bool) -> SmartCareCard {
+/// 构建安全防护维度的实时恶意软件查杀状态卡片。
+fn build_protect_card(enabled: bool, outcome: Option<&ProtectCheckOutcome>) -> SmartCareCard {
     if !enabled {
         return skipped_card(
             SmartCareDimension::Protect,
-            "已在 Smart Care 设置中关闭安全防护槽位。",
+            "已在 Smart Care 设置中关闭安全防护扫描。",
         );
     }
-    SmartCareCard {
-        dimension: SmartCareDimension::Protect,
-        status: SmartCareDimensionStatus::PlannedSlot,
-        headline: "M6 保护模块预留槽位".to_string(),
-        detail: "恶意软件查杀、隐私痕迹与权限审计将于 M6 里程碑接入，当前不生成虚构威胁计数。"
-            .to_string(),
-        reclaimable_bytes: 0,
-        safe_reclaimable_bytes: 0,
-        issue_count: 0,
-        safe_item_count: 0,
-        target_section: SmartCareDimension::Protect.target_section().to_string(),
+    match outcome {
+        Some(live) => build_live_protect_card(live),
+        None => SmartCareCard {
+            dimension: SmartCareDimension::Protect,
+            status: SmartCareDimensionStatus::Unavailable,
+            headline: "安全防护概览暂不可用".to_string(),
+            detail: "未能完成恶意软件快速检查，请前往安全与隐私工作区手动扫描。".to_string(),
+            reclaimable_bytes: 0,
+            safe_reclaimable_bytes: 0,
+            issue_count: 0,
+            safe_item_count: 0,
+            target_section: SmartCareDimension::Protect.target_section().to_string(),
+        },
     }
 }
 

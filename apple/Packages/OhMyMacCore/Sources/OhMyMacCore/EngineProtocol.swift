@@ -241,6 +241,44 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func addCookieWhitelistDomain(_ domain: String) throws -> [String]
   /// 移除指定 Cookie 站点白名单域名，返回更新后的完整列表
   func removeCookieWhitelistDomain(_ domain: String) throws -> [String]
+  /// 异步执行三档模式本地恶意软件查杀扫描并通过进度回调推送实时路径与命中数
+  func scanMalware(
+    _ request: MalwareScanRequest,
+    operationID: String?,
+    onProgress: (@Sendable (ScanProgressEvent) -> Void)?
+  ) async throws -> MalwareScanReport
+  /// 查询当前恶意软件特征规则库版本、隔离区统计、白名单数量及最近查杀总览
+  func malwareStatus() throws -> MalwareStatusOverview
+  /// 读取最近一次缓存或持久化落盘的恶意软件扫描报告
+  func lastMalwareScanReport() -> MalwareScanReport?
+  /// 查询当前 0700 安全隔离区中的全部已隔离文件条目
+  func listQuarantineEntries() throws -> [QuarantineEntry]
+  /// 将目标常规恶意文件去特征加密移入 0700 安全隔离区
+  func quarantineMalwareFile(_ request: QuarantineFileRequest) throws -> QuarantineEntry
+  /// 校验完整性后将隔离文件安全还原至原路径，可选同步加入误报白名单
+  func restoreQuarantineEntry(
+    entryID: String,
+    addToWhitelist: Bool
+  ) throws -> QuarantineActionOutcome
+  /// 在显式二次确认下不可逆覆写并永久销毁指定隔离区条目
+  func destroyQuarantineEntry(
+    entryID: String,
+    confirmed: Bool
+  ) throws -> QuarantineActionOutcome
+  /// 查询持久化保存在 SQLite 中的全部恶意软件误报白名单记录
+  func listMalwareWhitelist() throws -> [MalwareWhitelistEntry]
+  /// 校验并幂等新增一条恶意软件误报白名单记录
+  func addMalwareWhitelist(
+    matchKind: MalwareWhitelistMatchKind,
+    value: String,
+    note: String?
+  ) throws -> MalwareWhitelistEntry
+  /// 按唯一标识移除一条恶意软件误报白名单记录
+  func removeMalwareWhitelist(id: String) throws -> Bool
+  /// 通过强制 HTTPS 通道拉取并 Ed25519 验签更新规则库
+  func updateMalwareRulesFromURL(_ url: String) async throws -> MalwareRuleUpdateResult
+  /// 从本地签名规则包文件严格验签并热更新恶意软件规则库
+  func importMalwareRuleBundleFile(path: String) throws -> MalwareRuleUpdateResult
   /// 异步执行 iCloud Drive 与本地 FileProvider 云盘的零回拉只读元数据扫描
   func scanCloudStorage(
     _ request: CloudScanRequest,

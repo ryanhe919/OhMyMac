@@ -1,6 +1,7 @@
 //! OhMyMac 命令行工具入口，复用核心引擎执行软件资产管理与深度清理子命令。
 
 mod args;
+mod args_protect;
 mod commands_browser_care;
 mod commands_cleanup;
 mod commands_cloud;
@@ -10,6 +11,7 @@ mod commands_launch_items;
 mod commands_metrics;
 mod commands_perf;
 mod commands_privacy;
+mod commands_protect;
 mod commands_shredder;
 mod commands_similar_images;
 mod commands_smart_care;
@@ -33,6 +35,7 @@ use crate::commands_launch_items::{run_launch_items, run_processes};
 use crate::commands_metrics::run_metrics;
 use crate::commands_perf::run_perf;
 use crate::commands_privacy::run_privacy;
+use crate::commands_protect::{run_protect, run_quarantine};
 use crate::commands_shredder::run_shred;
 use crate::commands_similar_images::run_similar_images;
 use crate::commands_smart_care::run_smart_care;
@@ -74,6 +77,8 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::SimilarImages(args) => run_similar_images(engine, args, cli.json).await,
         Command::Metrics(args) => run_metrics(engine, args, cli.json).await,
         Command::Privacy { action } => run_privacy(engine, action, cli.json).await,
+        Command::Protect { action } => run_protect(engine, action, cli.json).await,
+        Command::Quarantine { action } => run_quarantine(engine, action, cli.json),
         Command::Cloud { action } => run_cloud(engine, action, cli.json).await,
         Command::BrowserCare { action } => run_browser_care(engine, action, cli.json).await,
     }

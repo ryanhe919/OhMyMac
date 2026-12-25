@@ -17,6 +17,7 @@ mod extensions;
 mod launch_processes;
 mod launchctl;
 mod maintenance;
+mod malware;
 mod mas;
 mod metrics;
 mod persistence;
@@ -57,6 +58,7 @@ pub use browser_care_store::{
     write_snapshot_atomic,
 };
 pub use launchctl::LaunchItemToggleRequest;
+pub use malware::QuarantineFileRequest;
 pub use omm_space::MAX_LEVEL_LIMIT as SPACE_LENS_MAX_LEVEL_LIMIT;
 pub use smart_care::SmartCareOrchestrator;
 
@@ -73,8 +75,8 @@ use omm_cleanup::DeepCleanupService;
 use omm_domain::{
     AppStorageBreakdown, CleanupActionOutcome, CleanupActionRequest, CleanupConfig,
     CleanupScanReport, CoreHealthInfo, DomainError, GlobalSpaceReport, InstallSource,
-    LaunchItemRecord, PrivacyScanReport, ScanProgressEvent, SmartCareReport, SoftwareItem,
-    SoftwareProvider,
+    LaunchItemRecord, MalwareScanReport, PrivacyScanReport, ScanProgressEvent, SmartCareReport,
+    SoftwareItem, SoftwareProvider,
 };
 use omm_extensions::ExtensionsService;
 use omm_maintenance::{MaintenanceService, SystemMetricsSampler};
@@ -95,6 +97,7 @@ pub struct OhMyMacEngine {
     persistent_store: Arc<SqliteStorage>,
     last_smart_care: RwLock<Option<SmartCareReport>>,
     last_privacy_scan: RwLock<Option<PrivacyScanReport>>,
+    last_malware_scan: RwLock<Option<MalwareScanReport>>,
     privacy_clean_lock: Arc<tokio::sync::Mutex<()>>,
     space_lens_session: RwLock<Option<SpaceTreeIndex>>,
     started_at: Instant,
@@ -103,6 +106,7 @@ pub struct OhMyMacEngine {
     inventory_write_lock: Mutex<()>,
     inventory_generation: AtomicU64,
     browser_care_dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    malware_sandbox: Option<malware::EphemeralMalwareSandbox>,
 }
 
 impl OhMyMacEngine {
@@ -124,6 +128,7 @@ impl OhMyMacEngine {
             persistent_store: Arc::new(SqliteStorage::open_default_or_memory()),
             last_smart_care: RwLock::new(None),
             last_privacy_scan: RwLock::new(None),
+            last_malware_scan: RwLock::new(None),
             privacy_clean_lock: Arc::new(tokio::sync::Mutex::new(())),
             space_lens_session: RwLock::new(None),
             started_at: Instant::now(),
@@ -132,6 +137,7 @@ impl OhMyMacEngine {
             inventory_write_lock: Mutex::new(()),
             inventory_generation: AtomicU64::new(0),
             browser_care_dirs: None,
+            malware_sandbox: None,
         };
         engine.migrate_legacy_cleanup_ignores();
         engine
@@ -144,7 +150,9 @@ impl OhMyMacEngine {
             Arc::new(HomebrewProvider::default_apple_silicon()),
         ];
         let persistent_store = Arc::new(SqliteStorage::open_in_memory()?);
-        Ok(Self::with_storage(providers, persistent_store))
+        let mut engine = Self::with_storage(providers, persistent_store);
+        engine.malware_sandbox = Some(malware::EphemeralMalwareSandbox::create());
+        Ok(engine)
     }
 
     /// 使用自定义软件提供者列表创建引擎实例。
@@ -172,6 +180,7 @@ impl OhMyMacEngine {
             persistent_store,
             last_smart_care: RwLock::new(None),
             last_privacy_scan: RwLock::new(None),
+            last_malware_scan: RwLock::new(None),
             privacy_clean_lock: Arc::new(tokio::sync::Mutex::new(())),
             space_lens_session: RwLock::new(None),
             started_at: Instant::now(),
@@ -180,6 +189,7 @@ impl OhMyMacEngine {
             inventory_write_lock: Mutex::new(()),
             inventory_generation: AtomicU64::new(0),
             browser_care_dirs: None,
+            malware_sandbox: None,
         }
     }
 

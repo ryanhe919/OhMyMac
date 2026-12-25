@@ -166,7 +166,7 @@ mod tests {
             );
             let raw = Connection::open(&db_path)?;
             let version: i32 = raw.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            assert_eq!(version, 2);
+            assert_eq!(version, 3);
         }
         Ok(())
     }
