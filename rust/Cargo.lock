@@ -608,6 +608,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "omm-cloud"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "omm-domain",
+ "omm-scanner",
+ "tempfile",
+]
+
+[[package]]
 name = "omm-domain"
 version = "0.1.0"
 dependencies = [
@@ -624,6 +634,7 @@ dependencies = [
  "async-trait",
  "libc",
  "omm-cleanup",
+ "omm-cloud",
  "omm-domain",
  "omm-extensions",
  "omm-maintenance",

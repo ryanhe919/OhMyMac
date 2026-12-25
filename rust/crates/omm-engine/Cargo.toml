@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 libc.workspace = true
 omm-cleanup.workspace = true
+omm-cloud.workspace = true
 omm-domain.workspace = true
 omm-extensions.workspace = true
 omm-maintenance.workspace = true

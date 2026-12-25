@@ -98,6 +98,11 @@ pub enum Command {
         #[command(subcommand)]
         action: PrivacyCommand,
     },
+    /// Analyze local iCloud Drive and FileProvider cloud storage without triggering cloud downloads
+    Cloud {
+        #[command(subcommand)]
+        action: CloudCommand,
+    },
 }
 
 /// Homebrew Cask 接管或覆写子命令的参数集合。
@@ -361,4 +366,31 @@ pub enum PrivacyWhitelistCommand {
         /// Domain name to remove from protection
         domain: String,
     },
+}
+
+/// 云盘存储只读元数据扫描子命令集合。
+#[derive(Debug, Subcommand)]
+pub enum CloudCommand {
+    /// Read-only metadata scan of iCloud Drive and ~/Library/CloudStorage/* (zero hydration)
+    Scan(CloudScanArgs),
+}
+
+/// 云盘只读元数据扫描子命令参数集合。
+#[derive(Debug, Args)]
+pub struct CloudScanArgs {
+    /// Filter to a single provider (icloud_drive, google_drive, onedrive, dropbox, box, other)
+    #[arg(long)]
+    pub provider: Option<String>,
+    /// Minimum size threshold in MB (default: 0)
+    #[arg(long, default_value_t = 0)]
+    pub min_size_mb: u64,
+    /// Minimum inactivity threshold in days (default: 0)
+    #[arg(long, default_value_t = 0)]
+    pub min_age_days: u32,
+    /// Only list locally downloaded files (exclude cloud-only dataless placeholders from items)
+    #[arg(long)]
+    pub downloaded_only: bool,
+    /// Maximum items returned and printed in table mode
+    #[arg(long, default_value_t = 50)]
+    pub limit: u32,
 }

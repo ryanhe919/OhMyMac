@@ -5,6 +5,7 @@ mod brew_outdated;
 mod brew_progress;
 mod brew_upgrade;
 mod cancellation;
+mod cloud;
 mod clutter;
 mod extensions;
 mod launch_processes;

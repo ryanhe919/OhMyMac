@@ -20,6 +20,7 @@ let package = Package(
     .package(path: "../FeaturePerformance"),
     .package(path: "../FeatureProtection"),
     .package(path: "../FeatureSpaceLens"),
+    .package(path: "../FeatureCloudEmail"),
   ],
   targets: [
     .target(
@@ -34,6 +35,7 @@ let package = Package(
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
       ],
       path: "Sources/OhMyMacShell"
     ),
@@ -50,6 +52,7 @@ let package = Package(
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
       ],
       path: "Tests/OhMyMacVisualTests"
     ),

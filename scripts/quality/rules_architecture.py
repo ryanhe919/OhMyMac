@@ -18,6 +18,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
         "OhMyMacShell",
     },
     "FeatureSoftware": {
@@ -28,6 +29,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
         "OhMyMacShell",
     },
     "FeatureCleanup": {
@@ -38,6 +40,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
         "OhMyMacShell",
     },
     "FeatureClutter": {
@@ -48,6 +51,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
         "OhMyMacShell",
     },
     "FeatureSmartCare": {
@@ -58,6 +62,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
         "OhMyMacShell",
     },
     "FeaturePerformance": {
@@ -68,6 +73,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureSmartCare",
         "FeatureProtection",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
         "OhMyMacShell",
     },
     "FeatureProtection": {
@@ -78,6 +84,7 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeatureSmartCare",
         "FeaturePerformance",
         "FeatureSpaceLens",
+        "FeatureCloudEmail",
         "OhMyMacShell",
     },
     "FeatureSpaceLens": {
@@ -88,6 +95,18 @@ SWIFT_FORBIDDEN_IMPORTS: dict[str, set[str]] = {  # 各 Swift 模块禁止导入
         "FeaturePerformance",
         "FeatureProtection",
         "FeatureClutter",
+        "FeatureCloudEmail",
+        "OhMyMacShell",
+    },
+    "FeatureCloudEmail": {
+        "OhMyMacCoreBindings",
+        "FeatureSoftware",
+        "FeatureCleanup",
+        "FeatureClutter",
+        "FeatureSmartCare",
+        "FeaturePerformance",
+        "FeatureProtection",
+        "FeatureSpaceLens",
         "OhMyMacShell",
     },
     "OhMyMacShell": {"OhMyMacCoreBindings"},
@@ -101,6 +120,7 @@ RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的�
     "omm-providers": {"omm-domain", "omm-scanner"},
     "omm-uninstaller": {"omm-domain", "omm-scanner"},
     "omm-cleanup": {"omm-domain", "omm-scanner"},
+    "omm-cloud": {"omm-domain", "omm-scanner"},
     "omm-extensions": {"omm-domain", "omm-scanner"},
     "omm-maintenance": {"omm-domain", "omm-scanner"},
     "omm-protection": {"omm-domain", "omm-scanner"},
@@ -112,6 +132,7 @@ RUST_ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {  # Rust 各 crate 允许的�
         "omm-providers",
         "omm-uninstaller",
         "omm-cleanup",
+        "omm-cloud",
         "omm-extensions",
         "omm-maintenance",
         "omm-protection",

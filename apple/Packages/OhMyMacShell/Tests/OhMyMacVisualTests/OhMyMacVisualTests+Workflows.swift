@@ -233,14 +233,14 @@ extension OhMyMacVisualTests {
     #expect(
       AppSection.allCases
         == [
-          .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .performance, .software,
-          .myActivity, .diagnostics,
+          .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .cloudCleanup, .performance,
+          .software, .myActivity, .diagnostics,
         ])
     #expect(
       AppSectionGroup.coreCare.sections
         == [
-          .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .performance, .software,
-          .myActivity,
+          .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .cloudCleanup, .performance,
+          .software, .myActivity,
         ])
     #expect(AppSectionGroup.tools.sections == [.diagnostics])
     #expect(AppSection.fromTargetSectionID("smart_care") == .smartCare)
@@ -253,6 +253,9 @@ extension OhMyMacVisualTests {
     #expect(AppSection.fromTargetSectionID("declutter") == .clutter)
     #expect(AppSection.fromTargetSectionID("space_lens") == .spaceLens)
     #expect(AppSection.fromTargetSectionID("spacelens") == .spaceLens)
+    #expect(AppSection.fromTargetSectionID("cloud") == .cloudCleanup)
+    #expect(AppSection.fromTargetSectionID("cloud_cleanup") == .cloudCleanup)
+    #expect(AppSection.fromTargetSectionID("icloud") == .cloudCleanup)
     #expect(AppSection.fromTargetSectionID("performance") == .performance)
     #expect(AppSection.fromTargetSectionID("speed_up") == .performance)
     #expect(AppSection.fromTargetSectionID("software") == .software)

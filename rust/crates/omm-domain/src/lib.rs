@@ -1,6 +1,7 @@
 //! 定义 OhMyMac 核心领域模型、错误类型、版本比较与系统安全防护规则。
 
 mod cleanup;
+mod cloud;
 mod clutter;
 mod error;
 mod extensions;
@@ -20,6 +21,10 @@ mod version;
 pub use cleanup::{
     CategorySummary, CleanupActionKind, CleanupActionOutcome, CleanupActionRequest,
     CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel, CleanupScanReport,
+};
+pub use cloud::{
+    CloudProviderKind, CloudProviderSummary, CloudScanReport, CloudScanRequest, CloudStorageItem,
+    DEFAULT_CLOUD_MAX_ITEMS, HARD_CLOUD_MAX_ITEMS,
 };
 pub use clutter::{
     ClutterAgeBucket, ClutterFileKind, ClutterScanReport, ClutterScanRequest, ClutterSizeBucket,

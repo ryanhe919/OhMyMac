@@ -2,6 +2,7 @@
 
 mod args;
 mod commands_cleanup;
+mod commands_cloud;
 mod commands_clutter;
 mod commands_extensions;
 mod commands_launch_items;
@@ -23,6 +24,7 @@ use omm_engine::OhMyMacEngine;
 
 use crate::args::{Cli, Command};
 use crate::commands_cleanup::run_cleanup;
+use crate::commands_cloud::run_cloud;
 use crate::commands_clutter::run_clutter;
 use crate::commands_extensions::run_extensions;
 use crate::commands_launch_items::{run_launch_items, run_processes};
@@ -70,6 +72,7 @@ async fn dispatch_command(engine: &OhMyMacEngine, cli: Cli) -> ExitCode {
         Command::SimilarImages(args) => run_similar_images(engine, args, cli.json).await,
         Command::Metrics(args) => run_metrics(engine, args, cli.json).await,
         Command::Privacy { action } => run_privacy(engine, action, cli.json).await,
+        Command::Cloud { action } => run_cloud(engine, action, cli.json).await,
     }
 }
 

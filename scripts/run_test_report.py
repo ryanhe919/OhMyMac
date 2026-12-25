@@ -61,7 +61,7 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
           ],
           "apple/Packages/OhMyMacCore",
       ),
-      SuiteSpec("Security (Swift)", "OhMyMacCore 安全对抗测试", ["swift", "test", "--filter", "CoreSecurityTests"], "apple/Packages/OhMyMacCore"),
+      SuiteSpec("Security (Swift)", "OhMyMacCore 安全对抗测试", ["swift", "test", "--filter", "CoreSecurityTests|ICloudEvictionSecurityTests"], "apple/Packages/OhMyMacCore"),
       SuiteSpec("E2E (Swift)", "OhMyMacCore UniFFI E2E 测试", ["swift", "test", "--filter", "CoreE2ETests"], "apple/Packages/OhMyMacCore"),
       SuiteSpec("Stress (Swift)", "OhMyMacCore 压力与并发测试", ["swift", "test", "--filter", "CoreStressTests"], "apple/Packages/OhMyMacCore"),
       SuiteSpec("Unit (Swift)", "FeatureSoftware 单元测试", ["swift", "test", "--filter", "SoftwareStoreUnitTests"], "apple/Packages/FeatureSoftware"),
@@ -79,6 +79,8 @@ def build_suite_matrix(include_app_build: bool) -> list[SuiteSpec]:
       SuiteSpec("Security (Swift)", "FeatureProtection 安全对抗测试", ["swift", "test", "--filter", "PermissionsAuditSecurityTests"], "apple/Packages/FeatureProtection"),
       SuiteSpec("Unit (Swift)", "FeatureSpaceLens 单元测试", ["swift", "test", "--filter", "SpaceLensUnitTests|ShredderUnitTests"], "apple/Packages/FeatureSpaceLens"),
       SuiteSpec("Stress (Swift)", "FeatureSpaceLens 高容量压测", ["swift", "test", "--filter", "SpaceLensStressTests"], "apple/Packages/FeatureSpaceLens"),
+      SuiteSpec("Unit (Swift)", "FeatureCloudEmail 单元测试", ["swift", "test", "--filter", "CloudCleanupStoreUnitTests"], "apple/Packages/FeatureCloudEmail"),
+      SuiteSpec("Stress (Swift)", "FeatureCloudEmail 高容量压测", ["swift", "test", "--filter", "CloudCleanupStoreStressTests"], "apple/Packages/FeatureCloudEmail"),
       SuiteSpec("Visual (Swift)", "OhMyMacShell 视觉场景与稳定性测试", ["swift", "test", "--filter", "OhMyMacVisualTests\\.OhMyMacVisualTests"], "apple/Packages/OhMyMacShell"),
       SuiteSpec("Visual (Swift)", "OhMyMacShell 严格像素与指纹回归测试", ["swift", "test", "--filter", "VisualRegressionTests"], "apple/Packages/OhMyMacShell"),
   ]

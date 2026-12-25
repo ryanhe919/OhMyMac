@@ -1,0 +1,14 @@
+[package]
+name = "omm-cloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+blake3.workspace = true
+omm-domain.workspace = true
+omm-scanner.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
