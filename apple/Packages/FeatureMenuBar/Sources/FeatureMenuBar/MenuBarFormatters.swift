@@ -106,12 +106,12 @@ public enum MenuBarFormatters {
     return (clamped + 90.0) / 60.0
   }
 
-  /// 根据芯片温度与负载综合判定 CPU 热压力等级。
+  /// 根据芯片温度与负载综合判定 CPU 热压力等级（自动忽略 NaN 与非有限温度读数）。
   public static func classifyThermalLevel(
     temperatureCelsius: Float?,
     usagePercent: Float
   ) -> MenuBarThermalLevel {
-    if let temp = temperatureCelsius {
+    if let temp = temperatureCelsius, temp.isFinite {
       if temp >= 82.0 { return .hot }
       if temp >= 65.0 { return .warm }
       return .nominal

@@ -17,16 +17,17 @@ struct MenuBarWifiDetailView: View {
     let upSeries = samples.map { Double($0.uploadBytesPerSec) }
     let rssiFraction = MenuBarFormatters.wifiSignalFraction(rssiDbm: net?.wifiRssiDbm)
     let isTesting = store.metricsCoordinator.isRunningSpeedTest
+    let ssidTitle = MenuBarMetricStyling.resolvedWifiLabel(net, includeInterfaceFallback: false)
 
     VStack(spacing: 10) {
       GlassSurfaceCard(padding: 13, cornerRadius: 14) {
         VStack(alignment: .leading, spacing: 8) {
           HStack {
-            Text(resolvedSsidTitle(net))
+            Text(ssidTitle)
               .font(.system(size: 14, weight: .semibold))
               .lineLimit(1)
               .truncationMode(.tail)
-              .help(resolvedSsidTitle(net))
+              .help(ssidTitle)
             Spacer(minLength: 6)
             StatusBadge(
               net?.linkUp == true
@@ -82,7 +83,7 @@ struct MenuBarWifiDetailView: View {
     }
   }
 
-  /// 渲染按需测速结果摘要卡片及开始/取消测速操作按钮。
+  /// 渲染按需测速结果摘要卡片及开始/取消测速操作按钮（重试失败时始终同时披露最新错误）。
   private func speedTestCard(isTesting: Bool) -> some View {
     GlassSurfaceCard(padding: 13, cornerRadius: 14) {
       VStack(alignment: .leading, spacing: 9) {
@@ -115,15 +116,17 @@ struct MenuBarWifiDetailView: View {
               )
             }
           }
-        } else if let err = store.metricsCoordinator.lastSpeedTestError {
+        } else if store.metricsCoordinator.lastSpeedTestError == nil {
+          Text(L10n.tr("menubar.wifi.speedTestHint"))
+            .font(.system(size: 11))
+            .foregroundStyle(Theme.detail)
+        }
+
+        if let err = store.metricsCoordinator.lastSpeedTestError, !err.isEmpty {
           Text(err)
             .font(.system(size: 11))
             .foregroundStyle(Theme.dangerCoral)
             .fixedSize(horizontal: false, vertical: true)
-        } else {
-          Text(L10n.tr("menubar.wifi.speedTestHint"))
-            .font(.system(size: 11))
-            .foregroundStyle(Theme.detail)
         }
 
         Button {
@@ -154,16 +157,6 @@ struct MenuBarWifiDetailView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
-
-  /// 解析当前网络 SSID 展示标题并优雅处理未授定位权限场景。
-  private func resolvedSsidTitle(_ net: NetworkMetricsSnapshot?) -> String {
-    guard let net, net.linkUp else { return L10n.tr("menubar.wifi.disconnected") }
-    if let ssid = net.wifiSsid, !ssid.isEmpty { return ssid }
-    if net.wifiSsidHiddenNoLocationPermission {
-      return L10n.tr("menubar.wifi.connectedLocationPrivacy")
-    }
-    return L10n.tr("menubar.wifi.connected")
-  }
 }
 
 /// 展示笔记本内置电池健康度、循环次数、充放电功率、温度与剩余续航的二级详情页。
@@ -182,11 +175,7 @@ struct MenuBarBatteryDetailView: View {
             .monospacedDigit()
           Spacer()
           StatusBadge(
-            bat?.isCharging == true
-              ? L10n.tr("menubar.battery.charging")
-              : (bat?.isPluggedIn == true
-                ? L10n.tr("menubar.battery.pluggedIn")
-                : L10n.tr("menubar.battery.onBattery")),
+            MenuBarMetricStyling.batteryStatusText(bat),
             tint: Theme.safeEmerald
           )
         }
@@ -234,13 +223,14 @@ struct MenuBarBatteryDetailView: View {
   }
 }
 
-/// 展示全卷废纸篓总占用并提供显式不可逆二次确认清倒流程的二级详情页。
+/// 展示全卷废纸篓总占用、涉及卷清单并提供显式不可逆二次确认清倒流程的二级详情页。
 struct MenuBarTrashDetailView: View {
   let store: MenuBarStore
 
   var body: some View {
-    let bytes = store.snapshot?.trashTotalBytes ?? 0
+    let bytes = store.displayedTrashTotalBytes
     let isEmpty = bytes == 0
+    let targets = store.resolvedTrashTargets
 
     VStack(spacing: 10) {
       GlassSurfaceCard(padding: 13, cornerRadius: 14) {
@@ -264,6 +254,18 @@ struct MenuBarTrashDetailView: View {
             .font(.system(size: 11.5))
             .foregroundStyle(Theme.detail)
             .fixedSize(horizontal: false, vertical: true)
+
+          if !targets.isEmpty {
+            MacRule()
+            VStack(alignment: .leading, spacing: 4) {
+              Text(L10n.tr("menubar.trash.volumesSection"))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.detail)
+              ForEach(targets) { target in
+                MenuBarMetricRow(target.volumeLabel, value: target.path, valueColor: Theme.detail)
+              }
+            }
+          }
         }
       }
 
@@ -276,7 +278,7 @@ struct MenuBarTrashDetailView: View {
           Label(L10n.tr("menubar.trash.action.emptyTrash"), systemImage: "trash.slash.fill")
         }
         .buttonStyle(MacButtonStyle(.destructive, wide: true))
-        .disabled(isEmpty || store.isEmptyingTrash)
+        .disabled(isEmpty || targets.isEmpty || store.isEmptyingTrash)
       }
     }
   }
@@ -387,6 +389,9 @@ struct MenuBarConnectedDevicesDetailView: View {
         }
       }
     }
+    .onChange(of: disks.compactMap(\.mountPath)) { _, _ in
+      store.refreshExternalVolumePreviewsIfNeeded()
+    }
   }
 
   /// 渲染单个外置物理存储卷的容量条、隐藏服务文件预检提示与清理/安全弹出操作按钮。
@@ -467,7 +472,7 @@ struct MenuBarConnectedDevicesDetailView: View {
             Label(L10n.tr("menubar.devices.action.safeEject"), systemImage: "eject.fill")
           }
           .buttonStyle(MacButtonStyle(.primary, wide: true))
-          .disabled(path.isEmpty || !disk.isEjectable || isBusy)
+          .disabled(path.isEmpty || isBusy)
         }
       }
     }

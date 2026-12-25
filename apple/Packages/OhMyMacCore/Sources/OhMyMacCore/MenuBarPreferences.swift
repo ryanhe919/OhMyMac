@@ -1,8 +1,25 @@
-// 管理菜单栏常驻伴侣开关、关闭主窗口后台保活策略、开机自启服务桥接与跨窗口分区跳转通知。
+// 管理菜单栏常驻伴侣开关、关闭主窗口后台保活策略、开机自启服务桥接与跨窗口强类型分区跳转通知。
 
 import Foundation
 import Observation
 import ServiceManagement
+
+/// 标识菜单栏伴侣可向主窗口投递的强类型工作区跳转目标。
+public enum AppNavigationTarget: String, CaseIterable, Sendable, Equatable, Hashable, Codable {
+  case smartCare = "smart_care"
+  case deepCleanup = "deep_cleanup"
+  case spaceLens = "space_lens"
+  case protection = "protection"
+  case privacy = "privacy"
+  case performance = "performance"
+  case clutter = "clutter"
+
+  /// 从通知载荷中的字符串路由标识解析强类型跳转目标。
+  public init?(rawTarget: String) {
+    let normalized = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    self.init(rawValue: normalized)
+  }
+}
 
 /// 表示 macOS 开机自启（SMAppService）的当前注册与系统审批状态。
 public enum LaunchAtLoginStatus: String, Sendable, Equatable, CaseIterable, Codable {
@@ -102,6 +119,9 @@ public final class MenuBarPreferences {
   public var isMenuBarCompanionEnabled: Bool {
     didSet {
       userDefaults.set(isMenuBarCompanionEnabled, forKey: Self.companionEnabledKey)
+      if oldValue != isMenuBarCompanionEnabled {
+        onCompanionEnabledChanged?(isMenuBarCompanionEnabled)
+      }
     }
   }
 
@@ -111,9 +131,10 @@ public final class MenuBarPreferences {
     }
   }
 
+  public var onCompanionEnabledChanged: (@MainActor (Bool) -> Void)?
   public private(set) var launchAtLoginStatus: LaunchAtLoginStatus
   public private(set) var lastLaunchAtLoginError: String?
-  private var pendingNavigationSection: String?
+  private var pendingNavigationTarget: AppNavigationTarget?
   private var pendingScreenCleaningSheet = false
 
   private let userDefaults: UserDefaults
@@ -141,9 +162,13 @@ public final class MenuBarPreferences {
     isMenuBarCompanionEnabled && keepRunningWhenMainWindowClosed
   }
 
-  /// 从底层系统服务重新读取最新的开机自启注册状态。
+  /// 从底层系统服务重新读取最新的开机自启注册状态并在已生效时清除历史错误提示。
   public func refreshLaunchAtLoginStatus() {
-    launchAtLoginStatus = launchAtLoginController.currentStatus()
+    let latest = launchAtLoginController.currentStatus()
+    launchAtLoginStatus = latest
+    if latest == .enabled {
+      lastLaunchAtLoginError = nil
+    }
   }
 
   /// 切换开机自启注册状态并在底层抛错时回滚至真实系统状态且记录错误说明。
@@ -170,22 +195,20 @@ public final class MenuBarPreferences {
     launchAtLoginController.openLoginItemsSettings()
   }
 
-  /// 记录待投递给新打开主窗口的目标分区标识并立即广播跳转通知。
-  public func postNavigationRequest(section: String) {
-    let trimmed = section.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    pendingNavigationSection = trimmed
+  /// 记录待投递给新打开主窗口的强类型目标工作区并立即广播跳转通知。
+  public func postNavigationRequest(target: AppNavigationTarget) {
+    pendingNavigationTarget = target
     NotificationCenter.default.post(
       name: Self.navigateToSectionNotification,
       object: nil,
-      userInfo: [Self.sectionUserInfoKey: trimmed]
+      userInfo: [Self.sectionUserInfoKey: target.rawValue]
     )
   }
 
-  /// 消费并清空此前暂存的待跳转目标分区标识（用于主窗口重新创建后补发路由）。
-  public func consumePendingNavigationSection() -> String? {
-    let target = pendingNavigationSection
-    pendingNavigationSection = nil
+  /// 消费并清空此前暂存的待跳转目标工作区（用于主窗口重新创建后补发路由）。
+  public func consumePendingNavigationTarget() -> AppNavigationTarget? {
+    let target = pendingNavigationTarget
+    pendingNavigationTarget = nil
     return target
   }
 

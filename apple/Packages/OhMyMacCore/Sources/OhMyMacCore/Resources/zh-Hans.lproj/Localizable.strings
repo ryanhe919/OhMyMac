@@ -2082,7 +2082,7 @@
 "menubar.devices.action.cleanHidden" = "清理隐藏服务文件";
 "menubar.devices.action.safeEject" = "安全弹出";
 "menubar.devices.bluetoothSection" = "蓝牙外设电量";
-"menubar.devices.cleanPartial" = "已清理 %lld 个隐藏文件（%lld 个失败）";
+"menubar.devices.cleanPartial" = "已清理 %lld 个隐藏文件（%lld 个失败：%@）";
 "menubar.devices.cleanSucceeded" = "已将 %lld 个隐藏服务文件移入废纸篓（%@）";
 "menubar.devices.drivesSection" = "外置存储卷";
 "menubar.devices.ejectSucceeded" = "已安全弹出「%@」";
@@ -2120,8 +2120,10 @@
 "menubar.memory.active" = "活跃";
 "menubar.memory.compressed" = "已压缩";
 "menubar.memory.freeAdminHint" = "已完成内存采样；执行系统级 purge 需要在终端以管理员权限运行。";
+"menubar.memory.freeCancelled" = "已取消内存释放操作。";
 "menubar.memory.freeCompleted" = "内存状态刷新完成。";
 "menubar.memory.freeFailed" = "释放内存失败：%@";
+"menubar.memory.freeFailedGeneric" = "释放内存失败。";
 "menubar.memory.pressure.critical" = "紧张";
 "menubar.memory.pressure.normal" = "正常";
 "menubar.memory.pressure.unknown" = "未知";
@@ -2165,9 +2167,12 @@
 "menubar.trash.detailDesc" = "清倒废纸篓将永久移除启动盘及外置挂载卷废纸篓内的全部文件，每次执行均需显式二次确认。";
 "menubar.trash.empty" = "已清空";
 "menubar.trash.emptyFailed" = "清倒废纸篓失败：%@";
+"menubar.trash.emptyPartial" = "已清倒 %lld 个卷，%lld 个失败（已释放 %@）：%@";
 "menubar.trash.emptySucceeded" = "废纸篓已清空（已释放 %@）";
+"menubar.trash.emptySucceededZero" = "废纸篓已清空。";
 "menubar.trash.statusEmpty" = "干净";
 "menubar.trash.statusReclaimable" = "可释放";
+"menubar.trash.volumesSection" = "涉及的磁盘卷";
 "menubar.wifi.action.cancelSpeedTest" = "取消测速";
 "menubar.wifi.action.runSpeedTest" = "一键测速";
 "menubar.wifi.connected" = "已连接";

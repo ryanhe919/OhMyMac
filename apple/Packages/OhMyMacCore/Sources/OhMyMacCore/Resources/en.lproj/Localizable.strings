@@ -2082,7 +2082,7 @@
 "menubar.devices.action.cleanHidden" = "Clean Hidden Files";
 "menubar.devices.action.safeEject" = "Safe Eject";
 "menubar.devices.bluetoothSection" = "Bluetooth Peripherals";
-"menubar.devices.cleanPartial" = "Cleaned %lld hidden files (%lld failed)";
+"menubar.devices.cleanPartial" = "Cleaned %lld hidden files (%lld failed: %@)";
 "menubar.devices.cleanSucceeded" = "Moved %lld hidden service file(s) to Trash (%@)";
 "menubar.devices.drivesSection" = "External Drives";
 "menubar.devices.ejectSucceeded" = "Safely ejected \"%@\"";
@@ -2120,8 +2120,10 @@
 "menubar.memory.active" = "Active";
 "menubar.memory.compressed" = "Compressed";
 "menubar.memory.freeAdminHint" = "Memory sampled; running system purge requires administrator privileges in Terminal.";
+"menubar.memory.freeCancelled" = "RAM optimization was cancelled.";
 "menubar.memory.freeCompleted" = "Memory refresh completed.";
 "menubar.memory.freeFailed" = "Failed to free RAM: %@";
+"menubar.memory.freeFailedGeneric" = "Failed to free RAM.";
 "menubar.memory.pressure.critical" = "Critical";
 "menubar.memory.pressure.normal" = "Normal";
 "menubar.memory.pressure.unknown" = "Unknown";
@@ -2165,9 +2167,12 @@
 "menubar.trash.detailDesc" = "Emptying Trash permanently deletes items across the startup disk and mounted external volumes. Explicit confirmation is always required.";
 "menubar.trash.empty" = "Empty";
 "menubar.trash.emptyFailed" = "Failed to empty Trash: %@";
+"menubar.trash.emptyPartial" = "Emptied %lld volume(s), %lld failed (%@ reclaimed): %@";
 "menubar.trash.emptySucceeded" = "Trash emptied cleanly (%@ reclaimed)";
+"menubar.trash.emptySucceededZero" = "Trash emptied cleanly.";
 "menubar.trash.statusEmpty" = "Clean";
 "menubar.trash.statusReclaimable" = "Reclaimable";
+"menubar.trash.volumesSection" = "Included Volumes";
 "menubar.wifi.action.cancelSpeedTest" = "Cancel Speed Test";
 "menubar.wifi.action.runSpeedTest" = "Run Speed Test";
 "menubar.wifi.connected" = "Connected";

@@ -142,7 +142,7 @@ struct MenuBarSegmentedBar: View {
   }
 }
 
-/// 以紧凑柱状网格呈现各逻辑处理器核心的实时负载占比。
+/// 以自适应网格呈现全部逻辑处理器核心的实时负载占比（兼容 8 核至 32 核以上高核数工作站）。
 struct MenuBarCoreGridView: View {
   let coreLoads: [Float]
 
@@ -152,9 +152,12 @@ struct MenuBarCoreGridView: View {
   }
 
   var body: some View {
-    let displayLoads = Array(coreLoads.prefix(16))
-    HStack(alignment: .bottom, spacing: 4) {
-      ForEach(Array(displayLoads.enumerated()), id: \.offset) { index, load in
+    let columnCount = resolvedColumnsCount(for: coreLoads.count)
+    let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: columnCount)
+    let barHeight: CGFloat = coreLoads.count > 16 ? 26 : 36
+
+    LazyVGrid(columns: columns, spacing: 6) {
+      ForEach(Array(coreLoads.enumerated()), id: \.offset) { index, load in
         let fraction = min(max(Double(load) / 100.0, 0.04), 1.0)
         VStack(spacing: 3) {
           GeometryReader { proxy in
@@ -166,15 +169,22 @@ struct MenuBarCoreGridView: View {
                 .frame(height: max(3, proxy.size.height * fraction))
             }
           }
-          .frame(height: 36)
+          .frame(height: barHeight)
 
           Text("\(index + 1)")
             .font(.system(size: 8.5, weight: .medium, design: .monospaced))
             .foregroundStyle(Theme.detail)
         }
-        .frame(maxWidth: .infinity)
       }
     }
+  }
+
+  /// 根据总逻辑核心数计算均衡的网格列数，确保 16 核以上机型自动换行展示而非截断。
+  private func resolvedColumnsCount(for count: Int) -> Int {
+    if count <= 0 { return 1 }
+    if count <= 12 { return count }
+    if count <= 16 { return 8 }
+    return min(12, max(8, (count + 1) / 2))
   }
 
   /// 按单核负载百分比选择对应的语义着色。

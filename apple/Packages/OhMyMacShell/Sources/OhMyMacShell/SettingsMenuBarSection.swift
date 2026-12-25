@@ -1,5 +1,6 @@
 // 偏好设置页常驻菜单栏伴侣配置分区，集中管理菜单栏图标显隐、关闭主窗口后台保活与开机自启设置。
 
+import AppKit
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
@@ -60,6 +61,10 @@ struct SettingsMenuBarSection: View {
       }
     }
     .onAppear {
+      preferences.refreshLaunchAtLoginStatus()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    { _ in
       preferences.refreshLaunchAtLoginStatus()
     }
   }

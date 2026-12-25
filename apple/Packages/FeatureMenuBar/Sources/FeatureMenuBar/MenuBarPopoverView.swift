@@ -12,7 +12,7 @@ public struct MenuBarPopoverView: View {
   public static let popoverHeight: CGFloat = 568  // 菜单栏伴侣下拉面板标准高度
 
   @Bindable private var store: MenuBarStore
-  private let onOpenMainWindow: (String?) -> Void
+  private let onOpenMainWindow: (AppNavigationTarget?) -> Void
   private let onOpenScreenCleaning: () -> Void
   private let onQuitApp: () -> Void
   @Environment(\.colorScheme) private var colorScheme
@@ -20,7 +20,7 @@ public struct MenuBarPopoverView: View {
   /// 使用菜单栏状态容器及打开主窗口、屏幕清洁与退出应用回调初始化下拉面板根视图。
   public init(
     store: MenuBarStore,
-    onOpenMainWindow: @escaping (String?) -> Void = { _ in },
+    onOpenMainWindow: @escaping (AppNavigationTarget?) -> Void = { _ in },
     onOpenScreenCleaning: @escaping () -> Void = {},
     onQuitApp: @escaping () -> Void = {}
   ) {
@@ -137,15 +137,26 @@ public struct MenuBarPopoverView: View {
     }
   }
 
-  /// 渲染可手动关闭的顶部执行反馈横幅。
+  /// 渲染可手动关闭的顶部执行反馈横幅（区分成功、警告提醒与失败错误配色）。
   private func feedbackBannerView(_ banner: MenuBarFeedbackBanner) -> some View {
-    let tint = banner.isError ? Theme.dangerCoral : Theme.safeEmerald
+    let tint: Color
+    let symbol: String
+    switch banner.tone {
+    case .success:
+      tint = Theme.safeEmerald
+      symbol = "checkmark.circle.fill"
+    case .warning:
+      tint = Theme.brewAmber
+      symbol = "exclamationmark.triangle.fill"
+    case .error:
+      tint = Theme.dangerCoral
+      symbol = "exclamationmark.circle.fill"
+    }
+
     return HStack(spacing: 7) {
-      Image(
-        systemName: banner.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill"
-      )
-      .font(.system(size: 12))
-      .foregroundStyle(tint)
+      Image(systemName: symbol)
+        .font(.system(size: 12))
+        .foregroundStyle(tint)
 
       Text(banner.message)
         .font(.system(size: 11.5, weight: .medium))
@@ -176,9 +187,9 @@ public struct MenuBarPopoverView: View {
   private func detailView(for card: MenuBarCardKind) -> some View {
     switch card {
     case .macintoshHD:
-      MenuBarDiskDetailView(store: store, onNavigateSection: { onOpenMainWindow($0) })
+      MenuBarDiskDetailView(store: store, onNavigateTarget: { onOpenMainWindow($0) })
     case .protection:
-      MenuBarProtectionDetailView(store: store, onNavigateSection: { onOpenMainWindow($0) })
+      MenuBarProtectionDetailView(store: store, onNavigateTarget: { onOpenMainWindow($0) })
     case .memory:
       MenuBarMemoryDetailView(store: store)
     case .cpu:
@@ -195,7 +206,9 @@ public struct MenuBarPopoverView: View {
   }
 
   private var footerBar: some View {
-    HStack(spacing: 8) {
+    let isCleaningActive = store.screenCleaningCoordinator?.isActive == true
+
+    return HStack(spacing: 8) {
       Button {
         onOpenMainWindow(nil)
       } label: {
@@ -208,6 +221,7 @@ public struct MenuBarPopoverView: View {
       } label: {
         Image(systemName: "sparkles.rectangle.stack")
           .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(isCleaningActive ? Theme.accentBlue : Theme.ink)
       }
       .buttonStyle(MacButtonStyle(.secondary))
       .help(L10n.tr("menubar.footer.screenCleaningTooltip"))

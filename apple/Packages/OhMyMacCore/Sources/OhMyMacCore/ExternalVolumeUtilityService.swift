@@ -1,4 +1,4 @@
-// 提供具备严格外置卷隔离、防符号链接越界与 MacOsSafetyGuard 校验的隐藏服务文件清理及安全弹出服务。
+// 提供具备 O_NOFOLLOW 有界防环遍历、同设备隔离、MacOsSafetyGuard 校验的外置卷隐藏文件清理与安全弹出服务。
 
 import AppKit
 import Darwin
@@ -65,13 +65,14 @@ public struct ExternalVolumeCleanupResult: Sendable, Equatable {
   }
 }
 
-/// 描述挂载卷的本地可写性与可推出硬件属性。
+/// 描述挂载卷的本地可写性、外置物理盘与虚拟镜像排除属性。
 public struct VolumeInspectionInfo: Sendable, Equatable {
   public let isInternal: Bool
   public let isReadOnly: Bool
   public let isLocal: Bool
   public let isEjectable: Bool
   public let isRemovable: Bool
+  public let isDiskImage: Bool
 
   /// 初始化挂载卷属性检测结果。
   public init(
@@ -79,18 +80,20 @@ public struct VolumeInspectionInfo: Sendable, Equatable {
     isReadOnly: Bool,
     isLocal: Bool,
     isEjectable: Bool,
-    isRemovable: Bool
+    isRemovable: Bool,
+    isDiskImage: Bool = false
   ) {
     self.isInternal = isInternal
     self.isReadOnly = isReadOnly
     self.isLocal = isLocal
     self.isEjectable = isEjectable
     self.isRemovable = isRemovable
+    self.isDiskImage = isDiskImage
   }
 
-  /// 判断该卷是否属于允许安全推出或清理的外部本地存储卷。
+  /// 判断该卷是否属于允许安全推出或清理的非内置、非镜像外置本地物理存储卷（兼容 USB-C/雷雳固定外置 SSD）。
   public var isExternalMount: Bool {
-    !isInternal && isLocal && (isEjectable || isRemovable)
+    !isInternal && isLocal && !isDiskImage
   }
 }
 
@@ -130,7 +133,7 @@ public struct MacOSExternalVolumeController: ExternalVolumeControlling, Sendable
   /// 初始化原生 macOS 外置卷控制器。
   public init() {}
 
-  /// 读取目标挂载卷的内部盘标识、只读状态、本地性与 DiskArbitration 可推出标志。
+  /// 读取目标挂载卷的内部盘标识、只读状态、本地性与 DiskArbitration 可推出及镜像标志。
   public func inspectVolume(at url: URL) throws -> VolumeInspectionInfo {
     let keys: Set<URLResourceKey> = [
       .volumeIsInternalKey,
@@ -148,11 +151,12 @@ public struct MacOSExternalVolumeController: ExternalVolumeControlling, Sendable
     let isEjectable = !isDiskImage && (daInfo.isEjectable ?? values.volumeIsEjectable ?? false)
     let isRemovable = !isDiskImage && (daInfo.isRemovable ?? values.volumeIsRemovable ?? false)
     return VolumeInspectionInfo(
-      isInternal: isInternal || isDiskImage,
+      isInternal: isInternal,
       isReadOnly: isReadOnly,
       isLocal: isLocal,
       isEjectable: isEjectable,
-      isRemovable: isRemovable
+      isRemovable: isRemovable,
+      isDiskImage: isDiskImage
     )
   }
 
@@ -185,15 +189,23 @@ public struct MacOSExternalVolumeController: ExternalVolumeControlling, Sendable
   }
 }
 
+/// 唯一标识已访问目录的设备号与 inode 对以防止目录环与跨挂载点遍历。
+private struct DirectoryIdentity: Hashable {
+  let device: dev_t
+  let inode: ino_t
+}
+
 /// 执行外置存储卷隐藏服务文件（.DS_Store 与 ._*）安全预检、可逆移入废纸篓与安全弹出的核心服务。
 public final class ExternalVolumeUtilityService: Sendable {
   public static let defaultVolumesRoot = "/Volumes"  // macOS 外置存储卷挂载根目录路径
-  private static let excludedDirectoryNames: Set<String> = [  // 扫描外置卷时严格跳过的系统元数据与版本库目录集合
-    ".Trashes",
+  public static let maxTraversalDepth = 64  // 外置卷隐藏文件遍历允许的最大目录深度
+  public static let maxVisitedEntries = 16_384  // 外置卷隐藏文件单次遍历允许的最大条目上限
+  private static let excludedLowercasedDirs: Set<String> = [  // 大小写无关跳过的系统元数据与版本库目录名集合
+    ".trashes",
     ".fseventsd",
-    ".Spotlight-V100",
-    ".TemporaryItems",
-    ".DocumentRevisions-V100",
+    ".spotlight-v100",
+    ".temporaryitems",
+    ".documentrevisions-v100",
     ".git",
   ]
   private static let forbiddenPathPrefixes: [String] = [  // 绝对禁止作为外置卷操作目标的系统保留路径前缀
@@ -209,18 +221,24 @@ public final class ExternalVolumeUtilityService: Sendable {
   private let engine: any OhMyMacEngineProtocol
   private let volumeController: any ExternalVolumeControlling
   private let allowedVolumesRoot: String
+  private let maxDepth: Int
+  private let maxEntries: Int
   private let trashItemHandler: @Sendable (URL) throws -> URL?
 
-  /// 初始化外置存储卷实用服务并允许注入卷控制器、根挂载目录与废纸篓移除钩子。
+  /// 初始化外置存储卷实用服务并允许注入卷控制器、根挂载目录、遍历上限与废纸篓钩子。
   public init(
     engine: any OhMyMacEngineProtocol,
     volumeController: any ExternalVolumeControlling = MacOSExternalVolumeController(),
     allowedVolumesRoot: String = ExternalVolumeUtilityService.defaultVolumesRoot,
+    maxDepth: Int = ExternalVolumeUtilityService.maxTraversalDepth,
+    maxEntries: Int = ExternalVolumeUtilityService.maxVisitedEntries,
     trashItemHandler: (@Sendable (URL) throws -> URL?)? = nil
   ) {
     self.engine = engine
     self.volumeController = volumeController
     self.allowedVolumesRoot = Self.normalizeDirectoryPath(allowedVolumesRoot)
+    self.maxDepth = max(1, maxDepth)
+    self.maxEntries = max(1, maxEntries)
     self.trashItemHandler =
       trashItemHandler ?? { url in
         var resultingURL: NSURL?
@@ -229,28 +247,29 @@ public final class ExternalVolumeUtilityService: Sendable {
       }
   }
 
-  /// 只读扫描指定外置可写卷内的 .DS_Store 与 AppleDouble (._*) 常规非符号链接文件。
+  /// 只读扫描指定外置可写卷内的 .DS_Store 与 AppleDouble (._*) 常规非符号链接文件（支持结构化取消）。
   public func previewHiddenServiceFiles(
     at volumePath: String
   ) async throws -> ExternalVolumeCleanupPreview {
-    try await Task.detached(priority: .utility) { [self] in
+    try await Self.runCancellableBlocking(priority: .utility) { [self] in
       let canonicalVolume = try validateVolumeRoot(volumePath, requireWritable: true)
-      return scanHiddenServiceFilesSync(canonicalVolume: canonicalVolume)
-    }.value
+      return try scanHiddenServiceFilesSync(canonicalVolume: canonicalVolume)
+    }
   }
 
   /// 校验外置卷安全性后逐项经由 MacOsSafetyGuard 验证并将 .DS_Store 与 ._* 安全移入废纸篓。
   public func cleanHiddenServiceFiles(
     at volumePath: String
   ) async throws -> ExternalVolumeCleanupResult {
-    try await Task.detached(priority: .userInitiated) { [self] in
+    try await Self.runCancellableBlocking(priority: .userInitiated) { [self] in
       let canonicalVolume = try validateVolumeRoot(volumePath, requireWritable: true)
-      let preview = scanHiddenServiceFilesSync(canonicalVolume: canonicalVolume)
+      let preview = try scanHiddenServiceFilesSync(canonicalVolume: canonicalVolume)
       var removedCount = 0
       var reclaimedBytes: UInt64 = 0
       var failureMessages: [String] = []
 
       for candidate in preview.candidates {
+        try Task.checkCancellation()
         do {
           try validateCandidateBeforeRemoval(candidate.path, insideCanonicalRoot: canonicalVolume)
           _ = try engine.validateRemovablePath(candidate.path)
@@ -269,12 +288,15 @@ public final class ExternalVolumeUtilityService: Sendable {
         failedCount: failureMessages.count,
         failureMessages: failureMessages
       )
-    }.value
+    }
   }
 
-  /// 校验外置挂载卷合法性后调用系统服务执行安全卸载与弹出操作。
+  /// 在后台阻塞线程校验外置挂载卷合法性后调用系统服务执行安全卸载与弹出操作。
   public func safeEjectVolume(at volumePath: String) async throws {
-    let canonicalVolume = try validateVolumeRoot(volumePath, requireWritable: false)
+    let canonicalVolume = try await Self.runCancellableBlocking(priority: .userInitiated) {
+      [self] in
+      try validateVolumeRoot(volumePath, requireWritable: false)
+    }
     let volumeURL = URL(fileURLWithPath: canonicalVolume, isDirectory: true)
     do {
       try await volumeController.unmountAndEject(at: volumeURL)
@@ -360,34 +382,50 @@ public final class ExternalVolumeUtilityService: Sendable {
     return canonicalVolume
   }
 
-  /// 以不跟随符号链接的 POSIX 目录遍历方式枚举目标外置卷内的隐藏服务文件（避免 Foundation 隐藏 AppleDouble 伴生文件）。
-  private func scanHiddenServiceFilesSync(canonicalVolume: String) -> ExternalVolumeCleanupPreview {
-    var stack = [canonicalVolume]
+  /// 使用 O_NOFOLLOW + fstat(st_dev, st_ino) 有界遍历外置卷并及时响应取消信号与释放句柄。
+  private func scanHiddenServiceFilesSync(
+    canonicalVolume: String
+  ) throws -> ExternalVolumeCleanupPreview {
+    let rootStat = try lstatInfo(of: canonicalVolume)
+    let rootDevice = rootStat.st_dev
+    var visitedDirs: Set<DirectoryIdentity> = []
+    var stack: [(path: String, depth: Int)] = [(canonicalVolume, 0)]
     var candidates: [ExternalVolumeCleanupCandidate] = []
     var totalBytes: UInt64 = 0
     var skippedSymlinks = 0
+    var visitedEntries = 0
 
-    while let currentDir = stack.popLast() {
-      for name in readDirectoryEntryNames(at: currentDir) {
-        let childPath =
-          currentDir == "/" ? "/\(name)" : "\(currentDir)/\(name)"
-        guard let statBuf = try? lstatInfo(of: childPath) else {
-          continue
-        }
+    while let current = stack.popLast() {
+      try Task.checkCancellation()
+      guard current.depth <= maxDepth, visitedEntries < maxEntries else {
+        continue
+      }
+      let names = readNoFollowDirectoryEntries(
+        at: current.path,
+        expectedDevice: rootDevice,
+        visitedDirs: &visitedDirs
+      )
+      for name in names {
+        try Task.checkCancellation()
+        guard visitedEntries < maxEntries else { break }
+        visitedEntries += 1
+        let childPath = current.path == "/" ? "/\(name)" : "\(current.path)/\(name)"
+        guard let statBuf = try? lstatInfo(of: childPath) else { continue }
         let fileType = statBuf.st_mode & S_IFMT
         if fileType == S_IFLNK {
           skippedSymlinks += 1
           continue
         }
         if fileType == S_IFDIR {
-          if !Self.excludedDirectoryNames.contains(name) {
-            stack.append(childPath)
+          if current.depth < maxDepth,
+            statBuf.st_dev == rootDevice,
+            !Self.excludedLowercasedDirs.contains(name.lowercased())
+          {
+            stack.append((childPath, current.depth + 1))
           }
           continue
         }
-        guard fileType == S_IFREG, Self.isTargetHiddenServiceFileName(name) else {
-          continue
-        }
+        guard fileType == S_IFREG, Self.isTargetHiddenServiceFileName(name) else { continue }
         let size =
           statBuf.st_blocks > 0
           ? UInt64(statBuf.st_blocks) * 512 : UInt64(max(Int64(0), statBuf.st_size))
@@ -407,21 +445,40 @@ public final class ExternalVolumeUtilityService: Sendable {
     )
   }
 
-  /// 使用 POSIX opendir/readdir 读取目录直接子项名称并过滤当前目录与父目录伪项。
-  private func readDirectoryEntryNames(at directoryPath: String) -> [String] {
-    guard let dir = Darwin.opendir(directoryPath) else {
+  /// 以 O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC 打开目录、验证同设备与防环后读取直接子项名称。
+  private func readNoFollowDirectoryEntries(
+    at directoryPath: String,
+    expectedDevice: dev_t,
+    visitedDirs: inout Set<DirectoryIdentity>
+  ) -> [String] {
+    let fd = Darwin.open(directoryPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { return [] }
+
+    var dirStat = stat()
+    guard Darwin.fstat(fd, &dirStat) == 0,
+      dirStat.st_dev == expectedDevice,
+      visitedDirs.insert(DirectoryIdentity(device: dirStat.st_dev, inode: dirStat.st_ino)).inserted
+    else {
+      Darwin.close(fd)
+      return []
+    }
+
+    guard let dir = Darwin.fdopendir(fd) else {
+      Darwin.close(fd)
       return []
     }
     defer { Darwin.closedir(dir) }
 
     var names: [String] = []
     while let entry = Darwin.readdir(dir) {
+      let maxBufLen = MemoryLayout.size(ofValue: entry.pointee.d_name)
+      let nameLen = min(Int(entry.pointee.d_namlen), max(0, maxBufLen - 1))
       let name = withUnsafePointer(to: &entry.pointee.d_name) { ptr in
-        ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { cStr in
-          String(cString: cStr)
+        ptr.withMemoryRebound(to: UInt8.self, capacity: maxBufLen) { bytes in
+          String(decoding: UnsafeBufferPointer(start: bytes, count: nameLen), as: UTF8.self)
         }
       }
-      if name == "." || name == ".." {
+      if name.isEmpty || name == "." || name == ".." {
         continue
       }
       names.append(name)
@@ -451,6 +508,22 @@ public final class ExternalVolumeUtilityService: Sendable {
         || canonicalParent.hasPrefix(canonicalVolume + "/")
     else {
       throw ExternalVolumeUtilityError.symlinkRejected(candidatePath)
+    }
+  }
+
+  /// 在独立后台线程执行阻塞 POSIX/DiskArbitration 操作并将结构化取消即时传导给后台任务。
+  private static func runCancellableBlocking<T: Sendable>(
+    priority: TaskPriority,
+    operation: @escaping @Sendable () throws -> T
+  ) async throws -> T {
+    let detached = Task.detached(priority: priority) {
+      try Task.checkCancellation()
+      return try operation()
+    }
+    return try await withTaskCancellationHandler {
+      try await detached.value
+    } onCancel: {
+      detached.cancel()
     }
   }
 

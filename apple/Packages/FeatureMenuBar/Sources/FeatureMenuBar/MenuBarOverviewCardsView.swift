@@ -77,20 +77,25 @@ struct MenuBarOverviewGridView: View {
     let availText = MenuBarFormatters.formatDiskBytes(disk?.availableBytes ?? 0)
     let totalText = MenuBarFormatters.formatDiskBytes(disk?.totalBytes ?? 0)
     let tempText = MenuBarFormatters.formatTemperature(disk?.temperatureCelsius)
-    let smartBadge = smartStatusText(disk?.smartStatus ?? .unknown)
+    let smartStatus = disk?.smartStatus ?? .unknown
 
     return VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .firstTextBaseline, spacing: 4) {
         Text(availText)
-          .font(.system(size: 17, weight: .semibold, design: .rounded))
+          .font(.system(size: 16.5, weight: .semibold, design: .rounded))
           .monospacedDigit()
           .lineLimit(1)
-          .minimumScaleFactor(0.78)
+          .minimumScaleFactor(0.75)
         Text(L10n.tr("menubar.card.disk.freeSuffix"))
-          .font(.system(size: 10.5, weight: .medium))
+          .font(.system(size: 10, weight: .medium))
           .foregroundStyle(Theme.detail)
           .lineLimit(1)
-        Spacer(minLength: 0)
+        Spacer(minLength: 2)
+        Text(totalText)
+          .font(.system(size: 10, weight: .medium))
+          .monospacedDigit()
+          .foregroundStyle(Theme.detail)
+          .lineLimit(1)
       }
 
       MenuBarSegmentedBar(
@@ -110,18 +115,18 @@ struct MenuBarOverviewGridView: View {
       )
 
       HStack(spacing: 4) {
-        Text(smartBadge)
+        Text(MenuBarMetricStyling.smartStatusText(smartStatus))
           .font(.system(size: 10, weight: .medium))
-          .foregroundStyle(
-            disk?.smartStatus == .failing ? Theme.dangerCoral : Theme.safeEmerald
-          )
+          .foregroundStyle(MenuBarMetricStyling.smartStatusTint(smartStatus))
           .lineLimit(1)
         Spacer(minLength: 2)
-        Text(tempText ?? totalText)
-          .font(.system(size: 10, weight: .medium))
-          .monospacedDigit()
-          .foregroundStyle(Theme.detail)
-          .lineLimit(1)
+        if let tempText {
+          Text(tempText)
+            .font(.system(size: 10, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(Theme.detail)
+            .lineLimit(1)
+        }
       }
     }
   }
@@ -204,9 +209,9 @@ struct MenuBarOverviewGridView: View {
       )
 
       HStack(spacing: 4) {
-        Text(pressureBadgeText(pressure))
+        Text(MenuBarMetricStyling.pressureText(pressure))
           .font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(pressureColor(pressure))
+          .foregroundStyle(MenuBarMetricStyling.pressureTint(pressure))
           .lineLimit(1)
         Spacer(minLength: 2)
         Text(L10n.tr("menubar.card.memory.pressureLabel"))
@@ -228,6 +233,9 @@ struct MenuBarOverviewGridView: View {
       temperatureCelsius: cpu?.temperatureCelsius,
       usagePercent: usage
     )
+    let thermalTint = MenuBarMetricStyling.thermalTint(thermal)
+    let trailingThermalLabel =
+      tempText.map { "\($0) · \(thermal.displayName)" } ?? thermal.displayName
 
     return VStack(alignment: .leading, spacing: 5) {
       HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -236,17 +244,18 @@ struct MenuBarOverviewGridView: View {
           .monospacedDigit()
           .lineLimit(1)
         Spacer(minLength: 2)
-        Text(tempText ?? thermal.displayName)
-          .font(.system(size: 10.5, weight: .medium))
+        Text(trailingThermalLabel)
+          .font(.system(size: 10, weight: .medium))
           .monospacedDigit()
-          .foregroundStyle(thermalColor(thermal))
+          .foregroundStyle(thermalTint)
           .lineLimit(1)
+          .minimumScaleFactor(0.8)
       }
 
       MenuBarSparklineView(
         values: historyValues.isEmpty ? [Double(usage), Double(usage)] : historyValues,
         maxValue: 100.0,
-        tint: thermalColor(thermal)
+        tint: thermalTint
       )
       .frame(height: 28)
     }
@@ -254,7 +263,7 @@ struct MenuBarOverviewGridView: View {
 
   private var wifiCardBody: some View {
     let net = store.snapshot?.network
-    let ssidDisplay = resolvedWifiLabel(net)
+    let ssidDisplay = MenuBarMetricStyling.resolvedWifiLabel(net, includeInterfaceFallback: true)
     let downRate = MenuBarFormatters.formatTransferRate(net?.downloadBytesPerSec ?? 0)
     let upRate = MenuBarFormatters.formatTransferRate(net?.uploadBytesPerSec ?? 0)
 
@@ -300,15 +309,6 @@ struct MenuBarOverviewGridView: View {
     let bat = store.snapshot?.battery
     let percent = bat?.chargePercent ?? 0
     let health = bat?.maxCapacityPercent
-    let statusText: String = {
-      if bat?.isCharging == true {
-        return L10n.tr("menubar.battery.charging")
-      }
-      if bat?.isPluggedIn == true {
-        return L10n.tr("menubar.battery.pluggedIn")
-      }
-      return L10n.tr("menubar.battery.onBattery")
-    }()
 
     return VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -337,7 +337,7 @@ struct MenuBarOverviewGridView: View {
         height: 5
       )
 
-      Text(statusText)
+      Text(MenuBarMetricStyling.batteryStatusText(bat))
         .font(.system(size: 10.5))
         .foregroundStyle(Theme.detail)
         .lineLimit(1)
@@ -345,7 +345,7 @@ struct MenuBarOverviewGridView: View {
   }
 
   private var trashCardBody: some View {
-    let bytes = store.snapshot?.trashTotalBytes ?? 0
+    let bytes = store.displayedTrashTotalBytes
     let isEmpty = bytes == 0
 
     return VStack(alignment: .leading, spacing: 6) {
@@ -467,134 +467,5 @@ struct MenuBarOverviewGridView: View {
     case .trash: return Theme.brewAmber
     case .connectedDevices: return Theme.storeIndigo
     }
-  }
-
-  /// 将 SMART 健康状态枚举转化为紧凑本地化状态文本。
-  private func smartStatusText(_ status: SmartHealthStatus) -> String {
-    switch status {
-    case .verified: return L10n.tr("menubar.disk.smart.verified")
-    case .failing: return L10n.tr("menubar.disk.smart.failing")
-    case .unsupported, .unknown: return L10n.tr("menubar.disk.smart.unknown")
-    }
-  }
-
-  /// 将内存压力枚举转化为本地化标签文本。
-  private func pressureBadgeText(_ level: MemoryPressureLevel) -> String {
-    switch level {
-    case .normal: return L10n.tr("menubar.memory.pressure.normal")
-    case .warning: return L10n.tr("menubar.memory.pressure.warning")
-    case .critical: return L10n.tr("menubar.memory.pressure.critical")
-    case .unknown: return L10n.tr("menubar.memory.pressure.unknown")
-    }
-  }
-
-  /// 返回内存压力等级对应的语义颜色。
-  private func pressureColor(_ level: MemoryPressureLevel) -> Color {
-    switch level {
-    case .normal: return Theme.safeEmerald
-    case .warning: return Theme.brewAmber
-    case .critical: return Theme.dangerCoral
-    case .unknown: return Theme.detail
-    }
-  }
-
-  /// 返回 CPU 散热压力档位对应的语义颜色。
-  private func thermalColor(_ level: MenuBarThermalLevel) -> Color {
-    switch level {
-    case .nominal: return Theme.accentBlue
-    case .warm: return Theme.brewAmber
-    case .hot: return Theme.dangerCoral
-    }
-  }
-
-  /// 解析 Wi-Fi 卡片的 SSID 展示文案（未授权定位隐私时优雅显示隐私提示且零弹窗）。
-  private func resolvedWifiLabel(_ net: NetworkMetricsSnapshot?) -> String {
-    guard let net, net.linkUp else {
-      return L10n.tr("menubar.wifi.disconnected")
-    }
-    if let ssid = net.wifiSsid, !ssid.isEmpty {
-      return ssid
-    }
-    if net.wifiSsidHiddenNoLocationPermission {
-      return L10n.tr("menubar.wifi.connectedLocationPrivacy")
-    }
-    if let iface = net.interfaceName, !iface.isEmpty {
-      return L10n.tr("menubar.wifi.connectedInterface", iface)
-    }
-    return L10n.tr("menubar.wifi.connected")
-  }
-}
-
-/// 具备玻璃材质表面、悬停高亮与钻取箭头的菜单栏交互监控卡片外壳。
-private struct MenuBarInteractiveCard<Content: View>: View {
-  let title: String
-  let systemImage: String
-  let tint: Color
-  let height: CGFloat
-  let action: () -> Void
-  let content: Content
-
-  @State private var isHovered = false
-
-  /// 初始化菜单栏监控卡片外壳的标题、图标、着色、高度、点击动作与正文内容。
-  init(
-    title: String,
-    systemImage: String,
-    tint: Color,
-    height: CGFloat,
-    action: @escaping () -> Void,
-    @ViewBuilder content: () -> Content
-  ) {
-    self.title = title
-    self.systemImage = systemImage
-    self.tint = tint
-    self.height = height
-    self.action = action
-    self.content = content()
-  }
-
-  var body: some View {
-    Button(action: action) {
-      GlassSurfaceCard(
-        padding: 11,
-        cornerRadius: 14,
-        tint: isHovered ? tint : nil,
-        isHighlighted: isHovered
-      ) {
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(spacing: 6) {
-            Image(systemName: systemImage)
-              .font(.system(size: 11.5, weight: .semibold))
-              .foregroundStyle(tint)
-              .frame(width: 22, height: 22)
-              .background(
-                tint.opacity(0.14),
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-              )
-
-            Text(title)
-              .font(.system(size: 11.5, weight: .semibold))
-              .foregroundStyle(Theme.detail)
-              .lineLimit(1)
-              .truncationMode(.tail)
-              .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            Image(systemName: "chevron.right")
-              .font(.system(size: 9.5, weight: .semibold))
-              .foregroundStyle(Theme.detail.opacity(0.65))
-          }
-
-          content
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-      }
-      .frame(height: height)
-      .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-    .buttonStyle(.plain)
-    .onHover { hovering in
-      isHovered = hovering
-    }
-    .accessibilityLabel(title)
   }
 }

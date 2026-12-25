@@ -12,7 +12,6 @@ struct OhMyMacApp: App {
   private static let mainWindowID = "main-workspace"  // 主工作区窗口组唯一场景标识符
 
   @NSApplicationDelegateAdaptor(OhMyMacAppDelegate.self) private var appDelegate
-  @Environment(\.openWindow) private var openWindow
 
   private let engine: any OhMyMacEngineProtocol
   @State private var updateManager = AppUpdateManager.makeDefault()
@@ -21,10 +20,10 @@ struct OhMyMacApp: App {
   @State private var menuBarPreferences: MenuBarPreferences
   @State private var metricsCoordinator: SystemMetricsCoordinator
   @State private var menuBarStore: MenuBarStore
-  @State private var hasActiveOperations = false
+  @State private var hasActiveWindowOperations = false
   @State private var localization = LocalizationStore.shared
 
-  /// 初始化应用主入口并装配跨窗口共享的屏幕清洁协调器、实时指标协调器与菜单栏状态容器。
+  /// 初始化应用主入口，无条件绑定代理后台常驻策略与菜单栏开关同步回调，确保主窗口关闭时同样可靠生效。
   init() {
     let resolvedEngine: any OhMyMacEngineProtocol = RustOhMyMacEngine()
     let overlayController = ScreenCleaningOverlayController()
@@ -36,6 +35,24 @@ struct OhMyMacApp: App {
       metricsCoordinator: metrics,
       screenCleaningCoordinator: cleaningCoordinator
     )
+
+    preferences.onCompanionEnabledChanged = { [weak metrics, weak store] enabled in
+      if enabled {
+        metrics?.start()
+      } else {
+        store?.handlePopoverClose()
+        metrics?.stop()
+      }
+    }
+    OhMyMacAppDelegate.activeKeepRunningPolicy = {
+      preferences.shouldKeepRunningInBackground
+    }
+    OhMyMacAppDelegate.onDidFinishLaunching = { [weak metrics] in
+      if preferences.isMenuBarCompanionEnabled {
+        metrics?.start()
+      }
+    }
+
     self.engine = resolvedEngine
     _screenCleaningOverlayController = State(initialValue: overlayController)
     _screenCleaningCoordinator = State(initialValue: cleaningCoordinator)
@@ -51,19 +68,15 @@ struct OhMyMacApp: App {
         updateManager: updateManager,
         screenCleaningCoordinator: screenCleaningCoordinator,
         menuBarPreferences: menuBarPreferences,
-        onActiveOperationsChange: { hasActiveOperations = $0 }
+        hasExternalActiveOperations: { menuBarStore.hasActiveMutation },
+        onActiveOperationsChange: { hasActiveWindowOperations = $0 }
       )
       .environment(\.locale, localization.effectiveLocale)
       .task {
-        configureLifecycleAndMetrics()
-        updateManager.startAutomaticChecks()
-      }
-      .onChange(of: menuBarPreferences.isMenuBarCompanionEnabled) { _, enabled in
-        if enabled {
+        if menuBarPreferences.isMenuBarCompanionEnabled {
           metricsCoordinator.start()
-        } else {
-          metricsCoordinator.stop()
         }
+        updateManager.startAutomaticChecks()
       }
       .toolbar {
         if #available(macOS 26.0, *) {
@@ -81,26 +94,12 @@ struct OhMyMacApp: App {
     }
 
     MenuBarExtra(isInserted: $menuBarPreferences.isMenuBarCompanionEnabled) {
-      MenuBarPopoverView(
+      MenuBarPopoverHostView(
         store: menuBarStore,
-        onOpenMainWindow: { targetSection in
-          openMainWorkspace(targetSection: targetSection)
-        },
-        onOpenScreenCleaning: {
-          openScreenCleaningFromMenuBar()
-        },
-        onQuitApp: {
-          NSApp.terminate(nil)
-        }
+        preferences: menuBarPreferences,
+        mainWindowID: Self.mainWindowID
       )
       .environment(\.locale, localization.effectiveLocale)
-      .onAppear {
-        configureLifecycleAndMetrics()
-        menuBarStore.handlePopoverOpen()
-      }
-      .onDisappear {
-        menuBarStore.handlePopoverClose()
-      }
     } label: {
       MenuBarStatusLabelView(indicator: menuBarStore.statusBarIndicator)
     }
@@ -111,7 +110,7 @@ struct OhMyMacApp: App {
         engine: engine,
         updateManager: updateManager,
         health: engine.health(),
-        hasActiveOperations: { hasActiveOperations },
+        hasActiveOperations: { hasActiveWindowOperations || menuBarStore.hasActiveMutation },
         menuBarPreferences: menuBarPreferences,
         onOpenUpdateSheet: {
           NotificationCenter.default.post(
@@ -122,54 +121,6 @@ struct OhMyMacApp: App {
       )
       .environment(\.locale, localization.effectiveLocale)
       .background(SettingsWindowChrome())
-    }
-  }
-
-  /// 绑定应用代理后台保活策略并按当前菜单栏开关启动低功耗实时监控采样。
-  private func configureLifecycleAndMetrics() {
-    let prefs = menuBarPreferences
-    appDelegate.shouldKeepRunningInBackground = {
-      prefs.shouldKeepRunningInBackground
-    }
-    if prefs.isMenuBarCompanionEnabled {
-      metricsCoordinator.start()
-    }
-  }
-
-  /// 激活主窗口（不存在时重新创建）并按需跳转至菜单栏卡片对应的目标工作区。
-  private func openMainWorkspace(targetSection: String?) {
-    if let targetSection {
-      menuBarPreferences.postNavigationRequest(section: targetSection)
-    }
-    NSApp.activate(ignoringOtherApps: true)
-    if let existing = findExistingMainWindow() {
-      existing.makeKeyAndOrderFront(nil)
-    } else {
-      openWindow(id: Self.mainWindowID)
-    }
-  }
-
-  /// 从菜单栏快捷动作唤醒主窗口并立即弹出屏幕清洁模式启动面板。
-  private func openScreenCleaningFromMenuBar() {
-    NSApp.activate(ignoringOtherApps: true)
-    if let existing = findExistingMainWindow() {
-      existing.makeKeyAndOrderFront(nil)
-      NotificationCenter.default.post(
-        name: RootSplitView.openScreenCleaningNotification,
-        object: nil
-      )
-    } else {
-      menuBarPreferences.markPendingScreenCleaningSheet()
-      openWindow(id: Self.mainWindowID)
-    }
-  }
-
-  /// 查找当前进程内已存在的主工作区普通窗口以复用焦点而不重复新建窗口。
-  private func findExistingMainWindow() -> NSWindow? {
-    NSApp.windows.first { window in
-      guard window.canBecomeMain, !(window is NSPanel) else { return false }
-      let rawID = window.identifier?.rawValue ?? ""
-      return rawID.contains(Self.mainWindowID)
     }
   }
 }

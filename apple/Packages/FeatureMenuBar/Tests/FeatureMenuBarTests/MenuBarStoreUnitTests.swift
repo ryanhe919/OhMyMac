@@ -7,7 +7,7 @@ import Testing
 @testable import FeatureMenuBar
 
 /// 提供确定性无副作用硬件增量覆盖结果的测试采集桩。
-private struct MenuBarStubHardwareCollector: HardwareMetricsOverlayCollecting {
+struct MenuBarStubHardwareCollector: HardwareMetricsOverlayCollecting {
   let overlay: MacOSHardwareOverlay
 
   /// 返回预设的硬件覆盖快照。
@@ -57,12 +57,15 @@ private actor MenuBarDeterministicSleeper {
 }
 
 /// 记录清倒废纸篓、释放内存调用并支持进程采样出错注入的菜单栏专用引擎测试替身。
-private final class MenuBarRecordingEngine: OhMyMacEngineProtocol, @unchecked Sendable {
+final class MenuBarRecordingEngine: OhMyMacEngineProtocol, @unchecked Sendable {
   private let lock = NSLock()
   private let base: MockOhMyMacEngine
   private var cleanupRequests: [CleanupActionRequest] = []
   private var maintenanceRequests: [MaintenanceRunRequest] = []
+  private var recordedActivitiesList: [NewActivityEvent] = []
   private var processErrorMessage: String?
+  private var cleanupOutcomeByPath: [String: CleanupActionOutcome] = [:]
+  private var defaultCleanupReclaimedBytes: UInt64 = 842_000_000
   private var cleanupShouldFailMessage: String?
   private var customMetricsSnapshot: SystemMetricsSnapshot?
 
@@ -81,6 +84,16 @@ private final class MenuBarRecordingEngine: OhMyMacEngineProtocol, @unchecked Se
     lock.withLock { processErrorMessage = message }
   }
 
+  /// 配置默认清倒废纸篓返回的真实回收字节数。
+  func setDefaultCleanupReclaimedBytes(_ bytes: UInt64) {
+    lock.withLock { defaultCleanupReclaimedBytes = bytes }
+  }
+
+  /// 为指定废纸篓路径配置独立清理执行结果以测试多卷部分成功场景。
+  func setCleanupOutcome(_ outcome: CleanupActionOutcome, forPath path: String) {
+    lock.withLock { cleanupOutcomeByPath[path] = outcome }
+  }
+
   /// 配置清倒废纸篓返回失败消息以测试错误反馈。
   func setCleanupFailure(_ message: String?) {
     lock.withLock { cleanupShouldFailMessage = message }
@@ -94,6 +107,11 @@ private final class MenuBarRecordingEngine: OhMyMacEngineProtocol, @unchecked Se
   /// 返回记录的全部维护任务执行请求。
   var recordedMaintenanceRequests: [MaintenanceRunRequest] {
     lock.withLock { maintenanceRequests }
+  }
+
+  /// 返回记录的全部持久化活动审计事件。
+  var recordedActivities: [NewActivityEvent] {
+    lock.withLock { recordedActivitiesList }
   }
 
   /// 返回基础模拟引擎健康状态。
@@ -201,13 +219,35 @@ private final class MenuBarRecordingEngine: OhMyMacEngineProtocol, @unchecked Se
     lock.withLock { maintenanceRequests.append(request) }
     return try await base.runMaintenanceTasks(request, onLog: onLog)
   }
+  /// 记录并返回活动历史事件以便断言真实字节数与部分成功状态。
+  func recordActivity(_ event: NewActivityEvent) throws -> ActivityEvent {
+    lock.withLock { recordedActivitiesList.append(event) }
+    return ActivityEvent(
+      id: "act:test",
+      module: event.module,
+      action: event.action,
+      title: event.title,
+      detail: event.detail,
+      reclaimedBytes: event.reclaimedBytes,
+      itemCount: event.itemCount,
+      status: event.status,
+      createdAtEpochSecs: 1_766_550_000
+    )
+  }
   /// 记录并执行命令行清理请求。
   func executeCleanupAction(_ request: CleanupActionRequest) async -> CleanupActionOutcome {
-    let failure: String? = lock.withLock {
-      cleanupRequests.append(request)
-      return cleanupShouldFailMessage
+    let resolved: (override: CleanupActionOutcome?, failure: String?, defaultBytes: UInt64) =
+      lock.withLock {
+        cleanupRequests.append(request)
+        return (
+          cleanupOutcomeByPath[request.targetPath], cleanupShouldFailMessage,
+          defaultCleanupReclaimedBytes
+        )
+      }
+    if let override = resolved.override {
+      return override
     }
-    if let failure {
+    if let failure = resolved.failure {
       return CleanupActionOutcome(
         itemID: request.itemID,
         succeeded: false,
@@ -218,7 +258,7 @@ private final class MenuBarRecordingEngine: OhMyMacEngineProtocol, @unchecked Se
     return CleanupActionOutcome(
       itemID: request.itemID,
       succeeded: true,
-      reclaimedBytes: 842_000_000,
+      reclaimedBytes: resolved.defaultBytes,
       message: "Emptied"
     )
   }
@@ -232,7 +272,7 @@ private final class MenuBarRecordingEngine: OhMyMacEngineProtocol, @unchecked Se
 }
 
 /// 用于测试外置卷清理与弹出的轻量卷控制器测试桩。
-private final class MenuBarStubVolumeController: ExternalVolumeControlling, @unchecked Sendable {
+final class MenuBarStubVolumeController: ExternalVolumeControlling, @unchecked Sendable {
   /// 模拟卷被占用的弹出异常。
   struct EjectBusyError: LocalizedError {
     let reason: String

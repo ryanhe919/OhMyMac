@@ -12,6 +12,7 @@ public final class MenuBarStore {
   private static let lowDiskAvailableRatioThreshold = 0.10  // 触发菜单栏低空间提醒的启动盘剩余比例阈值
   private static let lowBatteryWarningPercent: UInt8 = 15  // 触发菜单栏低电量提醒的未插电电量阈值
   private static let topProcessLimit = 5  // 内存与 CPU 详情页展示的 Top 进程上限
+  public static let postEmptyTrashOverrideTTLSecs: TimeInterval = 16.0  // 覆盖底层 15 秒废纸篓缓存的短暂即时归零窗口秒数
 
   public let engine: any OhMyMacEngineProtocol
   public let metricsCoordinator: SystemMetricsCoordinator
@@ -31,13 +32,14 @@ public final class MenuBarStore {
   public private(set) var processLoadError: String?
 
   public private(set) var isFreeingRam = false
-  public private(set) var lastRamFeedback: String?
   public private(set) var pendingTrashConfirmation: MenuBarTrashConfirmation?
   public private(set) var isEmptyingTrash = false
   public private(set) var externalVolumePreviews: [String: ExternalVolumeCleanupPreview] = [:]
   public private(set) var busyVolumePaths: Set<String> = []
+  private var postEmptyTrashClearedAt: Date?
 
   let trashTargetsResolver: @Sendable (SystemMetricsSnapshot?) -> [MenuBarTrashTarget]
+  let nowProvider: @Sendable () -> Date
   private var detailFetchTask: Task<Void, Never>?
   private var detailFetchGeneration: UInt64 = 0
   private var protectionTask: Task<Void, Never>?
@@ -51,7 +53,8 @@ public final class MenuBarStore {
     externalVolumeService: ExternalVolumeUtilityService? = nil,
     initialProtectionSummary: MenuBarProtectionSummary = MenuBarProtectionSummary(),
     initialSelectedCard: MenuBarCardKind? = nil,
-    trashTargetsResolver: (@Sendable (SystemMetricsSnapshot?) -> [MenuBarTrashTarget])? = nil
+    trashTargetsResolver: (@Sendable (SystemMetricsSnapshot?) -> [MenuBarTrashTarget])? = nil,
+    nowProvider: @escaping @Sendable () -> Date = Date.init
   ) {
     self.engine = engine
     self.metricsCoordinator = metricsCoordinator
@@ -64,11 +67,29 @@ public final class MenuBarStore {
       trashTargetsResolver ?? { snapshot in
         Self.discoverDefaultTrashTargets(from: snapshot)
       }
+    self.nowProvider = nowProvider
   }
 
   /// 当前最新采集的全机硬件与系统指标总快照。
   public var snapshot: SystemMetricsSnapshot? {
     metricsCoordinator.latestSnapshot
+  }
+
+  /// 面向界面展示的实时废纸篓字节数（清倒全成功后在底层 15 秒缓存过期前即时展示 0 B）。
+  public var displayedTrashTotalBytes: UInt64 {
+    let rawBytes = snapshot?.trashTotalBytes ?? 0
+    if let clearedAt = postEmptyTrashClearedAt {
+      let elapsed = nowProvider().timeIntervalSince(clearedAt)
+      if elapsed >= 0 && elapsed < Self.postEmptyTrashOverrideTTLSecs {
+        return 0
+      }
+    }
+    return rawBytes
+  }
+
+  /// 解析当前宿主机涉及的真实非符号链接废纸篓目标卷列表（用于清倒前与确认框展示）。
+  public var resolvedTrashTargets: [MenuBarTrashTarget] {
+    trashTargetsResolver(snapshot)
   }
 
   /// 当前可见的监控卡片列表（台式 Mac 无内置电池时自动隐藏电池卡片）。
@@ -93,7 +114,7 @@ public final class MenuBarStore {
     }
   }
 
-  /// 指示当前是否存在任何在途变异操作（防止重入并发冲突）。
+  /// 指示当前是否存在任何在途变异操作（防止重入并发冲突并同步给全局活动操作状态）。
   public var hasActiveMutation: Bool {
     isFreeingRam || isEmptyingTrash || !busyVolumePaths.isEmpty
       || metricsCoordinator.isRunningSpeedTest
@@ -193,10 +214,25 @@ public final class MenuBarStore {
   /// 手动立即刷新实时系统指标快照与当前详情页依赖数据。
   public func refreshAll() async {
     _ = await metricsCoordinator.refreshNow()
+    if snapshot?.trashTotalBytes == 0 {
+      postEmptyTrashClearedAt = nil
+    }
     if selectedCard == .memory || selectedCard == .cpu {
       await loadTopProcessesNow()
     } else if selectedCard == .protection {
       await loadProtectionSummaryNow()
+    } else if selectedCard == .connectedDevices {
+      startExternalVolumePreviews()
+    }
+  }
+
+  /// 当外置存储卷列表在已打开 Connected Devices 详情页期间更新时按需补齐隐藏文件预检。
+  public func refreshExternalVolumePreviewsIfNeeded() {
+    guard selectedCard == .connectedDevices else { return }
+    let mountedPaths = Set(externalDisks.compactMap(\.mountPath))
+    let needsFetch = mountedPaths.contains { externalVolumePreviews[$0] == nil }
+    if needsFetch {
+      startExternalVolumePreviews()
     }
   }
 
@@ -207,11 +243,73 @@ public final class MenuBarStore {
     await executeProcessLoad(generation: generation)
   }
 
+  /// 异步汇总 TCC 权限审计与隐私痕迹扫描结果以更新 Protection 卡片与详情页状态。
+  public func loadProtectionSummaryNow() async {
+    protectionGeneration &+= 1
+    protectionTask?.cancel()
+    protectionTask = nil
+    let generation = protectionGeneration
+    await executeProtectionLoad(generation: generation)
+  }
+
+  /// 清除当前展示的顶部执行反馈横幅。
+  public func dismissFeedback() {
+    feedbackBanner = nil
+  }
+
+  /// 取消当前详情页懒加载任务并推进代际号，确保句柄及时释放且旧结果不回写。
+  func cancelDetailFetch() {
+    detailFetchGeneration &+= 1
+    detailFetchTask?.cancel()
+    detailFetchTask = nil
+    isLoadingProcesses = false
+  }
+
+  /// 设置或替换顶部结果反馈横幅的内部便捷入口。
+  func publishFeedback(tone: MenuBarFeedbackTone, message: String) {
+    feedbackBanner = MenuBarFeedbackBanner(tone: tone, message: message)
+  }
+
+  /// 更新释放内存互斥锁状态。
+  func setRamFreeing(_ freeing: Bool) {
+    isFreeingRam = freeing
+  }
+
+  /// 更新废纸篓确认快照与清倒中互斥锁状态。
+  func setTrashState(confirmation: MenuBarTrashConfirmation?, emptying: Bool) {
+    pendingTrashConfirmation = confirmation
+    isEmptyingTrash = emptying
+  }
+
+  /// 记录全成功清倒废纸篓后的即时归零时间戳以遮蔽底层 15 秒旧缓存。
+  func markTrashEmptiedNow() {
+    postEmptyTrashClearedAt = nowProvider()
+  }
+
+  /// 标记指定外置卷进入或退出忙碌互斥锁，防止同时执行清理与弹出。
+  func setVolumeBusy(_ volumePath: String, busy: Bool) {
+    if busy {
+      busyVolumePaths.insert(volumePath)
+    } else {
+      busyVolumePaths.remove(volumePath)
+    }
+  }
+
+  /// 写入或移除指定外置卷的隐藏服务文件只读预检缓存。
+  func setExternalVolumePreview(_ preview: ExternalVolumeCleanupPreview?, for volumePath: String) {
+    externalVolumePreviews[volumePath] = preview
+  }
+
   /// 在指定代际号保护下执行进程采样并写回前五高负载进程列表，防止乱序完成覆盖最新视图。
   private func executeProcessLoad(generation: UInt64) async {
     guard detailFetchGeneration == generation, !Task.isCancelled else { return }
     isLoadingProcesses = true
     processLoadError = nil
+    defer {
+      if detailFetchGeneration == generation {
+        isLoadingProcesses = false
+      }
+    }
     let engine = self.engine
 
     do {
@@ -237,27 +335,21 @@ public final class MenuBarStore {
           return $0.pid < $1.pid
         }.prefix(Self.topProcessLimit)
       )
-      isLoadingProcesses = false
     } catch {
       guard detailFetchGeneration == generation, !Task.isCancelled else { return }
       processLoadError = error.localizedDescription
-      isLoadingProcesses = false
     }
-  }
-
-  /// 异步汇总 TCC 权限审计与隐私痕迹扫描结果以更新 Protection 卡片与详情页状态。
-  public func loadProtectionSummaryNow() async {
-    protectionGeneration &+= 1
-    protectionTask?.cancel()
-    protectionTask = nil
-    let generation = protectionGeneration
-    await executeProtectionLoad(generation: generation)
   }
 
   /// 在指定代际号保护下执行 TCC 权限审计与隐私扫描汇总，防止旧请求覆写最新摘要。
   private func executeProtectionLoad(generation: UInt64) async {
     guard protectionGeneration == generation, !Task.isCancelled else { return }
     isLoadingProtection = true
+    defer {
+      if protectionGeneration == generation {
+        isLoadingProtection = false
+      }
+    }
     let engine = self.engine
 
     async let tccReport = engine.auditGlobalTccPermissions()
@@ -276,45 +368,6 @@ public final class MenuBarStore {
       isThreatDatabaseConfigured: false,
       isLoaded: true
     )
-    isLoadingProtection = false
-  }
-
-  /// 清除当前展示的顶部执行反馈横幅。
-  public func dismissFeedback() {
-    feedbackBanner = nil
-  }
-
-  /// 设置或替换顶部结果反馈横幅的内部便捷入口。
-  func publishFeedback(isError: Bool, message: String) {
-    feedbackBanner = MenuBarFeedbackBanner(isError: isError, message: message)
-  }
-
-  /// 在执行中记录与更新释放内存操作锁与反馈文本。
-  func setRamState(freeing: Bool, feedback: String? = nil) {
-    isFreeingRam = freeing
-    if let feedback {
-      lastRamFeedback = feedback
-    }
-  }
-
-  /// 更新废纸篓确认快照与清倒中互斥锁状态。
-  func setTrashState(confirmation: MenuBarTrashConfirmation?, emptying: Bool) {
-    pendingTrashConfirmation = confirmation
-    isEmptyingTrash = emptying
-  }
-
-  /// 标记指定外置卷进入或退出忙碌互斥锁，防止同时执行清理与弹出。
-  func setVolumeBusy(_ volumePath: String, busy: Bool) {
-    if busy {
-      busyVolumePaths.insert(volumePath)
-    } else {
-      busyVolumePaths.remove(volumePath)
-    }
-  }
-
-  /// 写入或移除指定外置卷的隐藏服务文件只读预检缓存。
-  func setExternalVolumePreview(_ preview: ExternalVolumeCleanupPreview?, for volumePath: String) {
-    externalVolumePreviews[volumePath] = preview
   }
 
   /// 启动带代际隔离的异步进程采样任务。
@@ -336,11 +389,11 @@ public final class MenuBarStore {
     }
   }
 
-  /// 为当前已挂载外置物理卷并发预检 .DS_Store 与 ._* 数量与空间占用。
+  /// 为当前已挂载外置物理卷预检 .DS_Store 与 ._* 数量与空间占用（响应取消以防阻塞弹出）。
   private func startExternalVolumePreviews() {
+    cancelDetailFetch()
     let paths = externalDisks.compactMap(\.mountPath)
     guard !paths.isEmpty else { return }
-    detailFetchGeneration &+= 1
     let generation = detailFetchGeneration
     detailFetchTask = Task { [weak self] in
       guard let self else { return }
@@ -354,14 +407,6 @@ public final class MenuBarStore {
     }
   }
 
-  /// 取消当前详情页懒加载任务并推进代际号。
-  private func cancelDetailFetch() {
-    detailFetchGeneration &+= 1
-    detailFetchTask?.cancel()
-    detailFetchTask = nil
-    isLoadingProcesses = false
-  }
-
   /// 取消面板关闭时仍在运行的所有瞬态查询任务。
   private func cancelTransientDetailTasks() {
     cancelDetailFetch()
@@ -371,19 +416,24 @@ public final class MenuBarStore {
     isLoadingProtection = false
   }
 
-  /// 发现当前用户启动盘与全部外置挂载卷下符合 Rust 护栏契约的真实非符号链接废纸篓目录。
+  /// 发现当前用户启动盘与全部外置挂载卷下真实存在的非符号链接废纸篓目录。
   public nonisolated static func discoverDefaultTrashTargets(
     from snapshot: SystemMetricsSnapshot?
   ) -> [MenuBarTrashTarget] {
     var targets: [MenuBarTrashTarget] = []
     let startupPath = FileManager.default.homeDirectoryForCurrentUser
       .appendingPathComponent(".Trash").path
-    targets.append(
-      MenuBarTrashTarget(
-        volumeLabel: snapshot?.disk.volumeName ?? "Macintosh HD",
-        path: startupPath
+    var startupStat = stat()
+    if Darwin.lstat(startupPath, &startupStat) == 0,
+      (startupStat.st_mode & S_IFMT) == S_IFDIR
+    {
+      targets.append(
+        MenuBarTrashTarget(
+          volumeLabel: snapshot?.disk.volumeName ?? "Macintosh HD",
+          path: startupPath
+        )
       )
-    )
+    }
     let uid = Darwin.geteuid()
     for device in snapshot?.externalDevices ?? []
     where device.kind == ExternalDeviceMetric.externalDiskKind {

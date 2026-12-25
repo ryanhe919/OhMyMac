@@ -9,7 +9,7 @@ private typealias Theme = OhMyMacTheme
 /// 展示启动磁盘容量分布、可清除空间、SMART 状态与一键跳转清理/空间透镜的二级详情页。
 struct MenuBarDiskDetailView: View {
   let store: MenuBarStore
-  let onNavigateSection: (String) -> Void
+  let onNavigateTarget: (AppNavigationTarget) -> Void
 
   var body: some View {
     let disk = store.snapshot?.disk
@@ -17,6 +17,7 @@ struct MenuBarDiskDetailView: View {
     let used = disk?.usedBytes ?? 0
     let purgeable = min(disk?.purgeableBytes ?? 0, used)
     let solidUsed = used &- purgeable
+    let smartStatus = disk?.smartStatus ?? .unknown
 
     VStack(spacing: 10) {
       GlassSurfaceCard(padding: 13, cornerRadius: 14) {
@@ -30,10 +31,10 @@ struct MenuBarDiskDetailView: View {
               .foregroundStyle(Theme.detail)
             Spacer()
             StatusBadge(
-              smartBadgeLabel(disk?.smartStatus ?? .unknown),
-              systemImage: disk?.smartStatus == .failing
+              MenuBarMetricStyling.smartStatusText(smartStatus),
+              systemImage: smartStatus == .failing
                 ? "exclamationmark.triangle.fill" : "checkmark.seal.fill",
-              tint: disk?.smartStatus == .failing ? Theme.dangerCoral : Theme.safeEmerald
+              tint: MenuBarMetricStyling.smartStatusTint(smartStatus)
             )
           }
 
@@ -76,14 +77,14 @@ struct MenuBarDiskDetailView: View {
 
       HStack(spacing: 8) {
         Button {
-          onNavigateSection("deep_cleanup")
+          onNavigateTarget(.deepCleanup)
         } label: {
           Label(L10n.tr("menubar.disk.action.freeSpace"), systemImage: "sparkles")
         }
         .buttonStyle(MacButtonStyle(.primary, wide: true))
 
         Button {
-          onNavigateSection("space_lens")
+          onNavigateTarget(.spaceLens)
         } label: {
           Label(L10n.tr("menubar.disk.action.spaceLens"), systemImage: "circle.hexagongrid.fill")
         }
@@ -91,21 +92,12 @@ struct MenuBarDiskDetailView: View {
       }
     }
   }
-
-  /// 将 SMART 健康状态映射为详情页徽章本地化文本。
-  private func smartBadgeLabel(_ status: SmartHealthStatus) -> String {
-    switch status {
-    case .verified: return L10n.tr("menubar.disk.smart.verified")
-    case .failing: return L10n.tr("menubar.disk.smart.failing")
-    case .unsupported, .unknown: return L10n.tr("menubar.disk.smart.unknown")
-    }
-  }
 }
 
 /// 展示全机 TCC 权限审计、隐私痕迹状态与透明威胁库规划说明的安全保护二级详情页。
 struct MenuBarProtectionDetailView: View {
   let store: MenuBarStore
-  let onNavigateSection: (String) -> Void
+  let onNavigateTarget: (AppNavigationTarget) -> Void
 
   var body: some View {
     let summary = store.protectionSummary
@@ -163,14 +155,14 @@ struct MenuBarProtectionDetailView: View {
 
       HStack(spacing: 8) {
         Button {
-          onNavigateSection("protection")
+          onNavigateTarget(.protection)
         } label: {
           Label(L10n.tr("menubar.protection.action.openCenter"), systemImage: "shield.fill")
         }
         .buttonStyle(MacButtonStyle(.primary, wide: true))
 
         Button {
-          onNavigateSection("privacy")
+          onNavigateTarget(.privacy)
         } label: {
           Label(L10n.tr("menubar.protection.action.privacyCheck"), systemImage: "eye.slash.fill")
         }
@@ -200,8 +192,8 @@ struct MenuBarMemoryDetailView: View {
             .monospacedDigit()
             Spacer()
             StatusBadge(
-              pressureText(pressure),
-              tint: pressureTint(pressure)
+              MenuBarMetricStyling.pressureText(pressure),
+              tint: MenuBarMetricStyling.pressureTint(pressure)
             )
           }
 
@@ -288,26 +280,6 @@ struct MenuBarMemoryDetailView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
-
-  /// 返回内存压力等级的本地化展示文本。
-  private func pressureText(_ level: MemoryPressureLevel) -> String {
-    switch level {
-    case .normal: return L10n.tr("menubar.memory.pressure.normal")
-    case .warning: return L10n.tr("menubar.memory.pressure.warning")
-    case .critical: return L10n.tr("menubar.memory.pressure.critical")
-    case .unknown: return L10n.tr("menubar.memory.pressure.unknown")
-    }
-  }
-
-  /// 返回内存压力等级对应的语义颜色。
-  private func pressureTint(_ level: MemoryPressureLevel) -> Color {
-    switch level {
-    case .normal: return Theme.safeEmerald
-    case .warning: return Theme.brewAmber
-    case .critical: return Theme.dangerCoral
-    case .unknown: return Theme.detail
-    }
-  }
 }
 
 /// 展示 CPU 实时波形、分核负载网格、运行时长、芯片温度与 Top 5 高负载进程的二级详情页。
@@ -321,6 +293,7 @@ struct MenuBarCpuDetailView: View {
       temperatureCelsius: cpu?.temperatureCelsius,
       usagePercent: usage
     )
+    let thermalTint = MenuBarMetricStyling.thermalTint(thermal)
     let history = store.metricsCoordinator.cpuHistory.samples.map { Double($0.totalUsagePercent) }
 
     VStack(spacing: 10) {
@@ -334,14 +307,14 @@ struct MenuBarCpuDetailView: View {
             StatusBadge(
               MenuBarFormatters.formatTemperature(cpu?.temperatureCelsius) ?? thermal.displayName,
               systemImage: "thermometer.medium",
-              tint: thermalTint(thermal)
+              tint: thermalTint
             )
           }
 
           MenuBarSparklineView(
             values: history.isEmpty ? [Double(usage), Double(usage)] : history,
             maxValue: 100.0,
-            tint: thermalTint(thermal)
+            tint: thermalTint
           )
           .frame(height: 52)
 
@@ -356,7 +329,7 @@ struct MenuBarCpuDetailView: View {
           MenuBarMetricRow(
             L10n.tr("menubar.cpu.thermalState"),
             value: thermal.displayName,
-            valueColor: thermalTint(thermal)
+            valueColor: thermalTint
           )
         }
       }
@@ -367,15 +340,6 @@ struct MenuBarCpuDetailView: View {
         isLoading: store.isLoadingProcesses,
         mode: .cpu
       )
-    }
-  }
-
-  /// 返回散热压力对应的语义强调颜色。
-  private func thermalTint(_ level: MenuBarThermalLevel) -> Color {
-    switch level {
-    case .nominal: return Theme.accentBlue
-    case .warm: return Theme.brewAmber
-    case .hot: return Theme.dangerCoral
     }
   }
 }

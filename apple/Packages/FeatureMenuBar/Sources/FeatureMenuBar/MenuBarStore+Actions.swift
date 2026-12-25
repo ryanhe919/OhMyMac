@@ -4,11 +4,11 @@ import Foundation
 import OhMyMacCore
 
 extension MenuBarStore {
-  /// 执行一键释放内存维护例程、汇报执行状态并立即触发实时硬件快照刷新。
+  /// 执行一键释放内存维护例程、按真实终态汇报反馈并立即触发实时硬件快照刷新。
   public func freeUpRam() async {
     guard !isFreeingRam else { return }
-    setRamState(freeing: true)
-    defer { setRamState(freeing: false) }
+    setRamFreeing(true)
+    defer { setRamFreeing(false) }
 
     let request = MaintenanceRunRequest(
       taskIDs: [.freeUpRam],
@@ -16,15 +16,13 @@ extension MenuBarStore {
     )
     do {
       let report = try await engine.runMaintenanceTasks(request, onLog: nil)
-      let first = report.results.first
-      let message = resolveRamFeedbackMessage(result: first)
-      let isError = first?.status == .failed
-      setRamState(freeing: false, feedback: message)
-      publishFeedback(isError: isError, message: message)
+      let feedback = resolveRamFeedback(result: report.results.first)
+      publishFeedback(tone: feedback.tone, message: feedback.message)
     } catch {
-      let message = L10n.tr("menubar.memory.freeFailed", error.localizedDescription)
-      setRamState(freeing: false, feedback: message)
-      publishFeedback(isError: true, message: message)
+      publishFeedback(
+        tone: .error,
+        message: L10n.tr("menubar.memory.freeFailed", error.localizedDescription)
+      )
     }
     _ = await metricsCoordinator.refreshNow()
   }
@@ -32,8 +30,8 @@ extension MenuBarStore {
   /// 准备不可逆清倒废纸篓的冻结二次确认快照（绝不在首次点击时直接执行清倒）。
   public func requestEmptyTrashConfirmation() {
     guard !isEmptyingTrash else { return }
-    let targets = trashTargetsResolver(snapshot)
-    let totalBytes = snapshot?.trashTotalBytes ?? 0
+    let targets = resolvedTrashTargets
+    let totalBytes = displayedTrashTotalBytes
     setTrashState(
       confirmation: MenuBarTrashConfirmation(totalBytes: totalBytes, targets: targets),
       emptying: false
@@ -46,7 +44,7 @@ extension MenuBarStore {
     setTrashState(confirmation: nil, emptying: false)
   }
 
-  /// 仅在存在显式冻结确认快照时执行全卷不可逆清倒废纸篓并立即刷新指标。
+  /// 仅在存在显式冻结确认快照时执行全卷不可逆清倒废纸篓，如实记录回收字节与部分失败审计并刷新指标。
   @discardableResult
   public func confirmAndEmptyTrash() async -> Bool {
     guard !isEmptyingTrash, let frozen = pendingTrashConfirmation else {
@@ -75,33 +73,11 @@ extension MenuBarStore {
       }
     }
 
-    let reclaimedDisplay = MenuBarFormatters.formatDiskBytes(
-      totalReclaimed > 0 ? totalReclaimed : frozen.totalBytes
+    publishTrashEmptyOutcome(
+      succeededCount: succeededCount,
+      failedMessages: failedMessages,
+      totalReclaimed: totalReclaimed
     )
-    if failedMessages.isEmpty {
-      publishFeedback(
-        isError: false,
-        message: L10n.tr("menubar.trash.emptySucceeded", reclaimedDisplay)
-      )
-      _ = try? engine.recordActivity(
-        NewActivityEvent(
-          module: .cleanup,
-          action: "empty_trash_volume",
-          title: L10n.tr("menubar.trash.activityTitle"),
-          detail: L10n.tr("menubar.trash.emptySucceeded", reclaimedDisplay),
-          reclaimedBytes: totalReclaimed > 0 ? totalReclaimed : frozen.totalBytes,
-          itemCount: UInt32(succeededCount),
-          status: .succeeded
-        )
-      )
-    } else {
-      let detail = failedMessages.first ?? ""
-      publishFeedback(
-        isError: true,
-        message: L10n.tr("menubar.trash.emptyFailed", detail)
-      )
-    }
-
     _ = await metricsCoordinator.refreshNow()
     return failedMessages.isEmpty
   }
@@ -122,7 +98,7 @@ extension MenuBarStore {
     }
   }
 
-  /// 清理单个外置存储卷内的 .DS_Store 与 ._* 隐藏服务文件并汇报回收空间。
+  /// 清理单个外置存储卷内的 .DS_Store 与 ._* 隐藏服务文件，部分失败时重新扫描剩余项并展示错误详情。
   @discardableResult
   public func cleanHiddenFiles(forVolumePath volumePath: String) async -> Bool {
     guard !busyVolumePaths.contains(volumePath) else { return false }
@@ -131,19 +107,19 @@ extension MenuBarStore {
 
     do {
       let result = try await externalVolumeService.cleanHiddenServiceFiles(at: volumePath)
-      setExternalVolumePreview(
-        ExternalVolumeCleanupPreview(
-          volumePath: result.volumePath,
-          candidates: [],
-          totalBytes: 0,
-          skippedSymlinks: 0
-        ),
-        for: volumePath
-      )
       let bytesText = MenuBarFormatters.formatDiskBytes(result.reclaimedBytes)
       if result.failedCount == 0 {
+        setExternalVolumePreview(
+          ExternalVolumeCleanupPreview(
+            volumePath: result.volumePath,
+            candidates: [],
+            totalBytes: 0,
+            skippedSymlinks: 0
+          ),
+          for: volumePath
+        )
         publishFeedback(
-          isError: false,
+          tone: .success,
           message: L10n.tr(
             "menubar.devices.cleanSucceeded",
             Int64(result.removedCount),
@@ -151,27 +127,31 @@ extension MenuBarStore {
           )
         )
       } else {
+        await previewHiddenFiles(forVolumePath: volumePath)
+        let firstReason = result.failureMessages.first ?? ""
         publishFeedback(
-          isError: true,
+          tone: result.removedCount > 0 ? .warning : .error,
           message: L10n.tr(
             "menubar.devices.cleanPartial",
             Int64(result.removedCount),
-            Int64(result.failedCount)
+            Int64(result.failedCount),
+            firstReason
           )
         )
       }
       _ = await metricsCoordinator.refreshNow()
       return result.failedCount == 0
     } catch {
-      publishFeedback(isError: true, message: error.localizedDescription)
+      publishFeedback(tone: .error, message: error.localizedDescription)
       return false
     }
   }
 
-  /// 安全卸载并弹出指定外置存储卷，若卷被占用则向用户明确展示失败原因。
+  /// 先中止在途隐藏文件扫描释放句柄，再安全卸载并弹出指定外置存储卷。
   @discardableResult
   public func safeEjectVolume(at volumePath: String, displayName: String) async -> Bool {
     guard !busyVolumePaths.contains(volumePath) else { return false }
+    cancelDetailFetch()
     setVolumeBusy(volumePath, busy: true)
     defer { setVolumeBusy(volumePath, busy: false) }
 
@@ -179,31 +159,101 @@ extension MenuBarStore {
       try await externalVolumeService.safeEjectVolume(at: volumePath)
       setExternalVolumePreview(nil, for: volumePath)
       publishFeedback(
-        isError: false,
+        tone: .success,
         message: L10n.tr("menubar.devices.ejectSucceeded", displayName)
       )
       _ = await metricsCoordinator.refreshNow()
       return true
     } catch {
-      publishFeedback(isError: true, message: error.localizedDescription)
+      publishFeedback(tone: .error, message: error.localizedDescription)
       return false
     }
   }
 
-  /// 将单项释放内存维护结果回执转化为简洁的本地化提示文本。
-  private func resolveRamFeedbackMessage(result: MaintenanceTaskResult?) -> String {
+  /// 按真实回收字节与失败详情发布废纸篓清倒横幅并记录成功或部分成功活动审计事件（绝不编造字节数）。
+  private func publishTrashEmptyOutcome(
+    succeededCount: Int,
+    failedMessages: [String],
+    totalReclaimed: UInt64
+  ) {
+    let reclaimedDisplay = MenuBarFormatters.formatDiskBytes(totalReclaimed)
+    if failedMessages.isEmpty {
+      markTrashEmptiedNow()
+      let message =
+        totalReclaimed > 0
+        ? L10n.tr("menubar.trash.emptySucceeded", reclaimedDisplay)
+        : L10n.tr("menubar.trash.emptySucceededZero")
+      publishFeedback(tone: .success, message: message)
+      _ = try? engine.recordActivity(
+        NewActivityEvent(
+          module: .cleanup,
+          action: "empty_trash_volume",
+          title: L10n.tr("menubar.trash.activityTitle"),
+          detail: message,
+          reclaimedBytes: totalReclaimed,
+          itemCount: UInt32(succeededCount),
+          status: .succeeded
+        )
+      )
+      return
+    }
+
+    let detail = failedMessages.first ?? ""
+    if succeededCount > 0 {
+      let message = L10n.tr(
+        "menubar.trash.emptyPartial",
+        Int64(succeededCount),
+        Int64(failedMessages.count),
+        reclaimedDisplay,
+        detail
+      )
+      publishFeedback(tone: .warning, message: message)
+      _ = try? engine.recordActivity(
+        NewActivityEvent(
+          module: .cleanup,
+          action: "empty_trash_volume",
+          title: L10n.tr("menubar.trash.activityTitle"),
+          detail: message,
+          reclaimedBytes: totalReclaimed,
+          itemCount: UInt32(succeededCount),
+          status: .partial
+        )
+      )
+    } else {
+      publishFeedback(
+        tone: .error,
+        message: L10n.tr("menubar.trash.emptyFailed", detail)
+      )
+    }
+  }
+
+  /// 将单项释放内存维护结果回执准确映射为语义级别与本地化提示文本。
+  private func resolveRamFeedback(
+    result: MaintenanceTaskResult?
+  ) -> (tone: MenuBarFeedbackTone, message: String) {
     guard let result else {
-      return L10n.tr("menubar.memory.freeCompleted")
+      return (.success, L10n.tr("menubar.memory.freeCompleted"))
     }
     switch result.status {
-    case .succeeded, .partial:
-      return result.summary.isEmpty ? L10n.tr("menubar.memory.freeCompleted") : result.summary
+    case .succeeded:
+      let text = result.summary.isEmpty ? L10n.tr("menubar.memory.freeCompleted") : result.summary
+      return (.success, text)
+    case .partial:
+      let text = result.summary.isEmpty ? L10n.tr("menubar.memory.freeCompleted") : result.summary
+      return (.warning, text)
     case .blocked:
-      return result.requiresAdminElevation
+      let text =
+        result.requiresAdminElevation
         ? L10n.tr("menubar.memory.freeAdminHint")
         : (result.summary.isEmpty ? L10n.tr("menubar.memory.freeAdminHint") : result.summary)
-    case .failed, .cancelled:
-      return result.summary.isEmpty ? L10n.tr("menubar.memory.freeCompleted") : result.summary
+      return (.warning, text)
+    case .cancelled:
+      let text = result.summary.isEmpty ? L10n.tr("menubar.memory.freeCancelled") : result.summary
+      return (.warning, text)
+    case .failed:
+      let text =
+        result.summary.isEmpty ? L10n.tr("menubar.memory.freeFailedGeneric") : result.summary
+      return (.error, text)
     }
   }
 }

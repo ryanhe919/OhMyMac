@@ -52,6 +52,7 @@ public struct RootSplitView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var titlebarInset: CGFloat = 0
   private let onActiveOperationsChange: (@MainActor (Bool) -> Void)?
+  private let hasExternalActiveOperations: (@MainActor () -> Bool)?
 
   /// 初始化主窗口分栏容器视图并允许按场景注入工作区状态容器。
   public init(
@@ -68,10 +69,12 @@ public struct RootSplitView: View {
     updateManager: AppUpdateManager? = nil,
     screenCleaningCoordinator: ScreenCleaningCoordinator? = nil,
     menuBarPreferences: MenuBarPreferences? = nil,
+    hasExternalActiveOperations: (@MainActor () -> Bool)? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
     self.engine = engine
     self.menuBarPreferences = menuBarPreferences
+    self.hasExternalActiveOperations = hasExternalActiveOperations
     let fallbackOverlayController: ScreenCleaningOverlayController? =
       screenCleaningCoordinator == nil ? ScreenCleaningOverlayController() : nil
     let resolvedCleaningCoordinator =
@@ -106,6 +109,7 @@ public struct RootSplitView: View {
       || performanceStore.isRunning
       || protectionStore.hasActiveOperations
       || screenCleaningCoordinator.isActive
+      || (hasExternalActiveOperations?() ?? false)
   }
 
   public var body: some View {
@@ -344,14 +348,14 @@ public struct RootSplitView: View {
     .onReceive(
       NotificationCenter.default.publisher(for: MenuBarPreferences.navigateToSectionNotification)
     ) { notification in
-      if let target = notification.userInfo?[MenuBarPreferences.sectionUserInfoKey] as? String {
-        _ = menuBarPreferences?.consumePendingNavigationSection()
-        navigate(toTargetSection: target)
+      if let rawTarget = notification.userInfo?[MenuBarPreferences.sectionUserInfoKey] as? String {
+        _ = menuBarPreferences?.consumePendingNavigationTarget()
+        navigate(toTargetSection: rawTarget)
       }
     }
     .onAppear {
-      if let pendingTarget = menuBarPreferences?.consumePendingNavigationSection() {
-        navigate(toTargetSection: pendingTarget)
+      if let pendingTarget = menuBarPreferences?.consumePendingNavigationTarget() {
+        navigate(toTargetSection: pendingTarget.rawValue)
       }
       if menuBarPreferences?.consumePendingScreenCleaningSheet() == true {
         _ = screenCleaningCoordinator.refreshEnvironment()
@@ -429,6 +433,13 @@ public struct RootSplitView: View {
       cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
     } else if section == .software && (normalized == "software" || normalized == "updates") {
       softwareStore.mode = .updates
+    } else if section == .protection {
+      if normalized == "privacy" {
+        protectionStore.workspaceMode = .privacy
+      } else if normalized == "protection" || normalized == "protect" || normalized == "permissions"
+      {
+        protectionStore.workspaceMode = .permissions
+      }
     }
     if reduceMotion {
       selectedSection = section

@@ -82,16 +82,29 @@ public struct MenuBarTrashConfirmation: Sendable, Equatable {
   }
 }
 
+/// 标识菜单栏面板顶部反馈横幅的语义级别（成功、提醒警告或失败错误）。
+public enum MenuBarFeedbackTone: String, Sendable, Equatable, CaseIterable {
+  case success
+  case warning
+  case error
+}
+
 /// 描述菜单栏面板顶部展示的临时执行结果反馈横幅。
 public struct MenuBarFeedbackBanner: Identifiable, Sendable, Equatable {
   public let id: UUID
-  public let isError: Bool
+  public let tone: MenuBarFeedbackTone
   public let message: String
 
-  /// 初始化反馈横幅的错误标识与本地化提示文本。
-  public init(id: UUID = UUID(), isError: Bool, message: String) {
+  /// 当前横幅是否代表失败错误级别。
+  public var isError: Bool { tone == .error }
+
+  /// 当前横幅是否代表部分完成或需提权提醒的警告级别。
+  public var isWarning: Bool { tone == .warning }
+
+  /// 使用语义级别与本地化提示文本初始化反馈横幅。
+  public init(id: UUID = UUID(), tone: MenuBarFeedbackTone, message: String) {
     self.id = id
-    self.isError = isError
+    self.tone = tone
     self.message = message
   }
 }

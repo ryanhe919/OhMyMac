@@ -37,7 +37,6 @@ let package = Package(
         "FeatureProtection",
         "FeatureSpaceLens",
         "FeatureCloudEmail",
-        "FeatureMenuBar",
       ],
       path: "Sources/OhMyMacShell"
     ),

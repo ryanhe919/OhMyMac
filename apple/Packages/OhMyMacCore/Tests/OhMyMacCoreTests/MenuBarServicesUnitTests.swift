@@ -177,9 +177,17 @@ struct MenuBarServicesUnitTests {
     #expect(reloaded.keepRunningWhenMainWindowClosed)
     #expect(!reloaded.shouldKeepRunningInBackground)
 
-    reloaded.postNavigationRequest(section: "deep_cleanup")
-    #expect(reloaded.consumePendingNavigationSection() == "deep_cleanup")
-    #expect(reloaded.consumePendingNavigationSection() == nil)
+    var recordedCallbackValues: [Bool] = []
+    reloaded.onCompanionEnabledChanged = { enabled in
+      recordedCallbackValues.append(enabled)
+    }
+    reloaded.isMenuBarCompanionEnabled = true
+    reloaded.isMenuBarCompanionEnabled = false
+    #expect(recordedCallbackValues == [true, false])
+
+    reloaded.postNavigationRequest(target: .deepCleanup)
+    #expect(reloaded.consumePendingNavigationTarget() == .deepCleanup)
+    #expect(reloaded.consumePendingNavigationTarget() == nil)
 
     reloaded.markPendingScreenCleaningSheet()
     #expect(reloaded.consumePendingScreenCleaningSheet())
@@ -221,6 +229,12 @@ struct MenuBarServicesUnitTests {
     #expect(!prefs.setLaunchAtLoginEnabled(true))
     #expect(prefs.launchAtLoginStatus == .requiresApproval)
     #expect(prefs.lastLaunchAtLoginError?.contains("BTM rejected") == true)
+
+    controller.configureRegister(nextStatus: .enabled, error: nil)
+    try controller.register()
+    prefs.refreshLaunchAtLoginStatus()
+    #expect(prefs.launchAtLoginStatus == .enabled)
+    #expect(prefs.lastLaunchAtLoginError == nil)
   }
 
   /// 验证外置卷安全护栏无条件拒绝根目录、系统目录、主目录、路径穿越、符号链接卷根及只读或内置卷。
@@ -306,11 +320,17 @@ struct MenuBarServicesUnitTests {
     let syntheticVolumes = tempRoot.appendingPathComponent("Volumes", isDirectory: true)
     let diskURL = syntheticVolumes.appendingPathComponent("StudioSSD", isDirectory: true)
     let subDir = diskURL.appendingPathComponent("Photos", isDirectory: true)
-    let trashesDir = diskURL.appendingPathComponent(".Trashes", isDirectory: true)
+    let trashesDir = diskURL.appendingPathComponent(".TRASHES", isDirectory: true)
+    let gitDir = diskURL.appendingPathComponent(".GIT", isDirectory: true)
     let outsideSecret = tempRoot.appendingPathComponent("do-not-delete.txt")
+    let outsideSubDir = tempRoot.appendingPathComponent("OutsideDir", isDirectory: true)
+    let outsideDSStore = outsideSubDir.appendingPathComponent(".DS_Store")
     try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: trashesDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: outsideSubDir, withIntermediateDirectories: true)
     try Data("secret".utf8).write(to: outsideSecret)
+    try Data("outside-ds".utf8).write(to: outsideDSStore)
     defer { try? FileManager.default.removeItem(at: tempRoot) }
 
     let rootDSStore = diskURL.appendingPathComponent(".DS_Store")
@@ -319,7 +339,9 @@ struct MenuBarServicesUnitTests {
     let userPhoto = subDir.appendingPathComponent("vacation.jpg")
     let gitignore = diskURL.appendingPathComponent(".gitignore")
     let trashDSStore = trashesDir.appendingPathComponent(".DS_Store")
+    let gitDSStore = gitDir.appendingPathComponent(".DS_Store")
     let symlinkDSStore = subDir.appendingPathComponent(".DS_Store")
+    let symlinkSubDir = diskURL.appendingPathComponent("EscapeLinkDir")
 
     try Data(repeating: 0x41, count: 512).write(to: rootDSStore)
     try Data(repeating: 0x42, count: 256).write(to: nestedAppleDouble)
@@ -327,13 +349,17 @@ struct MenuBarServicesUnitTests {
     try Data("jpeg data".utf8).write(to: userPhoto)
     try Data("*.log".utf8).write(to: gitignore)
     try Data("in trash".utf8).write(to: trashDSStore)
+    try Data("in git".utf8).write(to: gitDSStore)
     try FileManager.default.createSymbolicLink(
       at: symlinkDSStore, withDestinationURL: outsideSecret)
+    try FileManager.default.createSymbolicLink(
+      at: symlinkSubDir, withDestinationURL: outsideSubDir)
 
     let controller = StubExternalVolumeController()
     controller.setInfo(
       VolumeInspectionInfo(
-        isInternal: false, isReadOnly: false, isLocal: true, isEjectable: true, isRemovable: true),
+        isInternal: false, isReadOnly: false, isLocal: true, isEjectable: false,
+        isRemovable: false, isDiskImage: false),
       for: diskURL.path
     )
 
@@ -349,7 +375,7 @@ struct MenuBarServicesUnitTests {
 
     let preview = try await service.previewHiddenServiceFiles(at: diskURL.path)
     #expect(preview.candidates.count == 2)
-    #expect(preview.skippedSymlinks == 1)
+    #expect(preview.skippedSymlinks == 2)
     #expect(preview.totalBytes > 0)
 
     let result = try await service.cleanHiddenServiceFiles(at: diskURL.path)
@@ -363,7 +389,9 @@ struct MenuBarServicesUnitTests {
     #expect(FileManager.default.fileExists(atPath: userPhoto.path))
     #expect(FileManager.default.fileExists(atPath: gitignore.path))
     #expect(FileManager.default.fileExists(atPath: trashDSStore.path))
+    #expect(FileManager.default.fileExists(atPath: gitDSStore.path))
     #expect(FileManager.default.fileExists(atPath: outsideSecret.path))
+    #expect(FileManager.default.fileExists(atPath: outsideDSStore.path))
     let symlinkAttr = try FileManager.default.attributesOfItem(atPath: symlinkDSStore.path)
     #expect(symlinkAttr[.type] as? FileAttributeType == .typeSymbolicLink)
   }
@@ -404,6 +432,61 @@ struct MenuBarServicesUnitTests {
       } else {
         Issue.record("Unexpected error case: \(error)")
       }
+    }
+  }
+
+  /// 验证固定外置 SSD 支持清理与安全弹出、虚拟磁盘镜像被拒绝且预检严格响应结构化任务取消。
+  @Test("ExternalVolumeUtilityService supports fixed external SSDs, rejects DMG, and cancels")
+  func externalVolumeFixedSsdDiskImageRejectionAndCancellation() async throws {
+    let tempRoot = FileManager.default.temporaryDirectory
+      .appendingPathComponent("omm-ext-ssd-\(UUID().uuidString)", isDirectory: true)
+    let syntheticVolumes = tempRoot.appendingPathComponent("Volumes", isDirectory: true)
+    let ssdURL = syntheticVolumes.appendingPathComponent("ThunderboltSSD", isDirectory: true)
+    let dmgURL = syntheticVolumes.appendingPathComponent("AppInstallerDMG", isDirectory: true)
+    try FileManager.default.createDirectory(at: ssdURL, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: dmgURL, withIntermediateDirectories: true)
+    try Data(repeating: 0x11, count: 64).write(to: ssdURL.appendingPathComponent(".DS_Store"))
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    let controller = StubExternalVolumeController()
+    controller.setInfo(
+      VolumeInspectionInfo(
+        isInternal: false, isReadOnly: false, isLocal: true, isEjectable: false,
+        isRemovable: false, isDiskImage: false),
+      for: ssdURL.path
+    )
+    controller.setInfo(
+      VolumeInspectionInfo(
+        isInternal: false, isReadOnly: false, isLocal: true, isEjectable: true,
+        isRemovable: true, isDiskImage: true),
+      for: dmgURL.path
+    )
+
+    let service = ExternalVolumeUtilityService(
+      engine: MockOhMyMacEngine(simulatedDelayMs: 0),
+      volumeController: controller,
+      allowedVolumesRoot: syntheticVolumes.path,
+      trashItemHandler: { url in
+        try FileManager.default.removeItem(at: url)
+        return nil
+      }
+    )
+
+    await #expect(
+      throws: ExternalVolumeUtilityError.volumeNotExternalOrWritable(dmgURL.path)
+    ) {
+      _ = try await service.previewHiddenServiceFiles(at: dmgURL.path)
+    }
+
+    try await service.safeEjectVolume(at: ssdURL.path)
+    #expect(controller.recordedEjectedPaths.count == 1)
+
+    let cancelledTask = Task {
+      try await service.previewHiddenServiceFiles(at: ssdURL.path)
+    }
+    cancelledTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await cancelledTask.value
     }
   }
 }
