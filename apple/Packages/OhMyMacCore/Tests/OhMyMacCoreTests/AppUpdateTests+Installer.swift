@@ -135,6 +135,12 @@ extension AppUpdateTests {
 
     let swapped = try await Self.waitForBundleVersion(at: targetApp, expectedVersion: "1.1.0")
     #expect(swapped)
+    let cleanedUp = try await Self.waitForCondition {
+      !FileManager.default.fileExists(atPath: prepared.stagingDirectoryURL.path)
+        && !FileManager.default.fileExists(atPath: dmgURL.path)
+        && (try? FileManager.default.contentsOfDirectory(atPath: appsDir.path)) == ["OhMyMac.app"]
+    }
+    #expect(cleanedUp)
     let markerPath = targetApp.appendingPathComponent("Contents/Resources/marker.txt")
     #expect(try String(contentsOf: markerPath, encoding: .utf8) == "new-v1.1")
     #expect(!FileManager.default.fileExists(atPath: prepared.stagingDirectoryURL.path))
@@ -370,15 +376,25 @@ extension AppUpdateTests {
     at targetApp: URL,
     expectedVersion: String
   ) async throws -> Bool {
-    for _ in 0..<100 {
-      if MacOSAppUpdateInstaller.readInfoPlistString(
+    try await waitForCondition {
+      MacOSAppUpdateInstaller.readInfoPlistString(
         at: targetApp,
         key: "CFBundleShortVersionString"
-      ) == expectedVersion {
+      ) == expectedVersion
+    }
+  }
+
+  /// 按固定间隔轮询异步副作用条件直至满足或达到有界超时上限。
+  private static func waitForCondition(
+    maxAttempts: Int = 150,
+    condition: () -> Bool
+  ) async throws -> Bool {
+    for _ in 0..<maxAttempts {
+      if condition() {
         return true
       }
       try await Task.sleep(for: .milliseconds(100))
     }
-    return false
+    return condition()
   }
 }
