@@ -129,7 +129,67 @@ public struct UpdateReleaseInfo: Equatable, Hashable, Sendable {
   }
 }
 
-/// 应用内更新检查、下载、校验与安装就绪的生命周期状态。
+/// 已完成下载、解包与完整性校验的待安装应用更新载荷信息。
+public struct PreparedAppUpdate: Equatable, Sendable {
+  public let localDMGURL: URL
+  public let stagedAppURL: URL
+  public let stagingDirectoryURL: URL
+  public let targetAppURL: URL
+  public let sha256Verified: Bool
+  public let canAutoInstall: Bool
+  public let autoInstallUnavailableReason: String?
+
+  /// 创建已完成预检与暂存的待安装应用更新载荷模型。
+  public init(
+    localDMGURL: URL,
+    stagedAppURL: URL,
+    stagingDirectoryURL: URL,
+    targetAppURL: URL,
+    sha256Verified: Bool,
+    canAutoInstall: Bool,
+    autoInstallUnavailableReason: String? = nil
+  ) {
+    self.localDMGURL = localDMGURL
+    self.stagedAppURL = stagedAppURL
+    self.stagingDirectoryURL = stagingDirectoryURL
+    self.targetAppURL = targetAppURL
+    self.sha256Verified = sha256Verified
+    self.canAutoInstall = canAutoInstall
+    self.autoInstallUnavailableReason = autoInstallUnavailableReason
+  }
+}
+
+/// 持久化记录跨重启待对账的自更新替换上下文信息。
+public struct PendingAppUpdateInstall: Equatable, Codable, Sendable {
+  public let targetVersion: String
+  public let fromVersion: String
+  public let targetAppPath: String
+  public let stagingDirectoryPath: String
+  public let localDMGPath: String
+  public let errorLogPath: String
+  public let initiatedAt: Date
+
+  /// 创建待跨进程重启后核验的自更新安装记录。
+  public init(
+    targetVersion: String,
+    fromVersion: String,
+    targetAppPath: String,
+    stagingDirectoryPath: String,
+    localDMGPath: String,
+    errorLogPath: String,
+    initiatedAt: Date
+  ) {
+    self.targetVersion = targetVersion
+    self.fromVersion = fromVersion
+    self.targetAppPath = targetAppPath
+    self.stagingDirectoryPath = stagingDirectoryPath
+    self.localDMGPath = localDMGPath
+    self.errorLogPath = errorLogPath
+    self.initiatedAt = initiatedAt
+  }
+}
+
+/// 应用内更新检查、下载、校验、解包准备与自动替换安装的生命周期状态。
 public enum AppUpdateStatus: Equatable, Sendable {
   case idle
   case checking
@@ -142,7 +202,9 @@ public enum AppUpdateStatus: Equatable, Sendable {
     totalBytes: Int64
   )
   case verifying(release: UpdateReleaseInfo)
-  case readyToInstall(release: UpdateReleaseInfo, localDMGURL: URL, sha256Verified: Bool)
+  case preparingInstall(release: UpdateReleaseInfo)
+  case readyToInstall(release: UpdateReleaseInfo, prepared: PreparedAppUpdate)
+  case installing(release: UpdateReleaseInfo)
   case failed(message: String)
 }
 
@@ -156,6 +218,10 @@ public enum AppUpdateError: LocalizedError, Equatable, Sendable {
   case missingInstallerAsset
   case checksumMismatch(expected: String, actual: String)
   case fileOperationFailed(String)
+  case installPreparationFailed(String)
+  case installIntegrityFailed(String)
+  case installUnsupportedLocation(String)
+  case installLaunchFailed(String)
 
   /// 提供面向用户的本地化错误提示文本。
   public var errorDescription: String? {
@@ -181,6 +247,14 @@ public enum AppUpdateError: LocalizedError, Equatable, Sendable {
       return L10n.tr("updater.error.checksumMismatch")
     case .fileOperationFailed(let detail):
       return L10n.tr("updater.error.saveFailed", detail)
+    case .installPreparationFailed(let detail):
+      return L10n.tr("updater.error.prepareFailed", detail)
+    case .installIntegrityFailed(let detail):
+      return L10n.tr("updater.error.integrityFailed", detail)
+    case .installUnsupportedLocation(let detail):
+      return L10n.tr("updater.error.unsupportedLocation", detail)
+    case .installLaunchFailed(let detail):
+      return L10n.tr("updater.error.installLaunchFailed", detail)
     }
   }
 }
