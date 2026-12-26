@@ -26,7 +26,7 @@ public enum AppSectionGroup: String, CaseIterable, Identifiable, Hashable, Senda
         .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .cloudCleanup, .performance,
         .software, .myActivity,
       ]
-    case .tools: [.diagnostics]
+    case .tools: [.aiAssistant, .diagnostics]
     }
   }
 }
@@ -42,6 +42,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
   case performance
   case software
   case myActivity
+  case aiAssistant
   case diagnostics
 
   public var id: String { rawValue }
@@ -57,6 +58,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case .performance: L10n.tr("sidebar.performance")
     case .software: L10n.tr("sidebar.software")
     case .myActivity: L10n.tr("sidebar.myActivity")
+    case .aiAssistant: L10n.tr("sidebar.aiAssistant")
     case .diagnostics: L10n.tr("sidebar.diagnostics")
     }
   }
@@ -72,6 +74,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case .performance: "gauge.with.dots.needle.67percent"
     case .software: "square.grid.2x2"
     case .myActivity: "chart.xyaxis.line"
+    case .aiAssistant: "brain.head.profile"
     case .diagnostics: "cpu"
     }
   }
@@ -89,6 +92,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable, Sendable {
       .performance
     case "software", "applications", "updates": .software
     case "my_activity", "activity": .myActivity
+    case "ai_assistant", "ai", "ai_models", "ai_review": .aiAssistant
     case "diagnostics": .diagnostics
     default: nil
     }
