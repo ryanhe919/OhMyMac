@@ -11,6 +11,8 @@ struct SpaceLensListView: View {
   @Bindable var store: SpaceLensStore
   let nodes: [SpaceLensNode]
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     GlassSurfaceCard(padding: 0, cornerRadius: 16) {
@@ -36,8 +38,21 @@ struct SpaceLensListView: View {
 
   private var tableHeader: some View {
     HStack(spacing: 10) {
-      Text(L10n.tr("spaceLens.list.colName"))
-        .frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: 8) {
+        Text(L10n.tr("spaceLens.list.colName"))
+        if let aiCoordinator, nodes.contains(where: { $0.kind != .otherAggregated }) {
+          AIReviewActionButton(
+            L10n.tr("ai.w2c.action.reviewShort"),
+            loadingTitle: AIReviewLabels.reviewingButton,
+            tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+            isLoading: aiCoordinator.isReviewing(domain: .spaceLens),
+            isCompact: true
+          ) {
+            triggerLevelReview(coordinator: aiCoordinator)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
       Text(L10n.tr("spaceLens.list.colKind"))
         .frame(width: 78, alignment: .leading)
       Text(L10n.tr("spaceLens.list.colSize"))
@@ -76,6 +91,26 @@ struct SpaceLensListView: View {
             StatusBadge(L10n.tr("spaceLens.badge.protected"), tint: Theme.detail, maxWidth: 92)
           } else if node.isRestricted {
             StatusBadge(L10n.tr("spaceLens.badge.restricted"), tint: Theme.brewAmber, maxWidth: 84)
+          }
+          if let aiCoordinator,
+            node.kind != .otherAggregated,
+            let verdict = aiCoordinator.verdict(
+              for: SpaceLensAIReviewSupport.nodeItemID(for: node),
+              in: .spaceLens
+            )
+          {
+            SpaceLensAIVerdictBadge(
+              verdict: verdict,
+              compact: true,
+              isRefreshing: aiCoordinator.isReviewing(domain: .spaceLens)
+            ) {
+              SpaceLensAIReviewSupport.triggerReview(
+                coordinator: aiCoordinator,
+                configActions: aiConfigActions,
+                items: [SpaceLensAIReviewSupport.makeNodeInput(node)],
+                contextHint: "Identify macOS folder/file in Space Lens list view"
+              )
+            }
           }
         }
         shareMiniBar(share: node.shareOfParent, tint: tint)
@@ -188,5 +223,20 @@ struct SpaceLensListView: View {
           .help(node.protectionReason ?? L10n.tr("spaceLens.badge.protected"))
       }
     }
+  }
+
+  /// 对当前目录层级的非聚合真实节点批量发起纯元数据 AI 识别分析。
+  private func triggerLevelReview(coordinator: AIReviewCoordinator) {
+    let inputs =
+      nodes
+      .filter { $0.kind != .otherAggregated }
+      .prefix(SpaceLensAIReviewSupport.maxBatchItems)
+      .map(SpaceLensAIReviewSupport.makeNodeInput(_:))
+    SpaceLensAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      items: inputs,
+      contextHint: "Explain large macOS folders/files at current Space Lens level and trash safety"
+    )
   }
 }

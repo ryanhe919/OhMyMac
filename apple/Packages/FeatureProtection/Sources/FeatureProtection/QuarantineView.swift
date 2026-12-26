@@ -10,6 +10,8 @@ private typealias Theme = OhMyMacTheme
 struct QuarantineView: View {
   @Bindable var store: MalwareStore
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     OhMyMacScrollView {
@@ -97,10 +99,35 @@ struct QuarantineView: View {
         }
       } else {
         LazyVStack(spacing: 10) {
+          if let aiCoordinator {
+            ProtectionAIBatchBanner(
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              domain: .protectionMalware,
+              itemIDs: store.filteredQuarantineEntries.map(
+                ProtectionAIReviewSupport.quarantineItemID(for:)
+              )
+            )
+          }
+
           ForEach(store.filteredQuarantineEntries) { entry in
+            let itemID = ProtectionAIReviewSupport.quarantineItemID(for: entry)
             QuarantineEntryCard(
               entry: entry,
               isLocked: store.hasActiveOperations,
+              aiVerdict: aiCoordinator?.verdict(for: itemID, in: .protectionMalware),
+              isAIReviewing: aiCoordinator?.isReviewing(domain: .protectionMalware) ?? false,
+              onAIAnalyze: aiCoordinator.map { coordinator in
+                {
+                  ProtectionAIReviewSupport.triggerReview(
+                    coordinator: coordinator,
+                    configActions: aiConfigActions,
+                    domain: .protectionMalware,
+                    items: [ProtectionAIReviewSupport.makeQuarantineInput(entry)],
+                    contextHint: "Quarantine vault decision: Restore vs Whitelist vs Destroy"
+                  )
+                }
+              },
               onRestore: {
                 Task { await store.restoreQuarantineEntry(entry, addToWhitelist: false) }
               },
@@ -168,6 +195,9 @@ struct QuarantineView: View {
 private struct QuarantineEntryCard: View {
   let entry: QuarantineEntry
   let isLocked: Bool
+  let aiVerdict: AIReviewVerdict?
+  let isAIReviewing: Bool
+  let onAIAnalyze: (() -> Void)?
   let onRestore: () -> Void
   let onRestoreWhitelist: () -> Void
   let onDestroy: () -> Void
@@ -191,6 +221,14 @@ private struct QuarantineEntryCard: View {
 
               StatusBadge(entry.severity.displayName, tint: severityTint)
               StatusBadge(L10n.tr("malware.quarantine.nonExecBadge"), tint: Theme.safeEmerald)
+              if let aiVerdict {
+                ProtectionAIVerdictBadge(
+                  verdict: aiVerdict,
+                  compact: true,
+                  isRefreshing: isAIReviewing,
+                  onRefresh: onAIAnalyze
+                )
+              }
             }
 
             Text(entry.originalPath)
@@ -225,6 +263,18 @@ private struct QuarantineEntryCard: View {
           .help(entry.sha256Hex)
 
           Spacer(minLength: 6)
+
+          if let onAIAnalyze {
+            AIReviewActionButton(
+              L10n.tr("ai.w2c.action.reviewShort"),
+              loadingTitle: AIReviewLabels.reviewingButton,
+              tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+              isLoading: isAIReviewing,
+              isCompact: true,
+              isDisabled: isLocked,
+              action: onAIAnalyze
+            )
+          }
 
           Button(L10n.tr("malware.quarantine.action.restore"), action: onRestore)
             .buttonStyle(MacButtonStyle(.secondary))

@@ -19,6 +19,9 @@ struct CloudFileListView: View {
   let onEvictSingle: (CloudStorageItem) -> Void
   let onDeleteSingle: (CloudStorageItem) -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+
   var body: some View {
     MacGroup(cornerRadius: 16, horizontalPadding: 14) {
       ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -67,6 +70,30 @@ struct CloudFileListView: View {
             color: Theme.ink
           )
           statusBadge(for: item, check: safetyCheck)
+          if let aiCoordinator,
+            let verdict = aiCoordinator.verdict(
+              for: CloudEmailAIReviewSupport.localCloudItemID(for: item),
+              in: .cloudAndEmail
+            )
+          {
+            CloudEmailAIVerdictBadge(
+              verdict: verdict,
+              compact: true,
+              isRefreshing: aiCoordinator.isReviewing(domain: .cloudAndEmail)
+            ) {
+              CloudEmailAIReviewSupport.triggerReview(
+                coordinator: aiCoordinator,
+                configActions: aiConfigActions,
+                items: [
+                  CloudEmailAIReviewSupport.makeLocalCloudItemInput(
+                    item,
+                    safetyCheck: safetyCheck
+                  )
+                ],
+                contextHint: "Single local cloud file Evict vs Delete review"
+              )
+            }
+          }
         }
 
         HStack(spacing: 6) {

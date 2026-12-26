@@ -134,6 +134,7 @@ struct CookieWhitelistSheet: View {
 /// 展示固定清理快照明细、不可撤销提示、白名单保留承诺与内联错误反馈的二次确认弹窗视图。
 struct PrivacyCleanConfirmSheet: View {
   @Bindable var store: PrivacyStore
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -255,6 +256,14 @@ struct PrivacyCleanConfirmSheet: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Theme.ink)
                 .lineLimit(1)
+              if let aiCoordinator,
+                let verdict = aiCoordinator.verdict(
+                  for: ProtectionAIReviewSupport.privacyFindingItemID(for: finding),
+                  in: .protectionPrivacy
+                )
+              {
+                ProtectionAIVerdictBadge(verdict: verdict, compact: true)
+              }
               Spacer()
               if finding.sizeBytes > 0 {
                 Text(ProtectionFormatting.formatBytes(finding.sizeBytes))

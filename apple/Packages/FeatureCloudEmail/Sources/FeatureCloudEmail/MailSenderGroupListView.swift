@@ -20,6 +20,8 @@ struct MailSenderGroupListView: View {
   let onTrashSingle: (MailScopedMessage) -> Void
 
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -104,6 +106,7 @@ struct MailSenderGroupListView: View {
             tint: tint,
             maxWidth: 88
           )
+          senderVerdictBadge(for: row)
         }
         HStack(spacing: 6) {
           TruncatedTooltipText(
@@ -215,6 +218,7 @@ struct MailSenderGroupListView: View {
               .fill(Theme.accentBlue)
               .frame(width: 6, height: 6)
           }
+          messageVerdictBadge(accountID: row.accountID, message: message)
         }
         HStack(spacing: 6) {
           Text(message.mailbox)
@@ -276,6 +280,65 @@ struct MailSenderGroupListView: View {
           onTrashSingle(scoped)
         }
         .disabled(isLocked)
+      }
+    }
+  }
+
+  /// 渲染发件人聚合分组行的 AI 结论弹窗徽章并支持单组刷新复核。
+  @ViewBuilder
+  private func senderVerdictBadge(for row: MailSenderGroupRowModel) -> some View {
+    if let aiCoordinator,
+      let verdict = aiCoordinator.verdict(
+        for: CloudEmailAIReviewSupport.mailSenderGroupItemID(for: row),
+        in: .cloudAndEmail
+      )
+    {
+      CloudEmailAIVerdictBadge(
+        verdict: verdict,
+        compact: true,
+        isRefreshing: aiCoordinator.isReviewing(domain: .cloudAndEmail)
+      ) {
+        CloudEmailAIReviewSupport.triggerReview(
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          items: [CloudEmailAIReviewSupport.makeMailSenderGroupInput(row)],
+          contextHint: "Single sender group metadata-only review"
+        )
+      }
+    }
+  }
+
+  /// 渲染单封邮件明细行的 AI 结论弹窗徽章并支持单封刷新复核。
+  @ViewBuilder
+  private func messageVerdictBadge(
+    accountID: String,
+    message: MailClassifiedMessage
+  ) -> some View {
+    if let aiCoordinator,
+      let verdict = aiCoordinator.verdict(
+        for: CloudEmailAIReviewSupport.mailMessageItemID(
+          accountID: accountID,
+          messageID: message.id
+        ),
+        in: .cloudAndEmail
+      )
+    {
+      CloudEmailAIVerdictBadge(
+        verdict: verdict,
+        compact: true,
+        isRefreshing: aiCoordinator.isReviewing(domain: .cloudAndEmail)
+      ) {
+        CloudEmailAIReviewSupport.triggerReview(
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          items: [
+            CloudEmailAIReviewSupport.makeMailMessageInput(
+              accountID: accountID,
+              message: message
+            )
+          ],
+          contextHint: "Single email metadata-only review"
+        )
       }
     }
   }

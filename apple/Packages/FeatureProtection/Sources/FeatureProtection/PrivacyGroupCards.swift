@@ -15,6 +15,8 @@ struct PrivacyBrowserGroupCard: View {
   let onToggleExpand: () -> Void
   let onToggleFinding: (PrivacyFinding) -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+
   var body: some View {
     GlassSurfaceCard(
       padding: 0,
@@ -70,6 +72,15 @@ struct PrivacyBrowserGroupCard: View {
                 tint: Theme.brewAmber,
                 maxWidth: 140
               )
+            }
+
+            if let aiCoordinator,
+              let groupVerdict = ProtectionAIReviewSupport.groupHighlightVerdict(
+                for: group.findings,
+                coordinator: aiCoordinator
+              )
+            {
+              ProtectionAIVerdictBadge(verdict: groupVerdict, compact: true)
             }
           }
 
@@ -186,6 +197,9 @@ struct PrivacyFindingRow: View {
   let isLocked: Bool
   let onToggle: () -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+
   var body: some View {
     let blockedByRunning = finding.browserRunning || !finding.isSelectable
     return HStack(spacing: 10) {
@@ -227,6 +241,27 @@ struct PrivacyFindingRow: View {
               tint: Theme.storeIndigo,
               maxWidth: 80
             )
+          }
+
+          if let aiCoordinator,
+            let verdict = aiCoordinator.verdict(
+              for: ProtectionAIReviewSupport.privacyFindingItemID(for: finding),
+              in: .protectionPrivacy
+            )
+          {
+            ProtectionAIVerdictBadge(
+              verdict: verdict,
+              compact: true,
+              isRefreshing: aiCoordinator.isReviewing(domain: .protectionPrivacy)
+            ) {
+              ProtectionAIReviewSupport.triggerReview(
+                coordinator: aiCoordinator,
+                configActions: aiConfigActions,
+                domain: .protectionPrivacy,
+                items: [ProtectionAIReviewSupport.makePrivacyFindingInput(finding)],
+                contextHint: "Single privacy trace clearing impact review"
+              )
+            }
           }
         }
 

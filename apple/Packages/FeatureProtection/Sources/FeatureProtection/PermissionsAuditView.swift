@@ -11,6 +11,8 @@ struct PermissionsAuditView: View {
   @Bindable var store: ProtectionStore
   @Environment(\.macLayout) private var layout
   @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     OhMyMacScrollView {
@@ -30,6 +32,16 @@ struct PermissionsAuditView: View {
         }
 
         controlsBar
+        if let aiCoordinator, store.report != nil {
+          ProtectionAIBatchBanner(
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            domain: .protectionPermissions,
+            itemIDs: store.filteredApplications.map(
+              ProtectionAIReviewSupport.permissionAppItemID(for:)
+            )
+          )
+        }
         auditContentSection
       }
       .padding(.vertical, 6)
@@ -197,6 +209,19 @@ struct PermissionsAuditView: View {
         .buttonStyle(MacButtonStyle(.link))
         .fixedSize()
       }
+
+      if let aiCoordinator, !store.filteredApplications.isEmpty {
+        AIReviewActionButton(
+          L10n.tr("ai.w2c.action.reviewShort"),
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: aiCoordinator.isReviewing(domain: .protectionPermissions),
+          isCompact: layout.narrow,
+          isDisabled: store.hasActiveOperations
+        ) {
+          triggerPermissionsReview(coordinator: aiCoordinator)
+        }
+      }
     }
   }
 
@@ -342,5 +367,20 @@ struct PermissionsAuditView: View {
     } else {
       store.openFullDiskAccessSettings()
     }
+  }
+
+  /// 对高危组合、未签名、残留孤立或当前筛选出的应用 TCC 权限发起批量 AI 审核。
+  private func triggerPermissionsReview(coordinator: AIReviewCoordinator) {
+    let targetApps = ProtectionAIReviewSupport.prioritizedPermissionApps(
+      from: store.filteredApplications
+    )
+    let inputs = targetApps.map(ProtectionAIReviewSupport.makePermissionAppInput(_:))
+    ProtectionAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      domain: .protectionPermissions,
+      items: inputs,
+      contextHint: "Audit macOS TCC privacy grants for high-risk combos, unsigned apps, and orphans"
+    )
   }
 }

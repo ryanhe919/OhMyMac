@@ -6,10 +6,48 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 提供第三方云盘直连模式下的顶部工具栏右侧配置与全部扫描按钮。
+struct RemoteCloudToolbarTrailing: View {
+  @Bindable var store: RemoteCloudStore
+  @Environment(\.macLayout) private var layout
+
+  var body: some View {
+    HStack(spacing: 8) {
+      GlassBubbleButton(
+        layout.narrow ? nil : L10n.tr("cloud.direct.action.configureBYO"),
+        systemImage: "key.horizontal.fill",
+        tooltip: L10n.tr("cloud.direct.action.configureBYO"),
+        isDisabled: store.isMutationLocked
+      ) {
+        store.openOAuthSetup(for: store.providerFilter.provider ?? .googleDrive)
+      }
+      .fixedSize()
+
+      if !store.connectedAccounts.isEmpty {
+        GlassBubbleButton(
+          layout.narrow ? nil : L10n.tr("cloud.direct.action.scanAll"),
+          systemImage: "arrow.clockwise",
+          tooltip: L10n.tr("cloud.direct.action.scanAll"),
+          tint: Theme.accentBlue,
+          isProminent: !store.hasAnyReport,
+          isSpinning: store.isScanning,
+          isDisabled: store.isMutationLocked || store.isScanning
+        ) {
+          Task { await store.scanAllConnectedProviders() }
+        }
+        .fixedSize()
+      }
+    }
+  }
+}
+
 /// 呈现 Google Drive、OneDrive 与 Dropbox 直连账号配额、四维指标与可逆回收站清理工作区。
 public struct RemoteCloudDirectView: View {
   @Bindable var store: RemoteCloudStore
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+  @State private var hasTriggeredAIReview = false
 
   /// 初始化第三方云盘 OAuth 2.0 直连清理工作区视图。
   public init(store: RemoteCloudStore) {
@@ -61,6 +99,28 @@ public struct RemoteCloudDirectView: View {
         } else {
           summaryMetricsGrid
           controlsBar
+          if let aiCoordinator, store.selectedTab != .cloudTrash, store.hasAnyReport {
+            CloudEmailAIBatchBanner(
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              itemIDs: CloudEmailAIReviewSupport.remoteVisibleItemIDs(
+                tab: store.selectedTab,
+                largeFiles: store.filteredLargeFiles,
+                staleFiles: store.filteredStaleFiles,
+                duplicateGroups: store.filteredDuplicateGroups
+              ),
+              hasTriggeredReview: hasTriggeredAIReview,
+              applySafeTitle: AIReviewLabels.selectSafeItemsButton,
+              onApplySafe: store.isMutationLocked
+                ? nil
+                : {
+                  CloudEmailAIReviewSupport.applyAISafeRemoteSelection(
+                    to: store,
+                    coordinator: aiCoordinator
+                  )
+                }
+            )
+          }
           findingsSection
         }
       }
@@ -315,6 +375,20 @@ public struct RemoteCloudDirectView: View {
         .fixedSize()
       }
 
+      if let aiCoordinator, store.selectedTab != .cloudTrash, !isCurrentTabEmpty {
+        AIReviewActionButton(
+          L10n.tr("ai.w2c.action.reviewShort"),
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: hasTriggeredAIReview && aiCoordinator.isReviewing(domain: .cloudAndEmail),
+          isCompact: layout.narrow,
+          isDisabled: store.isMutationLocked || aiCoordinator.isReviewing(domain: .cloudAndEmail)
+        ) {
+          hasTriggeredAIReview = true
+          triggerRemoteAIReview(coordinator: aiCoordinator)
+        }
+      }
+
       Spacer(minLength: 6)
 
       GlassBubbleButton(
@@ -438,5 +512,22 @@ public struct RemoteCloudDirectView: View {
         .buttonStyle(MacButtonStyle(.link))
       }
     }
+  }
+
+  /// 对当前云端直连标签页可见文件或重复分组批量发起纯元数据 AI 审核。
+  private func triggerRemoteAIReview(coordinator: AIReviewCoordinator) {
+    let inputs = CloudEmailAIReviewSupport.makeRemoteBatchInputs(
+      tab: store.selectedTab,
+      largeFiles: store.filteredLargeFiles,
+      staleFiles: store.filteredStaleFiles,
+      duplicateGroups: store.filteredDuplicateGroups
+    )
+    CloudEmailAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      items: inputs,
+      contextHint:
+        "Remote cloud triage: never recommend removing primary index-0 copy; flag name_and_size duplicates"
+    )
   }
 }

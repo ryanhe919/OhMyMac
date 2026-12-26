@@ -2911,3 +2911,11 @@
 "ai.mock.uncertain.rationale" = "出于保守安全原则，未明来源条目不会被自动标记为可安全清理。";
 "ai.mock.uncertain.action" = "请在 Finder 中查看详情后再自行决定。";
 "ai.mock.batchSummary" = "本次共复核 %lld 项：可安全处理 %lld 项，建议保留 %lld 项，可疑预警 %lld 项。";
+
+/* Wave 2C: AI Protection/Performance/SpaceLens/CloudEmail */
+"ai.w2c.action.reviewShort" = "AI 审核";
+"ai.w2c.action.analyze" = "AI 分析";
+"ai.w2c.action.identifyItem" = "AI 识别此项";
+"ai.w2c.action.reviewQueue" = "AI 审核清单";
+"ai.w2c.action.preShredCheck" = "AI 粉碎前复核";
+"ai.w2c.notice.queueWarning" = "AI 提醒：清单中含 %lld 项建议保留或可疑项，移入废纸篓前请仔细核对。";
