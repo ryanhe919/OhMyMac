@@ -1,0 +1,318 @@
+// 提供应用自更新暂存包身份校验、防降级校验、代码签名核验与磁盘映像解析辅助逻辑。
+
+import Darwin
+import Foundation
+
+extension MacOSAppUpdateInstaller {
+  /// 封装系统子进程执行的退出码、标准输出与标准错误快照。
+  struct CommandResult: Sendable {
+    let exitCode: Int32
+    let stdout: String
+    let stderr: String
+  }
+
+  /// 记录应用包的代码签名存在状态与开发者团队标识。
+  struct SignatureSummary: Sendable {
+    let isSigned: Bool
+    let teamID: String?
+  }
+
+  /// 校验暂存新版应用包的结构完整性、包标识、防降级版本号与代码签名策略。
+  func validateStagedAppBundle(
+    _ stagedAppURL: URL,
+    request: AppUpdatePrepareRequest
+  ) throws {
+    guard !Self.isSymbolicLink(atPath: stagedAppURL.path) else {
+      throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.symlinkStagedApp"))
+    }
+
+    let bundleID = Self.readInfoPlistString(at: stagedAppURL, key: "CFBundleIdentifier")
+    guard let bundleID,
+      bundleID.caseInsensitiveCompare(request.expectedBundleID) == .orderedSame
+    else {
+      throw AppUpdateError.installIntegrityFailed(
+        L10n.tr("updater.error.bundleIdMismatch", request.expectedBundleID, bundleID ?? "nil")
+      )
+    }
+
+    try validateStagedExecutable(at: stagedAppURL)
+    try validateStagedVersion(at: stagedAppURL, request: request)
+    try validateStagedCodeSignature(at: stagedAppURL, request: request)
+  }
+
+  /// 校验待安装应用包位于私有暂存目录内部且不存在符号链接逃逸。
+  func validateStagedContainment(prepared: PreparedAppUpdate) throws {
+    let fm = FileManager.default
+    let stagedPath = prepared.stagedAppURL.path
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: stagedPath, isDirectory: &isDir), isDir.boolValue,
+      !Self.isSymbolicLink(atPath: stagedPath)
+    else {
+      throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.stagedMissing"))
+    }
+    let resolvedRoot = prepared.stagingDirectoryURL.resolvingSymlinksInPath().path
+    let resolvedStaged = prepared.stagedAppURL.resolvingSymlinksInPath().path
+    guard resolvedRoot != "/", resolvedStaged.hasPrefix(resolvedRoot + "/") else {
+      throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.stagedEscape"))
+    }
+  }
+
+  /// 校验暂存应用包声明的主可执行文件真实存在且位于包目录内部。
+  private func validateStagedExecutable(at stagedAppURL: URL) throws {
+    guard let executableName = Self.readInfoPlistString(at: stagedAppURL, key: "CFBundleExecutable")
+    else {
+      throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.executableMissing"))
+    }
+    let executableURL =
+      stagedAppURL
+      .appendingPathComponent("Contents/MacOS", isDirectory: true)
+      .appendingPathComponent(executableName)
+    let resolvedApp = stagedAppURL.resolvingSymlinksInPath().path
+    let resolvedExec = executableURL.resolvingSymlinksInPath().path
+    guard FileManager.default.isExecutableFile(atPath: executableURL.path),
+      resolvedExec.hasPrefix(resolvedApp + "/")
+    else {
+      throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.executableMissing"))
+    }
+  }
+
+  /// 校验暂存应用包的语义化版本号既不低于当前版本也与目标发布版本一致。
+  private func validateStagedVersion(
+    at stagedAppURL: URL,
+    request: AppUpdatePrepareRequest
+  ) throws {
+    guard
+      let rawVersion = Self.readInfoPlistString(
+        at: stagedAppURL, key: "CFBundleShortVersionString"),
+      let stagedVersion = SemanticVersion(rawVersion)
+    else {
+      throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.versionInvalid"))
+    }
+    if stagedVersion < request.currentVersion {
+      throw AppUpdateError.installIntegrityFailed(
+        L10n.tr(
+          "updater.error.downgradeBlocked",
+          stagedVersion.description,
+          request.currentVersion.description
+        )
+      )
+    }
+    if stagedVersion != request.release.version {
+      throw AppUpdateError.installIntegrityFailed(
+        L10n.tr(
+          "updater.error.versionMismatch",
+          stagedVersion.description,
+          request.release.version.description
+        )
+      )
+    }
+  }
+
+  /// 按当前应用签名模式校验新版应用的代码签名有效性、团队一致性及摘要约束。
+  private func validateStagedCodeSignature(
+    at stagedAppURL: URL,
+    request: AppUpdatePrepareRequest
+  ) throws {
+    guard verifyCodeSignature else { return }
+
+    let verify = Self.runCommand(
+      "/usr/bin/codesign",
+      arguments: ["--verify", "--strict", stagedAppURL.path]
+    )
+    guard verify.exitCode == 0 else {
+      throw AppUpdateError.installIntegrityFailed(
+        L10n.tr(
+          "updater.error.signatureInvalid",
+          verify.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+      )
+    }
+
+    let currentSig = Self.inspectCodeSignature(at: request.targetAppURL)
+    let stagedSig = Self.inspectCodeSignature(at: stagedAppURL)
+    if let expectedTeam = currentSig.teamID, !expectedTeam.isEmpty {
+      guard stagedSig.teamID == expectedTeam else {
+        throw AppUpdateError.installIntegrityFailed(
+          L10n.tr("updater.error.teamIdMismatch", expectedTeam, stagedSig.teamID ?? "none")
+        )
+      }
+      return
+    }
+    if requireVerifiedChecksumForAdHoc && !request.sha256Verified {
+      throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.sha256Required"))
+    }
+  }
+
+  /// 检查应用包是否具备有效代码签名并提取开发者团队标识。
+  static func inspectCodeSignature(at appURL: URL) -> SignatureSummary {
+    guard FileManager.default.fileExists(atPath: appURL.path) else {
+      return SignatureSummary(isSigned: false, teamID: nil)
+    }
+    let res = runCommand("/usr/bin/codesign", arguments: ["-dvv", appURL.path])
+    guard res.exitCode == 0 else {
+      return SignatureSummary(isSigned: false, teamID: nil)
+    }
+    let combined = res.stderr + "\n" + res.stdout
+    for line in combined.split(whereSeparator: \.isNewline) {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.hasPrefix("TeamIdentifier=") {
+        let value = String(trimmed.dropFirst("TeamIdentifier=".count))
+          .trimmingCharacters(in: .whitespaces)
+        if !value.isEmpty && value.lowercased() != "not set" {
+          return SignatureSummary(isSigned: true, teamID: value)
+        }
+        break
+      }
+    }
+    return SignatureSummary(isSigned: true, teamID: nil)
+  }
+
+  /// 从磁盘映像挂载输出的属性列表文本中提取全部挂载点路径。
+  static func parseDMGMountPoints(from stdout: String) -> [String] {
+    let plistText = stdout.range(of: "<?xml").map { String(stdout[$0.lowerBound...]) } ?? stdout
+    guard let data = plistText.data(using: .utf8),
+      let plist = try? PropertyListSerialization.propertyList(from: data, format: nil)
+        as? [String: Any],
+      let entities = plist["system-entities"] as? [[String: Any]]
+    else {
+      return []
+    }
+    return entities.compactMap { $0["mount-point"] as? String }
+  }
+
+  /// 强制卸载全部已解析挂载点及私有挂载根目录下的残留卷。
+  static func detachDMGMountPoints(_ mountPoints: [String], mountRoot: URL) {
+    var targets = Set(mountPoints)
+    if let children = try? FileManager.default.contentsOfDirectory(atPath: mountRoot.path) {
+      for child in children {
+        targets.insert(mountRoot.appendingPathComponent(child).path)
+      }
+    }
+    for mountPoint in targets {
+      _ = runCommand("/usr/bin/hdiutil", arguments: ["detach", "-force", mountPoint])
+    }
+  }
+
+  /// 在挂载目录内按包名和包标识优先级安全查找候选应用包。
+  static func findCandidateAppBundle(in root: URL, expectedBundleID: String) -> URL? {
+    let canonicalRoot = root.resolvingSymlinksInPath().path
+    var candidates: [URL] = []
+    collectCandidateApps(in: root, canonicalRoot: canonicalRoot, depth: 0, into: &candidates)
+    guard !candidates.isEmpty else { return nil }
+
+    if let matchedID = candidates.first(where: {
+      readInfoPlistString(at: $0, key: "CFBundleIdentifier")?.caseInsensitiveCompare(
+        expectedBundleID
+      ) == .orderedSame
+    }) {
+      return matchedID
+    }
+    if let exactName = candidates.first(where: {
+      $0.lastPathComponent.caseInsensitiveCompare(preferredAppName) == .orderedSame
+    }) {
+      return exactName
+    }
+    return candidates.first
+  }
+
+  /// 递归扫描挂载目录树并跳过符号链接或越界路径收集候选应用包。
+  private static func collectCandidateApps(
+    in dir: URL,
+    canonicalRoot: String,
+    depth: Int,
+    into candidates: inout [URL]
+  ) {
+    guard depth <= maxScanDepth,
+      let entries = try? FileManager.default.contentsOfDirectory(
+        at: dir,
+        includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+        options: [.skipsHiddenFiles]
+      )
+    else {
+      return
+    }
+    for entry in entries {
+      if entry.lastPathComponent == "__MACOSX" { continue }
+      let vals = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      if vals?.isSymbolicLink == true { continue }
+      let resolved = entry.resolvingSymlinksInPath().path
+      guard resolved == canonicalRoot || resolved.hasPrefix(canonicalRoot + "/") else { continue }
+      if entry.pathExtension.lowercased() == "app" {
+        candidates.append(entry)
+      } else if depth < maxScanDepth, vals?.isDirectory == true, entry.pathExtension.isEmpty {
+        collectCandidateApps(
+          in: entry,
+          canonicalRoot: canonicalRoot,
+          depth: depth + 1,
+          into: &candidates
+        )
+      }
+    }
+  }
+
+  /// 读取应用包元数据属性列表中指定键对应的非空字符串值。
+  static func readInfoPlistString(at appURL: URL, key: String) -> String? {
+    let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+    guard let data = try? Data(contentsOf: plistURL),
+      let dict = try? PropertyListSerialization.propertyList(from: data, format: nil)
+        as? [String: Any],
+      let value = dict[key] as? String
+    else {
+      return nil
+    }
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+  }
+
+  /// 判断指定文件系统路径条目本身是否为符号链接。
+  static func isSymbolicLink(atPath path: String) -> Bool {
+    var statBuf = stat()
+    guard Darwin.lstat(path, &statBuf) == 0 else { return false }
+    return (statBuf.st_mode & S_IFMT) == S_IFLNK
+  }
+
+  /// 判断指定路径所在挂载文件系统是否处于只读状态。
+  static func isReadOnlyFilesystem(atPath path: String) -> Bool {
+    let url = URL(fileURLWithPath: path)
+    return (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true
+  }
+
+  /// 同步运行受控系统可执行文件并安全读取标准输出与错误输出。
+  static func runCommand(_ executable: String, arguments: [String]) -> CommandResult {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: executable)
+    proc.arguments = arguments
+    let stdoutPipe = Pipe()
+    let stderrPipe = Pipe()
+    proc.standardInput = FileHandle.nullDevice
+    proc.standardOutput = stdoutPipe
+    proc.standardError = stderrPipe
+    do {
+      try proc.run()
+    } catch {
+      return CommandResult(exitCode: -1, stdout: "", stderr: error.localizedDescription)
+    }
+
+    let group = DispatchGroup()
+    nonisolated(unsafe) var outData = Data()
+    nonisolated(unsafe) var errData = Data()
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+      outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+      group.leave()
+    }
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+      errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+      group.leave()
+    }
+    proc.waitUntilExit()
+    group.wait()
+
+    return CommandResult(
+      exitCode: proc.terminationStatus,
+      stdout: String(decoding: outData, as: UTF8.self),
+      stderr: String(decoding: errData, as: UTF8.self)
+    )
+  }
+}

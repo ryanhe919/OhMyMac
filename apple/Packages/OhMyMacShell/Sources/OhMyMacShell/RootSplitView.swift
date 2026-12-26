@@ -23,6 +23,9 @@ public struct RootSplitView: View {
   public static let openUpdateSheetNotification = Notification.Name(  // 请求展示应用更新面板的通知名称
     "dev.ohmymac.openUpdateSheetRequested"
   )
+  public static let installReadyUpdateNotification = Notification.Name(  // 请求自动关闭替换并重启就绪更新的通知名称
+    "dev.ohmymac.installReadyUpdateRequested"
+  )
   public static let openScreenCleaningNotification = Notification.Name(  // 请求展示屏幕清洁模式启动面板的通知名称
     "dev.ohmymac.openScreenCleaningRequested"
   )
@@ -153,6 +156,7 @@ public struct RootSplitView: View {
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
               ? updateManager.availableRelease?.tagName
               : nil,
+            isAppUpdateReady: updateManager.isReadyToInstall,
             isScreenCleaningActive: screenCleaningCoordinator.isActive,
             onNavigateTarget: { target in
               navigate(toTargetSection: target)
@@ -332,7 +336,10 @@ public struct RootSplitView: View {
       )
     }
     .sheet(isPresented: $isShowingUpdateSheet) {
-      AppUpdateSheetView(updateManager: updateManager) {
+      AppUpdateSheetView(
+        updateManager: updateManager,
+        hasActiveOperations: hasActiveOperations
+      ) {
         isShowingUpdateSheet = false
       }
       .frame(width: 560, height: 470)
@@ -342,6 +349,11 @@ public struct RootSplitView: View {
         isShowingScreenCleaningSheet = false
       }
     }
+    .onChange(of: updateManager.isReadyToInstall) { wasReady, isReady in
+      if !wasReady && isReady {
+        isShowingUpdateSheet = true
+      }
+    }
     .onReceive(NotificationCenter.default.publisher(for: Self.checkForUpdatesNotification)) { _ in
       isShowingUpdateSheet = true
       Task {
@@ -349,7 +361,16 @@ public struct RootSplitView: View {
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.openUpdateSheetNotification)) { _ in
+      _ = updateManager.consumePendingSheetAction()
       isShowingUpdateSheet = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: Self.installReadyUpdateNotification)) {
+      _ in
+      _ = updateManager.consumePendingSheetAction()
+      isShowingUpdateSheet = true
+      if !hasActiveOperations && updateManager.canAutoInstallReadyUpdate {
+        Task { _ = await updateManager.installPreparedUpdateAndRestart() }
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.openScreenCleaningNotification)) {
       _ in
@@ -371,6 +392,14 @@ public struct RootSplitView: View {
       if menuBarPreferences?.consumePendingScreenCleaningSheet() == true {
         _ = screenCleaningCoordinator.refreshEnvironment()
         isShowingScreenCleaningSheet = true
+      }
+      if let pendingUpdateAction = updateManager.consumePendingSheetAction() {
+        isShowingUpdateSheet = true
+        if pendingUpdateAction == .installAndRestart
+          && !hasActiveOperations && updateManager.canAutoInstallReadyUpdate
+        {
+          Task { _ = await updateManager.installPreparedUpdateAndRestart() }
+        }
       }
     }
   }

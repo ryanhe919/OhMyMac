@@ -366,7 +366,7 @@ public struct MacSettingsView: View {
             }
           }
           .buttonStyle(MacButtonStyle(.secondary))
-          .disabled(updateManager.isChecking || updateManager.isDownloadingOrVerifying)
+          .disabled(updateManager.isBusy)
         }
         .padding(.vertical, 10)
       }
@@ -419,8 +419,14 @@ public struct MacSettingsView: View {
     case .verifying:
       Text(L10n.tr("settings.badge.verifying"))
         .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.accentBlue)
+    case .preparingInstall:
+      Text(L10n.tr("settings.badge.preparing"))
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.accentBlue)
     case .readyToInstall:
       Text(L10n.tr("settings.badge.ready"))
+        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.safeEmerald)
+    case .installing:
+      Text(L10n.tr("settings.badge.installing"))
         .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.safeEmerald)
     case .failed:
       Text(L10n.tr("settings.badge.failed"))
