@@ -14,6 +14,8 @@ struct ExtensionItemRow: View {
   let onReveal: () -> Void
   let onRequestRemove: () -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+
   var body: some View {
     GlassSurfaceCard(padding: 11, cornerRadius: 13) {
       HStack(spacing: 12) {
@@ -75,6 +77,10 @@ struct ExtensionItemRow: View {
         tint: scopeTint,
         maxWidth: 120
       )
+
+      if let verdict = aiCoordinator?.verdict(for: item.id, in: .softwareExtensions) {
+        SoftwareVerdictPopoverBadgeView(verdict: verdict, compact: true)
+      }
     }
   }
 
@@ -185,6 +191,8 @@ struct ExtensionRemovalConfirmationSheet: View {
   let onConfirm: () -> Void
   let onCancel: () -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       HStack(spacing: 12) {
@@ -218,6 +226,18 @@ struct ExtensionRemovalConfirmationSheet: View {
             monospaced: true
           )
         }
+      }
+
+      if let verdict = aiCoordinator?.verdict(for: request.item.id, in: .softwareExtensions) {
+        AIReviewDetailCard(
+          tone: SoftwareAIReviewSupport.tone(for: verdict.verdict),
+          verdictLabel: verdict.verdict.displayName,
+          confidence: verdict.confidence,
+          providerCaption: SoftwareAIReviewSupport.providerCaption(for: verdict),
+          summary: verdict.summary,
+          rationale: verdict.rationale,
+          suggestedAction: verdict.suggestedAction
+        )
       }
 
       HStack {

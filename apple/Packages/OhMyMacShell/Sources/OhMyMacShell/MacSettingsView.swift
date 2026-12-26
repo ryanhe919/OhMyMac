@@ -21,10 +21,12 @@ public struct MacSettingsView: View {
   @State private var privilegedHelperManager: PrivilegedHelperManager
   @State private var realtimeCoordinator: RealtimeProtectionCoordinator?
   @State private var daemonCoordinator: BackgroundDaemonCoordinator?
+  @State private var aiReviewCoordinator: AIReviewCoordinator
   private let engine: (any OhMyMacEngineProtocol)?
   private let health: CoreHealthInfo?
   private let hasActiveOperations: @MainActor () -> Bool
   private let onOpenUpdateSheet: (() -> Void)?
+  private let onOpenAIConfig: (() -> Void)?
 
   /// 初始化应用偏好设置视图。
   public init(
@@ -38,6 +40,8 @@ public struct MacSettingsView: View {
     privilegedHelperManager: PrivilegedHelperManager? = nil,
     realtimeCoordinator: RealtimeProtectionCoordinator? = nil,
     daemonCoordinator: BackgroundDaemonCoordinator? = nil,
+    aiReviewCoordinator: AIReviewCoordinator? = nil,
+    onOpenAIConfig: (() -> Void)? = nil,
     onOpenUpdateSheet: (() -> Void)? = nil
   ) {
     self.engine = engine
@@ -47,6 +51,11 @@ public struct MacSettingsView: View {
     _daemonCoordinator = State(
       initialValue: daemonCoordinator ?? engine.map { BackgroundDaemonCoordinator(engine: $0) }
     )
+    let resolvedAICoordinator =
+      aiReviewCoordinator
+      ?? (engine is RustOhMyMacEngine
+        ? AIReviewCoordinator.makeLive() : AIReviewCoordinator.makeMock())
+    _aiReviewCoordinator = State(initialValue: resolvedAICoordinator)
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
     _localization = State(initialValue: localization)
@@ -56,6 +65,7 @@ public struct MacSettingsView: View {
     )
     self.health = health ?? engine?.health()
     self.hasActiveOperations = hasActiveOperations
+    self.onOpenAIConfig = onOpenAIConfig
     self.onOpenUpdateSheet = onOpenUpdateSheet
   }
 
@@ -97,6 +107,10 @@ public struct MacSettingsView: View {
           .padding(.top, 4)
 
           generalSection
+          SettingsAIReviewSection(
+            coordinator: aiReviewCoordinator,
+            onOpenAIConfig: onOpenAIConfig
+          )
           SettingsMenuBarSection(preferences: menuBarPreferences)
           updateSection
           permissionSection

@@ -7,6 +7,13 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
+/// 描述侧边栏导航行右侧展示的徽章或状态圆点指示样式。
+private enum SidebarRowIndicator {
+  case none
+  case badge(text: String, prominent: Bool)
+  case statusDot(Color)
+}
+
 /// 主窗口左侧导航栏，展示核心养护与系统工具分组、通知铃铛、助手入口及底部状态操作。
 struct MacSidebarView: View {
   @Binding var selected: AppSection
@@ -18,6 +25,7 @@ struct MacSidebarView: View {
   let cloudBadgeText: String?
   let performanceBadgeCount: Int
   let protectionBadgeCount: Int
+  let isAIConfigured: Bool
   let availableAppUpdateTag: String?
   let isAppUpdateReady: Bool
   let isScreenCleaningActive: Bool
@@ -180,8 +188,7 @@ struct MacSidebarView: View {
               : "arrow.down.circle.fill",
             active: false,
             hover: appUpdateHover,
-            badge: availableAppUpdateTag,
-            prominentBadge: true
+            indicator: .badge(text: availableAppUpdateTag, prominent: true)
           )
         }
         .onHover { appUpdateHover = $0 }
@@ -227,7 +234,7 @@ struct MacSidebarView: View {
   /// 构建单个侧边栏工作区导航按钮并配置徽章与选中态动画。
   private func sectionButton(for section: AppSection) -> some View {
     let active = selected == section
-    let badge = badgeText(for: section)
+    let indicator = rowIndicator(for: section)
     return Button {
       if section == .diagnostics { refreshHealth() }
       if section == .myActivity { smartCareStore.refreshActivities() }
@@ -244,41 +251,46 @@ struct MacSidebarView: View {
         section.systemImage,
         active: active,
         hover: hovered == section,
-        badge: badge.text,
-        prominentBadge: badge.prominent
+        indicator: indicator
       )
     }
     .accessibilityAddTraits(active ? .isSelected : [])
     .onHover { hovered = $0 ? section : (hovered == section ? nil : hovered) }
   }
 
-  /// 根据目标分区当前业务状态解析侧边栏右侧徽章文本与强调级别。
-  private func badgeText(for section: AppSection) -> (text: String?, prominent: Bool) {
+  /// 根据目标分区当前业务状态解析侧边栏右侧徽章文本或状态圆点样式。
+  private func rowIndicator(for section: AppSection) -> SidebarRowIndicator {
     switch section {
     case .smartCare:
       if smartCareStore.report != nil {
-        return ("\(smartCareStore.healthScore.score)", false)
+        return .badge(text: "\(smartCareStore.healthScore.score)", prominent: false)
       }
-      return (nil, false)
+      return .none
     case .deepCleanup:
-      return (cleanupBadgeText, false)
+      return cleanupBadgeText.map { .badge(text: $0, prominent: false) } ?? .none
     case .protection:
-      return (protectionBadgeCount > 0 ? "\(protectionBadgeCount)" : nil, false)
+      return protectionBadgeCount > 0
+        ? .badge(text: "\(protectionBadgeCount)", prominent: false) : .none
     case .clutter:
-      return (clutterBadgeText, false)
+      return clutterBadgeText.map { .badge(text: $0, prominent: false) } ?? .none
     case .spaceLens:
-      return (spaceLensQueueCount > 0 ? "\(spaceLensQueueCount)" : nil, true)
+      return spaceLensQueueCount > 0
+        ? .badge(text: "\(spaceLensQueueCount)", prominent: true) : .none
     case .cloudCleanup:
-      return (cloudBadgeText, false)
+      return cloudBadgeText.map { .badge(text: $0, prominent: false) } ?? .none
     case .performance:
-      return (performanceBadgeCount > 0 ? "\(performanceBadgeCount)" : nil, false)
+      return performanceBadgeCount > 0
+        ? .badge(text: "\(performanceBadgeCount)", prominent: false) : .none
     case .software:
-      return (updateBadgeCount > 0 ? "\(updateBadgeCount)" : nil, true)
+      return updateBadgeCount > 0
+        ? .badge(text: "\(updateBadgeCount)", prominent: true) : .none
     case .myActivity:
       let count = smartCareStore.activitySummary.totalEvents
-      return (count > 0 ? "\(count)" : nil, false)
+      return count > 0 ? .badge(text: "\(count)", prominent: false) : .none
+    case .aiAssistant:
+      return .statusDot(isAIConfigured ? Theme.safeEmerald : Theme.brewAmber)
     case .diagnostics:
-      return (nil, false)
+      return .none
     }
   }
 
@@ -289,8 +301,7 @@ struct MacSidebarView: View {
     _ symbol: String,
     active: Bool,
     hover: Bool,
-    badge: String? = nil,
-    prominentBadge: Bool = true
+    indicator: SidebarRowIndicator = .none
   ) -> some View {
     let content = HStack(spacing: layout.narrow ? 6 : 8) {
       Image(systemName: symbol).font(.system(size: layout.narrow ? 14 : 15, weight: .medium))
@@ -304,7 +315,10 @@ struct MacSidebarView: View {
         .minimumScaleFactor(0.8)
         .truncationMode(.tail)
         .layoutPriority(1)
-      if let badge {
+      switch indicator {
+      case .none:
+        EmptyView()
+      case .badge(let badge, let prominentBadge):
         Spacer(minLength: 2)
         Text(badge)
           .font(.system(size: layout.narrow ? 10 : 10.5, weight: .semibold).monospacedDigit())
@@ -314,6 +328,13 @@ struct MacSidebarView: View {
           .padding(.horizontal, layout.narrow ? 5 : 6)
           .frame(height: 18)
           .background(prominentBadge ? Theme.primaryButton : Theme.line, in: Capsule())
+      case .statusDot(let color):
+        Spacer(minLength: 2)
+        Circle()
+          .fill(color)
+          .frame(width: 6, height: 6)
+          .padding(.trailing, 3)
+          .accessibilityHidden(true)
       }
     }
     .padding(.horizontal, layout.narrow ? 7 : 9)

@@ -16,6 +16,9 @@ struct MaintenanceTaskRowView: View {
   @Binding var selectedVolumePath: String
   let onToggle: () -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       mainRow
@@ -72,6 +75,26 @@ struct MaintenanceTaskRowView: View {
               systemImage: "lock.shield",
               tint: Theme.brewAmber
             )
+          }
+
+          if let aiCoordinator,
+            let verdict = aiCoordinator.verdict(
+              for: PerformanceAIReviewSupport.maintenanceTaskItemID(for: descriptor),
+              in: .performanceStartupAndProcesses
+            )
+          {
+            PerformanceAIVerdictBadge(
+              verdict: verdict,
+              compact: true,
+              isRefreshing: aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses)
+            ) {
+              PerformanceAIReviewSupport.triggerReview(
+                coordinator: aiCoordinator,
+                configActions: aiConfigActions,
+                items: [PerformanceAIReviewSupport.makeMaintenanceTaskInput(descriptor)],
+                contextHint: "Single macOS maintenance routine risk review"
+              )
+            }
           }
 
           Spacer(minLength: 4)

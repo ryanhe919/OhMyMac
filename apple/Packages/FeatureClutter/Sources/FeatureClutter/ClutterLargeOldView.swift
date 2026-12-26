@@ -9,6 +9,10 @@ private typealias Theme = OhMyMacTheme
 /// 呈现支持体积、未活跃时间与文件类型多维筛选及快速预览的大旧文件视图。
 struct ClutterLargeOldView: View {
   @Bindable var store: ClutterStore
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -23,12 +27,39 @@ struct ClutterLargeOldView: View {
           tint: Theme.brewAmber
         )
       } else {
-        ClutterSelectionBar(
-          countText: L10n.tr("clutter.metric.itemsUnit", items.count),
-          isDisabled: store.isTrashing,
-          onSelectSafe: { store.selectSafeInCurrentTab() },
-          onClearSelection: { store.clearSelectionInCurrentTab() }
-        )
+        HStack(spacing: 8) {
+          ClutterSelectionBar(
+            countText: L10n.tr("clutter.metric.itemsUnit", items.count),
+            isDisabled: store.isTrashing,
+            onSelectSafe: { store.selectSafeInCurrentTab() },
+            onClearSelection: { store.clearSelectionInCurrentTab() }
+          )
+          if let aiCoordinator {
+            AIReviewActionButton(
+              AIReviewLabels.reviewButton,
+              loadingTitle: AIReviewLabels.reviewingButton,
+              tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+              isLoading: aiCoordinator.isReviewing(domain: .clutterFiles),
+              isCompact: true,
+              isDisabled: items.isEmpty || store.isTrashing
+            ) {
+              triggerAIReview(items: items, coordinator: aiCoordinator)
+            }
+          }
+        }
+
+        if let aiCoordinator {
+          ClutterAIBatchBannerView(
+            domain: .clutterFiles,
+            itemIDs: items.map(\.id),
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            pendingReviewCount: pendingAIReviewCount,
+            showUnconfiguredNotice: $showAIUnconfiguredNotice
+          ) { safeIDs in
+            store.applyAISafeCleanupSelection(items: items, safeIDs: safeIDs)
+          }
+        }
 
         GlassSurfaceCard(padding: 0, cornerRadius: 16) {
           LazyVStack(spacing: 0) {
@@ -183,6 +214,9 @@ struct ClutterLargeOldView: View {
               tint: Theme.brewAmber
             )
           }
+          if let verdict = aiCoordinator?.verdict(for: item.id, in: .clutterFiles) {
+            ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
+          }
         }
 
         TruncatedTooltipText(
@@ -206,5 +240,25 @@ struct ClutterLargeOldView: View {
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
     .background(selected ? Theme.selection.opacity(0.35) : Color.clear)
+  }
+
+  /// 对当前筛选的大旧文件列表发起纯元数据 AI 审核。
+  private func triggerAIReview(items: [CleanupItem], coordinator: AIReviewCoordinator) {
+    guard !items.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = items.count
+    let inputs = items.map(ClutterAIReviewSupport.makeCleanupItemInput(from:))
+    Task {
+      await coordinator.review(domain: .clutterFiles, items: inputs)
+      pendingAIReviewCount = 0
+    }
   }
 }

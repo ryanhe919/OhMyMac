@@ -9,7 +9,11 @@ private typealias Theme = OhMyMacTheme
 /// 承载相似图片混合检测引擎全部展示、对比与安全移入废纸篓勾选交互的主子视图。
 struct ClutterSimilarImagesView: View {
   @Bindable var store: ClutterStore
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -53,6 +57,19 @@ struct ClutterSimilarImagesView: View {
             onSelectSafe: { store.selectAllRedundantSimilarPhotos() },
             onClearSelection: { store.clearSimilarPhotoSelection() }
           )
+
+          if let aiCoordinator {
+            ClutterAIBatchBannerView(
+              domain: .clutterSimilarImages,
+              itemIDs: groups.flatMap { $0.photos.map(\.id) },
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              pendingReviewCount: pendingAIReviewCount,
+              showUnconfiguredNotice: $showAIUnconfiguredNotice
+            ) { safeIDs in
+              store.applyAISafeSimilarPhotoSelection(safeIDs: safeIDs, in: groups)
+            }
+          }
 
           LazyVStack(spacing: 12) {
             ForEach(groups) { group in
@@ -109,6 +126,13 @@ struct ClutterSimilarImagesView: View {
             }
           }
         }
+
+        if let aiCoordinator {
+          ClutterSimilarPrivacyModeStrip(
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions
+          )
+        }
       }
     }
   }
@@ -153,6 +177,20 @@ struct ClutterSimilarImagesView: View {
             ClutterFormatting.formatBytes(group.reclaimableBytes),
             tint: Theme.caskViolet
           )
+          if let aiCoordinator {
+            AIReviewActionButton(
+              AIReviewLabels.reviewButton,
+              loadingTitle: AIReviewLabels.reviewingButton,
+              tooltip: aiCoordinator.config.allowSimilarImageThumbnails
+                ? AIReviewLabels.privacyThumbnailOptInNotice
+                : AIReviewLabels.privacyMetadataOnlyNotice,
+              isLoading: aiCoordinator.isReviewing(domain: .clutterSimilarImages),
+              isCompact: true,
+              isDisabled: store.isAnyTrashing || store.similarState.isScanning
+            ) {
+              triggerGroupAIReview(group: group, coordinator: aiCoordinator)
+            }
+          }
           Button(
             isComparing
               ? L10n.tr("clutter.similar.action.closeCompare")
@@ -188,7 +226,12 @@ struct ClutterSimilarImagesView: View {
     let isFocused = store.similarState.focusedPhotoPath == photo.path
     return VStack(alignment: .leading, spacing: 7) {
       photoCardThumbnail(photo, in: group, isSelected: isSelected)
-      TruncatedTooltipText(photo.fileName, font: .system(size: 12.5, weight: .semibold))
+      HStack(spacing: 5) {
+        TruncatedTooltipText(photo.fileName, font: .system(size: 12.5, weight: .semibold))
+        if let verdict = aiCoordinator?.verdict(for: photo.id, in: .clutterSimilarImages) {
+          ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
+        }
+      }
       photoCardMetrics(photo)
       photoCardActions(photo, in: group)
     }
@@ -322,6 +365,33 @@ struct ClutterSimilarImagesView: View {
       MacIconButton(L10n.tr("clutter.action.revealFinder"), symbol: "folder", style: .quiet) {
         store.revealInFinder(path: photo.path)
       }
+    }
+  }
+
+  /// 对指定相似照片分组按隐私配置发起 AI 审核，未配置提供商时引导快捷接入。
+  private func triggerGroupAIReview(
+    group: SimilarPhotoGroup,
+    coordinator: AIReviewCoordinator
+  ) {
+    guard !group.photos.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = group.photos.count
+    let allowThumbnails = coordinator.config.allowSimilarImageThumbnails
+    Task {
+      let inputs = await ClutterAIReviewSupport.makeSimilarGroupInputs(
+        from: group,
+        allowThumbnails: allowThumbnails
+      )
+      await coordinator.review(domain: .clutterSimilarImages, items: inputs)
+      pendingAIReviewCount = 0
     }
   }
 }

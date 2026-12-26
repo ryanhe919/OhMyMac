@@ -13,7 +13,10 @@ public struct ShredderWorkspaceView: View {
   @Bindable private var store: ShredderStore
   @Environment(\.macLayout) private var layout
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
   @State private var isDropTargeted = false
+  @State private var hasTriggeredAIReview = false
 
   /// 使用文件粉碎机状态容器初始化工作区视图。
   public init(store: ShredderStore) {
@@ -190,6 +193,14 @@ public struct ShredderWorkspaceView: View {
     ) {
       VStack(alignment: .leading, spacing: 10) {
         listHeaderBar
+        if let aiCoordinator {
+          SpaceLensAIBatchBanner(
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            itemIDs: store.targets.map(SpaceLensAIReviewSupport.shredTargetItemID(for:)),
+            hasTriggeredReview: hasTriggeredAIReview
+          )
+        }
         MacRule()
         OhMyMacScrollView(trailingInset: 0) {
           LazyVStack(spacing: 0) {
@@ -275,6 +286,7 @@ public struct ShredderWorkspaceView: View {
             color: target.isAllowed ? Theme.ink : Theme.detail
           )
           targetStatusBadges(for: target)
+          targetAIVerdictBadge(for: target)
         }
 
         HStack(spacing: 6) {
@@ -343,6 +355,31 @@ public struct ShredderWorkspaceView: View {
     }
     .padding(.vertical, 9)
     .opacity(target.isAllowed ? 1.0 : (colorScheme == .dark ? 0.72 : 0.78))
+  }
+
+  /// 渲染单条待粉碎目标行内的 AI 预复核结论弹窗徽章并支持单条刷新。
+  @ViewBuilder
+  private func targetAIVerdictBadge(for target: ShredTargetInspection) -> some View {
+    if let aiCoordinator,
+      let verdict = aiCoordinator.verdict(
+        for: SpaceLensAIReviewSupport.shredTargetItemID(for: target),
+        in: .spaceLens
+      )
+    {
+      SpaceLensAIVerdictBadge(
+        verdict: verdict,
+        compact: true,
+        isRefreshing: aiCoordinator.isReviewing(domain: .spaceLens)
+      ) {
+        hasTriggeredAIReview = true
+        SpaceLensAIReviewSupport.triggerReview(
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          items: [SpaceLensAIReviewSupport.makeShredTargetInput(target)],
+          contextHint: "Single target irreversible shred pre-check"
+        )
+      }
+    }
   }
 
   /// 按目标安全判定、锁定标志与进程占用情况组合展示状态胶囊徽章。
@@ -430,6 +467,21 @@ public struct ShredderWorkspaceView: View {
             }
           }
         } else {
+          if let aiCoordinator, !store.targets.isEmpty {
+            AIReviewActionButton(
+              L10n.tr("ai.w2c.action.preShredCheck"),
+              loadingTitle: AIReviewLabels.reviewingButton,
+              tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+              isLoading: hasTriggeredAIReview && aiCoordinator.isReviewing(domain: .spaceLens),
+              isCompact: layout.narrow,
+              isDisabled: store.isMutationLocked || store.isInspecting
+                || aiCoordinator.isReviewing(domain: .spaceLens)
+            ) {
+              hasTriggeredAIReview = true
+              triggerShredderAIReview(coordinator: aiCoordinator)
+            }
+          }
+
           GlassBubbleButton(
             L10n.tr("shredder.action.shredNow"),
             systemImage: "flame.fill",
@@ -509,5 +561,18 @@ public struct ShredderWorkspaceView: View {
       return path
     }
     return nil
+  }
+
+  /// 对待粉碎目标列表发起不可逆销毁前的纯元数据 AI 安全核验。
+  private func triggerShredderAIReview(coordinator: AIReviewCoordinator) {
+    let inputs = store.targets
+      .prefix(SpaceLensAIReviewSupport.maxBatchItems)
+      .map(SpaceLensAIReviewSupport.makeShredTargetInput(_:))
+    SpaceLensAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      items: inputs,
+      contextHint: "Pre-shred sanity check: warn if any queued path looks critical or irreplaceable"
+    )
   }
 }

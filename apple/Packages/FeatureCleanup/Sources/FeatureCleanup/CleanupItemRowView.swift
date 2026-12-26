@@ -17,6 +17,7 @@ struct CleanupItemRowView: View {
 
   @State private var isHovered = false
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
 
   var body: some View {
     HStack(spacing: 10) {
@@ -75,6 +76,10 @@ struct CleanupItemRowView: View {
               tint: riskBadgeTint,
               maxWidth: 96
             )
+          }
+
+          if let verdict = aiCoordinator?.verdict(for: item.id, in: .deepCleanup) {
+            CleanupVerdictPopoverBadgeView(verdict: verdict, compact: true)
           }
 
           if item.action.isIrreversibleCLI {

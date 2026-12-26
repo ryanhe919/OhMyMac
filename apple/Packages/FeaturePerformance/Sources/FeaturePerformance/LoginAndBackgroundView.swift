@@ -10,12 +10,26 @@ private typealias Theme = OhMyMacTheme
 struct LoginAndBackgroundView: View {
   @Bindable var store: PerformanceStore
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+  @State private var hasTriggeredAIReview = false
 
   var body: some View {
     OhMyMacScrollView {
       VStack(alignment: .leading, spacing: 16) {
         summaryMetricsGrid
         filterControlsBar
+
+        if let aiCoordinator, !store.filteredStartupItems.isEmpty {
+          PerformanceAIBatchBanner(
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            itemIDs: store.filteredStartupItems.map(
+              PerformanceAIReviewSupport.startupItemID(for:)
+            ),
+            hasTriggeredReview: hasTriggeredAIReview
+          )
+        }
 
         if let notice = store.startupNotice {
           noticeBanner(notice)
@@ -116,6 +130,22 @@ struct LoginAndBackgroundView: View {
 
       Spacer(minLength: 6)
 
+      if let aiCoordinator, !store.filteredStartupItems.isEmpty {
+        AIReviewActionButton(
+          L10n.tr("ai.w2c.action.reviewShort"),
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: hasTriggeredAIReview
+            && aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses),
+          isCompact: layout.narrow,
+          isDisabled: store.isLoadingStartupItems
+            || aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses)
+        ) {
+          hasTriggeredAIReview = true
+          triggerStartupReview(coordinator: aiCoordinator)
+        }
+      }
+
       GlassBubbleButton(
         layout.narrow ? nil : L10n.tr("perf.startup.action.openSystemSettings"),
         systemImage: "gearshape",
@@ -203,6 +233,21 @@ struct LoginAndBackgroundView: View {
       }
     }
   }
+
+  /// 对当前筛选出的登录项与后台启动项批量发起纯元数据 AI 识别与安全评估。
+  private func triggerStartupReview(coordinator: AIReviewCoordinator) {
+    let prioritized = PerformanceAIReviewSupport.prioritizedStartupItems(
+      from: store.filteredStartupItems
+    )
+    let inputs = prioritized.map(PerformanceAIReviewSupport.makeStartupItemInput(_:))
+    PerformanceAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      items: inputs,
+      contextHint:
+        "Identify macOS LaunchAgents/Daemons and advise whether disabling or trashing is safe"
+    )
+  }
 }
 
 /// 呈现单条登录项或后台启动项的状态徽章、实时运行指标与启停移除操作行。
@@ -213,6 +258,9 @@ private struct StartupItemRowView: View {
   let onRevealFinder: () -> Void
   let onRequestTrash: () -> Void
   let onOpenSystemSettings: () -> Void
+
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     HStack(alignment: .center, spacing: 12) {
@@ -280,6 +328,25 @@ private struct StartupItemRowView: View {
             tint: Theme.safeEmerald,
             maxWidth: 150
           )
+        }
+        if let aiCoordinator,
+          let verdict = aiCoordinator.verdict(
+            for: PerformanceAIReviewSupport.startupItemID(for: item),
+            in: .performanceStartupAndProcesses
+          )
+        {
+          PerformanceAIVerdictBadge(
+            verdict: verdict,
+            compact: true,
+            isRefreshing: aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses)
+          ) {
+            PerformanceAIReviewSupport.triggerReview(
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              items: [PerformanceAIReviewSupport.makeStartupItemInput(item)],
+              contextHint: "Explain what this com.vendor.* startup item does and disable safety"
+            )
+          }
         }
       }
 

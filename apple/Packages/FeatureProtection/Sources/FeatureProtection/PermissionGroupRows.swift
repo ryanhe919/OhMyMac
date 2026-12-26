@@ -132,6 +132,8 @@ private struct PermissionServiceEntryRow: View {
   let onRevoke: () -> Void
   let onOpenSettings: () -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+
   var body: some View {
     HStack(alignment: .center, spacing: 11) {
       entryIconView
@@ -217,6 +219,17 @@ private struct PermissionServiceEntryRow: View {
             maxWidth: 115
           )
         }
+
+        if let aiCoordinator,
+          let verdict = aiCoordinator.verdict(
+            for: ProtectionAIReviewSupport.permissionAppItemID(
+              forClientBundleID: entry.clientBundleID
+            ),
+            in: .protectionPermissions
+          )
+        {
+          ProtectionAIVerdictBadge(verdict: verdict, compact: true)
+        }
       }
 
       HStack(spacing: 6) {
@@ -275,6 +288,9 @@ struct PermissionAppGroupCard: View {
   let onRequestBatchRevoke: (TccAppPermissionSummary) -> Void
   let onOpenSettings: (URL?) -> Void
   let onRevealFinder: (String) -> Void
+
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     let highlightTint: Color? =
@@ -364,6 +380,27 @@ struct PermissionAppGroupCard: View {
                   tint: Theme.detail,
                   maxWidth: 110
                 )
+              }
+
+              if let aiCoordinator,
+                let verdict = aiCoordinator.verdict(
+                  for: ProtectionAIReviewSupport.permissionAppItemID(for: app),
+                  in: .protectionPermissions
+                )
+              {
+                ProtectionAIVerdictBadge(
+                  verdict: verdict,
+                  compact: true,
+                  isRefreshing: aiCoordinator.isReviewing(domain: .protectionPermissions)
+                ) {
+                  ProtectionAIReviewSupport.triggerReview(
+                    coordinator: aiCoordinator,
+                    configActions: aiConfigActions,
+                    domain: .protectionPermissions,
+                    items: [ProtectionAIReviewSupport.makePermissionAppInput(app)],
+                    contextHint: "Single application TCC permission audit"
+                  )
+                }
               }
             }
 

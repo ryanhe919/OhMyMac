@@ -22,9 +22,13 @@ struct AssociatedFilesCleanerView: View {
 
   @State var selectedArtifactIDs: Set<String> = []
   @State var activePreset: CleanPreset? = .cachesOnly
+  @State var showHeuristicAIUnconfigured = false
+  @State var pendingHeuristicAIReviewCount = 0
   @State private var compactSourceFilter: SoftwareFilter = .all
   @Environment(\.colorScheme) var scheme
   @Environment(\.fullDiskAccessActions) var fdaActions
+  @Environment(\.aiReviewCoordinator) var aiCoordinator
+  @Environment(\.aiConfigActions) var aiConfigActions
 
   var breakdown: AppStorageBreakdown? {
     store.breakdowns[target.id]

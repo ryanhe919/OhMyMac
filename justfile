@@ -55,21 +55,21 @@ test-rust:
 test-unit: test-extension build-core
     cd rust && cargo test --workspace --lib && cargo test --workspace --test 'unit_*'
     cd apple/Packages/OhMyMacUI && swift test
-    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RealtimeProtectionUnitTests|BackgroundDaemonUnitTests|RemoteCloudAPIClientTests|MailCleanupUnitTests|OhMyMacCoreTests\.OhMyMacCoreTests"
-    cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests"
-    cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests"
-    cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests|SimilarImagesUnitTests"
-    cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests"
-    cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreUnitTests"
-    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests|PrivacyTracesUnitTests|MalwareUnitTests|RealtimeProtectionStoreTests"
-    cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests|ShredderUnitTests"
-    cd apple/Packages/FeatureCloudEmail && swift test --filter "CloudCleanupStoreUnitTests|RemoteCloudStoreUnitTests|MailCleanupStoreUnitTests"
-    cd apple/Packages/FeatureMenuBar && swift test --filter "MenuBarStoreUnitTests|MenuBarDaemonAlertsTests"
+    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RealtimeProtectionUnitTests|BackgroundDaemonUnitTests|RemoteCloudAPIClientTests|MailCleanupUnitTests|AIReviewCoreTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+    cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests|SoftwareAIReviewUnitTests"
+    cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests|CleanupAIReviewUnitTests"
+    cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests|SimilarImagesUnitTests|ClutterAIReviewUnitTests"
+    cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests|SmartCareAIReviewUnitTests"
+    cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreUnitTests|PerformanceAIReviewUnitTests"
+    cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests|PrivacyTracesUnitTests|MalwareUnitTests|RealtimeProtectionStoreTests|ProtectionAIReviewUnitTests"
+    cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests|ShredderUnitTests|SpaceLensAIReviewUnitTests"
+    cd apple/Packages/FeatureCloudEmail && swift test --filter "CloudCleanupStoreUnitTests|RemoteCloudStoreUnitTests|MailCleanupStoreUnitTests|CloudEmailAIReviewUnitTests"
+    cd apple/Packages/FeatureMenuBar && swift test --filter "MenuBarStoreUnitTests|MenuBarDaemonAlertsTests|MenuBarAIReviewUnitTests"
 
 # Run all Security test suites across Rust and Swift
 test-security: build-core
     cd rust && cargo test --workspace --test 'security_*'
-    cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RealtimeProtectionSecurityTests|BackgroundDaemonSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests|MailCleanupSecurityTests|MailCleanupProtocolAndOAuthTests"
+    cd apple/Packages/OhMyMacCore && swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RealtimeProtectionSecurityTests|BackgroundDaemonSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests|MailCleanupSecurityTests|MailCleanupProtocolAndOAuthTests|AIReviewSecurityTests"
     cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditSecurityTests|MalwareSecurityTests"
     cd apple/Packages/FeatureCloudEmail && swift test --filter "RemoteCloudStoreSecurityTests|MailCleanupStoreSecurityTests"
 

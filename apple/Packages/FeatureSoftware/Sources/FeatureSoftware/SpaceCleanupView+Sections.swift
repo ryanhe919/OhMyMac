@@ -19,9 +19,33 @@ extension SpaceCleanupView {
           .padding(.vertical, 2)
           .background(Theme.field, in: Capsule())
         Spacer()
+        if let aiCoordinator {
+          AIReviewActionButton(
+            AIReviewLabels.reviewButton,
+            loadingTitle: AIReviewLabels.reviewingButton,
+            tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+            isLoading: aiCoordinator.isReviewing(domain: .softwareLeftovers),
+            isCompact: true
+          ) {
+            triggerOrphanAIReview(groups: groups, coordinator: aiCoordinator)
+          }
+        }
         Text(L10n.tr("space.orphan.subtitle"))
           .font(.system(size: 11.5))
           .foregroundStyle(Theme.detail)
+      }
+
+      if let aiCoordinator {
+        SoftwareAIBatchBannerView(
+          domain: .softwareLeftovers,
+          itemIDs: groups.map(\.id),
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          pendingReviewCount: pendingOrphanAIReviewCount,
+          showUnconfiguredNotice: $showOrphanAIUnconfigured
+        ) { safeGroupIDs in
+          store.applyAISafeOrphanSelection(groups: groups, safeGroupIDs: safeGroupIDs)
+        }
       }
 
       MacGroup(cornerRadius: 16, horizontalPadding: 14) {
@@ -87,6 +111,10 @@ extension SpaceCleanupView {
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
+      if let verdict = aiCoordinator?.verdict(for: group.id, in: .softwareLeftovers) {
+        SoftwareVerdictPopoverBadgeView(verdict: verdict, compact: true)
+      }
+
       Text(
         group.confidence == .exact
           ? L10n.tr("confidence.exact") : L10n.tr("space.orphan.heuristicTag")
@@ -111,6 +139,29 @@ extension SpaceCleanupView {
       }
     }
     .padding(.vertical, 10)
+  }
+
+  /// 对可见的孤立残留分组列表发起 AI 审核并在未配置时打开快捷设置。
+  private func triggerOrphanAIReview(
+    groups: [OrphanLeftoverGroup],
+    coordinator: AIReviewCoordinator
+  ) {
+    guard !groups.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showOrphanAIUnconfigured = true
+      }
+      return
+    }
+    showOrphanAIUnconfigured = false
+    pendingOrphanAIReviewCount = groups.count
+    let inputs = groups.map(SoftwareAIReviewSupport.makeOrphanGroupInput(from:))
+    Task {
+      await coordinator.review(domain: .softwareLeftovers, items: inputs)
+      pendingOrphanAIReviewCount = 0
+    }
   }
 
   /// 渲染系统快捷清理缓存列表区块。

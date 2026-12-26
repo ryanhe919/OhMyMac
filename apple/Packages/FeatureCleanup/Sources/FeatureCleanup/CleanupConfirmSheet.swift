@@ -11,6 +11,7 @@ public struct CleanupConfirmSheet: View {
 
   @State private var confirmedIrreversible = false
   @State private var executionSummary: CleanupExecutionSummary?
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
 
   /// 使用清理状态管理器与关闭回调初始化确认弹窗。
   public init(store: CleanupStore, onClose: @escaping () -> Void) {
@@ -76,9 +77,16 @@ public struct CleanupConfirmSheet: View {
     let cliItems = store.selectedIrreversibleCLIItems
     let trashBytes = trashItems.reduce(UInt64(0)) { $0 + $1.sizeBytes }
     let cliBytes = cliItems.reduce(UInt64(0)) { $0 + $1.sizeBytes }
+    let aiCautionPairs =
+      aiCoordinator.map {
+        CleanupAIReviewSupport.cautionVerdicts(for: store.selectedItems, in: $0)
+      } ?? []
 
     return OhMyMacScrollView {
       VStack(alignment: .leading, spacing: 14) {
+        if !aiCautionPairs.isEmpty {
+          CleanupConfirmAIWarningStrip(cautionPairs: aiCautionPairs)
+        }
         if !trashItems.isEmpty {
           GlassSurfaceCard(padding: 14, cornerRadius: 15, tint: OhMyMacTheme.safeEmerald) {
             VStack(alignment: .leading, spacing: 8) {
@@ -293,6 +301,9 @@ public struct CleanupConfirmSheet: View {
         .foregroundStyle(cleanupCategoryTint(item.category))
         .frame(width: 16)
       TruncatedTooltipText(item.title, font: .system(size: 12, weight: .medium))
+      if let verdict = aiCoordinator?.verdict(for: item.id, in: .deepCleanup) {
+        CleanupVerdictPopoverBadgeView(verdict: verdict, compact: true)
+      }
       Spacer(minLength: 6)
       Text(formattedItemSize(item, zeroByteFallbackText: item.subcategory))
         .font(.system(size: 11.5, weight: .medium))

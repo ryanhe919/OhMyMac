@@ -47,6 +47,7 @@ struct MailCleanupToolbarTrailing: View {
 public struct MailCleanupView: View {
   @Bindable var store: MailCleanupStore
   @Environment(\.macLayout) private var layout
+  @State private var hasTriggeredAIReview = false
 
   /// 初始化邮箱智能清理主工作区视图。
   public init(store: MailCleanupStore) {
@@ -117,6 +118,7 @@ public struct MailCleanupView: View {
 
           summaryMetricsGrid
           controlsBar
+          MailCleanupAIBatchBanner(store: store, hasTriggeredReview: hasTriggeredAIReview)
           senderGroupsSection
         }
       }
@@ -420,6 +422,8 @@ public struct MailCleanupView: View {
       .buttonStyle(MacButtonStyle(.secondary))
       .disabled(store.isMutationLocked || store.visibleScopedMessages.isEmpty)
       .fixedSize()
+
+      MailCleanupAIReviewButton(store: store, hasTriggeredReview: $hasTriggeredAIReview)
 
       Spacer(minLength: 6)
 

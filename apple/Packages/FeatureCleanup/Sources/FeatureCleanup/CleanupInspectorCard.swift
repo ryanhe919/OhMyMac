@@ -17,6 +17,8 @@ struct CleanupInspectorCard: View {
   let onClose: () -> Void
 
   @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     GlassSurfaceCard(padding: 16, cornerRadius: 18, elevatedBackdrop: isFloatingOverlay) {
@@ -25,6 +27,13 @@ struct CleanupInspectorCard: View {
           headerSection
           if let protection = item.protectionReason {
             protectionSection(protection)
+          }
+          if let aiCoordinator {
+            CleanupInspectorAIReviewSection(
+              item: item,
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions
+            )
           }
           metadataSection
           reasonSection

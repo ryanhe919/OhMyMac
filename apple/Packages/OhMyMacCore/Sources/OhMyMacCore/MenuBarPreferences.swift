@@ -15,6 +15,7 @@ public enum AppNavigationTarget: String, CaseIterable, Sendable, Equatable, Hash
   case browserCare = "browser_care"
   case clutter = "clutter"
   case applications = "applications"
+  case aiAssistant = "ai_assistant"
 
   /// 从通知载荷中的字符串路由标识解析强类型跳转目标。
   public init?(rawTarget: String) {

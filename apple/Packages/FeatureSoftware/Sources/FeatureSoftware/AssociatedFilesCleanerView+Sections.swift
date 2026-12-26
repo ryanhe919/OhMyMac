@@ -43,13 +43,7 @@ extension AssociatedFilesCleanerView {
         }
       )
 
-      artifactGroupSection(
-        title: L10n.tr("cleaner.group.heuristicTitle"),
-        badge: L10n.tr("cleaner.group.heuristicBadge"),
-        badgeTint: Theme.brewAmber,
-        subtitle: L10n.tr("cleaner.group.heuristicSubtitle"),
-        items: artifacts.filter { $0.confidence == .heuristic }
-      )
+      heuristicArtifactSection(artifacts.filter { $0.confidence == .heuristic })
 
       artifactGroupSection(
         title: L10n.tr("artifact.group.binary"),
@@ -107,6 +101,106 @@ extension AssociatedFilesCleanerView {
     .background(
       Theme.brewAmber.opacity(0.09),
       in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+  }
+
+  /// 渲染带 AI 审核按钮与批量安全勾选横幅的启发式关联文件分类卡片。
+  @ViewBuilder
+  func heuristicArtifactSection(_ items: [AssociatedArtifact]) -> some View {
+    if !items.isEmpty {
+      let checkedCount = items.filter { selectedArtifactIDs.contains($0.id) }.count
+      let groupBytes = items.reduce(0 as UInt64) { $0 &+ ($1.sizeBytes ?? 0) }
+
+      VStack(alignment: .leading, spacing: 8) {
+        MacGroup(cornerRadius: 15, horizontalPadding: 14) {
+          HStack(spacing: 8) {
+            Text(L10n.tr("cleaner.group.heuristicTitle"))
+              .font(.system(size: 13, weight: .semibold))
+            Text(L10n.tr("cleaner.group.heuristicBadge"))
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(Theme.brewAmber)
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2)
+              .background(Theme.brewAmber.opacity(0.12), in: Capsule())
+            Text(L10n.tr("cleaner.group.heuristicSubtitle"))
+              .font(.system(size: 11))
+              .foregroundStyle(Theme.detail)
+              .lineLimit(1)
+            Spacer()
+            if let aiCoordinator {
+              AIReviewActionButton(
+                AIReviewLabels.reviewButton,
+                loadingTitle: AIReviewLabels.reviewingButton,
+                tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+                isLoading: aiCoordinator.isReviewing(domain: .softwareLeftovers),
+                isCompact: true
+              ) {
+                triggerHeuristicAIReview(items: items, coordinator: aiCoordinator)
+              }
+            }
+            Text(
+              L10n.tr(
+                "cleaner.group.selectedSummary", checkedCount, items.count, formatBytes(groupBytes))
+            )
+            .font(.system(size: 11.5).monospacedDigit())
+            .foregroundStyle(Theme.detail)
+          }
+          .padding(.vertical, 10)
+
+          if let aiCoordinator {
+            SoftwareAIBatchBannerView(
+              domain: .softwareLeftovers,
+              itemIDs: items.map(\.id),
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              pendingReviewCount: pendingHeuristicAIReviewCount,
+              showUnconfiguredNotice: $showHeuristicAIUnconfigured
+            ) { safeIDs in
+              let safeSelectable = SoftwareAIReviewSupport.safeSelectableHeuristicArtifactIDs(
+                from: items,
+                aiSafeIDs: safeIDs
+              )
+              activePreset = nil
+              selectedArtifactIDs.formUnion(safeSelectable)
+            }
+            .padding(.bottom, 8)
+          }
+
+          ForEach(items) { artifact in
+            MacRule()
+            artifactRow(artifact)
+          }
+        }
+      }
+    }
+  }
+
+  /// 对当前应用的启发式关联文件列表发起 AI 审核或在未配置时打开快捷设置。
+  private func triggerHeuristicAIReview(
+    items: [AssociatedArtifact],
+    coordinator: AIReviewCoordinator
+  ) {
+    guard !items.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showHeuristicAIUnconfigured = true
+      }
+      return
+    }
+    showHeuristicAIUnconfigured = false
+    pendingHeuristicAIReviewCount = items.count
+    let inputs = items.map {
+      SoftwareAIReviewSupport.makeArtifactInput(from: $0, relatedApp: target)
+    }
+    Task {
+      await coordinator.review(
+        domain: .softwareLeftovers,
+        items: inputs,
+        contextHint: target.name
+      )
+      pendingHeuristicAIReviewCount = 0
+    }
   }
 
   /// 渲染单个关联文件分类卡片及其子项列表。
@@ -212,6 +306,9 @@ extension AssociatedFilesCleanerView {
             Label(L10n.tr("cleaner.requiresAdmin"), systemImage: "lock")
               .font(.system(size: 10, weight: .medium))
               .foregroundStyle(Theme.brewAmber)
+          }
+          if let verdict = aiCoordinator?.verdict(for: artifact.id, in: .softwareLeftovers) {
+            SoftwareVerdictPopoverBadgeView(verdict: verdict, compact: true)
           }
         }
         Text(artifact.shortDisplayPath)

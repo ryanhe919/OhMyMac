@@ -26,6 +26,7 @@ struct OhMyMacApp: App {
   @State private var daemonCoordinator: BackgroundDaemonCoordinator
   @State private var metricsCoordinator: SystemMetricsCoordinator
   @State private var menuBarStore: MenuBarStore
+  @State private var aiReviewCoordinator: AIReviewCoordinator
   @State private var hasActiveWindowOperations = false
   @State private var localization = LocalizationStore.shared
 
@@ -73,6 +74,8 @@ struct OhMyMacApp: App {
     }
 
     let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    let resolvedAICoordinator =
+      isRunningTests ? AIReviewCoordinator.makeMock() : AIReviewCoordinator.makeLive()
     OhMyMacAppDelegate.onDidFinishLaunching = {
       [weak metrics, weak realtime, weak daemon, weak updater] in
       if preferences.isMenuBarCompanionEnabled {
@@ -116,6 +119,25 @@ struct OhMyMacApp: App {
     _daemonCoordinator = State(initialValue: daemon)
     _metricsCoordinator = State(initialValue: metrics)
     _menuBarStore = State(initialValue: store)
+    _aiReviewCoordinator = State(initialValue: resolvedAICoordinator)
+  }
+
+  private var appAIConfigActions: AIConfigActions {
+    AIConfigActions(
+      openModelConfig: {
+        menuBarStore.closeLeftoverConfirmSheet()
+        menuBarPreferences.postNavigationRequest(target: .aiAssistant)
+        Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+      },
+      openQuickSetup: {
+        menuBarStore.closeLeftoverConfirmSheet()
+        Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+        NotificationCenter.default.post(
+          name: RootSplitView.openAIQuickSetupNotification,
+          object: nil
+        )
+      }
+    )
   }
 
   var body: some Scene {
@@ -125,6 +147,7 @@ struct OhMyMacApp: App {
         realtimeCoordinator: realtimeCoordinator,
         updateManager: updateManager,
         screenCleaningCoordinator: screenCleaningCoordinator,
+        aiReviewCoordinator: aiReviewCoordinator,
         menuBarPreferences: menuBarPreferences,
         hasExternalActiveOperations: { menuBarStore.hasActiveMutation },
         onActiveOperationsChange: { active in
@@ -165,6 +188,8 @@ struct OhMyMacApp: App {
             menuBarStore.closeLeftoverConfirmSheet()
           }
         )
+        .environment(\.aiReviewCoordinator, aiReviewCoordinator)
+        .environment(\.aiConfigActions, appAIConfigActions)
       }
       .task {
         if menuBarPreferences.isMenuBarCompanionEnabled {
@@ -193,6 +218,8 @@ struct OhMyMacApp: App {
         preferences: menuBarPreferences,
         mainWindowID: Self.mainWindowID
       )
+      .environment(\.aiReviewCoordinator, aiReviewCoordinator)
+      .environment(\.aiConfigActions, appAIConfigActions)
       .environment(\.locale, localization.effectiveLocale)
     } label: {
       MenuBarStatusLabelView(indicator: menuBarStore.statusBarIndicator)
@@ -209,6 +236,11 @@ struct OhMyMacApp: App {
         privilegedHelperManager: privilegedHelperManager,
         realtimeCoordinator: realtimeCoordinator,
         daemonCoordinator: daemonCoordinator,
+        aiReviewCoordinator: aiReviewCoordinator,
+        onOpenAIConfig: {
+          menuBarPreferences.postNavigationRequest(target: .aiAssistant)
+          Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+        },
         onOpenUpdateSheet: {
           NotificationCenter.default.post(
             name: RootSplitView.openUpdateSheetNotification,

@@ -10,6 +10,9 @@ private typealias Theme = OhMyMacTheme
 struct PerformanceMaintenanceWorkspaceView: View {
   @Bindable var store: PerformanceStore
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+  @State private var hasTriggeredAIReview = false
 
   var body: some View {
     OhMyMacScrollView {
@@ -20,6 +23,25 @@ struct PerformanceMaintenanceWorkspaceView: View {
         }
         if let report = store.lastReport {
           completionBanner(report)
+        }
+        if let aiCoordinator, !store.overview.tasks.isEmpty {
+          PerformanceAIBatchBanner(
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            itemIDs: store.overview.tasks.map(
+              PerformanceAIReviewSupport.maintenanceTaskItemID(for:)
+            ),
+            hasTriggeredReview: hasTriggeredAIReview,
+            applySafeTitle: AIReviewLabels.selectSafeItemsButton,
+            onApplySafe: store.isRunning
+              ? nil
+              : {
+                PerformanceAIReviewSupport.applyAISafeMaintenanceSelection(
+                  to: store,
+                  coordinator: aiCoordinator
+                )
+              }
+          )
         }
         tasksSection
         MaintenanceLogDrawerView(store: store)
@@ -154,6 +176,22 @@ struct PerformanceMaintenanceWorkspaceView: View {
       .buttonStyle(MacButtonStyle(.secondary))
       .disabled(store.isRunning)
 
+      if let aiCoordinator, !store.overview.tasks.isEmpty {
+        AIReviewActionButton(
+          L10n.tr("ai.w2c.action.reviewShort"),
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: hasTriggeredAIReview
+            && aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses),
+          isCompact: true,
+          isDisabled: store.isRunning
+            || aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses)
+        ) {
+          hasTriggeredAIReview = true
+          triggerMaintenanceReview(coordinator: aiCoordinator)
+        }
+      }
+
       Button(L10n.tr("perf.action.clearSelection")) {
         store.clearSelection()
       }
@@ -274,5 +312,18 @@ struct PerformanceMaintenanceWorkspaceView: View {
         Spacer()
       }
     }
+  }
+
+  /// 对当前系统维护例程清单发起纯元数据 AI 评估并给出安全勾选建议。
+  private func triggerMaintenanceReview(coordinator: AIReviewCoordinator) {
+    let inputs = store.overview.tasks.map(
+      PerformanceAIReviewSupport.makeMaintenanceTaskInput(_:)
+    )
+    PerformanceAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      items: inputs,
+      contextHint: "Evaluate macOS maintenance tasks safety, admin privilege impact, and priority"
+    )
   }
 }

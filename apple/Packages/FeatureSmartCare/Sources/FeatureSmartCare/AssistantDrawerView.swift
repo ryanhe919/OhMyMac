@@ -13,6 +13,8 @@ public struct AssistantDrawerView: View {
   private let onClose: () -> Void
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   /// 初始化智能助手抽屉视图及导航和关闭回调。
   public init(
@@ -32,6 +34,15 @@ public struct AssistantDrawerView: View {
       OhMyMacScrollView {
         VStack(alignment: .leading, spacing: 12) {
           healthSummaryStrip
+          if let aiCoordinator {
+            AssistantAIReviewSection(
+              report: store.report,
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              onNavigateSection: onNavigateSection,
+              onClose: onClose
+            )
+          }
           if store.recommendations.isEmpty {
             emptyState
           } else {

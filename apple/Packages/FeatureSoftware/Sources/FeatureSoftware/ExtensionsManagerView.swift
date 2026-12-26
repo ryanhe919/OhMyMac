@@ -9,8 +9,12 @@ private typealias Theme = OhMyMacTheme
 /// 面向系统扩展、传统插件、音频插件与浏览器扩展的统一管理视图。
 struct ExtensionsManagerView: View {
   @Bindable var store: SoftwareStore
+  @State private var showExtensionAIUnconfigured = false
+  @State private var pendingExtensionAIReviewCount = 0
   @Environment(\.macLayout) private var layout
   @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -84,6 +88,18 @@ struct ExtensionsManagerView: View {
       }
 
       filterBar
+
+      if let aiCoordinator {
+        SoftwareAIBatchBannerView(
+          domain: .softwareExtensions,
+          itemIDs: visible.map(\.id),
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          pendingReviewCount: pendingExtensionAIReviewCount,
+          showUnconfiguredNotice: $showExtensionAIUnconfigured,
+          onApplySafe: nil
+        )
+      }
 
       if visible.isEmpty {
         filteredEmptyState
@@ -206,8 +222,45 @@ struct ExtensionsManagerView: View {
       }
       .toggleStyle(.checkbox)
       .fixedSize()
+
+      if let aiCoordinator {
+        let targets = store.filteredExtensions
+        AIReviewActionButton(
+          AIReviewLabels.reviewButton,
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: aiCoordinator.isReviewing(domain: .softwareExtensions),
+          isCompact: true,
+          isDisabled: targets.isEmpty || store.isScanningExtensions
+        ) {
+          triggerExtensionsAIReview(items: targets, coordinator: aiCoordinator)
+        }
+      }
     }
     .padding(.top, layout.short ? 0 : 2)
+  }
+
+  /// 对当前筛选结果中的扩展与插件批量发起 AI 审核并在未配置时打开快捷配置。
+  private func triggerExtensionsAIReview(
+    items: [ExtensionItem],
+    coordinator: AIReviewCoordinator
+  ) {
+    guard !items.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showExtensionAIUnconfigured = true
+      }
+      return
+    }
+    showExtensionAIUnconfigured = false
+    pendingExtensionAIReviewCount = items.count
+    let inputs = items.map(SoftwareAIReviewSupport.makeExtensionInput(from:))
+    Task {
+      await coordinator.review(domain: .softwareExtensions, items: inputs)
+      pendingExtensionAIReviewCount = 0
+    }
   }
 
   /// 渲染最近一次扩展启停或移除操作的状态反馈横幅。
