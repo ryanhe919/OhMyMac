@@ -100,6 +100,24 @@ extension OhMyMacVisualTests {
       dark: false,
       in: outDir
     )
+    let sampleRelease = AppUpdateManager.sampleAvailableRelease
+    try capture(
+      AppUpdateSheetView(
+        updateManager: AppUpdateManager.makePreview(
+          status: .readyToInstall(
+            release: sampleRelease,
+            prepared: AppUpdateManager.samplePreparedUpdate
+          ),
+          availableRelease: sampleRelease,
+          showBanner: true
+        ),
+        onClose: {}
+      ),
+      filename: "71_app_update_ready_zh_light.png",
+      size: CGSize(width: 560, height: 470),
+      dark: false,
+      in: outDir
+    )
   }
 
   /// 渲染英文语言环境下的核心页面与更新弹窗截图。
@@ -164,6 +182,23 @@ extension OhMyMacVisualTests {
       ),
       filename: "66_app_update_sheet_en_dark.png",
       size: CGSize(width: 540, height: 520),
+      dark: true,
+      in: outDir
+    )
+    try capture(
+      AppUpdateSheetView(
+        updateManager: AppUpdateManager.makePreview(
+          status: .readyToInstall(
+            release: sampleRelease,
+            prepared: AppUpdateManager.samplePreparedUpdate
+          ),
+          availableRelease: sampleRelease,
+          showBanner: true
+        ),
+        onClose: {}
+      ),
+      filename: "72_app_update_ready_en_dark.png",
+      size: CGSize(width: 560, height: 470),
       dark: true,
       in: outDir
     )

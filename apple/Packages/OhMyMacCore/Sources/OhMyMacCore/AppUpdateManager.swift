@@ -1,16 +1,23 @@
-// 协调应用内版本检测、定时自动检查、安装包下载及偏好持久化。
+// 协调应用内版本检测、定时自动检查、安装包下载、就绪提醒及偏好持久化。
 
 import AppKit
 import Foundation
 import Observation
 
-/// 管理应用自身更新状态、定时检查调度与安装包下载的可观察协调器。
+/// 标识来自系统通知或跨窗口唤起的应用更新面板待执行动作。
+public enum PendingUpdateSheetAction: Equatable, Sendable {
+  case openSheet
+  case installAndRestart
+}
+
+/// 管理应用自身更新状态、定时检查调度、下载校验与自动替换重启的可观察协调器。
 @MainActor
 @Observable
 public final class AppUpdateManager {
-  /// 定义更新偏好设置使用的存储键名集合。
-  private enum DefaultsKey {
+  /// 定义更新偏好与待对账自更新安装记录使用的持久化键名集合。
+  enum DefaultsKey {
     static let preferences = "dev.ohmymac.updater.preferences.v1"  // 更新偏好设置持久化键名
+    static let pendingInstall = "dev.ohmymac.updater.pendingInstall.v1"  // 跨重启待核验自更新记录键名
   }
 
   private nonisolated static let fallbackSampleURL = URL(fileURLWithPath: "/")  // 静态示例链接无效时的兜底地址
@@ -20,9 +27,10 @@ public final class AppUpdateManager {
   public let currentVersion: SemanticVersion
   public let buildNumber: String
 
-  public private(set) var status: AppUpdateStatus = .idle
-  public private(set) var availableRelease: UpdateReleaseInfo?
-  public private(set) var isUpdateBannerVisible = false
+  public internal(set) var status: AppUpdateStatus = .idle
+  public internal(set) var availableRelease: UpdateReleaseInfo?
+  public internal(set) var isUpdateBannerVisible = false
+  public internal(set) var recentlyInstalledVersion: String?
 
   public var automaticallyChecksForUpdates: Bool {
     didSet {
@@ -47,40 +55,82 @@ public final class AppUpdateManager {
     }
   }
 
-  public private(set) var skippedVersion: String?
-  public private(set) var lastCheckedAt: Date?
+  public internal(set) var skippedVersion: String?
+  public internal(set) var lastCheckedAt: Date?
 
-  private let client: GitHubReleaseClient
-  private let userDefaults: UserDefaults
-  private let downloadsDirectory: URL
-  private let now: @Sendable () -> Date
+  let client: GitHubReleaseClient
+  let installer: any AppUpdateInstalling
+  let notificationPoster: any AppUpdateNotificationPosting
+  let userDefaults: UserDefaults
+  let downloadsDirectory: URL
+  let targetAppURL: URL
+  let bundleIdentifier: String
+  let now: @Sendable () -> Date
+  let currentPIDProvider: @Sendable () -> pid_t
+  let terminateApplication: @MainActor @Sendable () -> Void
+  let requestUserAttention: @MainActor @Sendable () -> Void
+  let relaunchAfterInstall: Bool
+  let terminationYieldDuration: Duration
   private let launchCheckDelay: Duration
 
-  private var schedulerTask: Task<Void, Never>?
-  private var downloadTask: Task<Void, Never>?
+  var schedulerTask: Task<Void, Never>?
+  var downloadTask: Task<Void, Never>?
+  var activeStagingDirectoryURL: URL?
   private var isSchedulerRunning = false
+  private var pendingSheetAction: PendingUpdateSheetAction?
 
-  /// 使用指定仓库配置、版本信息及依赖项创建应用更新管理器。
+  /// 使用指定仓库配置、版本信息、安装器与通知依赖项创建应用更新管理器。
   public init(
     repository: String = "ryanhe919/OhMyMac",
     currentVersion: SemanticVersion = SemanticVersion(major: 0, minor: 1, patch: 0),
     buildNumber: String = "1",
     client: GitHubReleaseClient? = nil,
+    installer: (any AppUpdateInstalling)? = nil,
+    notificationPoster: (any AppUpdateNotificationPosting)? = nil,
     userDefaults: UserDefaults = .standard,
     downloadsDirectory: URL? = nil,
+    targetAppURL: URL = Bundle.main.bundleURL,
+    bundleIdentifier: String = Bundle.main.bundleIdentifier ?? "dev.ohmymac.app",
     now: @escaping @Sendable () -> Date = { Date() },
+    currentPIDProvider: @escaping @Sendable () -> pid_t = {
+      ProcessInfo.processInfo.processIdentifier
+    },
+    terminateApplication: @escaping @MainActor @Sendable () -> Void = {
+      NSApp.terminate(nil)
+    },
+    requestUserAttention: @escaping @MainActor @Sendable () -> Void = {
+      if !NSApp.isActive {
+        _ = NSApp.requestUserAttention(.informationalRequest)
+      }
+    },
+    relaunchAfterInstall: Bool = true,
+    terminationYieldDuration: Duration = .milliseconds(120),
     launchCheckDelay: Duration = .seconds(3),
     initialStatus: AppUpdateStatus = .idle,
     initialAvailableRelease: UpdateReleaseInfo? = nil,
     initialBannerVisible: Bool = false
   ) {
+    let underTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     self.repository = repository
     self.currentVersion = currentVersion
     self.buildNumber = buildNumber
     self.client = client ?? GitHubReleaseClient(repository: repository)
+    self.installer = installer ?? MacOSAppUpdateInstaller()
+    self.notificationPoster =
+      notificationPoster
+      ?? (underTests
+        ? InMemoryAppUpdateNotificationPoster()
+        : SystemAppUpdateNotificationPoster(isRunningUnderTests: false))
     self.userDefaults = userDefaults
     self.downloadsDirectory = downloadsDirectory ?? Self.defaultDownloadsDirectory()
+    self.targetAppURL = targetAppURL
+    self.bundleIdentifier = bundleIdentifier
     self.now = now
+    self.currentPIDProvider = currentPIDProvider
+    self.terminateApplication = terminateApplication
+    self.requestUserAttention = requestUserAttention
+    self.relaunchAfterInstall = relaunchAfterInstall
+    self.terminationYieldDuration = terminationYieldDuration
     self.launchCheckDelay = launchCheckDelay
 
     let loaded = Self.loadPreferences(from: userDefaults)
@@ -127,7 +177,12 @@ public final class AppUpdateManager {
         repository: "ryanhe919/OhMyMac",
         transport: PreviewUpdateTransport()
       ),
+      installer: PreviewAppUpdateInstaller(),
+      notificationPoster: InMemoryAppUpdateNotificationPoster(),
       userDefaults: defaults,
+      targetAppURL: URL(fileURLWithPath: "/Applications/OhMyMac.app"),
+      terminateApplication: {},
+      requestUserAttention: {},
       launchCheckDelay: .seconds(3600),
       initialStatus: status,
       initialAvailableRelease: availableRelease,
@@ -140,11 +195,11 @@ public final class AppUpdateManager {
     UpdateReleaseInfo(
       tagName: "v0.2.0",
       version: SemanticVersion(major: 0, minor: 2, patch: 0),
-      title: "OhMyMac v0.2.0 — 应用内更新与深度扫描优化",
+      title: "OhMyMac v0.2.0 — 自动替换更新与深度扫描优化",
       releaseNotes: """
         ### 新增功能
+        - 支持应用内下载、SHA-256 校验、自动关闭替换当前应用并重启，无需手动拖拽
         - 支持通过 GitHub Tag 自动编译打包 Apple Silicon `.dmg` 安装包
-        - 新增应用内版本检测、定时检查更新、SHA-256 校验与一键打开安装包
         - 全面遵循 Google 开源代码风格与命名规范
         """,
       publishedAt: Date(timeIntervalSince1970: 1_798_000_000),
@@ -171,31 +226,76 @@ public final class AppUpdateManager {
     )
   }
 
+  /// 提供用于界面预览与测试的示例待安装更新载荷。
+  public nonisolated static var samplePreparedUpdate: PreparedAppUpdate {
+    let base = URL(fileURLWithPath: "/Users/demo/Library/Caches/dev.ohmymac.app/Updates")
+    let stagingDir = base.appendingPathComponent("staging-preview", isDirectory: true)
+    return PreparedAppUpdate(
+      localDMGURL: base.appendingPathComponent("OhMyMac-0.2.0-arm64.dmg"),
+      stagedAppURL: stagingDir.appendingPathComponent("OhMyMac.app", isDirectory: true),
+      stagingDirectoryURL: stagingDir,
+      targetAppURL: URL(fileURLWithPath: "/Applications/OhMyMac.app"),
+      sha256Verified: true,
+      canAutoInstall: true,
+      autoInstallUnavailableReason: nil
+    )
+  }
+
   /// 指示当前是否正在执行更新检查。
   public var isChecking: Bool {
     if case .checking = status { return true }
     return false
   }
 
-  /// 指示当前是否正处于下载或校验阶段。
+  /// 指示当前是否正处于下载、校验或解包准备阶段。
   public var isDownloadingOrVerifying: Bool {
     switch status {
-    case .downloading, .verifying: true
+    case .downloading, .verifying, .preparingInstall: true
     default: false
     }
   }
 
-  /// 返回已下载完成且待安装的本地磁盘映像路径。
-  public var downloadedDMGURL: URL? {
-    if case .readyToInstall(_, let localDMGURL, _) = status {
-      return localDMGURL
+  /// 指示当前是否正在执行最终关闭替换与重启交接。
+  public var isInstalling: Bool {
+    if case .installing = status { return true }
+    return false
+  }
+
+  /// 指示更新管理器当前是否处于任意活跃阻塞状态。
+  public var isBusy: Bool {
+    isChecking || isDownloadingOrVerifying || isInstalling
+  }
+
+  /// 指示新版本安装包是否已下载并校验完成等待用户确认重启。
+  public var isReadyToInstall: Bool {
+    if case .readyToInstall = status { return true }
+    return false
+  }
+
+  /// 返回当前处于待安装状态的预检更新载荷。
+  public var preparedUpdate: PreparedAppUpdate? {
+    if case .readyToInstall(_, let prepared) = status {
+      return prepared
     }
     return nil
   }
 
-  /// 启动按用户偏好周期执行的后台自动检查任务。
+  /// 指示当前就绪更新是否满足自动关闭替换并重启条件。
+  public var canAutoInstallReadyUpdate: Bool {
+    preparedUpdate?.canAutoInstall == true
+  }
+
+  /// 返回已下载完成且待安装的本地磁盘映像路径。
+  public var downloadedDMGURL: URL? {
+    preparedUpdate?.localDMGURL
+  }
+
+  /// 启动按用户偏好周期执行的后台自动检查任务并在启动时对账上次重启更新结果。
   public func startAutomaticChecks() {
     isSchedulerRunning = true
+    Task { @MainActor [weak self] in
+      await self?.reconcilePendingInstallOnLaunch()
+    }
     rescheduleAutomaticChecksIfRunning()
   }
 
@@ -204,6 +304,23 @@ public final class AppUpdateManager {
     isSchedulerRunning = false
     schedulerTask?.cancel()
     schedulerTask = nil
+  }
+
+  /// 记录待主窗口恢复或激活后消费的更新面板弹出动作。
+  public func enqueuePendingSheetAction(_ action: PendingUpdateSheetAction) {
+    pendingSheetAction = action
+  }
+
+  /// 读取并清空此前挂起的更新面板弹出动作。
+  public func consumePendingSheetAction() -> PendingUpdateSheetAction? {
+    let action = pendingSheetAction
+    pendingSheetAction = nil
+    return action
+  }
+
+  /// 清除重启后展示的已更新版本提示状态。
+  public func dismissRecentlyInstalledNotice() {
+    recentlyInstalledVersion = nil
   }
 
   /// 判断在指定时间点是否应当触发一次自动检查更新。
@@ -228,7 +345,7 @@ public final class AppUpdateManager {
 
   /// 检查远端是否存在高于当前版本的新发布并更新状态。
   public func checkForUpdates(userInitiated: Bool = true) async {
-    guard !isChecking, !isDownloadingOrVerifying else { return }
+    guard !isBusy else { return }
 
     let previousAvailable = availableRelease
     let previousBannerVisible = isUpdateBannerVisible
@@ -252,26 +369,7 @@ public final class AppUpdateManager {
     }
   }
 
-  /// 下载当前可用版本的安装包并完成完整性校验。
-  public func downloadAvailableUpdate() async {
-    guard let release = availableRelease else { return }
-    guard !isDownloadingOrVerifying else { return }
-
-    let expectedTotal = release.dmgAsset?.sizeBytes ?? 0
-    status = .downloading(
-      release: release,
-      progress: 0,
-      receivedBytes: 0,
-      totalBytes: expectedTotal
-    )
-
-    let task = makeDownloadTask(release: release, expectedTotal: expectedTotal)
-    downloadTask = task
-    await task.value
-    downloadTask = nil
-  }
-
-  /// 取消正在进行的安装包下载任务。
+  /// 取消正在进行的安装包下载与准备任务。
   public func cancelDownload() {
     downloadTask?.cancel()
     downloadTask = nil
@@ -360,75 +458,6 @@ public final class AppUpdateManager {
     }
   }
 
-  /// 构建执行安装包下载与校验的后台异步任务。
-  private func makeDownloadTask(
-    release: UpdateReleaseInfo,
-    expectedTotal: Int64
-  ) -> Task<Void, Never> {
-    let client = self.client
-    let directory = self.downloadsDirectory
-
-    return Task { [weak self] in
-      let manager = self
-      do {
-        let (localURL, verified) = try await client.downloadInstaller(
-          for: release,
-          to: directory,
-          onProgress: { [weak manager] received, total in
-            Task { @MainActor in
-              manager?.updateDownloadProgress(
-                release: release,
-                received: received,
-                total: total,
-                expectedTotal: expectedTotal
-              )
-            }
-          },
-          onStageVerifying: { [weak manager] in
-            Task { @MainActor in
-              manager?.status = .verifying(release: release)
-            }
-          }
-        )
-        await MainActor.run { [weak manager] in
-          manager?.status = .readyToInstall(
-            release: release,
-            localDMGURL: localURL,
-            sha256Verified: verified
-          )
-        }
-      } catch is CancellationError {
-        await MainActor.run { [weak manager] in
-          manager?.status = .updateAvailable(release)
-        }
-      } catch {
-        await MainActor.run { [weak manager] in
-          manager?.status = .failed(message: error.localizedDescription)
-        }
-      }
-    }
-  }
-
-  /// 刷新下载阶段的字节统计与进度比例。
-  private func updateDownloadProgress(
-    release: UpdateReleaseInfo,
-    received: Int64,
-    total: Int64,
-    expectedTotal: Int64
-  ) {
-    let denominator = total > 0 ? total : expectedTotal
-    let fraction =
-      denominator > 0
-      ? min(max(Double(received) / Double(denominator), 0), 1)
-      : 0
-    status = .downloading(
-      release: release,
-      progress: fraction,
-      receivedBytes: received,
-      totalBytes: denominator
-    )
-  }
-
   /// 在调度处于运行态时按最新偏好重建定时自动检查循环。
   private func rescheduleAutomaticChecksIfRunning() {
     schedulerTask?.cancel()
@@ -498,42 +527,5 @@ public final class AppUpdateManager {
   /// 安全构造预览示例使用的非空链接地址。
   private nonisolated static func makeSampleURL(_ raw: String) -> URL {
     URL(string: raw) ?? fallbackSampleURL
-  }
-}
-
-/// 供离线预览环境使用的空响应模拟传输实现。
-private struct PreviewUpdateTransport: AppUpdateTransport {
-  /// 返回空发布列表响应以避免预览触发真实网络请求。
-  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-    let response = try makeOKResponse(for: request, fallbackURL: "https://api.github.com")
-    return (Data("[]".utf8), response)
-  }
-
-  /// 返回成功状态响应以模拟离线下载完成。
-  func download(
-    for request: URLRequest,
-    to destinationURL: URL,
-    onProgress: @escaping @Sendable (Int64, Int64) -> Void
-  ) async throws -> HTTPURLResponse {
-    try makeOKResponse(for: request, fallbackURL: "https://github.com")
-  }
-
-  /// 为模拟请求构造成功状态的网络响应对象。
-  private func makeOKResponse(
-    for request: URLRequest,
-    fallbackURL: String
-  ) throws -> HTTPURLResponse {
-    guard
-      let targetURL = request.url ?? URL(string: fallbackURL),
-      let response = HTTPURLResponse(
-        url: targetURL,
-        statusCode: 200,
-        httpVersion: nil,
-        headerFields: nil
-      )
-    else {
-      throw AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse"))
-    }
-    return response
   }
 }

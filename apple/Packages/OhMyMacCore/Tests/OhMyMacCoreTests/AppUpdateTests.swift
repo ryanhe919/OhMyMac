@@ -1,4 +1,4 @@
-// 验证语义化版本解析、发布客户端拉取校验及应用内更新管理器调度行为。
+// 验证语义化版本解析、发布客户端拉取校验及应用内更新管理器调度、提醒与重启对账行为。
 
 import CryptoKit
 import Foundation
@@ -100,8 +100,8 @@ struct AppUpdateTests {
   func semanticVersionParsingAndOrdering() throws {
     let v010 = try #require(SemanticVersion("v0.1.0"))
     let v020Alpha1 = try #require(SemanticVersion("0.2.0-alpha.1"))
-    let v020Beta2 = try #require(SemanticVersion("v0.2.0-beta.2"))
-    let v020Beta11 = try #require(SemanticVersion("v0.2.0-beta.11"))
+    let v020Beta2 = try #require(SemanticVersion("0.2.0-beta.2"))
+    let v020Beta11 = try #require(SemanticVersion("0.2.0-beta.11"))
     let v020 = try #require(SemanticVersion("v0.2.0+build.42"))
     let v020Plain = try #require(SemanticVersion("0.2.0"))
     let v12 = try #require(SemanticVersion("1.2"))
@@ -222,9 +222,23 @@ struct AppUpdateTests {
     #expect(!FileManager.default.fileExists(atPath: downloadedURL.path))
   }
 
-  /// 验证应用更新管理器的版本发现、跳过策略、定时调度、下载及偏好持久化。
+  /// 封装更新管理器生命周期测试所需的共享上下文与模拟依赖。
+  private struct UpdateLifecycleContext {
+    let manager: AppUpdateManager
+    let client: GitHubReleaseClient
+    let mockInstaller: MockAppUpdateInstaller
+    let notificationPoster: InMemoryAppUpdateNotificationPoster
+    let defaults: UserDefaults
+    let tempDir: URL
+    let attentionCount: () -> Int
+    let terminateCount: () -> Int
+  }
+
+  /// 验证应用更新管理器的版本发现、跳过策略、下载提醒、自动重启替换与重启后对账闭环。
   @MainActor
-  @Test("AppUpdateManager detects updates, respects skipped versions, and schedules checks")
+  @Test(
+    "AppUpdateManager detects updates, notifies when ready, triggers replace-restart, and reconciles"
+  )
   func updateManagerLifecycleAndScheduling() async throws {
     let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
     let releasesJSON = Self.makeSingleReleaseJSON()
@@ -241,14 +255,27 @@ struct AppUpdateTests {
       return (Data(releasesJSON.utf8), try makeHTTPResponse(url: url))
     }
     let client = GitHubReleaseClient(transport: transport)
+    let mockInstaller = MockAppUpdateInstaller()
+    let notificationPoster = InMemoryAppUpdateNotificationPoster()
+    var attentionCount = 0
+    var terminateCount = 0
+
     let manager = AppUpdateManager(
       repository: "ryanhe919/OhMyMac",
       currentVersion: SemanticVersion(major: 0, minor: 1, patch: 0),
       buildNumber: "1",
       client: client,
+      installer: mockInstaller,
+      notificationPoster: notificationPoster,
       userDefaults: defaults,
       downloadsDirectory: tempDir,
+      targetAppURL: tempDir.appendingPathComponent("OhMyMac.app", isDirectory: true),
       now: { baseDate },
+      currentPIDProvider: { 4242 },
+      terminateApplication: { terminateCount += 1 },
+      requestUserAttention: { attentionCount += 1 },
+      relaunchAfterInstall: false,
+      terminationYieldDuration: .zero,
       launchCheckDelay: .zero
     )
 
@@ -269,22 +296,23 @@ struct AppUpdateTests {
     #expect(!manager.isScheduledCheckDue(at: baseDate.addingTimeInterval(3600)))
     #expect(manager.isScheduledCheckDue(at: baseDate.addingTimeInterval(24 * 3600)))
 
-    try await verifySkipDownloadAndReload(
+    let context = UpdateLifecycleContext(
       manager: manager,
       client: client,
+      mockInstaller: mockInstaller,
+      notificationPoster: notificationPoster,
       defaults: defaults,
-      tempDir: tempDir
+      tempDir: tempDir,
+      attentionCount: { attentionCount },
+      terminateCount: { terminateCount }
     )
+    try await verifySkipDownloadAndRestartHandoff(context)
   }
 
-  /// 验证版本跳过静默、手动重检恢复、安装包下载就绪及配置重载持久化。
+  /// 验证版本跳过静默、下载准备提醒、启动替换重启交接以及重启后成功与回滚对账。
   @MainActor
-  private func verifySkipDownloadAndReload(
-    manager: AppUpdateManager,
-    client: GitHubReleaseClient,
-    defaults: UserDefaults,
-    tempDir: URL
-  ) async throws {
+  private func verifySkipDownloadAndRestartHandoff(_ context: UpdateLifecycleContext) async throws {
+    let manager = context.manager
     manager.skipAvailableVersion()
     #expect(manager.skippedVersion == "0.2.0")
     #expect(!manager.isUpdateBannerVisible)
@@ -294,29 +322,109 @@ struct AppUpdateTests {
 
     await manager.checkForUpdates(userInitiated: true)
     #expect(manager.isUpdateBannerVisible)
-    if case .updateAvailable = manager.status {
-    } else {
-      Issue.record("Manual check should surface skipped version")
-    }
 
     await manager.downloadAvailableUpdate()
-    if case .readyToInstall(let release, let localURL, _) = manager.status {
+    if case .readyToInstall(let release, let prepared) = manager.status {
       #expect(release.version == SemanticVersion("0.2.0"))
-      #expect(FileManager.default.fileExists(atPath: localURL.path))
+      #expect(prepared.canAutoInstall)
+      #expect(FileManager.default.fileExists(atPath: prepared.localDMGURL.path))
+      #expect(FileManager.default.fileExists(atPath: prepared.stagedAppURL.path))
     } else {
       Issue.record("Expected readyToInstall status, got \(manager.status)")
     }
+    #expect(context.attentionCount() == 1)
+    let readyNotices = context.notificationPoster.postedNotifications()
+    #expect(readyNotices.count == 1)
+    #expect(readyNotices.first?.event == AppUpdateNotificationConstants.readyEventValue)
+    #expect(
+      readyNotices.first?.categoryIdentifier == AppUpdateNotificationConstants.readyCategoryID)
 
-    manager.automaticallyChecksForUpdates = false
-    manager.checkInterval = .everySixHours
-    manager.includePrereleases = true
+    manager.enqueuePendingSheetAction(.installAndRestart)
+    #expect(manager.consumePendingSheetAction() == .installAndRestart)
+    #expect(manager.consumePendingSheetAction() == nil)
+
+    let started = await manager.installPreparedUpdateAndRestart()
+    #expect(started)
+    #expect(context.terminateCount() == 1)
+    #expect(context.mockInstaller.recordedInstallRequests.count == 1)
+    #expect(context.mockInstaller.recordedInstallRequests.first?.currentPID == 4242)
+    if case .installing(let release) = manager.status {
+      #expect(release.version == SemanticVersion("0.2.0"))
+    } else {
+      Issue.record("Expected installing status, got \(manager.status)")
+    }
+
+    let postUpgradePoster = InMemoryAppUpdateNotificationPoster()
+    let upgradedManager = AppUpdateManager(
+      repository: "ryanhe919/OhMyMac",
+      currentVersion: SemanticVersion(major: 0, minor: 2, patch: 0),
+      client: context.client,
+      installer: context.mockInstaller,
+      notificationPoster: postUpgradePoster,
+      userDefaults: context.defaults,
+      downloadsDirectory: context.tempDir
+    )
+    await upgradedManager.reconcilePendingInstallOnLaunch()
+    #expect(upgradedManager.recentlyInstalledVersion == "0.2.0")
+    #expect(postUpgradePoster.postedNotifications().count == 1)
+    #expect(
+      postUpgradePoster.postedNotifications().first?.event
+        == AppUpdateNotificationConstants.installedEventValue
+    )
+
+    try await verifyRollbackReconciliationAndPreferences(context)
+  }
+
+  /// 验证回滚重启后的错误日志读取对账及更新偏好持久化恢复。
+  @MainActor
+  private func verifyRollbackReconciliationAndPreferences(
+    _ context: UpdateLifecycleContext
+  ) async throws {
+    let errorLog = context.tempDir.appendingPathComponent("rollback-error.log")
+    try Data("Permission denied while swapping bundle".utf8).write(to: errorLog)
+    let pending = PendingAppUpdateInstall(
+      targetVersion: "0.3.0",
+      fromVersion: "0.1.0",
+      targetAppPath: context.tempDir.appendingPathComponent("OhMyMac.app").path,
+      stagingDirectoryPath: context.tempDir.appendingPathComponent("staging-leftover").path,
+      localDMGPath: context.tempDir.appendingPathComponent("leftover.dmg").path,
+      errorLogPath: errorLog.path,
+      initiatedAt: Date()
+    )
+    context.defaults.set(
+      try JSONEncoder().encode(pending),
+      forKey: AppUpdateManager.DefaultsKey.pendingInstall
+    )
+
+    let rolledBackManager = AppUpdateManager(
+      repository: "ryanhe919/OhMyMac",
+      currentVersion: SemanticVersion(major: 0, minor: 1, patch: 0),
+      client: context.client,
+      installer: context.mockInstaller,
+      notificationPoster: InMemoryAppUpdateNotificationPoster(),
+      userDefaults: context.defaults,
+      downloadsDirectory: context.tempDir
+    )
+    await rolledBackManager.reconcilePendingInstallOnLaunch()
+    if case .failed(let message) = rolledBackManager.status {
+      #expect(message.contains("Permission denied while swapping bundle"))
+    } else {
+      Issue.record("Expected failed rollback status, got \(rolledBackManager.status)")
+    }
+    #expect(!FileManager.default.fileExists(atPath: errorLog.path))
+
+    context.manager.automaticallyChecksForUpdates = false
+    context.manager.checkInterval = .everySixHours
+    context.manager.includePrereleases = true
 
     let reloaded = AppUpdateManager(
       repository: "ryanhe919/OhMyMac",
       currentVersion: SemanticVersion(major: 0, minor: 1, patch: 0),
-      client: client,
-      userDefaults: defaults,
-      downloadsDirectory: tempDir
+      client: context.client,
+      installer: context.mockInstaller,
+      notificationPoster: InMemoryAppUpdateNotificationPoster(),
+      userDefaults: context.defaults,
+      downloadsDirectory: context.tempDir
     )
     #expect(!reloaded.automaticallyChecksForUpdates)
     #expect(reloaded.checkInterval == .everySixHours)

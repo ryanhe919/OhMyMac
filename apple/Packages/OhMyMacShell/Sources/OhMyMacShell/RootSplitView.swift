@@ -23,6 +23,9 @@ public struct RootSplitView: View {
   public static let openUpdateSheetNotification = Notification.Name(  // 请求展示应用更新面板的通知名称
     "dev.ohmymac.openUpdateSheetRequested"
   )
+  public static let installReadyUpdateNotification = Notification.Name(  // 请求自动关闭替换并重启就绪更新的通知名称
+    "dev.ohmymac.installReadyUpdateRequested"
+  )
   public static let openScreenCleaningNotification = Notification.Name(  // 请求展示屏幕清洁模式启动面板的通知名称
     "dev.ohmymac.openScreenCleaningRequested"
   )
@@ -30,31 +33,31 @@ public struct RootSplitView: View {
     "dev.ohmymac.openAIQuickSetupRequested"
   )
 
-  private let engine: any OhMyMacEngineProtocol
-  @State private var selectedSection: AppSection
-  @State private var smartCareStore: SmartCareStore
-  @State private var softwareStore: SoftwareStore
-  @State private var cleanupStore: CleanupStore
-  @State private var clutterStore: ClutterStore
-  @State private var spaceLensStore: SpaceLensStore
-  @State private var cloudStore: CloudCleanupStore
-  @State private var performanceStore: PerformanceStore
-  @State private var protectionStore: ProtectionStore
+  let engine: any OhMyMacEngineProtocol
+  @State var selectedSection: AppSection
+  @State var smartCareStore: SmartCareStore
+  @State var softwareStore: SoftwareStore
+  @State var cleanupStore: CleanupStore
+  @State var clutterStore: ClutterStore
+  @State var spaceLensStore: SpaceLensStore
+  @State var cloudStore: CloudCleanupStore
+  @State var performanceStore: PerformanceStore
+  @State var protectionStore: ProtectionStore
   @State private var updateManager: AppUpdateManager
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
   @State private var screenCleaningOverlayController: ScreenCleaningOverlayController?
-  @State private var aiReviewCoordinator: AIReviewCoordinator
+  @State var aiReviewCoordinator: AIReviewCoordinator
   private let menuBarPreferences: MenuBarPreferences?
-  @State private var health: CoreHealthInfo
-  @State private var fdaStatus: FullDiskAccessStatus
+  @State var health: CoreHealthInfo
+  @State var fdaStatus: FullDiskAccessStatus
   @State private var isShowingFDAGuide = false
   @State private var isShowingUpdateSheet = false
   @State private var isShowingScreenCleaningSheet = false
   @State private var isShowingAIQuickSetupSheet = false
   @State private var localization = LocalizationStore.shared
-  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.colorScheme) var colorScheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceMotion) var reduceMotion
   @State private var titlebarInset: CGFloat = 0
   private let onActiveOperationsChange: (@MainActor (Bool) -> Void)?
   private let hasExternalActiveOperations: (@MainActor () -> Bool)?
@@ -116,7 +119,7 @@ public struct RootSplitView: View {
     self.onActiveOperationsChange = onActiveOperationsChange
   }
 
-  private var hasActiveOperations: Bool {
+  var hasActiveOperations: Bool {
     smartCareStore.isScanning
       || smartCareStore.isExecutingSafeCleanup
       || softwareStore.hasActiveOperations
@@ -168,6 +171,7 @@ public struct RootSplitView: View {
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
               ? updateManager.availableRelease?.tagName
               : nil,
+            isAppUpdateReady: updateManager.isReadyToInstall,
             isScreenCleaningActive: screenCleaningCoordinator.isActive,
             onNavigateTarget: { target in
               navigate(toTargetSection: target)
@@ -355,7 +359,10 @@ public struct RootSplitView: View {
       )
     }
     .sheet(isPresented: $isShowingUpdateSheet) {
-      AppUpdateSheetView(updateManager: updateManager) {
+      AppUpdateSheetView(
+        updateManager: updateManager,
+        hasActiveOperations: hasActiveOperations
+      ) {
         isShowingUpdateSheet = false
       }
       .frame(width: 560, height: 470)
@@ -378,6 +385,11 @@ public struct RootSplitView: View {
     .onReceive(NotificationCenter.default.publisher(for: Self.openAIQuickSetupNotification)) { _ in
       isShowingAIQuickSetupSheet = true
     }
+    .onChange(of: updateManager.isReadyToInstall) { wasReady, isReady in
+      if !wasReady && isReady {
+        isShowingUpdateSheet = true
+      }
+    }
     .onReceive(NotificationCenter.default.publisher(for: Self.checkForUpdatesNotification)) { _ in
       isShowingUpdateSheet = true
       Task {
@@ -385,7 +397,16 @@ public struct RootSplitView: View {
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.openUpdateSheetNotification)) { _ in
+      _ = updateManager.consumePendingSheetAction()
       isShowingUpdateSheet = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: Self.installReadyUpdateNotification)) {
+      _ in
+      _ = updateManager.consumePendingSheetAction()
+      isShowingUpdateSheet = true
+      if !hasActiveOperations && updateManager.canAutoInstallReadyUpdate {
+        Task { _ = await updateManager.installPreparedUpdateAndRestart() }
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.openScreenCleaningNotification)) {
       _ in
@@ -408,179 +429,15 @@ public struct RootSplitView: View {
         _ = screenCleaningCoordinator.refreshEnvironment()
         isShowingScreenCleaningSheet = true
       }
-    }
-  }
-
-  @ViewBuilder
-  private var detailContent: some View {
-    switch selectedSection {
-    case .smartCare:
-      SmartCareDashboardView(
-        store: smartCareStore,
-        onNavigateSection: { target in
-          navigate(toTargetSection: target)
-        },
-        onOpenAssistant: {
-          setAssistantPresented(true)
+      if let pendingUpdateAction = updateManager.consumePendingSheetAction() {
+        isShowingUpdateSheet = true
+        if pendingUpdateAction == .installAndRestart
+          && !hasActiveOperations && updateManager.canAutoInstallReadyUpdate
+        {
+          Task { _ = await updateManager.installPreparedUpdateAndRestart() }
         }
-      )
-    case .deepCleanup:
-      DeepCleanupDashboardView(store: cleanupStore)
-    case .protection:
-      ProtectionDashboardView(store: protectionStore)
-    case .clutter:
-      ClutterDashboardView(store: clutterStore)
-    case .spaceLens:
-      SpaceLensDashboardView(store: spaceLensStore)
-    case .cloudCleanup:
-      CloudCleanupDashboardView(store: cloudStore)
-    case .performance:
-      PerformanceDashboardView(store: performanceStore)
-    case .software:
-      SoftwareDashboardView(store: softwareStore)
-    case .myActivity:
-      MyActivityView(store: smartCareStore)
-    case .aiAssistant:
-      AIModelsDashboardView(coordinator: aiReviewCoordinator)
-    case .diagnostics:
-      CoreDiagnosticsView(engine: engine, health: $health)
-    }
-  }
-
-  private var assistantDrawerOverlay: some View {
-    ZStack(alignment: .trailing) {
-      Theme.veil.opacity(colorScheme == .dark ? 0.53 : 0.28)
-        .contentShape(Rectangle())
-        .ignoresSafeArea()
-        .onTapGesture {
-          setAssistantPresented(false)
-        }
-
-      AssistantDrawerView(
-        store: smartCareStore,
-        onNavigateSection: { target in
-          navigate(toTargetSection: target)
-        },
-        onClose: {
-          setAssistantPresented(false)
-        }
-      )
-      .padding(12)
-      .transition(.move(edge: .trailing).combined(with: .opacity))
-    }
-  }
-
-  /// 将字符串路由标识解析为目标侧边栏工作区并同步深度清理缓存或软件更新视图模式。
-  private func navigate(toTargetSection target: String) {
-    let normalized = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard let section = AppSection.fromTargetSectionID(normalized) else { return }
-    if section == .diagnostics {
-      health = engine.health()
-    } else if section == .myActivity {
-      smartCareStore.refreshActivities()
-    } else if section == .deepCleanup {
-      cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
-    } else if section == .software && (normalized == "software" || normalized == "updates") {
-      softwareStore.mode = .updates
-    } else if section == .software && normalized == "applications" {
-      softwareStore.mode = .allApps
-    } else if section == .performance
-      && (normalized == "browser_care" || normalized == "browsercare")
-    {
-      performanceStore.mode = .browserCare
-      Task {
-        await performanceStore.refreshBrowserCare()
-      }
-    } else if section == .protection {
-      if normalized == "privacy" {
-        protectionStore.workspaceMode = .privacy
-      } else if normalized == "permissions" {
-        protectionStore.workspaceMode = .permissions
-      } else if normalized == "quarantine" {
-        protectionStore.workspaceMode = .quarantine
-        Task { await protectionStore.malwareStore.refreshFromEngine() }
-      } else if normalized == "protection" || normalized == "protect" || normalized == "malware" {
-        protectionStore.workspaceMode = .malware
-        Task { await protectionStore.malwareStore.refreshFromEngine() }
-      }
-    }
-    if reduceMotion {
-      selectedSection = section
-    } else {
-      withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
-        selectedSection = section
       }
     }
   }
 
-  /// 按无障碍动效偏好切换智能助手侧边抽屉的显隐状态并与浮动详情面板互斥。
-  private func setAssistantPresented(_ presented: Bool) {
-    if presented {
-      softwareStore.selectedItemID = nil
-    }
-    if reduceMotion {
-      smartCareStore.isAssistantPresented = presented
-    } else {
-      withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
-        smartCareStore.isAssistantPresented = presented
-      }
-    }
-  }
-
-  /// 启动完全磁盘访问权限悬浮引导向导。
-  private func startFDACoach() {
-    FullDiskAccessCoachController.shared.start(
-      canRelaunch: { !hasActiveOperations },
-      onStatusChanged: { latest in
-        handleFDAStatusUpdate(latest)
-      }
-    )
-  }
-
-  /// 处理权限状态变更并在首次授权后刷新受影响的存储与治理视图数据。
-  private func handleFDAStatusUpdate(_ latest: FullDiskAccessStatus) {
-    let becameGranted = !fdaStatus.isGranted && latest.isGranted
-    fdaStatus = latest
-    guard becameGranted else { return }
-
-    if let target = softwareStore.inspectingFilesItem ?? softwareStore.selectedItem {
-      Task {
-        await softwareStore.loadBreakdown(for: target, force: true)
-        await softwareStore.loadGovernance(for: target, force: true)
-      }
-    }
-    if softwareStore.spaceReport != nil {
-      Task {
-        await softwareStore.loadGlobalSpace(force: true)
-      }
-    }
-    if protectionStore.report != nil {
-      Task {
-        await protectionStore.refresh()
-      }
-    }
-    if protectionStore.privacyStore.report != nil {
-      Task {
-        await protectionStore.privacyStore.refresh()
-      }
-    }
-    if cloudStore.report != nil {
-      Task {
-        await cloudStore.refresh()
-      }
-    }
-  }
-
-  /// 将可回收字节数格式化为紧凑的侧边栏徽章文本。
-  private static func compactBytesBadge(_ bytes: UInt64) -> String {
-    let b = Double(bytes)
-    if b >= 1_000_000_000 {
-      return String(format: "%.1fG", b / 1_000_000_000)
-    } else if b >= 1_000_000 {
-      return String(format: "%.0fM", b / 1_000_000)
-    } else if b >= 1_000 {
-      return String(format: "%.0fK", b / 1_000)
-    }
-    return "\(bytes)B"
-  }
 }

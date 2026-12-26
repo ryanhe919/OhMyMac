@@ -128,6 +128,7 @@ public final class SystemUserNotificationPoster: UserNotificationPosting, Sendab
         actions: [openAction, dismissAction],
         intentIdentifiers: []
       ),
+      SystemAppUpdateNotificationPoster.makeReadyNotificationCategory(),
     ]
     UNUserNotificationCenter.current().setNotificationCategories(categories)
   }

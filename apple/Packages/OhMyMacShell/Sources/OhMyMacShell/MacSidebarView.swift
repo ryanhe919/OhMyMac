@@ -27,6 +27,7 @@ struct MacSidebarView: View {
   let protectionBadgeCount: Int
   let isAIConfigured: Bool
   let availableAppUpdateTag: String?
+  let isAppUpdateReady: Bool
   let isScreenCleaningActive: Bool
   let onNavigateTarget: (String) -> Void
   let onOpenScreenCleaning: () -> Void
@@ -179,15 +180,23 @@ struct MacSidebarView: View {
       if let availableAppUpdateTag {
         Button(action: onOpenAppUpdate) {
           row(
-            L10n.tr("sidebar.newVersion"),
-            "arrow.down.circle.fill",
+            isAppUpdateReady
+              ? L10n.tr("sidebar.updateReady")
+              : L10n.tr("sidebar.newVersion"),
+            isAppUpdateReady
+              ? "arrow.triangle.2.circlepath.circle.fill"
+              : "arrow.down.circle.fill",
             active: false,
             hover: appUpdateHover,
             indicator: .badge(text: availableAppUpdateTag, prominent: true)
           )
         }
         .onHover { appUpdateHover = $0 }
-        .help(L10n.tr("sidebar.newVersionTooltip", availableAppUpdateTag))
+        .help(
+          isAppUpdateReady
+            ? L10n.tr("sidebar.updateReadyTooltip", availableAppUpdateTag)
+            : L10n.tr("sidebar.newVersionTooltip", availableAppUpdateTag)
+        )
         .padding(.bottom, 4)
       }
 
