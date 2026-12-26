@@ -1,14 +1,22 @@
 // 实现菜单栏伴侣的一键释放内存、二次确认清倒废纸篓、按需网络测速及外置卷隐藏文件清理与安全弹出操作。
 
+import Darwin
 import Foundation
 import OhMyMacCore
 
 extension MenuBarStore {
-  /// 执行一键释放内存维护例程、按真实终态汇报反馈并立即触发实时硬件快照刷新。
+  /// 执行一键释放内存维护例程，优先走已激活的特权 XPC 助手并立即触发实时硬件快照刷新。
   public func freeUpRam() async {
     guard !isFreeingRam else { return }
     setRamFreeing(true)
     defer { setRamFreeing(false) }
+
+    if let xpcFeedback = await tryFreeUpRamViaXPCHelper() {
+      publishFeedback(tone: xpcFeedback.tone, message: xpcFeedback.message)
+      let latestSnapshot = await metricsCoordinator.refreshNow()
+      await daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latestSnapshot)
+      return
+    }
 
     let request = MaintenanceRunRequest(
       taskIDs: [.freeUpRam],
@@ -26,6 +34,35 @@ extension MenuBarStore {
     }
     let latestSnapshot = await metricsCoordinator.refreshNow()
     await daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latestSnapshot)
+  }
+
+  /// 在已签名特权 XPC 助手处于激活状态时直接通过白名单通道释放内存，否则返回空以回退默认链路。
+  private func tryFreeUpRamViaXPCHelper() async -> (tone: MenuBarFeedbackTone, message: String)? {
+    let router: PrivilegedExecutionRouter
+    if let override = privilegedRouterOverride {
+      router = override
+    } else if let manager = privilegedHelperManager,
+      manager.effectiveExecutionMode.isXPCHelperActive
+    {
+      router = PrivilegedExecutionRouter(
+        availability: PrivilegedHelperManagerAvailability(manager: manager)
+      )
+    } else {
+      return nil
+    }
+
+    do {
+      let outcome = try await router.execute(.purgeRAM) { _ in
+        PrivilegedHelperCommandOutput(succeeded: false, exitCode: EACCES, detail: "fallback")
+      }
+      guard outcome.routeUsed == .xpcHelper else { return nil }
+      if outcome.output.succeeded {
+        return (.success, L10n.tr("menubar.memory.freeCompleted"))
+      }
+      return (.error, L10n.tr("menubar.memory.freeFailed", outcome.output.detail))
+    } catch {
+      return nil
+    }
   }
 
   /// 准备不可逆清倒废纸篓的冻结二次确认快照（绝不在首次点击时直接执行清倒）。

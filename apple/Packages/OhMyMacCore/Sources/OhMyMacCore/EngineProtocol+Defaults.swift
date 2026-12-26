@@ -268,6 +268,16 @@ extension OhMyMacEngineProtocol {
     MaintenanceRunReport(results: [])
   }
 
+  /// 默认转发至无提权回调的系统维护执行实现以兼容轻量测试替身
+  public func runMaintenanceTasks(
+    _ request: MaintenanceRunRequest,
+    onLog: (@Sendable (MaintenanceLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> MaintenanceRunReport {
+    _ = onSudoPrompt
+    return try await runMaintenanceTasks(request, onLog: onLog)
+  }
+
   /// 默认返回空的系统扩展与插件盘点清单
   public func scanExtensions() async throws -> ExtensionInventory {
     ExtensionInventory()

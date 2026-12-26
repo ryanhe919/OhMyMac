@@ -155,6 +155,12 @@ public protocol OhMyMacEngineProtocol: Sendable {
     _ request: MaintenanceRunRequest,
     onLog: (@Sendable (MaintenanceLogEvent) -> Void)?
   ) async throws -> MaintenanceRunReport
+  /// 异步执行选定的系统维护例程、实时回调流式日志并支持管理员提权密码回调
+  func runMaintenanceTasks(
+    _ request: MaintenanceRunRequest,
+    onLog: (@Sendable (MaintenanceLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> MaintenanceRunReport
   /// 异步扫描本机系统扩展、传统插件、音频插件与浏览器扩展清单
   func scanExtensions() async throws -> ExtensionInventory
   /// 异步切换指定第三方 PlugInKit 扩展的启用或停用状态

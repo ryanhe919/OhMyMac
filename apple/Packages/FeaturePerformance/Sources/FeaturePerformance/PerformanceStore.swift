@@ -64,7 +64,7 @@ public enum ProcessSortOrder: String, CaseIterable, Identifiable, Sendable, Hash
   }
 }
 
-/// 描述全机后台启动项启停期间待用户授权的管理员密码请求上下文。
+/// 描述性能维护例程或全机共享后台启动项提权期间待用户授权的管理员密码请求上下文。
 public struct PerformancePendingSudoPrompt: Identifiable, Sendable, Equatable {
   public let id: UUID
   public let operationID: String
@@ -72,6 +72,7 @@ public struct PerformancePendingSudoPrompt: Identifiable, Sendable, Equatable {
   public let commandPreview: String
   public let prompt: String
   public let attempt: UInt32
+  public let subtitle: String?
 
   /// 初始化待确认的管理员密码授权请求对象。
   public init(
@@ -80,7 +81,8 @@ public struct PerformancePendingSudoPrompt: Identifiable, Sendable, Equatable {
     label: String,
     commandPreview: String,
     prompt: String,
-    attempt: UInt32
+    attempt: UInt32,
+    subtitle: String? = nil
   ) {
     self.id = id
     self.operationID = operationID
@@ -88,6 +90,7 @@ public struct PerformancePendingSudoPrompt: Identifiable, Sendable, Equatable {
     self.commandPreview = commandPreview
     self.prompt = prompt
     self.attempt = attempt
+    self.subtitle = subtitle
   }
 }
 
@@ -111,9 +114,14 @@ public final class PerformanceStore {
   public static let maxRetainedLogLines = 800  // 日志抽屉最多保留的有界流式日志行数上限
 
   public let engine: any OhMyMacEngineProtocol
-  private var cancelledOperationIDs: Set<String> = []
+  internal let privilegedHelperManager: PrivilegedHelperManager?
+  internal let privilegedRouterOverride: PrivilegedExecutionRouter?
+  internal var cancelledOperationIDs: Set<String> = []
   private var hasCustomizedSelection: Bool
   private var runningTask: Task<Void, Never>?
+  @ObservationIgnored internal var maintenanceSudoPasswordBytes: [UInt8]?
+  @ObservationIgnored internal var cancelledMaintenanceSudoOperationIDs: Set<String> = []
+  @ObservationIgnored internal var maintenanceSudoAuthErrorCount = 0
 
   public var mode: PerformanceMode
   public var overview: MaintenanceOverview
@@ -184,9 +192,13 @@ public final class PerformanceStore {
     runningAppOverlayProvider: (@MainActor () -> [UInt32: RunningAppProcessOverlay])? = nil,
     sudoPasswordValidator: (
       @Sendable (String) async -> MacOSHostServices.AdminPasswordValidationResult
-    )? = nil
+    )? = nil,
+    privilegedHelperManager: PrivilegedHelperManager? = nil,
+    privilegedRouter: PrivilegedExecutionRouter? = nil
   ) {
     self.engine = engine
+    self.privilegedHelperManager = privilegedHelperManager
+    self.privilegedRouterOverride = privilegedRouter
     self.mode = initialMode
     let resolvedOverview = initialOverview ?? MaintenanceOverview()
     self.overview = resolvedOverview
@@ -326,8 +338,11 @@ public final class PerformanceStore {
     isLogDrawerExpanded = true
     lastError = nil
     cancelledOperationIDs.remove(opID)
+    clearMaintenanceSudoSession()
 
     defer {
+      clearMaintenanceSudoSession()
+      cancelSudoPrompt(forOperationID: opID)
       if activeOperationID == opID {
         isRunning = false
         activeOperationID = nil
@@ -348,7 +363,7 @@ public final class PerformanceStore {
       }
     }
 
-    let outcome = await executeMaintenanceWithStream(
+    let outcome = await executeMaintenanceWithElevation(
       request: request,
       operationID: opID,
       logContinuation: logContinuation
@@ -371,10 +386,11 @@ public final class PerformanceStore {
     }
   }
 
-  /// 主动取消当前正在执行中的维护任务批次、托管任务句柄并通知底层终止关联子进程。
+  /// 主动取消当前正在执行中的维护任务批次、挂起提权弹窗、托管任务句柄并通知底层终止关联子进程。
   public func cancelRunningTasks() {
     if let opID = activeOperationID {
       cancelledOperationIDs.insert(opID)
+      cancelSudoPrompt(forOperationID: opID)
       _ = engine.cancelOperation(operationID: opID)
     }
     runningTask?.cancel()
@@ -404,17 +420,22 @@ public final class PerformanceStore {
   }
 
   /// 调用底层引擎执行批量维护任务并将所有日志有序投递至 FIFO 异步流。
-  private func executeMaintenanceWithStream(
+  internal func executeMaintenanceWithStream(
     request: MaintenanceRunRequest,
     operationID: String,
-    logContinuation: AsyncStream<MaintenanceLogEvent>.Continuation
+    logContinuation: AsyncStream<MaintenanceLogEvent>.Continuation,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)? = nil
   ) async -> Result<MaintenanceRunReport, Error> {
     let coreEngine = engine
     do {
       let report = try await withTaskCancellationHandler {
-        try await coreEngine.runMaintenanceTasks(request) { event in
-          logContinuation.yield(event)
-        }
+        try await coreEngine.runMaintenanceTasks(
+          request,
+          onLog: { event in
+            logContinuation.yield(event)
+          },
+          onSudoPrompt: onSudoPrompt
+        )
       } onCancel: {
         _ = coreEngine.cancelOperation(operationID: operationID)
       }

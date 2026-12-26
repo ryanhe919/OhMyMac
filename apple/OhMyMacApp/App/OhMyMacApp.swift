@@ -21,7 +21,7 @@ struct OhMyMacApp: App {
   @State private var screenCleaningOverlayController: ScreenCleaningOverlayController
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
   @State private var menuBarPreferences: MenuBarPreferences
-  @State private var privilegedHelperManager = PrivilegedHelperManager()
+  @State private var privilegedHelperManager: PrivilegedHelperManager
   @State private var realtimeCoordinator: RealtimeProtectionCoordinator
   @State private var daemonCoordinator: BackgroundDaemonCoordinator
   @State private var metricsCoordinator: SystemMetricsCoordinator
@@ -37,6 +37,7 @@ struct OhMyMacApp: App {
     let overlayController = ScreenCleaningOverlayController()
     let cleaningCoordinator = ScreenCleaningCoordinator(overlayPresenter: overlayController)
     let preferences = MenuBarPreferences()
+    let helperManager = PrivilegedHelperManager()
     let realtime = RealtimeProtectionCoordinator(engine: resolvedEngine)
     let metrics = SystemMetricsCoordinator(engine: resolvedEngine)
     let daemon = BackgroundDaemonCoordinator(
@@ -48,7 +49,8 @@ struct OhMyMacApp: App {
       engine: resolvedEngine,
       metricsCoordinator: metrics,
       screenCleaningCoordinator: cleaningCoordinator,
-      daemonCoordinator: daemon
+      daemonCoordinator: daemon,
+      privilegedHelperManager: helperManager
     )
 
     preferences.onCompanionEnabledChanged = { [weak metrics, weak store] enabled in
@@ -115,6 +117,7 @@ struct OhMyMacApp: App {
     _screenCleaningOverlayController = State(initialValue: overlayController)
     _screenCleaningCoordinator = State(initialValue: cleaningCoordinator)
     _menuBarPreferences = State(initialValue: preferences)
+    _privilegedHelperManager = State(initialValue: helperManager)
     _realtimeCoordinator = State(initialValue: realtime)
     _daemonCoordinator = State(initialValue: daemon)
     _metricsCoordinator = State(initialValue: metrics)
@@ -149,6 +152,7 @@ struct OhMyMacApp: App {
         screenCleaningCoordinator: screenCleaningCoordinator,
         aiReviewCoordinator: aiReviewCoordinator,
         menuBarPreferences: menuBarPreferences,
+        privilegedHelperManager: privilegedHelperManager,
         hasExternalActiveOperations: { menuBarStore.hasActiveMutation },
         onActiveOperationsChange: { active in
           let wasActive = hasActiveWindowOperations

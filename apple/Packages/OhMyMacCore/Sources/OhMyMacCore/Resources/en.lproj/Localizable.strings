@@ -1463,6 +1463,7 @@
 
 "perf.sudo.title" = "Administrator Authorization Required";
 "perf.sudo.subtitle" = "Toggling global LaunchAgents or LaunchDaemons requires macOS administrator privileges.";
+"perf.sudo.maintenanceSubtitle" = "Running administrator-level system maintenance routines requires macOS administrator authorization (prompted once per batch).";
 "perf.sudo.placeholder" = "Administrator Password";
 "perf.sudo.submit" = "Authorize & Continue";
 "perf.sudo.verifying" = "Verifying…";

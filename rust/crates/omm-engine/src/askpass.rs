@@ -39,6 +39,7 @@ struct ConnectionContext {
     operation_id: String,
     expected_token: Arc<String>,
     attempts: Arc<AtomicU32>,
+    max_attempts: u32,
     handler: SudoAskpassCallback,
     on_log: Arc<dyn Fn(OperationLogEvent) + Send + Sync>,
     cancel_signal: Arc<CancellationSignal>,
@@ -51,6 +52,23 @@ impl AskpassBridge {
         handler: SudoAskpassCallback,
         on_log: Arc<dyn Fn(OperationLogEvent) + Send + Sync>,
         cancel_signal: Arc<CancellationSignal>,
+    ) -> Result<Self, DomainError> {
+        Self::start_with_max_attempts(
+            operation_id,
+            handler,
+            on_log,
+            cancel_signal,
+            MAX_ASKPASS_ATTEMPTS,
+        )
+    }
+
+    /// 按自定义最大授权次数上限启动临时管理员授权桥接服务（用于多步骤批量提权操作）。
+    pub(crate) fn start_with_max_attempts(
+        operation_id: String,
+        handler: SudoAskpassCallback,
+        on_log: Arc<dyn Fn(OperationLogEvent) + Send + Sync>,
+        cancel_signal: Arc<CancellationSignal>,
+        max_attempts: u32,
     ) -> Result<Self, DomainError> {
         let token = generate_random_hex_token(RANDOM_TOKEN_BYTES).map_err(|err| {
             DomainError::ProviderFailure {
@@ -74,6 +92,7 @@ impl AskpassBridge {
             operation_id,
             expected_token: Arc::new(token),
             attempts: Arc::new(AtomicU32::new(0)),
+            max_attempts: max_attempts.max(1),
             handler,
             on_log,
             cancel_signal,
@@ -172,7 +191,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
     };
 
     let attempt = ctx.attempts.fetch_add(1, Ordering::SeqCst) + 1;
-    if attempt > MAX_ASKPASS_ATTEMPTS {
+    if attempt > ctx.max_attempts {
         let _ = write_forbidden(&mut stream).await;
         return;
     }
@@ -226,7 +245,7 @@ async fn authenticate_request(stream: &mut UnixStream, expected_token: &str) -> 
 /// 上报等待管理员授权的状态日志。
 fn emit_attempt_log(ctx: &ConnectionContext, attempt: u32) {
     let line = if attempt == 1 {
-        "检测到安装步骤需要管理员权限（sudo），等待授权…".to_string()
+        "检测到操作需要管理员权限（sudo），等待授权…".to_string()
     } else {
         format!("管理员权限校验重试（第 {attempt} 次），等待授权…")
     };
