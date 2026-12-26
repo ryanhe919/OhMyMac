@@ -26,6 +26,9 @@ public struct RootSplitView: View {
   public static let openScreenCleaningNotification = Notification.Name(  // 请求展示屏幕清洁模式启动面板的通知名称
     "dev.ohmymac.openScreenCleaningRequested"
   )
+  public static let openAIQuickSetupNotification = Notification.Name(  // 请求展示 AI 提供商快捷配置弹窗的通知名称
+    "dev.ohmymac.openAIQuickSetupRequested"
+  )
 
   private let engine: any OhMyMacEngineProtocol
   @State private var selectedSection: AppSection
@@ -40,12 +43,14 @@ public struct RootSplitView: View {
   @State private var updateManager: AppUpdateManager
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
   @State private var screenCleaningOverlayController: ScreenCleaningOverlayController?
+  @State private var aiReviewCoordinator: AIReviewCoordinator
   private let menuBarPreferences: MenuBarPreferences?
   @State private var health: CoreHealthInfo
   @State private var fdaStatus: FullDiskAccessStatus
   @State private var isShowingFDAGuide = false
   @State private var isShowingUpdateSheet = false
   @State private var isShowingScreenCleaningSheet = false
+  @State private var isShowingAIQuickSetupSheet = false
   @State private var localization = LocalizationStore.shared
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -70,6 +75,7 @@ public struct RootSplitView: View {
     realtimeCoordinator: RealtimeProtectionCoordinator? = nil,
     updateManager: AppUpdateManager? = nil,
     screenCleaningCoordinator: ScreenCleaningCoordinator? = nil,
+    aiReviewCoordinator: AIReviewCoordinator? = nil,
     menuBarPreferences: MenuBarPreferences? = nil,
     hasExternalActiveOperations: (@MainActor () -> Bool)? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
@@ -82,6 +88,10 @@ public struct RootSplitView: View {
     let resolvedCleaningCoordinator =
       screenCleaningCoordinator
       ?? ScreenCleaningCoordinator(overlayPresenter: fallbackOverlayController)
+    let resolvedAICoordinator =
+      aiReviewCoordinator
+      ?? (engine is RustOhMyMacEngine
+        ? AIReviewCoordinator.makeLive() : AIReviewCoordinator.makeMock())
     _selectedSection = State(initialValue: initialSection)
     _smartCareStore = State(initialValue: smartCareStore ?? SmartCareStore(engine: engine))
     _softwareStore = State(
@@ -100,6 +110,7 @@ public struct RootSplitView: View {
     _updateManager = State(initialValue: updateManager ?? AppUpdateManager.makePreview())
     _screenCleaningCoordinator = State(initialValue: resolvedCleaningCoordinator)
     _screenCleaningOverlayController = State(initialValue: fallbackOverlayController)
+    _aiReviewCoordinator = State(initialValue: resolvedAICoordinator)
     _health = State(initialValue: engine.health())
     _fdaStatus = State(initialValue: MacOSHostServices.fullDiskAccessStatus())
     self.onActiveOperationsChange = onActiveOperationsChange
@@ -117,6 +128,9 @@ public struct RootSplitView: View {
       || performanceStore.isRunningBrowserCareAction
       || protectionStore.hasActiveOperations
       || screenCleaningCoordinator.isActive
+      || !aiReviewCoordinator.activeReviewDomains.isEmpty
+      || aiReviewCoordinator.isTestingConnection
+      || aiReviewCoordinator.isSigningInCodex
       || (hasExternalActiveOperations?() ?? false)
   }
 
@@ -150,6 +164,7 @@ public struct RootSplitView: View {
               : nil,
             performanceBadgeCount: performanceStore.recommendedSafeCount,
             protectionBadgeCount: protectionStore.totalProtectionBadgeCount,
+            isAIConfigured: aiReviewCoordinator.isActiveProviderConfigured,
             availableAppUpdateTag: updateManager.isUpdateBannerVisible
               ? updateManager.availableRelease?.tagName
               : nil,
@@ -202,6 +217,14 @@ public struct RootSplitView: View {
           startCoach: {
             startFDACoach()
           }
+        )
+      )
+      .environment(\.aiReviewCoordinator, aiReviewCoordinator)
+      .environment(
+        \.aiConfigActions,
+        AIConfigActions(
+          openModelConfig: { navigate(toTargetSection: AppNavigationTarget.aiAssistant.rawValue) },
+          openQuickSetup: { isShowingAIQuickSetupSheet = true }
         )
       )
       .environment(\.locale, localization.effectiveLocale)
@@ -342,6 +365,19 @@ public struct RootSplitView: View {
         isShowingScreenCleaningSheet = false
       }
     }
+    .sheet(isPresented: $isShowingAIQuickSetupSheet) {
+      AIProviderQuickSetupSheet(
+        coordinator: aiReviewCoordinator,
+        onOpenFullPage: {
+          isShowingAIQuickSetupSheet = false
+          navigate(toTargetSection: AppNavigationTarget.aiAssistant.rawValue)
+        },
+        onClose: { isShowingAIQuickSetupSheet = false }
+      )
+    }
+    .onReceive(NotificationCenter.default.publisher(for: Self.openAIQuickSetupNotification)) { _ in
+      isShowingAIQuickSetupSheet = true
+    }
     .onReceive(NotificationCenter.default.publisher(for: Self.checkForUpdatesNotification)) { _ in
       isShowingUpdateSheet = true
       Task {
@@ -404,6 +440,8 @@ public struct RootSplitView: View {
       SoftwareDashboardView(store: softwareStore)
     case .myActivity:
       MyActivityView(store: smartCareStore)
+    case .aiAssistant:
+      AIModelsDashboardView(coordinator: aiReviewCoordinator)
     case .diagnostics:
       CoreDiagnosticsView(engine: engine, health: $health)
     }

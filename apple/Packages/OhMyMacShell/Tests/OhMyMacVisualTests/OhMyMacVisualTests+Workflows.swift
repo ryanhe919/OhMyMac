@@ -234,7 +234,7 @@ extension OhMyMacVisualTests {
       AppSection.allCases
         == [
           .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .cloudCleanup, .performance,
-          .software, .myActivity, .diagnostics,
+          .software, .myActivity, .aiAssistant, .diagnostics,
         ])
     #expect(
       AppSectionGroup.coreCare.sections
@@ -242,7 +242,7 @@ extension OhMyMacVisualTests {
           .smartCare, .deepCleanup, .protection, .clutter, .spaceLens, .cloudCleanup, .performance,
           .software, .myActivity,
         ])
-    #expect(AppSectionGroup.tools.sections == [.diagnostics])
+    #expect(AppSectionGroup.tools.sections == [.aiAssistant, .diagnostics])
     #expect(AppSection.fromTargetSectionID("smart_care") == .smartCare)
     #expect(AppSection.fromTargetSectionID("deep_cleanup") == .deepCleanup)
     #expect(AppSection.fromTargetSectionID("protection") == .protection)
@@ -260,6 +260,10 @@ extension OhMyMacVisualTests {
     #expect(AppSection.fromTargetSectionID("speed_up") == .performance)
     #expect(AppSection.fromTargetSectionID("software") == .software)
     #expect(AppSection.fromTargetSectionID("my_activity") == .myActivity)
+    #expect(AppSection.fromTargetSectionID("ai_assistant") == .aiAssistant)
+    #expect(AppSection.fromTargetSectionID("ai") == .aiAssistant)
+    #expect(AppSection.fromTargetSectionID("ai_models") == .aiAssistant)
+    #expect(AppSection.fromTargetSectionID("ai_review") == .aiAssistant)
     #expect(AppSection.fromTargetSectionID("diagnostics") == .diagnostics)
     #expect(AppSection.fromTargetSectionID("unknown_section") == nil)
   }
