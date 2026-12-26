@@ -81,7 +81,6 @@ public final class MockDaemonState: @unchecked Sendable {
 
 extension MockOhMyMacEngine {
   private static let fixedDaemonEpochSecs: Int64 = 1_766_550_000  // 视觉回归与单测使用的确定性守护时间戳
-  private static let bytesPerDecimalGB: UInt64 = 1_000_000_000  // 十进制吉字节换算常量
 
   /// 构造包含低磁盘空间与无响应应用样例的确定性后台健康告警列表。
   public static func makeSampleHealthAlerts() -> [HealthAlertEvent] {
@@ -223,84 +222,12 @@ extension MockOhMyMacEngine {
     }
   }
 
-  /// 按配置阈值与防骚扰冷却窗口在内存中评估单轮模拟健康告警。
-  public func evaluateHealthAlerts(
-    _ input: HealthAlertEvaluationInput
-  ) throws -> HealthAlertEvaluationOutcome {
-    try daemonMock.lock.withLock {
-      if let err = daemonMock.forcedError { throw OhMyMacEngineError.operationFailed(err) }
-      let cfg = daemonMock.config
-      guard cfg.enabled else {
-        daemonMock.consecutiveMemorySamples = 0
-        return HealthAlertEvaluationOutcome()
-      }
-      if input.memoryUsedPercent >= cfg.memoryPressurePercentThreshold {
-        let (next, overflow) = daemonMock.consecutiveMemorySamples.addingReportingOverflow(1)
-        daemonMock.consecutiveMemorySamples = overflow ? UInt32.max : next
-      } else {
-        daemonMock.consecutiveMemorySamples = 0
-      }
-      let candidates = Self.buildMockAlertCandidates(
-        config: cfg,
-        input: input,
-        consecutiveMemory: daemonMock.consecutiveMemorySamples
-      )
-      let cooldownSecs = Int64(cfg.cooldownMinutes) * 60
-      var triggered: [HealthAlertEvent] = []
-      var suppressed: UInt32 = 0
-      for item in candidates {
-        let key = "\(item.kind.rawValue):\(item.subjectKey)"
-        if let last = daemonMock.cooldowns[key],
-          input.nowEpochSecs >= last,
-          input.nowEpochSecs - last < cooldownSecs
-        {
-          let (nextSup, supOverflow) = suppressed.addingReportingOverflow(1)
-          suppressed = supOverflow ? UInt32.max : nextSup
-          continue
-        }
-        daemonMock.cooldowns[key] = input.nowEpochSecs
-        daemonMock.alerts.insert(item, at: 0)
-        triggered.append(item)
-      }
-      return HealthAlertEvaluationOutcome(
-        triggeredAlerts: triggered,
-        suppressedByCooldownCount: suppressed,
-        consecutiveMemoryPressureSamples: daemonMock.consecutiveMemorySamples
-      )
-    }
-  }
-
   /// 查询模拟后台健康告警列表。
   public func listHealthAlerts(limit: UInt32, activeOnly: Bool) throws -> [HealthAlertEvent] {
     try daemonMock.lock.withLock {
       if let err = daemonMock.forcedError { throw OhMyMacEngineError.operationFailed(err) }
       let filtered = activeOnly ? daemonMock.alerts.filter { !$0.acknowledged } : daemonMock.alerts
       return Array(filtered.prefix(Int(limit == 0 ? 50 : limit)))
-    }
-  }
-
-  /// 确认并忽略指定的模拟后台健康告警。
-  public func acknowledgeHealthAlert(alertID: String) throws -> Bool {
-    try daemonMock.lock.withLock {
-      if let err = daemonMock.forcedError { throw OhMyMacEngineError.operationFailed(err) }
-      guard let idx = daemonMock.alerts.firstIndex(where: { $0.id == alertID }) else {
-        return false
-      }
-      let old = daemonMock.alerts[idx]
-      daemonMock.alerts[idx] = HealthAlertEvent(
-        id: old.id,
-        kind: old.kind,
-        severity: old.severity,
-        title: old.title,
-        detail: old.detail,
-        subjectKey: old.subjectKey,
-        reclaimableBytes: old.reclaimableBytes,
-        actionLabel: old.actionLabel,
-        targetSection: old.targetSection,
-        createdAtEpochSecs: old.createdAtEpochSecs,
-        acknowledged: true
-      )
-      return true
     }
   }
 
@@ -517,83 +444,5 @@ extension MockOhMyMacEngine {
       offersDetectedCount: UInt64(state.offers.count),
       activeOfferCount: UInt32(state.offers.filter { !$0.dismissed }.count)
     )
-  }
-
-  /// 按当前阈值与采样输入构造模拟待评估健康告警候选列表。
-  private static func buildMockAlertCandidates(
-    config: HealthAlertConfig,
-    input: HealthAlertEvaluationInput,
-    consecutiveMemory: UInt32
-  ) -> [HealthAlertEvent] {
-    var out: [HealthAlertEvent] = []
-    let ts = input.nowEpochSecs
-    let freePct: UInt64 =
-      if input.startupDiskTotalBytes > 0 {
-        UInt64(
-          min(
-            100,
-            max(
-              0,
-              Int(
-                (Double(input.startupDiskFreeBytes) / Double(input.startupDiskTotalBytes) * 100.0)
-                  .rounded(.towardZero)
-              )
-            )
-          )
-        )
-      } else {
-        100
-      }
-    if input.startupDiskTotalBytes > 0
-      && (freePct <= UInt64(config.lowDiskFreePercentThreshold)
-        || input.startupDiskFreeBytes <= UInt64(config.lowDiskFreeGBThreshold) * bytesPerDecimalGB)
-    {
-      out.append(
-        .init(
-          id: "halert:disk:\(ts)", kind: .lowDiskSpace,
-          severity: freePct <= 5 ? .critical : .warning,
-          title: "Low Startup Disk Space", detail: "Only \(freePct)% remaining on startup disk.",
-          subjectKey: "startup_disk", actionLabel: "Clean Space", targetSection: "deep_cleanup",
-          createdAtEpochSecs: ts))
-    }
-    if input.trashTotalBytes >= UInt64(config.trashOverflowGBThreshold) * bytesPerDecimalGB {
-      out.append(
-        .init(
-          id: "halert:trash:\(ts)", kind: .trashOverflow, severity: .warning,
-          title: "Trash Exceeded Threshold", detail: "Trash size exceeded configured threshold.",
-          subjectKey: "trash", reclaimableBytes: input.trashTotalBytes, actionLabel: "Empty Trash",
-          targetSection: "deep_cleanup", createdAtEpochSecs: ts))
-    }
-    if consecutiveMemory >= config.memoryPressureSustainedSamples {
-      out.append(
-        .init(
-          id: "halert:mem:\(ts)", kind: .sustainedMemoryPressure,
-          severity: input.memoryUsedPercent >= 92 ? .critical : .warning,
-          title: "Sustained Memory Pressure",
-          detail: "Memory usage remained at \(input.memoryUsedPercent)%.",
-          subjectKey: "memory_pressure", actionLabel: "Free RAM", targetSection: "performance",
-          createdAtEpochSecs: ts))
-    }
-    if config.hungAppAlertsEnabled {
-      for app in input.hungApps where app.pid > 0 && !app.name.isEmpty {
-        out.append(
-          .init(
-            id: "halert:hung:\(app.pid):\(ts)", kind: .hungApplication, severity: .warning,
-            title: "\(app.name) Is Not Responding",
-            detail: "Process PID \(app.pid) appears unresponsive.",
-            subjectKey: "hung:\(app.pid):\(app.name)", actionLabel: "Force Quit",
-            targetSection: "performance", createdAtEpochSecs: ts))
-      }
-    }
-    if config.malwareAlertsEnabled && input.activeMalwareAlertCount > 0 {
-      out.append(
-        .init(
-          id: "halert:malware:\(ts)", kind: .realtimeMalwareThreat, severity: .critical,
-          title: "Real-Time Malware Threat Detected",
-          detail: "\(input.activeMalwareAlertCount) active threat(s) detected.",
-          subjectKey: "realtime_malware", actionLabel: "Inspect Threats",
-          targetSection: "protection", createdAtEpochSecs: ts))
-    }
-    return out
   }
 }

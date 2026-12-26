@@ -161,16 +161,19 @@ extension MacOSHostServices {
     return false
   }
 
-  /// 采集当前桌面端运行应用的名称、包标识与安全无响应启发式状态叠加表。
+  /// 采集当前桌面端存活运行应用的名称、包标识与安全无响应启发式状态叠加表，自动过滤已被系统自动终止的幽灵条目。
   @MainActor
   public static func runningApplicationProcessOverlays(
-    referenceDate: Date = Date()
+    referenceDate: Date = Date(),
+    isLiveProcess: ((pid_t, URL?) -> Bool)? = nil
   ) -> [UInt32: RunningAppProcessOverlay] {
     let hangLaunchThresholdSecs: TimeInterval = 15
+    let livenessCheck = isLiveProcess ?? Self.isLiveKernelProcess(pid:expectedExecutableURL:)
     var overlays: [UInt32: RunningAppProcessOverlay] = [:]
     for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
       let rawPID = app.processIdentifier
       guard rawPID > 0 else { continue }
+      guard livenessCheck(rawPID, app.executableURL) else { continue }
       let pid = UInt32(rawPID)
       let isRegular = app.activationPolicy == .regular
       let stalledLaunch =
@@ -186,6 +189,37 @@ extension MacOSHostServices {
       )
     }
     return overlays
+  }
+
+  /// 核验指定 PID 在内核进程表中真实存活、非僵尸态且可执行路径匹配预期应用，排除自动终止幽灵条目与 PID 复用。
+  public static func isLiveKernelProcess(pid: pid_t, expectedExecutableURL: URL?) -> Bool {
+    guard pid > 0 else { return false }
+    var bsdInfo = proc_bsdinfo()
+    let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+    let fetched = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsdInfo, bsdSize)
+    if fetched <= 0 {
+      errno = 0
+      return Darwin.kill(pid, 0) == 0 || errno == EPERM
+    }
+    if bsdInfo.pbi_status == UInt32(SZOMB) {
+      return false
+    }
+    guard let expectedURL = expectedExecutableURL else {
+      return true
+    }
+    var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    let pathLength = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
+    guard pathLength > 0 else {
+      return true
+    }
+    let liveBytes = pathBuffer.prefix(Int(pathLength)).map { UInt8(bitPattern: $0) }
+    let livePath = String(decoding: liveBytes, as: UTF8.self)
+    if livePath == expectedURL.path {
+      return true
+    }
+    let resolvedLive = URL(fileURLWithPath: livePath).resolvingSymlinksInPath().path
+    let resolvedExpected = expectedURL.resolvingSymlinksInPath().path
+    return resolvedLive == resolvedExpected
   }
 
   /// 重新启动当前运行的应用实例并在新实例拉起成功后退出旧进程

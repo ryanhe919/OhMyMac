@@ -88,3 +88,39 @@ fn unit_engine_realtime_config_preservation_redrop_and_whitelist_reload() -> Tes
     assert!(!stopped.is_running);
     Ok(())
 }
+
+/// 验证实时恶意软件告警指向的威胁文件被外部移除后，活跃待处置列表与状态计数自动同步归零。
+#[test]
+fn unit_realtime_alerts_auto_resolve_when_threat_file_removed_externally() -> TestResult {
+    let engine = OhMyMacEngine::new_in_memory()?;
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&downloads)?;
+
+    let eicar = hex_decode(&EICAR_ENG_HEX.concat())?;
+    let threat_path = downloads.join("external_removed_eicar.com");
+    fs::write(&threat_path, &eicar)?;
+
+    let _ = engine.save_realtime_protection_config(RealtimeProtectionConfig {
+        enabled: true,
+        periodic_frequency: PeriodicScanFrequency::Off,
+        watch_paths: vec![downloads.to_string_lossy().to_string()],
+        excluded_dir_names: Vec::new(),
+        debounce_ms: 50,
+        max_files_per_sec: 100,
+        auto_notify: true,
+    })?;
+    let _ = engine.start_realtime_protection()?;
+    assert!(engine.submit_synthetic_realtime_events(std::slice::from_ref(&threat_path))?);
+    assert!(engine.wait_realtime_idle(Duration::from_secs(5)));
+    assert_eq!(engine.list_realtime_alerts(20, true)?.len(), 1);
+    assert_eq!(engine.realtime_protection_status()?.active_alert_count, 1);
+
+    fs::remove_file(&threat_path)?;
+    assert!(engine.list_realtime_alerts(20, true)?.is_empty());
+    assert_eq!(engine.realtime_protection_status()?.active_alert_count, 0);
+
+    let _ = engine.stop_realtime_protection()?;
+    Ok(())
+}

@@ -4,6 +4,30 @@ import Darwin
 import Foundation
 
 extension BackgroundDaemonCoordinator {
+  /// 仅基于最新系统指标、存活无响应应用与实时恶意威胁对账活跃告警与废纸篓提议，不触发只读定时任务。
+  public func reconcileAlertsNow(metricsSnapshot: SystemMetricsSnapshot? = nil) async {
+    _ = await evaluateNow(metricsSnapshot: metricsSnapshot, runScheduledTasks: false)
+  }
+
+  /// 确认并忽略指定后台健康告警及其同类别同主题重复项并同步刷新内存活跃列表。
+  public func acknowledgeHealthAlert(id: String) async {
+    let matched = activeHealthAlerts.first { $0.id == id }
+    let engineRef = engine
+    do {
+      _ = try await Task.detached(priority: .userInitiated) {
+        try engineRef.acknowledgeHealthAlert(alertID: id)
+      }.value
+      activeHealthAlerts.removeAll { alert in
+        alert.id == id
+          || (matched != nil && alert.kind == matched?.kind
+            && alert.subjectKey == matched?.subjectKey)
+      }
+      lastError = nil
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
   /// 统一路由来自系统通知中心交互按钮或默认点击的动作请求（纯可测入口，绝不静默删文件）。
   @discardableResult
   public func handleNotificationResponse(
@@ -83,6 +107,20 @@ extension BackgroundDaemonCoordinator {
         feedbackText: feedbackText
       )
       await dismissTrashAppLeftoverOffer(id: offer.id)
+    } else if outcome.alreadyMissingCount > 0 && outcome.skippedOrFailedCount == 0 {
+      let chosenIDs = Set(targets.map(\.id))
+      let hasRemainingOnDisk = offer.leftoverPaths.contains { artifact in
+        !chosenIDs.contains(artifact.id)
+          && !artifact.isProtected
+          && !artifact.requiresAdmin
+          && artifact.category != .appBinary
+          && FileManager.default.fileExists(atPath: artifact.path)
+      }
+      if hasRemainingOnDisk {
+        await refreshState()
+      } else {
+        await dismissTrashAppLeftoverOffer(id: offer.id)
+      }
     }
     return outcome
   }
@@ -108,7 +146,7 @@ extension BackgroundDaemonCoordinator {
     }
   }
 
-  /// 对无响应应用告警指向的目标进程执行经安全护栏校验的快捷强制退出并确认对应告警。
+  /// 对无响应应用告警指向的目标进程执行经安全护栏校验的快捷强制退出；若进程已退出或 PID 已复用则自动清除过期告警。
   @discardableResult
   public func forceQuitHungApp(alert: HealthAlertEvent) async -> Bool {
     guard let target = alert.parsedHungAppTarget else { return false }
@@ -131,6 +169,15 @@ extension BackgroundDaemonCoordinator {
       lastFeedbackMessage = L10n.tr("daemon.hungApp.forceQuitFailed", target.name, result.message)
       return false
     } catch {
+      if Self.isProcessAlreadyGoneError(error) {
+        lastFeedbackMessage = L10n.tr(
+          "daemon.hungApp.alreadyExited",
+          target.name,
+          String(target.pid)
+        )
+        await acknowledgeHealthAlert(id: alert.id)
+        return true
+      }
       lastFeedbackMessage = L10n.tr(
         "daemon.hungApp.forceQuitFailed",
         target.name,
@@ -138,6 +185,18 @@ extension BackgroundDaemonCoordinator {
       )
       return false
     }
+  }
+
+  /// 判断进程终止错误是否表明目标进程已不存在、已提前退出或对应 PID 已被其他进程复用。
+  private nonisolated static func isProcessAlreadyGoneError(_ error: any Error) -> Bool {
+    guard case OhMyMacEngineError.invalidArgument(let reason) = error else {
+      return false
+    }
+    return reason.contains("不存在或已退出")
+      || reason.contains("身份已变化")
+      || reason.contains("可执行路径已变化")
+      || reason.localizedCaseInsensitiveContains("already exited")
+      || reason.localizedCaseInsensitiveContains("does not exist")
   }
 
   /// 按提议编号查找活跃废纸篓残留提议并回调上层打开二次确认清理弹窗。
@@ -185,6 +244,11 @@ extension BackgroundDaemonCoordinator {
       fromByteCount: Int64(clamping: outcome.reclaimedBytes),
       countStyle: .file
     )
+    if outcome.removedCount == 0 && outcome.alreadyMissingCount > 0
+      && outcome.skippedOrFailedCount == 0
+    {
+      return L10n.tr("daemon.trashCleanup.alreadyGone", offer.appName)
+    }
     if outcome.skippedOrFailedCount == 0 {
       return L10n.tr(
         "daemon.trashCleanup.succeeded",
@@ -243,6 +307,7 @@ extension BackgroundDaemonCoordinator {
     var removedCount = 0
     var reclaimedBytes: UInt64 = 0
     var skippedOrFailed = 0
+    var alreadyMissingCount = 0
     var failures: [String] = []
 
     for artifact in targets {
@@ -258,14 +323,6 @@ extension BackgroundDaemonCoordinator {
         failures.append("Rejected path inside trashed app bundle: \(artifact.path)")
         continue
       }
-      var statBuf = stat()
-      guard Darwin.lstat(artifact.path, &statBuf) == 0,
-        (statBuf.st_mode & S_IFMT) != S_IFLNK
-      else {
-        skippedOrFailed += 1
-        failures.append("Rejected missing or symlink path: \(artifact.path)")
-        continue
-      }
       do {
         let allowed = try engine.validateRemovablePath(artifact.path)
         guard allowed else {
@@ -273,6 +330,28 @@ extension BackgroundDaemonCoordinator {
           failures.append("Safety guard rejected: \(artifact.path)")
           continue
         }
+      } catch {
+        skippedOrFailed += 1
+        failures.append(error.localizedDescription)
+        continue
+      }
+      var statBuf = stat()
+      errno = 0
+      if Darwin.lstat(artifact.path, &statBuf) != 0 {
+        if errno == ENOENT {
+          alreadyMissingCount += 1
+        } else {
+          skippedOrFailed += 1
+          failures.append("Unable to inspect artifact path: \(artifact.path)")
+        }
+        continue
+      }
+      guard (statBuf.st_mode & S_IFMT) != S_IFLNK else {
+        skippedOrFailed += 1
+        failures.append("Rejected symlink path: \(artifact.path)")
+        continue
+      }
+      do {
         _ = try trashHandler(URL(fileURLWithPath: artifact.path))
         removedCount += 1
         let (nextBytes, overflow) = reclaimedBytes.addingReportingOverflow(artifact.sizeBytes ?? 0)
@@ -289,6 +368,7 @@ extension BackgroundDaemonCoordinator {
       removedCount: removedCount,
       reclaimedBytes: reclaimedBytes,
       skippedOrFailedCount: skippedOrFailed,
+      alreadyMissingCount: alreadyMissingCount,
       failureMessages: failures
     )
   }
