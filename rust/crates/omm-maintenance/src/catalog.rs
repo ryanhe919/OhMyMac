@@ -30,7 +30,7 @@ fn privileged_or_review_descriptors() -> Vec<MaintenanceTaskDescriptor> {
             supports_volume_selection: false,
             recommended_selected: false,
             privilege_note: Some(
-                "在 macOS 上 /usr/sbin/purge 需要管理员权限，未提权时将提供前后内存采样与终端提权指令。"
+                "在 macOS 上 /usr/sbin/purge 需要管理员权限，运行时将自动弹出管理员授权（或经由已启用的特权助手执行）。"
                     .to_string(),
             ),
         },
@@ -44,7 +44,7 @@ fn privileged_or_review_descriptors() -> Vec<MaintenanceTaskDescriptor> {
             supports_volume_selection: false,
             recommended_selected: false,
             privilege_note: Some(
-                "dscacheutil 可在普通权限运行；向 mDNSResponder 发送 HUP 重载信号通常需要管理员权限。"
+                "dscacheutil 可在普通权限运行；向 mDNSResponder 发送 HUP 重载信号需要管理员权限，运行时将自动请求授权。"
                     .to_string(),
             ),
         },
@@ -58,7 +58,7 @@ fn privileged_or_review_descriptors() -> Vec<MaintenanceTaskDescriptor> {
             supports_volume_selection: true,
             recommended_selected: false,
             privilege_note: Some(
-                "严格排除 SIP 与系统保留卷；执行 /usr/bin/mdutil -E 重建索引需要管理员权限。"
+                "严格排除 SIP 与系统保留卷；执行 /usr/bin/mdutil -E 重建索引需要管理员权限，运行时将自动请求授权。"
                     .to_string(),
             ),
         },

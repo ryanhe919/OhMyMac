@@ -87,7 +87,7 @@ extension PerformanceStore {
     defer {
       togglingStartupItemIDs.remove(item.id)
       if activeLaunchToggleOperationID == opID {
-        cancelSudoPrompt()
+        cancelSudoPrompt(forOperationID: opID)
         activeLaunchToggleOperationID = nil
       }
     }
@@ -186,7 +186,7 @@ extension PerformanceStore {
     MacOSHostServices.revealInFinder(path: targetPath)
   }
 
-  /// 校验用户输入的管理员密码并恢复阻塞等待的 launchctl 提权回调。
+  /// 校验用户输入的管理员密码并恢复阻塞等待的维护或后台服务提权回调。
   public func submitSudoPassword(
     _ password: String
   ) async -> MacOSHostServices.AdminPasswordValidationResult {
@@ -197,8 +197,15 @@ extension PerformanceStore {
     guard result == .valid else {
       return result
     }
-    guard pendingSudoPrompt?.id == currentPrompt.id else {
+    let isMatchingActiveOperation =
+      activeOperationID == currentPrompt.operationID
+      || activeLaunchToggleOperationID == currentPrompt.operationID
+    guard pendingSudoPrompt?.id == currentPrompt.id, isMatchingActiveOperation else {
       return .failed(L10n.tr("perf.sudo.expired"))
+    }
+    if activeOperationID == currentPrompt.operationID {
+      clearMaintenanceSudoPasswordBytes()
+      maintenanceSudoPasswordBytes = Array(password.utf8)
     }
     let continuation = pendingSudoContinuation
     pendingSudoContinuation = nil
@@ -209,10 +216,20 @@ extension PerformanceStore {
 
   /// 取消当前管理员密码弹窗并向阻塞中的提权线程返回空密码以中止提权。
   public func cancelSudoPrompt() {
+    let prompt = pendingSudoPrompt
     let continuation = pendingSudoContinuation
     pendingSudoContinuation = nil
     pendingSudoPrompt = nil
+    if let prompt, prompt.operationID == activeOperationID {
+      cancelledMaintenanceSudoOperationIDs.insert(prompt.operationID)
+    }
     continuation?(nil)
+  }
+
+  /// 仅当挂起密码弹窗属于指定操作编号时执行取消以防误关并行操作的授权窗口。
+  internal func cancelSudoPrompt(forOperationID operationID: String) {
+    guard pendingSudoPrompt?.operationID == operationID else { return }
+    cancelSudoPrompt()
   }
 
   /// 关闭登录与后台项区域的顶部状态提示横幅。

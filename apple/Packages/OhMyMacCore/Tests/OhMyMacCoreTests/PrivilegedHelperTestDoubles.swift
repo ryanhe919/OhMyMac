@@ -171,6 +171,7 @@ final class StubRouterFallbackEngine: OhMyMacEngineProtocol, @unchecked Sendable
   private let maintenanceReport: MaintenanceRunReport
   private let launchToggleCalls = Mutex<[LaunchItemToggleRequest]>([])
   private let pathValidationCalls = Mutex<[String]>([])
+  private let maintenanceSudoPromptFlags = Mutex<[Bool]>([])
 
   /// 使用自定义路径校验闭包与维护报告响应初始化路由器测试引擎。
   init(
@@ -189,6 +190,11 @@ final class StubRouterFallbackEngine: OhMyMacEngineProtocol, @unchecked Sendable
   /// 返回经过引擎路径守卫核验的全部路径列表。
   func recordedValidatedPaths() -> [String] {
     pathValidationCalls.withLock { $0 }
+  }
+
+  /// 返回系统维护回退调用中是否传入管理员提权密码回调的记录列表。
+  func recordedMaintenanceSudoPromptFlags() -> [Bool] {
+    maintenanceSudoPromptFlags.withLock { $0 }
   }
 
   /// 返回基础模拟引擎健康元数据。
@@ -264,8 +270,18 @@ final class StubRouterFallbackEngine: OhMyMacEngineProtocol, @unchecked Sendable
     _ request: MaintenanceRunRequest,
     onLog: (@Sendable (MaintenanceLogEvent) -> Void)?
   ) async throws -> MaintenanceRunReport {
+    try await runMaintenanceTasks(request, onLog: onLog, onSudoPrompt: nil)
+  }
+
+  /// 记录管理员提权回调传递状态并返回预设的维护任务执行结果报告。
+  func runMaintenanceTasks(
+    _ request: MaintenanceRunRequest,
+    onLog: (@Sendable (MaintenanceLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> MaintenanceRunReport {
     _ = request
     _ = onLog
+    maintenanceSudoPromptFlags.withLock { $0.append(onSudoPrompt != nil) }
     return maintenanceReport
   }
 }

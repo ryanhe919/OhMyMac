@@ -484,19 +484,22 @@ public struct PrivilegedExecutionRouter: Sendable {
     case .flushDNS:
       let report = try await engine.runMaintenanceTasks(
         MaintenanceRunRequest(taskIDs: [.flushDnsCache], operationID: operationID),
-        onLog: nil
+        onLog: nil,
+        onSudoPrompt: onSudoPrompt
       )
       return outputFromMaintenanceReport(report)
     case .purgeRAM:
       let report = try await engine.runMaintenanceTasks(
         MaintenanceRunRequest(taskIDs: [.freeUpRam], operationID: operationID),
-        onLog: nil
+        onLog: nil,
+        onSudoPrompt: onSudoPrompt
       )
       return outputFromMaintenanceReport(report)
     case .thinSnapshots:
       let report = try await engine.runMaintenanceTasks(
         MaintenanceRunRequest(taskIDs: [.freeUpPurgeableSpace], operationID: operationID),
-        onLog: nil
+        onLog: nil,
+        onSudoPrompt: onSudoPrompt
       )
       return outputFromMaintenanceReport(report)
     case .launchctlDaemon(let action, let label, let plistPath):

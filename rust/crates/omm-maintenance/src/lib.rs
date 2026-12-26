@@ -80,7 +80,8 @@ pub use process_monitor::{
     parse_ps_output, sample_running_processes_async,
 };
 pub use runner::{
-    CommandRunOutcome, CommandSpec, MaintenanceCancelToken, is_privilege_error,
+    CommandRunOutcome, CommandSpec, MaintenanceCancelToken, MaintenanceElevationContext,
+    is_privilege_error, is_sudo_auth_cancelled, run_elevated_streaming_command,
     run_streaming_command,
 };
 pub use spotlight_volume::{
@@ -149,6 +150,26 @@ impl MaintenanceService {
     where
         F: Fn(MaintenanceLogEvent) + Send + Sync,
     {
+        self.run_tasks_with_elevation(
+            request,
+            &MaintenanceElevationContext::default(),
+            cancel,
+            on_log,
+        )
+        .await
+    }
+
+    /// 按可选管理员提权上下文依次异步执行选定系统维护任务并汇总前后对比报告。
+    pub async fn run_tasks_with_elevation<F>(
+        &self,
+        request: &MaintenanceRunRequest,
+        elevation: &MaintenanceElevationContext,
+        cancel: &MaintenanceCancelToken,
+        on_log: F,
+    ) -> MaintenanceRunReport
+    where
+        F: Fn(MaintenanceLogEvent) + Send + Sync,
+    {
         let started = Instant::now();
         let op_id = request
             .operation_id
@@ -171,6 +192,7 @@ impl MaintenanceService {
                 task_id,
                 request.target_volume.as_deref(),
                 &op_id,
+                elevation,
                 cancel,
                 &on_log,
             )
@@ -187,6 +209,7 @@ async fn execute_single_task<F>(
     task_id: MaintenanceTaskId,
     target_volume: Option<&str>,
     operation_id: &str,
+    elevation: &MaintenanceElevationContext,
     cancel: &MaintenanceCancelToken,
     on_log: &F,
 ) -> MaintenanceTaskResult
@@ -194,13 +217,17 @@ where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
     match task_id {
-        MaintenanceTaskId::FreeUpRam => run_free_up_ram(operation_id, cancel, on_log).await,
-        MaintenanceTaskId::FlushDnsCache => run_flush_dns_cache(operation_id, cancel, on_log).await,
+        MaintenanceTaskId::FreeUpRam => {
+            run_free_up_ram(operation_id, elevation, cancel, on_log).await
+        }
+        MaintenanceTaskId::FlushDnsCache => {
+            run_flush_dns_cache(operation_id, elevation, cancel, on_log).await
+        }
         MaintenanceTaskId::ReindexSpotlight => {
-            run_reindex_spotlight(target_volume, operation_id, cancel, on_log).await
+            run_reindex_spotlight(target_volume, operation_id, elevation, cancel, on_log).await
         }
         MaintenanceTaskId::FreeUpPurgeableSpace => {
-            run_free_up_purgeable_space(operation_id, cancel, on_log).await
+            run_free_up_purgeable_space(operation_id, elevation, cancel, on_log).await
         }
         MaintenanceTaskId::SpeedUpMail => {
             execute_speed_up_mail_async(operation_id, cancel, on_log).await

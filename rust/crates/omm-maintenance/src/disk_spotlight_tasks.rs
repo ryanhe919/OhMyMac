@@ -11,7 +11,8 @@ use crate::memory_disk::{
     DiskSpaceSnapshot, format_bytes_compact, format_disk_metric, read_volume_space_snapshot,
 };
 use crate::runner::{
-    CommandRunOutcome, CommandSpec, MaintenanceCancelToken, emit_log, is_privilege_error,
+    CommandRunOutcome, CommandSpec, MaintenanceCancelToken, MaintenanceElevationContext, emit_log,
+    is_privilege_error, is_sudo_auth_cancelled, run_elevated_streaming_command,
     run_streaming_command,
 };
 use crate::spotlight_volume::{query_volume_indexing_status, validate_spotlight_volume};
@@ -29,10 +30,11 @@ const SPOTLIGHT_TIMEOUT: Duration = Duration::from_secs(30); // Spotlight 重建
 const TMUTIL_TIMEOUT: Duration = Duration::from_secs(60); // Time Machine 快照瘦身超时上限
 const VERIFY_DISK_TIMEOUT: Duration = Duration::from_secs(180); // 只读校验启动盘超时上限
 
-/// 严格校验目标卷后查询状态并调用 mdutil -E 重建 Spotlight 索引。
+/// 严格校验目标卷后查询状态并按可选提权上下文调用 mdutil -E 重建 Spotlight 索引。
 pub async fn run_reindex_spotlight<F>(
     target_volume: Option<&str>,
     operation_id: &str,
+    elevation: &MaintenanceElevationContext,
     cancel: &MaintenanceCancelToken,
     on_log: &F,
 ) -> MaintenanceTaskResult
@@ -89,15 +91,13 @@ where
         );
     }
 
-    emit_log(
-        operation_id,
-        task_id,
-        "status",
-        format!("$ {MDUTIL_BIN} -E {vol_str}"),
-        &mut logs,
-        on_log,
-    );
-    let outcome = run_streaming_command(
+    let preview = if elevation.is_enabled() {
+        format!("$ sudo -A {MDUTIL_BIN} -E {vol_str}")
+    } else {
+        format!("$ {MDUTIL_BIN} -E {vol_str}")
+    };
+    emit_log(operation_id, task_id, "status", preview, &mut logs, on_log);
+    let outcome = run_elevated_streaming_command(
         &CommandSpec {
             program: Path::new(MDUTIL_BIN),
             args: &["-E", &vol_str],
@@ -105,6 +105,7 @@ where
             operation_id,
             task_id,
         },
+        elevation,
         cancel,
         &mut logs,
         on_log,
@@ -156,8 +157,27 @@ fn interpret_spotlight_outcome(
     }
 
     let detail = outcome.combined_detail();
-    let needs_admin =
-        is_privilege_error(&detail) || detail.to_ascii_lowercase().contains("must be root");
+    let auth_cancelled = is_sudo_auth_cancelled(&detail);
+    let needs_admin = auth_cancelled || is_privilege_error(&detail);
+    let (summary, resolved_detail) = if auth_cancelled {
+        (
+            "已取消管理员授权，未重建 Spotlight 索引".to_string(),
+            format!(
+                "已校验目标卷 {vol_str} 合法性；未获得管理员授权，可重新运行并完成密码授权，或在终端运行 `sudo {MDUTIL_BIN} -E {}`。",
+                shell_single_quote(vol_str)
+            ),
+        )
+    } else if needs_admin {
+        (
+            "重建 Spotlight 索引需要管理员权限".to_string(),
+            format!(
+                "已校验目标卷 {vol_str} 合法性；执行索引重建需要管理员权限，请在终端运行 `sudo {MDUTIL_BIN} -E {}`。原始信息：{detail}",
+                shell_single_quote(vol_str)
+            ),
+        )
+    } else {
+        (format!("卷 {vol_str} 的 Spotlight 重建失败"), detail)
+    };
     finalize_result(
         TaskResultDraft {
             task_id,
@@ -166,19 +186,8 @@ fn interpret_spotlight_outcome(
             } else {
                 MaintenanceTaskStatus::Failed
             },
-            summary: if needs_admin {
-                "重建 Spotlight 索引需要管理员权限".to_string()
-            } else {
-                format!("卷 {vol_str} 的 Spotlight 重建失败")
-            },
-            detail: if needs_admin {
-                format!(
-                    "已校验目标卷 {vol_str} 合法性；执行索引重建需要管理员权限，请在终端运行 `sudo {MDUTIL_BIN} -E {}`。原始信息：{detail}",
-                    shell_single_quote(vol_str)
-                )
-            } else {
-                detail
-            },
+            summary,
+            detail: resolved_detail,
             before_metric,
             after_metric: None,
             reclaimed_bytes: 0,
@@ -189,9 +198,10 @@ fn interpret_spotlight_outcome(
     )
 }
 
-/// 采集启动盘 APFS 容量并安全调用 tmutil thinlocalsnapshots 释放可清除空间（绝不写大临时文件）。
+/// 采集启动盘 APFS 容量并安全调用 tmutil thinlocalsnapshots 释放可清除空间，权限受限时按需提权重试。
 pub async fn run_free_up_purgeable_space<F>(
     operation_id: &str,
+    elevation: &MaintenanceElevationContext,
     cancel: &MaintenanceCancelToken,
     on_log: &F,
 ) -> MaintenanceTaskResult
@@ -242,19 +252,30 @@ where
         &mut logs,
         on_log,
     );
-    let outcome = run_streaming_command(
-        &CommandSpec {
-            program: Path::new(TMUTIL_BIN),
-            args: &args,
-            timeout: TMUTIL_TIMEOUT,
+    let spec = CommandSpec {
+        program: Path::new(TMUTIL_BIN),
+        args: &args,
+        timeout: TMUTIL_TIMEOUT,
+        operation_id,
+        task_id,
+    };
+    let mut outcome = run_streaming_command(&spec, cancel, &mut logs, on_log).await;
+    if !outcome.succeeded
+        && !outcome.cancelled
+        && !outcome.timed_out
+        && elevation.is_enabled()
+        && is_privilege_error(&outcome.combined_detail())
+    {
+        emit_log(
             operation_id,
             task_id,
-        },
-        cancel,
-        &mut logs,
-        on_log,
-    )
-    .await;
+            "status",
+            format!("$ sudo -A {TMUTIL_BIN} {}", args.join(" ")),
+            &mut logs,
+            on_log,
+        );
+        outcome = run_elevated_streaming_command(&spec, elevation, cancel, &mut logs, on_log).await;
+    }
 
     let after = read_volume_space_snapshot(Path::new("/"));
     interpret_purgeable_outcome(
@@ -319,7 +340,27 @@ fn interpret_purgeable_outcome(
     }
 
     let detail = outcome.combined_detail();
-    let needs_admin = is_privilege_error(&detail);
+    let auth_cancelled = is_sudo_auth_cancelled(&detail);
+    let needs_admin = auth_cancelled || is_privilege_error(&detail);
+    let (summary, resolved_detail) = if auth_cancelled {
+        (
+            "已取消管理员授权，未完成快照瘦身".to_string(),
+            format!(
+                "未获得管理员授权，可重新运行并完成密码授权，或在终端执行 `sudo {TMUTIL_BIN} {}`。",
+                args.join(" ")
+            ),
+        )
+    } else if needs_admin {
+        (
+            "瘦身本地快照需要管理员权限".to_string(),
+            format!(
+                "请在终端执行 `sudo {TMUTIL_BIN} {}`。原始信息：{detail}",
+                args.join(" ")
+            ),
+        )
+    } else {
+        ("本地快照瘦身失败".to_string(), detail)
+    };
     finalize_result(
         TaskResultDraft {
             task_id,
@@ -328,19 +369,8 @@ fn interpret_purgeable_outcome(
             } else {
                 MaintenanceTaskStatus::Failed
             },
-            summary: if needs_admin {
-                "瘦身本地快照需要管理员权限".to_string()
-            } else {
-                "本地快照瘦身失败".to_string()
-            },
-            detail: if needs_admin {
-                format!(
-                    "请在终端执行 `sudo {TMUTIL_BIN} {}`。原始信息：{detail}",
-                    args.join(" ")
-                )
-            } else {
-                detail
-            },
+            summary,
+            detail: resolved_detail,
             before_metric,
             after_metric,
             reclaimed_bytes: 0,

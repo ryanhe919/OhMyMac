@@ -40,6 +40,7 @@ async fn handle_maintenance_overview_and_run_tasks_round_trip()
                     operation_id: None,
                 },
                 None,
+                None,
             )
             .await,
         Err(FfiError::InvalidArgument { .. })
@@ -57,6 +58,7 @@ async fn handle_maintenance_overview_and_run_tasks_round_trip()
                 operation_id: Some("ffi-maint-op".to_string()),
             },
             Some(listener),
+            None,
         )
         .await?;
     assert_eq!(report.results.len(), 1);
