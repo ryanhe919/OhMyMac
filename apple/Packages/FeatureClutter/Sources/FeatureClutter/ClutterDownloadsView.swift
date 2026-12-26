@@ -9,6 +9,10 @@ private typealias Theme = OhMyMacTheme
 /// 呈现按下载来源（Safari/Chrome/Slack/微信/隔空投送等）与文件类型分组筛选的下载目录视图。
 struct ClutterDownloadsView: View {
   @Bindable var store: ClutterStore
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -23,12 +27,39 @@ struct ClutterDownloadsView: View {
           tint: Theme.storeIndigo
         )
       } else {
-        ClutterSelectionBar(
-          countText: L10n.tr("clutter.metric.itemsUnit", items.count),
-          isDisabled: store.isTrashing,
-          onSelectSafe: { store.selectSafeInCurrentTab() },
-          onClearSelection: { store.clearSelectionInCurrentTab() }
-        )
+        HStack(spacing: 8) {
+          ClutterSelectionBar(
+            countText: L10n.tr("clutter.metric.itemsUnit", items.count),
+            isDisabled: store.isTrashing,
+            onSelectSafe: { store.selectSafeInCurrentTab() },
+            onClearSelection: { store.clearSelectionInCurrentTab() }
+          )
+          if let aiCoordinator {
+            AIReviewActionButton(
+              AIReviewLabels.reviewButton,
+              loadingTitle: AIReviewLabels.reviewingButton,
+              tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+              isLoading: aiCoordinator.isReviewing(domain: .clutterFiles),
+              isCompact: true,
+              isDisabled: items.isEmpty || store.isTrashing
+            ) {
+              triggerAIReview(items: items, coordinator: aiCoordinator)
+            }
+          }
+        }
+
+        if let aiCoordinator {
+          ClutterAIBatchBannerView(
+            domain: .clutterFiles,
+            itemIDs: items.map(\.id),
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            pendingReviewCount: pendingAIReviewCount,
+            showUnconfiguredNotice: $showAIUnconfiguredNotice
+          ) { safeIDs in
+            store.applyAISafeDownloadSelection(safeIDs: safeIDs)
+          }
+        }
 
         GlassSurfaceCard(padding: 0, cornerRadius: 16) {
           LazyVStack(spacing: 0) {
@@ -154,6 +185,9 @@ struct ClutterDownloadsView: View {
               tint: Theme.safeEmerald
             )
           }
+          if let verdict = aiCoordinator?.verdict(for: item.id, in: .clutterFiles) {
+            ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
+          }
         }
 
         HStack(spacing: 8) {
@@ -185,5 +219,25 @@ struct ClutterDownloadsView: View {
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
     .background(selected ? Theme.selection.opacity(0.35) : Color.clear)
+  }
+
+  /// 对当前筛选的下载目录文件列表发起纯元数据 AI 审核。
+  private func triggerAIReview(items: [DownloadClutterItem], coordinator: AIReviewCoordinator) {
+    guard !items.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = items.count
+    let inputs = items.map(ClutterAIReviewSupport.makeDownloadItemInput(from:))
+    Task {
+      await coordinator.review(domain: .clutterFiles, items: inputs)
+      pendingAIReviewCount = 0
+    }
   }
 }

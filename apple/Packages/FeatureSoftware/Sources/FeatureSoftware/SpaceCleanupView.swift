@@ -9,8 +9,12 @@ private typealias Theme = OhMyMacTheme
 /// 全局空间回收与缓存清理主工作区视图。
 struct SpaceCleanupView: View {
   @Bindable var store: SoftwareStore
+  @State var showOrphanAIUnconfigured = false
+  @State var pendingOrphanAIReviewCount = 0
   @Environment(\.colorScheme) var scheme
   @Environment(\.fullDiskAccessActions) var fdaActions
+  @Environment(\.aiReviewCoordinator) var aiCoordinator
+  @Environment(\.aiConfigActions) var aiConfigActions
 
   private var report: GlobalSpaceReport? { store.spaceReport }
 

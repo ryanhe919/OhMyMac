@@ -9,6 +9,10 @@ private typealias Theme = OhMyMacTheme
 /// 呈现 LM Studio、MLX、ComfyUI 与 AI 编程工具可重建缓存的杂乱整理子视图。
 struct ClutterAiView: View {
   @Bindable var store: ClutterStore
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -23,12 +27,39 @@ struct ClutterAiView: View {
           tint: Theme.safeEmerald
         )
       } else {
-        ClutterSelectionBar(
-          countText: L10n.tr("clutter.metric.itemsUnit", items.count),
-          isDisabled: store.isTrashing,
-          onSelectSafe: { store.selectSafeInCurrentTab() },
-          onClearSelection: { store.clearSelectionInCurrentTab() }
-        )
+        HStack(spacing: 8) {
+          ClutterSelectionBar(
+            countText: L10n.tr("clutter.metric.itemsUnit", items.count),
+            isDisabled: store.isTrashing,
+            onSelectSafe: { store.selectSafeInCurrentTab() },
+            onClearSelection: { store.clearSelectionInCurrentTab() }
+          )
+          if let aiCoordinator {
+            AIReviewActionButton(
+              AIReviewLabels.reviewButton,
+              loadingTitle: AIReviewLabels.reviewingButton,
+              tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+              isLoading: aiCoordinator.isReviewing(domain: .clutterFiles),
+              isCompact: true,
+              isDisabled: items.isEmpty || store.isTrashing
+            ) {
+              triggerAIReview(items: items, coordinator: aiCoordinator)
+            }
+          }
+        }
+
+        if let aiCoordinator {
+          ClutterAIBatchBannerView(
+            domain: .clutterFiles,
+            itemIDs: items.map(\.id),
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            pendingReviewCount: pendingAIReviewCount,
+            showUnconfiguredNotice: $showAIUnconfiguredNotice
+          ) { safeIDs in
+            store.applyAISafeCleanupSelection(items: items, safeIDs: safeIDs)
+          }
+        }
 
         GlassSurfaceCard(padding: 0, cornerRadius: 16) {
           LazyVStack(spacing: 0) {
@@ -103,6 +134,9 @@ struct ClutterAiView: View {
               tint: isSafe ? Theme.safeEmerald : Theme.brewAmber
             )
           }
+          if let verdict = aiCoordinator?.verdict(for: item.id, in: .clutterFiles) {
+            ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
+          }
         }
         TruncatedTooltipText(
           item.rebuildHint ?? ClutterFormatting.compactPath(item.targetPath),
@@ -124,5 +158,25 @@ struct ClutterAiView: View {
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
     .background(selected ? Theme.selection.opacity(0.35) : Color.clear)
+  }
+
+  /// 对当前筛选的本地 AI 模型与工具缓存条目发起 AI 审核。
+  private func triggerAIReview(items: [CleanupItem], coordinator: AIReviewCoordinator) {
+    guard !items.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = items.count
+    let inputs = items.map(ClutterAIReviewSupport.makeCleanupItemInput(from:))
+    Task {
+      await coordinator.review(domain: .clutterFiles, items: inputs)
+      pendingAIReviewCount = 0
+    }
   }
 }

@@ -10,8 +10,12 @@ public struct DeepCleanupDashboardView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.macLayout) private var layout
   @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
   @State private var isShowingSettings = false
   @State private var isShowingConfirmSheet = false
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
 
   /// 使用深度清理状态管理器初始化主工作台视图。
   public init(store: CleanupStore) {
@@ -277,6 +281,15 @@ public struct DeepCleanupDashboardView: View {
 
         if store.report != nil {
           filterAndBatchToolbar(compact: useCompactSegments)
+          if let aiCoordinator {
+            CleanupAIBatchBannerSection(
+              store: store,
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              pendingReviewCount: pendingAIReviewCount,
+              showUnconfiguredNotice: $showAIUnconfiguredNotice
+            )
+          }
         }
 
         cleanupListSection
@@ -315,6 +328,20 @@ public struct DeepCleanupDashboardView: View {
           .fixedSize()
 
         Spacer(minLength: 6)
+
+        if let aiCoordinator {
+          let targets = CleanupAIReviewSupport.batchTargets(from: store.filteredItems)
+          AIReviewActionButton(
+            AIReviewLabels.reviewButton,
+            loadingTitle: AIReviewLabels.reviewingButton,
+            tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+            isLoading: aiCoordinator.isReviewing(domain: .deepCleanup),
+            isCompact: true,
+            isDisabled: targets.isEmpty || store.isScanning || store.isExecutingCleanup
+          ) {
+            triggerBatchAIReview(coordinator: aiCoordinator, targets: targets)
+          }
+        }
 
         Button(L10n.tr("cleanup.list.selectSafe")) {
           store.selectAllSafeInCurrentFilter()
@@ -478,6 +505,29 @@ public struct DeepCleanupDashboardView: View {
         }
         .buttonStyle(.plain)
       }
+    }
+  }
+
+  /// 触发当前筛选列表下优先待复核条目的批量 AI 审核并在未配置时引导快捷接入。
+  private func triggerBatchAIReview(
+    coordinator: AIReviewCoordinator,
+    targets: [CleanupItem]
+  ) {
+    guard !targets.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = targets.count
+    let inputs = CleanupAIReviewSupport.makeInputs(from: targets)
+    Task {
+      await coordinator.review(domain: .deepCleanup, items: inputs)
+      pendingAIReviewCount = 0
     }
   }
 }

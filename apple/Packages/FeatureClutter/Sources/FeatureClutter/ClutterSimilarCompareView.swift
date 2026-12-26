@@ -20,12 +20,28 @@ struct ClutterSimilarCompareView: View {
   let primary: SimilarPhotoItem
   let candidate: SimilarPhotoItem
 
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     GlassSurfaceCard(padding: 11, cornerRadius: 16, tint: Theme.accentBlue, isHighlighted: true) {
       VStack(alignment: .leading, spacing: 8) {
         headerBar
+        if let aiCoordinator {
+          ClutterAIBatchBannerView(
+            domain: .clutterSimilarImages,
+            itemIDs: group.photos.map(\.id),
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            pendingReviewCount: pendingAIReviewCount,
+            showUnconfiguredNotice: $showAIUnconfiguredNotice
+          ) { safeIDs in
+            store.applyAISafeSimilarPhotoSelection(safeIDs: safeIDs, in: [group])
+          }
+        }
         if group.redundantPhotos.count > 1 {
           candidateSwitcherBar
         }
@@ -52,6 +68,20 @@ struct ClutterSimilarCompareView: View {
         Text(L10n.tr("clutter.similar.compare.spaceHint"))
           .font(.system(size: 11))
           .foregroundStyle(Theme.detail)
+      }
+      if let aiCoordinator {
+        AIReviewActionButton(
+          AIReviewLabels.reviewButton,
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: aiCoordinator.config.allowSimilarImageThumbnails
+            ? AIReviewLabels.privacyThumbnailOptInNotice
+            : AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: aiCoordinator.isReviewing(domain: .clutterSimilarImages),
+          isCompact: true,
+          isDisabled: store.isAnyTrashing || store.similarState.isScanning
+        ) {
+          triggerCompareAIReview(coordinator: aiCoordinator)
+        }
       }
       Button(L10n.tr("clutter.similar.action.closeCompare")) {
         store.closeSimilarComparison()
@@ -119,6 +149,9 @@ struct ClutterSimilarCompareView: View {
             L10n.tr("clutter.similar.badge.review"),
             tint: isMarked ? Theme.dangerCoral : Theme.brewAmber
           )
+        }
+        if let verdict = aiCoordinator?.verdict(for: photo.id, in: .clutterSimilarImages) {
+          ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
         }
       }
 
@@ -293,5 +326,29 @@ struct ClutterSimilarCompareView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(.vertical, 1)
+  }
+
+  /// 对当前并排对比分组发起 AI 审核，按配置决定仅传元数据或附带受限缩略图。
+  private func triggerCompareAIReview(coordinator: AIReviewCoordinator) {
+    guard !group.photos.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = group.photos.count
+    let allowThumbnails = coordinator.config.allowSimilarImageThumbnails
+    Task {
+      let inputs = await ClutterAIReviewSupport.makeSimilarGroupInputs(
+        from: group,
+        allowThumbnails: allowThumbnails
+      )
+      await coordinator.review(domain: .clutterSimilarImages, items: inputs)
+      pendingAIReviewCount = 0
+    }
   }
 }

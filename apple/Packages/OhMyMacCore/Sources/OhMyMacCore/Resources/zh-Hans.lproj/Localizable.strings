@@ -2911,3 +2911,13 @@
 "ai.mock.uncertain.rationale" = "出于保守安全原则，未明来源条目不会被自动标记为可安全清理。";
 "ai.mock.uncertain.action" = "请在 Finder 中查看详情后再自行决定。";
 "ai.mock.batchSummary" = "本次共复核 %lld 项：可安全处理 %lld 项，建议保留 %lld 项，可疑预警 %lld 项。";
+
+/* Wave 2B: AI Clean/Soft/Clutter/SmartCare/MenuBar */
+"ai.w2b.reviewingCount" = "正在使用 AI 审核 %lld 项…";
+"ai.w2b.reviewSingleTooltip" = "使用 AI 审核此条目的风险与用途";
+"ai.w2b.cleanup.confirmWarningTitle" = "AI 提示：已勾选项中包含 %lld 项建议保留或可疑条目";
+"ai.w2b.cleanup.confirmWarningHint" = "建议先复核 AI 结论或取消勾选后再执行清理。";
+"ai.w2b.clutter.modeMetadataBadge" = "仅元数据模式";
+"ai.w2b.clutter.modeVisionBadge" = "缩略图视觉模式（最多 6 张/批）";
+"ai.w2b.smartCare.reviewSkippedButton" = "AI 审核待复核项";
+"ai.w2b.smartCare.verdictsSectionTitle" = "AI 复核结论（%lld）";

@@ -49,6 +49,17 @@ extension SoftwareInspector {
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.detail)
             }
+          } else if let aiCoordinator {
+            let hasVerdict = aiCoordinator.verdict(for: item.id, in: .softwareSecurity) != nil
+            AIReviewActionButton(
+              hasVerdict ? AIReviewLabels.reReviewButton : AIReviewLabels.reviewButton,
+              loadingTitle: AIReviewLabels.reviewingButton,
+              tooltip: L10n.tr("ai.w2b.reviewSingleTooltip"),
+              isLoading: aiCoordinator.isReviewing(domain: .softwareSecurity),
+              isCompact: true
+            ) {
+              triggerSecurityAIReview(coordinator: aiCoordinator)
+            }
           }
         }
 
@@ -88,8 +99,63 @@ extension SoftwareInspector {
             tint: notarizationBadgeTint
           )
         }
+
+        if let aiCoordinator {
+          securityAIReviewContent(coordinator: aiCoordinator)
+        }
       }
       .padding(.vertical, 10)
+    }
+  }
+
+  /// 渲染应用安全签名的 AI 评估详情卡片或未配置引导提示。
+  @ViewBuilder
+  private func securityAIReviewContent(coordinator: AIReviewCoordinator) -> some View {
+    if showSecurityAIUnconfigured && !coordinator.isActiveProviderConfigured {
+      Text(AIReviewLabels.unconfiguredBannerMessage)
+        .font(.system(size: 11.5))
+        .foregroundStyle(Theme.brewAmber)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if let verdict = coordinator.verdict(for: item.id, in: .softwareSecurity) {
+      AIReviewDetailCard(
+        tone: SoftwareAIReviewSupport.tone(for: verdict.verdict),
+        verdictLabel: verdict.verdict.displayName,
+        confidence: verdict.confidence,
+        providerCaption: SoftwareAIReviewSupport.providerCaption(for: verdict),
+        summary: verdict.summary,
+        rationale: verdict.rationale,
+        suggestedAction: verdict.suggestedAction,
+        refreshTooltip: AIReviewLabels.reReviewButton,
+        isRefreshing: coordinator.isReviewing(domain: .softwareSecurity),
+        onRefresh: {
+          triggerSecurityAIReview(coordinator: coordinator)
+        }
+      )
+      .padding(.top, 4)
+    } else if let errorMessage = coordinator.domainErrors[.softwareSecurity], !errorMessage.isEmpty
+    {
+      Text(errorMessage)
+        .font(.system(size: 11.5))
+        .foregroundStyle(Theme.dangerCoral)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  /// 发起当前软件包的签名与公证可信度 AI 评估，未配置提供商时打开快捷配置。
+  private func triggerSecurityAIReview(coordinator: AIReviewCoordinator) {
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showSecurityAIUnconfigured = true
+      }
+      return
+    }
+    showSecurityAIUnconfigured = false
+    let input = SoftwareAIReviewSupport.makeSoftwareSecurityInput(from: item)
+    Task {
+      await coordinator.review(domain: .softwareSecurity, items: [input])
     }
   }
 
