@@ -191,6 +191,10 @@ extension MacOSHostServices {
     return overlays
   }
 
+  private static let gracefulExitPollIntervalMs: Int = 50  // 优雅退出后轮询目标进程存活状态的间隔毫秒数
+  private static let gracefulSigtermPollAttempts: Int = 5  // 发送 SIGTERM 后等待进程自行退出的轮询次数
+  private static let gracefulAppTerminatePollAttempts: Int = 8  // 补发标准应用退出事件后等待退出的轮询次数
+
   /// 核验指定 PID 在内核进程表中真实存活、非僵尸态且可执行路径匹配预期应用，排除自动终止幽灵条目与 PID 复用。
   public static func isLiveKernelProcess(pid: pid_t, expectedExecutableURL: URL?) -> Bool {
     guard pid > 0 else { return false }
@@ -214,6 +218,61 @@ extension MacOSHostServices {
     }
     let liveBytes = pathBuffer.prefix(Int(pathLength)).map { UInt8(bitPattern: $0) }
     let livePath = String(decoding: liveBytes, as: UTF8.self)
+    return executablePathMatches(livePath, expectedURL: expectedURL)
+  }
+
+  /// 在已通过护栏发送优雅退出信号后短暂等待目标退出，若图形应用仍存活则复验路径并补发标准退出事件。
+  @MainActor
+  public static func waitForGracefulExitIfLive(
+    pid: UInt32,
+    expectedExecutablePath: String?,
+    isGuiApp: Bool
+  ) async -> Bool {
+    guard pid > 1, pid <= UInt32(Int32.max) else { return false }
+    let rawPID = pid_t(pid)
+    let expectedURL = expectedExecutablePath.map { URL(fileURLWithPath: $0) }
+    if await pollUntilProcessExits(
+      pid: rawPID,
+      expectedURL: expectedURL,
+      maxAttempts: gracefulSigtermPollAttempts
+    ) {
+      return true
+    }
+    guard isGuiApp, let expectedURL,
+      let app = NSRunningApplication(processIdentifier: rawPID),
+      !app.isTerminated,
+      let appExecPath = app.executableURL?.path,
+      executablePathMatches(appExecPath, expectedURL: expectedURL)
+    else {
+      return !isLiveKernelProcess(pid: rawPID, expectedExecutableURL: expectedURL)
+    }
+    _ = app.terminate()
+    return await pollUntilProcessExits(
+      pid: rawPID,
+      expectedURL: expectedURL,
+      maxAttempts: gracefulAppTerminatePollAttempts
+    )
+  }
+
+  /// 在有界轮询次数内检查目标进程是否已退出或不再匹配原可执行路径。
+  private static func pollUntilProcessExits(
+    pid: pid_t,
+    expectedURL: URL?,
+    maxAttempts: Int
+  ) async -> Bool {
+    for attempt in 0...maxAttempts {
+      if !isLiveKernelProcess(pid: pid, expectedExecutableURL: expectedURL) {
+        return true
+      }
+      if attempt < maxAttempts {
+        try? await Task.sleep(for: .milliseconds(gracefulExitPollIntervalMs))
+      }
+    }
+    return false
+  }
+
+  /// 规范化并比对实时可执行文件路径与预期路径是否指向同一二进制文件。
+  private static func executablePathMatches(_ livePath: String, expectedURL: URL) -> Bool {
     if livePath == expectedURL.path {
       return true
     }

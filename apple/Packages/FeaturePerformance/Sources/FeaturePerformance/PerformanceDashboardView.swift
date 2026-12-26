@@ -105,7 +105,7 @@ public struct PerformanceDashboardView: View {
           : L10n.tr("perf.process.action.gracefulQuit"),
         role: .destructive
       ) {
-        Task { await store.confirmTerminateProcess() }
+        Task { await store.confirmTerminateProcess(request) }
       }
       Button(L10n.tr("common.cancel"), role: .cancel) {
         store.cancelTerminateProcess()

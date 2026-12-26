@@ -196,6 +196,12 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
   public let isGuiApp: Bool
   public let protectionReason: String?
   public let isHung: Bool
+  public let sampledName: String?
+
+  /// 返回进程终止前用于身份防复用核验的原始采样进程名。
+  public var expectedIdentityName: String {
+    sampledName ?? name
+  }
 
   /// 初始化单个活跃进程采样模型。
   public init(
@@ -213,7 +219,8 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
     isSelfProcess: Bool = false,
     isGuiApp: Bool = false,
     protectionReason: String? = nil,
-    isHung: Bool = false
+    isHung: Bool = false,
+    sampledName: String? = nil
   ) {
     self.pid = pid
     self.ppid = ppid
@@ -230,6 +237,7 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
     self.isGuiApp = isGuiApp
     self.protectionReason = protectionReason
     self.isHung = isHung
+    self.sampledName = sampledName
   }
 
   /// 叠加 Swift 侧图形应用状态与无响应判定生成增强进程采样副本。
@@ -237,6 +245,7 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
     let resolvedName =
       overlay.localizedName.flatMap { $0.isEmpty ? nil : $0 } ?? name
     let resolvedBundleID = overlay.bundleID ?? bundleID
+    let preservedSampledName = sampledName ?? (resolvedName == name ? nil : name)
     return ProcessSample(
       pid: pid,
       ppid: ppid,
@@ -252,7 +261,8 @@ public struct ProcessSample: Identifiable, Sendable, Equatable, Hashable, Codabl
       isSelfProcess: isSelfProcess,
       isGuiApp: isGuiApp || overlay.isRegularGuiApp,
       protectionReason: protectionReason,
-      isHung: isHung || overlay.isUnresponsive
+      isHung: isHung || overlay.isUnresponsive,
+      sampledName: preservedSampledName
     )
   }
 }

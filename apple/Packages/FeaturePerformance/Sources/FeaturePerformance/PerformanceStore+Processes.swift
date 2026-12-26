@@ -160,9 +160,11 @@ extension PerformanceStore {
     pendingQuitRequest = nil
   }
 
-  /// 复验保护护栏并附带预期身份防复用参数委托核心引擎发送终止信号，优雅退出后通过重采样确认状态。
-  public func confirmTerminateProcess() async {
-    guard let request = pendingQuitRequest else { return }
+  /// 复验保护护栏并附带原始采样身份防复用参数委托核心引擎发送终止信号，支持显式请求参数以免疫 SwiftUI 先 dismiss 时序。
+  public func confirmTerminateProcess(
+    _ explicitRequest: PendingProcessQuitRequest? = nil
+  ) async {
+    guard let request = explicitRequest ?? pendingQuitRequest else { return }
     pendingQuitRequest = nil
 
     let target = request.process
@@ -183,7 +185,7 @@ extension PerformanceStore {
       let result = try await engine.terminateProcess(
         pid: target.pid,
         signal: request.signal,
-        expectedName: target.name,
+        expectedName: target.expectedIdentityName,
         expectedExecutablePath: target.executablePath
       )
       if result.succeeded {
@@ -192,7 +194,7 @@ extension PerformanceStore {
         if request.signal == .forceKill {
           removeLocalProcess(pid: target.pid)
         } else {
-          await refreshProcesses()
+          await finalizeGracefulTermination(for: target)
         }
         NotificationCenter.default.post(
           name: BackgroundDaemonCoordinator.didCompleteHostRemediationNotification,
@@ -204,6 +206,19 @@ extension PerformanceStore {
     } catch {
       processError = error.localizedDescription
     }
+  }
+
+  /// 在优雅退出信号发出后短暂等待目标进程退出并在确认离场后同步刷新实时快照。
+  private func finalizeGracefulTermination(for target: ProcessSample) async {
+    let exited = await MacOSHostServices.waitForGracefulExitIfLive(
+      pid: target.pid,
+      expectedExecutablePath: target.executablePath,
+      isGuiApp: target.isGuiApp
+    )
+    if exited {
+      removeLocalProcess(pid: target.pid)
+    }
+    await refreshProcesses()
   }
 
   /// 关闭资源大户区域顶部的操作成功提示横幅。
