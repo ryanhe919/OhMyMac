@@ -2724,6 +2724,7 @@
 "daemon.trashCleanup.succeeded" = "已将「%@」的 %lld 项卸载残留（%@）安全移入废纸篓。";
 "daemon.trashCleanup.partial" = "「%@」已移入废纸篓 %lld 项，跳过或失败 %lld 项。";
 "daemon.trashCleanup.allFailed" = "未能将「%@」的卸载残留移入废纸篓（%lld 项失败）。";
+"daemon.trashCleanup.alreadyGone" = "「%@」的选定残留文件已不存在，已自动更新待处置列表。";
 "daemon.trashCleanup.noneSelected" = "未选择可移除的残留文件。";
 "daemon.alert.title.lowDiskSpace" = "启动盘空间不足";
 "daemon.alert.title.trashOverflow" = "废纸篓容量超限";
@@ -2746,6 +2747,7 @@
 "daemon.schedule.summary.malwareRuleCheck" = "只读威胁库核验完成：规则库 v%@（%lld 条规则、%lld 条哈希），隔离区 %lld 项（零文件删除）。";
 "daemon.schedule.summary.malwareRuleCheckFallback" = "只读恶意软件威胁库核验已完成（零文件删除）。";
 "daemon.hungApp.forceQuitSucceeded" = "已强制退出「%@」（PID %@）。";
+"daemon.hungApp.alreadyExited" = "「%@」（PID %@）已退出，已自动清除该提醒。";
 "daemon.hungApp.forceQuitFailed" = "无法强制退出「%@」：%@";
 "menubar.daemon.alerts.title" = "后台健康告警与卸载残留";
 "menubar.daemon.alerts.activeCount" = "%lld 项待处置";

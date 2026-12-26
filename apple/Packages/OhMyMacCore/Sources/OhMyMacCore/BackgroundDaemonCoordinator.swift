@@ -3,10 +3,10 @@
 import Foundation
 import Observation
 
-/// 线程安全托管并自动注销实时恶意软件告警通知观察者令牌，满足 Swift 6 非隔离 deinit 约束。
+/// 线程安全托管并自动注销守护进程相关通知观察者令牌，满足 Swift 6 非隔离 deinit 约束。
 private final class DaemonObserverBox: @unchecked Sendable {
   private let lock = NSLock()
-  private var token: NSObjectProtocol?
+  private var tokens: [NSObjectProtocol] = []
   private weak var center: NotificationCenter?
 
   /// 初始化空的通知观察者容器。
@@ -16,29 +16,33 @@ private final class DaemonObserverBox: @unchecked Sendable {
     clear()
   }
 
-  /// 替换当前观察者令牌并安全注销旧令牌。
-  func store(token next: NSObjectProtocol, in nextCenter: NotificationCenter) {
-    let previous = lock.withLock { () -> (NSObjectProtocol?, NotificationCenter?) in
-      let old = (token, center)
-      token = next
+  /// 替换当前持有的全部观察者令牌并安全注销旧令牌。
+  func store(tokens next: [NSObjectProtocol], in nextCenter: NotificationCenter) {
+    let previous = lock.withLock { () -> ([NSObjectProtocol], NotificationCenter?) in
+      let old = (tokens, center)
+      tokens = next
       center = nextCenter
       return old
     }
-    if let oldToken = previous.0, let oldCenter = previous.1 {
-      oldCenter.removeObserver(oldToken)
+    if let oldCenter = previous.1 {
+      for oldToken in previous.0 {
+        oldCenter.removeObserver(oldToken)
+      }
     }
   }
 
-  /// 注销并清空当前持有的通知观察者令牌。
+  /// 注销并清空当前持有的全部通知观察者令牌。
   func clear() {
-    let previous = lock.withLock { () -> (NSObjectProtocol?, NotificationCenter?) in
-      let old = (token, center)
-      token = nil
+    let previous = lock.withLock { () -> ([NSObjectProtocol], NotificationCenter?) in
+      let old = (tokens, center)
+      tokens = []
       center = nil
       return old
     }
-    if let oldToken = previous.0, let oldCenter = previous.1 {
-      oldCenter.removeObserver(oldToken)
+    if let oldCenter = previous.1 {
+      for oldToken in previous.0 {
+        oldCenter.removeObserver(oldToken)
+      }
     }
   }
 }
@@ -49,6 +53,9 @@ private final class DaemonObserverBox: @unchecked Sendable {
 public final class BackgroundDaemonCoordinator {
   public static let defaultEvaluationInterval: Duration = .seconds(60)  // 后台健康告警与计划任务默认轮询间隔
   public static let defaultOfferSyncInterval: Duration = .seconds(3)  // 废纸篓残留提议轻量后台同步间隔
+  public static let didCompleteHostRemediationNotification = Notification.Name(  // 处置完成后对账告警通知名
+    "dev.ohmymac.daemon.didCompleteHostRemediation"
+  )
 
   public internal(set) var healthAlertConfig: HealthAlertConfig
   public internal(set) var activeHealthAlerts: [HealthAlertEvent]
@@ -165,13 +172,16 @@ public final class BackgroundDaemonCoordinator {
     displayedHealthAlerts.contains { $0.severity == .critical || $0.severity == .warning }
   }
 
-  /// 在后台线程加载持久化守护状态、订阅实时恶意软件告警、同步废纸篓监听并启动周期评估与提议同步循环。
+  /// 在后台线程加载持久化守护状态、订阅事件广播、同步废纸篓监听并在生产环境立即执行首轮对账。
   public func start() async {
     notificationPoster.registerCategories()
     await notificationPoster.requestAuthorizationIfNeeded()
     subscribeToRealtimeMalwareNotifications()
     await refreshState()
     await syncTrashWatcherWithConfig()
+    if !isRunningUnderTests {
+      await reconcileAlertsNow()
+    }
     startPeriodicLoopIfAllowed()
   }
 
@@ -247,22 +257,11 @@ public final class BackgroundDaemonCoordinator {
       healthAlertConfig = saved
       lastError = nil
       await syncTrashWatcherWithConfig()
+      if !activeHealthAlerts.isEmpty {
+        await reconcileAlertsNow()
+      }
     } catch {
       guard stateGeneration == expected else { return }
-      lastError = error.localizedDescription
-    }
-  }
-
-  /// 确认并忽略指定后台健康告警事件并刷新活跃列表。
-  public func acknowledgeHealthAlert(id: String) async {
-    let engineRef = engine
-    do {
-      _ = try await Task.detached(priority: .userInitiated) {
-        try engineRef.acknowledgeHealthAlert(alertID: id)
-      }.value
-      activeHealthAlerts.removeAll { $0.id == id }
-      lastError = nil
-    } catch {
       lastError = error.localizedDescription
     }
   }
@@ -323,15 +322,19 @@ public final class BackgroundDaemonCoordinator {
     }
   }
 
-  /// 执行单轮健康评估（即使菜单栏伴侣关闭无指标快照，仍始终评估无响应应用与实时恶意威胁）、到期只读任务与提议同步。
+  /// 执行单轮健康评估（即使菜单栏伴侣关闭无指标快照，仍始终评估无响应应用与实时恶意威胁）、按需执行到期只读任务与提议同步。
   @discardableResult
   public func evaluateNow(
     metricsSnapshot: SystemMetricsSnapshot? = nil,
     activeMalwareAlertCount: UInt32? = nil,
-    nowEpochSecs: Int64? = nil
+    nowEpochSecs: Int64? = nil,
+    runScheduledTasks: Bool = true
   ) async -> HealthAlertEvaluationOutcome? {
     let resolvedNow = nowEpochSecs ?? clockProvider()
     let resolvedSnapshot = await resolveEvaluationSnapshot(explicit: metricsSnapshot)
+    if activeMalwareAlertCount == nil {
+      await realtimeCoordinator?.pollAlertsOnce()
+    }
     let malwareCount =
       activeMalwareAlertCount
       ?? UInt32(realtimeCoordinator?.activeAlerts.filter(\.isActive).count ?? 0)
@@ -361,7 +364,9 @@ public final class BackgroundDaemonCoordinator {
       lastError = error.localizedDescription
     }
 
-    _ = try? await engine.runDueScheduledTasks(nowEpochSecs: resolvedNow)
+    if runScheduledTasks {
+      _ = try? await engine.runDueScheduledTasks(nowEpochSecs: resolvedNow)
+    }
     await refreshState()
     return outcome
   }
@@ -376,9 +381,9 @@ public final class BackgroundDaemonCoordinator {
     return await engine.sampleSystemMetrics(mode: .background)
   }
 
-  /// 订阅实时恶意软件监控告警广播以在检出威胁时立即升级推送而无需等待 60 秒轮询周期。
+  /// 订阅实时恶意软件告警变化及宿主机处置完成广播，保障新威胁及时升级且已处置待办立即消解。
   private func subscribeToRealtimeMalwareNotifications() {
-    let token = notificationCenter.addObserver(
+    let detectToken = notificationCenter.addObserver(
       forName: RealtimeProtectionCoordinator.didDetectAutoNotifyAlertsNotification,
       object: nil,
       queue: .main
@@ -389,11 +394,42 @@ public final class BackgroundDaemonCoordinator {
         let liveCount = self.realtimeCoordinator?.activeAlerts.filter(\.isActive).count ?? 0
         let count = UInt32(max(pushed, liveCount, 1))
         Task { @MainActor [weak self] in
-          _ = await self?.evaluateNow(activeMalwareAlertCount: count)
+          _ = await self?.evaluateNow(activeMalwareAlertCount: count, runScheduledTasks: false)
         }
       }
     }
-    malwareObserverBox.store(token: token, in: notificationCenter)
+    let updateToken = notificationCenter.addObserver(
+      forName: RealtimeProtectionCoordinator.didUpdateActiveAlertsNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] notification in
+      let nextCount = notification.userInfo?["activeCount"] as? Int
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let resolved = UInt32(
+          max(0, nextCount ?? self.realtimeCoordinator?.activeAlerts.filter(\.isActive).count ?? 0)
+        )
+        Task { @MainActor [weak self] in
+          _ = await self?.evaluateNow(activeMalwareAlertCount: resolved, runScheduledTasks: false)
+        }
+      }
+    }
+    let remediationToken = notificationCenter.addObserver(
+      forName: Self.didCompleteHostRemediationNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        Task { @MainActor [weak self] in
+          await self?.reconcileAlertsNow()
+        }
+      }
+    }
+    malwareObserverBox.store(
+      tokens: [detectToken, updateToken, remediationToken],
+      in: notificationCenter
+    )
   }
 
   /// 依据当前配置启停废纸篓 `.app` 监听会话与轻量 3 秒提议同步循环。

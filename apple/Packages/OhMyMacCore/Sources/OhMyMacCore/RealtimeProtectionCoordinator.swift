@@ -12,6 +12,9 @@ public final class RealtimeProtectionCoordinator {
   public static let didDetectAutoNotifyAlertsNotification = Notification.Name(  // 实时告警本地通知名
     "dev.ohmymac.realtimeProtection.didDetectAutoNotifyAlerts"
   )
+  public static let didUpdateActiveAlertsNotification = Notification.Name(  // 活跃实时告警计数变化通知名
+    "dev.ohmymac.realtimeProtection.didUpdateActiveAlerts"
+  )
 
   public private(set) var config: RealtimeProtectionConfig
   public private(set) var status: RealtimeProtectionStatus
@@ -399,11 +402,20 @@ public final class RealtimeProtectionCoordinator {
     return schedulerGeneration == generation && config.periodicFrequency != .off
   }
 
-  /// 应用最新活跃告警集合，并在 `autoNotify` 开启时为新检出的活跃威胁触发本地通知钩子。
+  /// 应用最新活跃告警集合，在计数变化时通知守护协调器对账，并在 `autoNotify` 开启时为新检出威胁派发通知。
   private func applyIncomingAlerts(_ latest: [RealtimeMalwareAlert]) {
+    let previousActiveCount = activeAlerts.filter(\.isActive).count
     let newlyDetected = latest.filter { $0.isActive && !knownAlertIDs.contains($0.id) }
     activeAlerts = latest
     knownAlertIDs = Set(latest.map(\.id))
+    let nextActiveCount = latest.filter(\.isActive).count
+    if previousActiveCount != nextActiveCount {
+      NotificationCenter.default.post(
+        name: Self.didUpdateActiveAlertsNotification,
+        object: nil,
+        userInfo: ["activeCount": nextActiveCount]
+      )
+    }
     guard !newlyDetected.isEmpty, config.autoNotify else { return }
     if let autoNotifyHandler {
       autoNotifyHandler(newlyDetected)

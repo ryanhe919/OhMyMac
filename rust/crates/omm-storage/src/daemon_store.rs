@@ -1,14 +1,15 @@
 //! 实现后台健康告警配置、告警记录、防骚扰冷却、只读定时任务规则及废纸篓残留提议的 SQLite 持久化读写。
 
 use omm_domain::{
-    DomainError, HealthAlertConfig, HealthAlertEvent, HealthAlertKind, ScheduledTaskKind,
-    ScheduledTaskRule, ScheduledTaskRunResult, TrashAppLeftoverOffer,
+    AssociatedArtifact, DomainError, HealthAlertConfig, HealthAlertEvent, HealthAlertKind,
+    ScheduledTaskKind, ScheduledTaskRule, ScheduledTaskRunResult, TrashAppLeftoverOffer,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::daemon_trash_store::{
     dismiss_trash_app_leftover_offer_in, list_trash_app_leftover_offers_in,
-    trash_offer_app_path_in, upsert_trash_app_leftover_offer_in,
+    trash_offer_app_path_in, update_trash_app_leftover_offer_paths_in,
+    upsert_trash_app_leftover_offer_in,
 };
 use crate::schema::map_sqlite_err;
 use crate::{SqliteStorage, next_unique_id, now_epoch_secs};
@@ -47,6 +48,14 @@ impl SqliteStorage {
         alert: &HealthAlertEvent,
     ) -> Result<HealthAlertEvent, DomainError> {
         self.with_conn(|conn| upsert_health_alert_in(conn, alert, MAX_HEALTH_ALERTS))
+    }
+
+    /// 按事件编号读取单条持久化后台健康告警记录。
+    pub fn get_health_alert_by_id(
+        &self,
+        alert_id: &str,
+    ) -> Result<Option<HealthAlertEvent>, DomainError> {
+        self.with_conn(|conn| get_health_alert_by_id_in(conn, alert_id))
     }
 
     /// 将指定后台健康告警标记为已确认忽略。
@@ -132,6 +141,17 @@ impl SqliteStorage {
     /// 查询指定废纸篓应用残留提议编号对应的废纸篓 `.app` 路径。
     pub fn trash_offer_app_path(&self, offer_id: &str) -> Result<Option<String>, DomainError> {
         self.with_conn(|conn| trash_offer_app_path_in(conn, offer_id))
+    }
+
+    /// 更新指定废纸篓应用残留提议的存活残留路径集合并重算可清理字节总量。
+    pub fn update_trash_app_leftover_offer_paths(
+        &self,
+        offer_id: &str,
+        remaining_paths: &[AssociatedArtifact],
+    ) -> Result<bool, DomainError> {
+        self.with_conn(|conn| {
+            update_trash_app_leftover_offer_paths_in(conn, offer_id, remaining_paths)
+        })
     }
 
     /// 将指定废纸篓应用残留提议标记为已忽略或已处理。
@@ -252,6 +272,33 @@ pub(crate) fn upsert_health_alert_in(
     .map_err(map_sqlite_err)?;
     tx.commit().map_err(map_sqlite_err)?;
     Ok(stored)
+}
+
+/// 按事件编号查询单条后台健康告警并同步其已确认标志位。
+fn get_health_alert_by_id_in(
+    conn: &Connection,
+    alert_id: &str,
+) -> Result<Option<HealthAlertEvent>, DomainError> {
+    let trimmed = alert_id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT alert_json, acknowledged FROM daemon_health_alerts WHERE id = ?1",
+            params![trimmed],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+    let Some((raw_json, ack_flag)) = row else {
+        return Ok(None);
+    };
+    let Ok(mut event) = serde_json::from_str::<HealthAlertEvent>(&raw_json) else {
+        return Ok(None);
+    };
+    event.acknowledged = ack_flag != 0;
+    Ok(Some(event))
 }
 
 /// 标记指定后台健康告警为已确认并同步更新其 JSON 载荷。

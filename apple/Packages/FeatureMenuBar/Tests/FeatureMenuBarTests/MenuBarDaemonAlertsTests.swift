@@ -183,4 +183,91 @@ struct MenuBarDaemonAlertsTests {
     #expect(store.leftoverSheetError?.contains("EACCES") == true)
     #expect(daemon.trashLeftoverOffers.count == 1)
   }
+
+  /// 验证在菜单栏点击刷新或清倒废纸篓后，已解决的废纸篓超限与低磁盘告警会立即自动清除而非滞留。
+  @MainActor
+  @Test(
+    "MenuBarStore refreshAll and confirmAndEmptyTrash reconcile resolved daemon alerts immediately")
+  func refreshAllAndEmptyTrashReconcileResolvedDaemonAlerts() async {
+    let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
+    engine.daemonMock.configure(
+      config: HealthAlertConfig(
+        enabled: true,
+        lowDiskFreePercentThreshold: 10,
+        lowDiskFreeGBThreshold: 15,
+        trashOverflowGBThreshold: 5,
+        hungAppAlertsEnabled: true,
+        malwareAlertsEnabled: true,
+        trashAppWatcherEnabled: false,
+        cooldownMinutes: 60
+      ),
+      alerts: [],
+      offers: []
+    )
+    let strained = SystemMetricsSnapshot(
+      mode: .activePopover,
+      sampledAtEpochSecs: 1_798_242_501,
+      disk: DiskMetricsSnapshot(
+        volumeName: "Macintosh HD",
+        totalBytes: 500_000_000_000,
+        usedBytes: 488_000_000_000,
+        availableBytes: 12_000_000_000
+      ),
+      memory: MemoryMetricsSnapshot(
+        totalBytes: 16_000_000_000,
+        usedBytes: 6_000_000_000,
+        wiredBytes: 2_000_000_000,
+        pressure: .normal
+      ),
+      trashTotalBytes: 7_000_000_000
+    )
+    engine.metricsMock.setSnapshot(strained)
+
+    let metrics = SystemMetricsCoordinator(engine: engine)
+    _ = await metrics.refreshNow()
+    let daemon = BackgroundDaemonCoordinator(
+      engine: engine,
+      metricsCoordinator: metrics,
+      notificationPoster: InMemoryUserNotificationPoster(),
+      clock: { 1_798_242_501 }
+    )
+    _ = await daemon.evaluateNow(metricsSnapshot: strained, nowEpochSecs: 1_798_242_501)
+    #expect(daemon.activeHealthAlerts.count == 2)
+
+    let store = MenuBarStore(
+      engine: engine,
+      metricsCoordinator: metrics,
+      daemonCoordinator: daemon,
+      trashTargetsResolver: { _ in
+        [MenuBarTrashTarget(volumeLabel: "Macintosh HD", path: "/Users/demo/.Trash")]
+      }
+    )
+
+    store.requestEmptyTrashConfirmation()
+    let emptied = await store.confirmAndEmptyTrash()
+    #expect(emptied)
+    #expect(!daemon.activeHealthAlerts.contains { $0.kind == .trashOverflow })
+
+    let recovered = SystemMetricsSnapshot(
+      mode: .activePopover,
+      sampledAtEpochSecs: 1_798_242_561,
+      disk: DiskMetricsSnapshot(
+        volumeName: "Macintosh HD",
+        totalBytes: 500_000_000_000,
+        usedBytes: 300_000_000_000,
+        availableBytes: 200_000_000_000
+      ),
+      memory: MemoryMetricsSnapshot(
+        totalBytes: 16_000_000_000,
+        usedBytes: 6_000_000_000,
+        wiredBytes: 2_000_000_000,
+        pressure: .normal
+      ),
+      trashTotalBytes: 0
+    )
+    engine.metricsMock.setSnapshot(recovered)
+    await store.refreshAll()
+    #expect(daemon.activeHealthAlerts.isEmpty)
+    #expect(!store.statusBarIndicator.hasWarning)
+  }
 }

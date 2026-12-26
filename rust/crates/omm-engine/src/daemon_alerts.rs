@@ -1,11 +1,13 @@
 //! 实现后台健康告警阈值评估、连续内存压力防抖动与按类别和主题键持久化的冷却防骚扰策略。
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{
     BYTES_PER_DECIMAL_GB, DomainError, HealthAlertConfig, HealthAlertEvaluationInput,
     HealthAlertEvaluationOutcome, HealthAlertEvent, HealthAlertKind, HealthAlertSeverity,
 };
+use omm_storage::MAX_HEALTH_ALERTS;
 
 use crate::OhMyMacEngine;
 
@@ -38,12 +40,19 @@ impl OhMyMacEngine {
         self.persistent_store.list_health_alerts(limit, active_only)
     }
 
-    /// 将指定后台健康告警标记为已确认忽略。
+    /// 将指定后台健康告警及其同类别同主题的重复活跃告警一并标记为已确认忽略。
     pub fn acknowledge_health_alert(&self, alert_id: &str) -> Result<bool, DomainError> {
-        self.persistent_store.acknowledge_health_alert(alert_id)
+        let target = self.persistent_store.get_health_alert_by_id(alert_id)?;
+        let updated = self.persistent_store.acknowledge_health_alert(alert_id)?;
+        if let Some(alert) = target {
+            let _ = self
+                .persistent_store
+                .acknowledge_health_alerts_by_subject(alert.kind, &alert.subject_key)?;
+        }
+        Ok(updated)
     }
 
-    /// 依据当前持久化告警阈值与冷却窗口评估单轮系统健康快照并落盘新增告警。
+    /// 依据当前持久化告警阈值与冷却窗口评估单轮系统健康快照、自动消解已恢复告警并落盘去重后的新增告警。
     pub fn evaluate_health_alerts(
         &self,
         input: HealthAlertEvaluationInput,
@@ -51,14 +60,28 @@ impl OhMyMacEngine {
         let config = self.persistent_store.load_health_alert_config()?;
         if !config.enabled {
             self.set_consecutive_memory_samples(0);
+            self.acknowledge_disabled_evaluated_alerts()?;
             return Ok(HealthAlertEvaluationOutcome::default());
         }
 
-        let consecutive_mem = self.update_memory_pressure_counter(
-            input.memory_used_percent,
-            config.memory_pressure_percent_threshold,
-        );
+        let has_system_metrics = input.startup_disk_total_bytes > 0;
+        let has_memory_sample = has_system_metrics || input.memory_used_percent > 0;
+        let consecutive_mem = if has_memory_sample {
+            self.update_memory_pressure_counter(
+                input.memory_used_percent,
+                config.memory_pressure_percent_threshold,
+            )
+        } else {
+            self.current_consecutive_memory_samples()
+        };
         let candidates = build_candidate_alerts(&config, &input, consecutive_mem);
+        self.reconcile_active_health_alerts(
+            &config,
+            &input,
+            &candidates,
+            has_system_metrics,
+            has_memory_sample,
+        )?;
         let cooldown_secs = config.cooldown_secs();
 
         let mut triggered_alerts = Vec::new();
@@ -79,6 +102,9 @@ impl OhMyMacEngine {
                 &candidate.subject_key,
                 input.now_epoch_secs,
             )?;
+            let _ = self
+                .persistent_store
+                .acknowledge_health_alerts_by_subject(candidate.kind, &candidate.subject_key)?;
             let saved = self.persistent_store.upsert_health_alert(&candidate)?;
             triggered_alerts.push(saved);
         }
@@ -88,6 +114,91 @@ impl OhMyMacEngine {
             suppressed_by_cooldown_count,
             consecutive_memory_pressure_samples: consecutive_mem,
         })
+    }
+
+    /// 在全局健康告警关闭时自动确认全部非废纸篓残留类的活跃健康告警。
+    fn acknowledge_disabled_evaluated_alerts(&self) -> Result<(), DomainError> {
+        let active = self
+            .persistent_store
+            .list_health_alerts(MAX_HEALTH_ALERTS as u32, true)?;
+        for alert in active {
+            if alert.kind != HealthAlertKind::TrashAppLeftovers {
+                let _ = self.persistent_store.acknowledge_health_alert(&alert.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 对账当前全部活跃健康告警：自动清除已恢复或已关闭通道的告警，合并重复主题并刷新最新指标文案。
+    fn reconcile_active_health_alerts(
+        &self,
+        config: &HealthAlertConfig,
+        input: &HealthAlertEvaluationInput,
+        candidates: &[HealthAlertEvent],
+        has_system_metrics: bool,
+        has_memory_sample: bool,
+    ) -> Result<(), DomainError> {
+        let active = self
+            .persistent_store
+            .list_health_alerts(MAX_HEALTH_ALERTS as u32, true)?;
+        if active.is_empty() {
+            return Ok(());
+        }
+        let candidate_by_key: HashMap<(HealthAlertKind, String), &HealthAlertEvent> = candidates
+            .iter()
+            .map(|c| ((c.kind, c.subject_key.clone()), c))
+            .collect();
+        let mut seen_keys: HashSet<(HealthAlertKind, String)> = HashSet::new();
+
+        for existing in active {
+            let key = (existing.kind, existing.subject_key.clone());
+            let still_active = is_existing_alert_still_active(
+                &existing,
+                config,
+                input,
+                &candidate_by_key,
+                has_system_metrics,
+                has_memory_sample,
+            );
+            if !still_active || !seen_keys.insert(key.clone()) {
+                let _ = self
+                    .persistent_store
+                    .acknowledge_health_alert(&existing.id)?;
+                continue;
+            }
+            if let Some(fresh) = candidate_by_key.get(&key) {
+                self.refresh_active_alert_if_changed(&existing, fresh)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 当持续活跃告警的严重度、详情文本或可回收字节发生变化时原地刷新其持久化展示内容。
+    fn refresh_active_alert_if_changed(
+        &self,
+        existing: &HealthAlertEvent,
+        fresh: &HealthAlertEvent,
+    ) -> Result<(), DomainError> {
+        if existing.detail == fresh.detail
+            && existing.severity == fresh.severity
+            && existing.reclaimable_bytes == fresh.reclaimable_bytes
+        {
+            return Ok(());
+        }
+        let mut updated = existing.clone();
+        updated.severity = fresh.severity;
+        updated.detail = fresh.detail.clone();
+        updated.reclaimable_bytes = fresh.reclaimable_bytes;
+        let _ = self.persistent_store.upsert_health_alert(&updated)?;
+        Ok(())
+    }
+
+    /// 读取当前连续高内存压力采样计数而不重置其状态。
+    fn current_consecutive_memory_samples(&self) -> u32 {
+        *self
+            .consecutive_memory_pressure
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// 内部更新连续高内存压力采样计数器并返回更新后的连续次数。
@@ -131,6 +242,34 @@ impl OhMyMacEngine {
             return Ok(false);
         }
         Ok(now_epoch_secs.saturating_sub(last_notified) < cooldown_secs)
+    }
+}
+
+/// 判断既有活跃健康告警在本轮实时采样下是否仍处于未恢复状态。
+fn is_existing_alert_still_active(
+    existing: &HealthAlertEvent,
+    config: &HealthAlertConfig,
+    input: &HealthAlertEvaluationInput,
+    candidate_by_key: &HashMap<(HealthAlertKind, String), &HealthAlertEvent>,
+    has_system_metrics: bool,
+    has_memory_sample: bool,
+) -> bool {
+    let key = (existing.kind, existing.subject_key.clone());
+    match existing.kind {
+        HealthAlertKind::LowDiskSpace | HealthAlertKind::TrashOverflow => {
+            !has_system_metrics || candidate_by_key.contains_key(&key)
+        }
+        HealthAlertKind::SustainedMemoryPressure => {
+            !has_memory_sample
+                || input.memory_used_percent >= config.memory_pressure_percent_threshold
+        }
+        HealthAlertKind::HungApplication => {
+            config.hung_app_alerts_enabled && candidate_by_key.contains_key(&key)
+        }
+        HealthAlertKind::RealtimeMalwareThreat => {
+            config.malware_alerts_enabled && candidate_by_key.contains_key(&key)
+        }
+        HealthAlertKind::TrashAppLeftovers => true,
     }
 }
 

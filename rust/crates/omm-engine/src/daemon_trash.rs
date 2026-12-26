@@ -1,14 +1,16 @@
 //! 编排废纸篓 `.app` 卸载残留 FSEvents 监听会话、实时软件清单去重、冷却防骚扰与告警联动。
 
+use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use omm_domain::{
-    DomainError, HealthAlertEvent, HealthAlertKind, HealthAlertSeverity, SoftwareItem,
-    TrashAppLeftoverOffer, TrashAppWatcherStatus,
+    AssociatedArtifact, DomainError, HealthAlertEvent, HealthAlertKind, HealthAlertSeverity,
+    SoftwareItem, TrashAppLeftoverOffer, TrashAppWatcherStatus,
 };
-use omm_storage::{InMemorySoftwareStore, SqliteStorage};
+use omm_storage::{InMemorySoftwareStore, MAX_HEALTH_ALERTS, SqliteStorage};
 use omm_uninstaller::{
     InstalledPeersProvider, TrashAppWatcherConfig, TrashAppWatcherHandle,
     inspect_trashed_app_leftovers, inspect_trashed_app_leftovers_in_trash,
@@ -67,8 +69,9 @@ impl OhMyMacEngine {
         self.trash_app_watcher_status()
     }
 
-    /// 返回当前废纸篓 `.app` 监听器的运行状态、累计检测数与活跃未处理提议数。
+    /// 返回当前废纸篓 `.app` 监听器的运行状态、累计检测数与对账后的活跃未处理提议数。
     pub fn trash_app_watcher_status(&self) -> Result<TrashAppWatcherStatus, DomainError> {
+        self.reconcile_active_trash_offers()?;
         let active_offer_count = self
             .persistent_store
             .list_trash_app_leftover_offers(true)?
@@ -139,13 +142,84 @@ impl OhMyMacEngine {
         Ok(Some(saved))
     }
 
-    /// 按发现时间倒序查询持久化保存的废纸篓 `.app` 卸载残留提议列表。
+    /// 按发现时间倒序查询持久化保存的废纸篓 `.app` 卸载残留提议列表，活跃查询时先对账磁盘存活残留。
     pub fn list_trash_app_leftover_offers(
         &self,
         active_only: bool,
     ) -> Result<Vec<TrashAppLeftoverOffer>, DomainError> {
+        if active_only {
+            self.reconcile_active_trash_offers()?;
+        }
         self.persistent_store
             .list_trash_app_leftover_offers(active_only)
+    }
+
+    /// 对账全部活跃废纸篓应用残留提议与配对告警：裁剪已删除残留、消解已全清或已重装应用提议及孤立告警。
+    fn reconcile_active_trash_offers(&self) -> Result<(), DomainError> {
+        let offers = self.persistent_store.list_trash_app_leftover_offers(true)?;
+        let mut live_subjects: HashSet<String> = HashSet::with_capacity(offers.len());
+
+        for offer in offers {
+            if self.is_trashed_offer_app_reinstalled(&offer) {
+                let _ = self.dismiss_trash_app_leftover_offer(&offer.id)?;
+                continue;
+            }
+            let remaining: Vec<AssociatedArtifact> = offer
+                .leftover_paths
+                .iter()
+                .filter(|artifact| is_leftover_artifact_still_present(&artifact.path))
+                .cloned()
+                .collect();
+            if remaining.is_empty() {
+                let _ = self.dismiss_trash_app_leftover_offer(&offer.id)?;
+                continue;
+            }
+            if remaining.len() < offer.leftover_paths.len() {
+                let _ = self
+                    .persistent_store
+                    .update_trash_app_leftover_offer_paths(&offer.id, &remaining)?;
+            }
+            live_subjects.insert(format!("trash_app:{}", offer.trashed_app_path));
+        }
+
+        let active_alerts = self
+            .persistent_store
+            .list_health_alerts(MAX_HEALTH_ALERTS as u32, true)?;
+        for alert in active_alerts {
+            if alert.kind == HealthAlertKind::TrashAppLeftovers
+                && !live_subjects.contains(&alert.subject_key)
+            {
+                let _ = self.persistent_store.acknowledge_health_alert(&alert.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 判断已生成废纸篓残留提议的应用是否已被还原或重新安装回活跃应用目录。
+    fn is_trashed_offer_app_reinstalled(&self, offer: &TrashAppLeftoverOffer) -> bool {
+        let Some(ref bundle_id) = offer.bundle_id else {
+            return false;
+        };
+        if self.malware_sandbox.is_some() {
+            return false;
+        }
+        let Ok(home_dir) = default_home_dir() else {
+            return false;
+        };
+        let trashed_path = Path::new(&offer.trashed_app_path);
+        let trashed_exists = std::fs::symlink_metadata(trashed_path).is_ok();
+        let peers = if trashed_exists {
+            collect_live_installed_peers(&self.storage, &self.persistent_store, &home_dir, false)
+        } else {
+            collect_live_installed_peers(&self.storage, &self.persistent_store, &home_dir, true)
+        };
+        peers.iter().any(|peer| {
+            peer.bundle_id
+                .as_deref()
+                .is_some_and(|bid| bid.eq_ignore_ascii_case(bundle_id))
+                && Path::new(&peer.install_path) != trashed_path
+                && std::fs::symlink_metadata(&peer.install_path).is_ok()
+        })
     }
 
     /// 将指定废纸篓 `.app` 卸载残留提议标记为已处理或已忽略，并同步确认对应健康告警避免重影。
@@ -350,6 +424,14 @@ fn persist_offer_and_alert(
         }
     }
     Ok(saved)
+}
+
+/// 判断单条关联残留路径是否仍在磁盘存活且未被替换为符号链接（权限受限时保守保留）。
+fn is_leftover_artifact_still_present(path: &str) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => !meta.file_type().is_symlink(),
+        Err(err) => err.kind() != ErrorKind::NotFound,
+    }
 }
 
 /// 解析当前环境变量 `$HOME` 对应的宿主机用户主目录路径。
