@@ -313,6 +313,9 @@ struct SpaceLensNodeContextMenuItems: View {
   @Bindable var store: SpaceLensStore
   let node: SpaceLensNode?
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+
   var body: some View {
     if let node {
       if node.canDrillDown {
@@ -332,6 +335,20 @@ struct SpaceLensNodeContextMenuItems: View {
           store.revealInFinder(path: node.path)
         } label: {
           Label(L10n.tr("spaceLens.action.revealFinder"), systemImage: "folder")
+        }
+        if let aiCoordinator {
+          Button {
+            SpaceLensAIReviewSupport.triggerReview(
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              items: [SpaceLensAIReviewSupport.makeNodeInput(node)],
+              contextHint:
+                "Identify unknown macOS folder/file in Space Lens and advise trash safety"
+            )
+          } label: {
+            Label(L10n.tr("ai.w2c.action.identifyItem"), systemImage: "sparkles")
+          }
+          .disabled(aiCoordinator.isReviewing(domain: .spaceLens))
         }
       }
       if node.canQueueForTrash {
@@ -356,6 +373,9 @@ struct SpaceLensNodeContextMenuItems: View {
 /// 在气泡图与矩形树图底部展示当前悬停或选中节点的完整信息与快捷动作条。
 struct SpaceLensNodeInspectorStrip: View {
   @Bindable var store: SpaceLensStore
+
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     GlassSurfaceCard(padding: 10, cornerRadius: 13) {
@@ -392,6 +412,21 @@ struct SpaceLensNodeInspectorStrip: View {
             StatusBadge(L10n.tr("spaceLens.badge.restricted"), tint: Theme.brewAmber, maxWidth: 96)
           } else if queued {
             StatusBadge(L10n.tr("spaceLens.badge.queued"), tint: Theme.dangerCoral, maxWidth: 96)
+          }
+          if let aiCoordinator,
+            node.kind != .otherAggregated,
+            let verdict = aiCoordinator.verdict(
+              for: SpaceLensAIReviewSupport.nodeItemID(for: node),
+              in: .spaceLens
+            )
+          {
+            SpaceLensAIVerdictBadge(
+              verdict: verdict,
+              compact: true,
+              isRefreshing: aiCoordinator.isReviewing(domain: .spaceLens)
+            ) {
+              triggerNodeReview(node, coordinator: aiCoordinator)
+            }
           }
         }
         Text(
@@ -439,6 +474,17 @@ struct SpaceLensNodeInspectorStrip: View {
         }
       }
       if node.kind != .otherAggregated {
+        if let aiCoordinator {
+          AIReviewActionButton(
+            L10n.tr("ai.w2c.action.reviewShort"),
+            loadingTitle: AIReviewLabels.reviewingButton,
+            tooltip: L10n.tr("ai.w2c.action.identifyItem"),
+            isLoading: aiCoordinator.isReviewing(domain: .spaceLens),
+            isCompact: true
+          ) {
+            triggerNodeReview(node, coordinator: aiCoordinator)
+          }
+        }
         MacIconButton(
           L10n.tr("spaceLens.action.quickLook"),
           symbol: "eye",
@@ -487,5 +533,15 @@ struct SpaceLensNodeInspectorStrip: View {
         .truncationMode(.tail)
       Spacer(minLength: 0)
     }
+  }
+
+  /// 对当前焦点节点发起纯元数据 AI 识别与清理安全研判。
+  private func triggerNodeReview(_ node: SpaceLensNode, coordinator: AIReviewCoordinator) {
+    SpaceLensAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      items: [SpaceLensAIReviewSupport.makeNodeInput(node)],
+      contextHint: "Identify macOS folder/file purpose in ~/Library or home and trash safety"
+    )
   }
 }

@@ -16,6 +16,9 @@ public struct RealtimeAlertDetailSheet: View {
   let onRevealFinder: () -> Void
   let onClose: () -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+
   /// 初始化实时威胁告警详情审查弹窗视图。
   public init(
     alert: RealtimeMalwareAlert,
@@ -47,6 +50,15 @@ public struct RealtimeAlertDetailSheet: View {
 
       if !alert.threat.matchedIndicators.isEmpty {
         indicatorsSection
+      }
+
+      if let aiCoordinator {
+        ProtectionRealtimeAIReviewSection(
+          alert: alert,
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          isDisabled: isExecuting
+        )
       }
 
       if !alert.threat.canQuarantine {

@@ -10,6 +10,10 @@ private typealias Theme = OhMyMacTheme
 struct SpaceLensCleanQueueSidebar: View {
   @Bindable var store: SpaceLensStore
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+  @State private var hasTriggeredQueueReview = false
+
   var body: some View {
     GlassSurfaceCard(padding: 12, cornerRadius: 16) {
       VStack(alignment: .leading, spacing: 10) {
@@ -18,6 +22,9 @@ struct SpaceLensCleanQueueSidebar: View {
         if store.cleanQueue.isEmpty {
           emptyQueueView
         } else {
+          if let aiCoordinator {
+            queueAISection(coordinator: aiCoordinator)
+          }
           queueList
         }
         MacRule()
@@ -87,16 +94,21 @@ struct SpaceLensCleanQueueSidebar: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
-  /// 渲染单条待清理队列卡片，展示名称、父级位置、占用大小及预览/定位/移除按钮。
+  /// 渲染单条待清理队列卡片，展示名称、父级位置、占用大小、AI 结论及预览/定位/移除按钮。
   private func queueItemRow(_ item: SpaceLensQueueItem) -> some View {
     let parentDisplay = SpaceLensFormatting.compactParentDisplay(
       path: item.parentPath ?? URL(fileURLWithPath: item.path).deletingLastPathComponent().path
     )
+    let verdict = aiCoordinator?.verdict(
+      for: SpaceLensAIReviewSupport.queueItemID(for: item),
+      in: .spaceLens
+    )
+    let isWarning = verdict.map { SpaceLensAIReviewSupport.isWarningVerdict($0.verdict) } ?? false
     return VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 6) {
         Image(systemName: item.kind.systemImage)
           .font(.system(size: 11.5, weight: .semibold))
-          .foregroundStyle(Theme.accentBlue)
+          .foregroundStyle(isWarning ? Theme.dangerCoral : Theme.accentBlue)
         TruncatedTooltipText(
           item.name,
           font: .system(size: 12, weight: .semibold),
@@ -108,6 +120,24 @@ struct SpaceLensCleanQueueSidebar: View {
           .foregroundStyle(Theme.dangerCoral)
           .lineLimit(1)
           .fixedSize()
+      }
+
+      if let verdict {
+        SpaceLensAIVerdictBadge(
+          verdict: verdict,
+          compact: true,
+          isRefreshing: aiCoordinator?.isReviewing(domain: .spaceLens) ?? false,
+          onRefresh: aiCoordinator.map { coordinator in
+            {
+              SpaceLensAIReviewSupport.triggerReview(
+                coordinator: coordinator,
+                configActions: aiConfigActions,
+                items: [SpaceLensAIReviewSupport.makeQueueItemInput(item)],
+                contextHint: "Pre-trash safety check for single queued Space Lens item"
+              )
+            }
+          }
+        )
       }
 
       HStack(spacing: 4) {
@@ -149,7 +179,10 @@ struct SpaceLensCleanQueueSidebar: View {
     )
     .overlay {
       RoundedRectangle(cornerRadius: 10, style: .continuous)
-        .strokeBorder(Theme.edge, lineWidth: 0.6)
+        .strokeBorder(
+          isWarning ? Theme.dangerCoral.opacity(0.65) : Theme.edge,
+          lineWidth: isWarning ? 1.0 : 0.6
+        )
     }
   }
 
@@ -164,6 +197,21 @@ struct SpaceLensCleanQueueSidebar: View {
           .font(.system(size: 14, weight: .bold).monospacedDigit())
           .foregroundStyle(store.cleanQueue.isEmpty ? Theme.detail : Theme.ink)
           .lineLimit(1)
+      }
+
+      if let aiCoordinator, !store.cleanQueue.isEmpty {
+        AIReviewActionButton(
+          L10n.tr("ai.w2c.action.reviewQueue"),
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: hasTriggeredQueueReview && aiCoordinator.isReviewing(domain: .spaceLens),
+          isCompact: true,
+          isDisabled: store.isMovingToTrash || aiCoordinator.isReviewing(domain: .spaceLens)
+        ) {
+          hasTriggeredQueueReview = true
+          triggerQueueReview(coordinator: aiCoordinator)
+        }
+        .frame(maxWidth: .infinity)
       }
 
       Button {
@@ -194,5 +242,51 @@ struct SpaceLensCleanQueueSidebar: View {
       .buttonStyle(.plain)
       .disabled(store.cleanQueue.isEmpty || store.isMovingToTrash)
     }
+  }
+
+  /// 在待清理队列顶部展示 AI 批量复核摘要与高风险保留条目提醒横幅。
+  @ViewBuilder
+  private func queueAISection(coordinator: AIReviewCoordinator) -> some View {
+    let queueIDs = store.cleanQueue.map(SpaceLensAIReviewSupport.queueItemID(for:))
+    let warningCount = SpaceLensAIReviewSupport.queueWarningCount(
+      for: store.cleanQueue,
+      coordinator: coordinator
+    )
+    SpaceLensAIBatchBanner(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      itemIDs: queueIDs,
+      hasTriggeredReview: hasTriggeredQueueReview
+    )
+    if warningCount > 0 {
+      HStack(alignment: .top, spacing: 6) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .font(.system(size: 11.5, weight: .semibold))
+          .foregroundStyle(Theme.dangerCoral)
+        Text(L10n.tr("ai.w2c.notice.queueWarning", Int64(warningCount)))
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(Theme.dangerCoral)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(8)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        Theme.dangerCoral.opacity(0.11),
+        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+      )
+    }
+  }
+
+  /// 对待清理清单中全部待移入废纸篓项目发起批量纯元数据 AI 复核。
+  private func triggerQueueReview(coordinator: AIReviewCoordinator) {
+    let inputs = store.cleanQueue
+      .prefix(SpaceLensAIReviewSupport.maxBatchItems)
+      .map(SpaceLensAIReviewSupport.makeQueueItemInput(_:))
+    SpaceLensAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      items: inputs,
+      contextHint: "Pre-trash sanity check on Space Lens clean queue: warn on Keep or Suspicious"
+    )
   }
 }

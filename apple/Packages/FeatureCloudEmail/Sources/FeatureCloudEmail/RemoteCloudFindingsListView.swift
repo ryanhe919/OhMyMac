@@ -18,6 +18,9 @@ struct RemoteCloudFindingsListView: View {
   let onToggleSelect: (RemoteCloudFile) -> Void
   let onTrashSingle: (RemoteCloudFile) -> Void
 
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+
   var body: some View {
     switch tab {
     case .largeFiles:
@@ -82,12 +85,32 @@ struct RemoteCloudFindingsListView: View {
           tint: group.matchKind == .contentHash ? Theme.safeEmerald : Theme.brewAmber,
           maxWidth: 140
         )
+
+        if let aiCoordinator,
+          let groupVerdict = aiCoordinator.verdict(
+            for: CloudEmailAIReviewSupport.remoteDuplicateGroupItemID(for: group),
+            in: .cloudAndEmail
+          )
+        {
+          CloudEmailAIVerdictBadge(
+            verdict: groupVerdict,
+            compact: true,
+            isRefreshing: aiCoordinator.isReviewing(domain: .cloudAndEmail)
+          ) {
+            CloudEmailAIReviewSupport.triggerReview(
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              items: [CloudEmailAIReviewSupport.makeRemoteDuplicateGroupInput(group)],
+              contextHint: "Evaluate remote cloud duplicate group match confidence"
+            )
+          }
+        }
       }
       .padding(.vertical, 9)
 
       ForEach(Array(group.files.enumerated()), id: \.element.id) { index, file in
         MacRule()
-        duplicateMemberRow(file, isPrimaryNewest: index == 0)
+        duplicateMemberRow(file, group: group, isPrimaryNewest: index == 0)
       }
     }
   }
@@ -95,6 +118,7 @@ struct RemoteCloudFindingsListView: View {
   /// 渲染重复分组内的单条成员文件行并清晰区分“保留最新”与可移入回收站的“冗余副本”。
   private func duplicateMemberRow(
     _ file: RemoteCloudFile,
+    group: RemoteCloudDuplicateGroup,
     isPrimaryNewest: Bool
   ) -> some View {
     let isSelected = selectedIDs.contains(file.id)
@@ -126,6 +150,11 @@ struct RemoteCloudFindingsListView: View {
             systemImage: isPrimaryNewest ? "checkmark.shield.fill" : "doc.on.doc.fill",
             tint: isPrimaryNewest ? Theme.safeEmerald : Theme.brewAmber,
             maxWidth: 120
+          )
+          duplicateMemberVerdictBadge(
+            file: file,
+            group: group,
+            isPrimaryNewest: isPrimaryNewest
           )
         }
         HStack(spacing: 6) {
@@ -223,6 +252,8 @@ struct RemoteCloudFindingsListView: View {
               tint: Theme.detail,
               maxWidth: 130
             )
+          } else {
+            flatFileVerdictBadge(for: file)
           }
         }
         HStack(spacing: 6) {
@@ -261,6 +292,67 @@ struct RemoteCloudFindingsListView: View {
     .onTapGesture {
       if !isTrashTab {
         onToggleSelect(file)
+      }
+    }
+  }
+
+  /// 渲染重复文件成员行的 AI 复核结论弹窗徽章并支持单条刷新。
+  @ViewBuilder
+  private func duplicateMemberVerdictBadge(
+    file: RemoteCloudFile,
+    group: RemoteCloudDuplicateGroup,
+    isPrimaryNewest: Bool
+  ) -> some View {
+    if let aiCoordinator,
+      let verdict = aiCoordinator.verdict(
+        for: CloudEmailAIReviewSupport.remoteDuplicateMemberItemID(
+          groupID: group.id,
+          file: file
+        ),
+        in: .cloudAndEmail
+      )
+    {
+      CloudEmailAIVerdictBadge(
+        verdict: verdict,
+        compact: true,
+        isRefreshing: aiCoordinator.isReviewing(domain: .cloudAndEmail)
+      ) {
+        CloudEmailAIReviewSupport.triggerReview(
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          items: [
+            CloudEmailAIReviewSupport.makeRemoteDuplicateMemberInput(
+              file,
+              group: group,
+              isPrimary: isPrimaryNewest
+            )
+          ],
+          contextHint: "Single duplicate member verification"
+        )
+      }
+    }
+  }
+
+  /// 渲染扁平云端大文件与陈旧文件行的 AI 复核结论弹窗徽章并支持单条刷新。
+  @ViewBuilder
+  private func flatFileVerdictBadge(for file: RemoteCloudFile) -> some View {
+    if let aiCoordinator,
+      let verdict = aiCoordinator.verdict(
+        for: CloudEmailAIReviewSupport.remoteFileItemID(for: file),
+        in: .cloudAndEmail
+      )
+    {
+      CloudEmailAIVerdictBadge(
+        verdict: verdict,
+        compact: true,
+        isRefreshing: aiCoordinator.isReviewing(domain: .cloudAndEmail)
+      ) {
+        CloudEmailAIReviewSupport.triggerReview(
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          items: [CloudEmailAIReviewSupport.makeRemoteFileInput(file)],
+          contextHint: "Single remote cloud file review"
+        )
       }
     }
   }

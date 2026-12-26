@@ -2921,3 +2921,11 @@
 "ai.w2b.clutter.modeVisionBadge" = "缩略图视觉模式（最多 6 张/批）";
 "ai.w2b.smartCare.reviewSkippedButton" = "AI 审核待复核项";
 "ai.w2b.smartCare.verdictsSectionTitle" = "AI 复核结论（%lld）";
+
+/* Wave 2C: AI Protection/Performance/SpaceLens/CloudEmail */
+"ai.w2c.action.reviewShort" = "AI 审核";
+"ai.w2c.action.analyze" = "AI 分析";
+"ai.w2c.action.identifyItem" = "AI 识别此项";
+"ai.w2c.action.reviewQueue" = "AI 审核清单";
+"ai.w2c.action.preShredCheck" = "AI 粉碎前复核";
+"ai.w2c.notice.queueWarning" = "AI 提醒：清单中含 %lld 项建议保留或可疑项，移入废纸篓前请仔细核对。";

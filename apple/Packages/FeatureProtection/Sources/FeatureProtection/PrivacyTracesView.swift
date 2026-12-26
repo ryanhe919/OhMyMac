@@ -11,6 +11,8 @@ struct PrivacyTracesView: View {
   @Bindable var store: PrivacyStore
   @Environment(\.macLayout) private var layout
   @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     OhMyMacScrollView {
@@ -34,6 +36,25 @@ struct PrivacyTracesView: View {
         }
 
         controlsBar
+        if let aiCoordinator, !store.filteredFindings.isEmpty {
+          ProtectionAIBatchBanner(
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            domain: .protectionPrivacy,
+            itemIDs: store.filteredFindings.map(
+              ProtectionAIReviewSupport.privacyFindingItemID(for:)
+            ),
+            applySafeTitle: AIReviewLabels.selectSafeItemsButton,
+            onApplySafe: store.isMutationLocked
+              ? nil
+              : {
+                ProtectionAIReviewSupport.applyAISafePrivacySelection(
+                  to: store,
+                  coordinator: aiCoordinator
+                )
+              }
+          )
+        }
         contentSection
       }
       .padding(.vertical, 6)
@@ -181,6 +202,19 @@ struct PrivacyTracesView: View {
       )
 
       Spacer(minLength: 6)
+
+      if let aiCoordinator, !store.filteredFindings.isEmpty {
+        AIReviewActionButton(
+          L10n.tr("ai.w2c.action.reviewShort"),
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: aiCoordinator.isReviewing(domain: .protectionPrivacy),
+          isCompact: layout.narrow,
+          isDisabled: store.isMutationLocked
+        ) {
+          triggerPrivacyReview(coordinator: aiCoordinator)
+        }
+      }
 
       GlassBubbleButton(
         L10n.tr("privacy.action.manageWhitelist", Int64(store.cookieWhitelist.count)),
@@ -377,5 +411,19 @@ struct PrivacyTracesView: View {
     } else {
       store.openFullDiskAccessSettings()
     }
+  }
+
+  /// 对当前筛选的隐私痕迹发现批量发起纯元数据 AI 审核。
+  private func triggerPrivacyReview(coordinator: AIReviewCoordinator) {
+    let inputs = store.filteredFindings
+      .prefix(ProtectionAIReviewSupport.maxBatchItems)
+      .map(ProtectionAIReviewSupport.makePrivacyFindingInput(_:))
+    ProtectionAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      domain: .protectionPrivacy,
+      items: inputs,
+      contextHint: "Evaluate browser privacy trace clearing impact on active logins and sessions"
+    )
   }
 }

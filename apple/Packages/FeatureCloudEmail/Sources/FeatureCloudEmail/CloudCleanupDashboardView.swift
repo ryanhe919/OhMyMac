@@ -11,6 +11,7 @@ public struct CloudCleanupDashboardView: View {
   @Bindable var store: CloudCleanupStore
   @Environment(\.macLayout) private var layout
   @Environment(\.fullDiskAccessActions) private var fdaActions
+  @State private var hasTriggeredLocalAIReview = false
 
   /// 初始化云盘清理工作台主视图。
   public init(store: CloudCleanupStore) {
@@ -137,6 +138,7 @@ public struct CloudCleanupDashboardView: View {
         }
 
         controlsBar
+        LocalCloudAIBatchBanner(store: store, hasTriggeredReview: hasTriggeredLocalAIReview)
         fileContentSection
       }
       .padding(.vertical, 6)
@@ -149,7 +151,7 @@ public struct CloudCleanupDashboardView: View {
       FixedStatusPill(mode: activeToolbarStatusPillMode)
       Spacer(minLength: 8)
       if store.workspaceMode == .cloudDirect {
-        remoteToolbarTrailing
+        RemoteCloudToolbarTrailing(store: store.remoteStore)
       } else if store.workspaceMode == .emailCleanup {
         MailCleanupToolbarTrailing(store: store.mailStore)
       } else if store.isScanning {
@@ -172,37 +174,6 @@ public struct CloudCleanupDashboardView: View {
           isDisabled: store.isMutationLocked
         ) {
           store.startScan()
-        }
-        .fixedSize()
-      }
-    }
-  }
-
-  @ViewBuilder
-  private var remoteToolbarTrailing: some View {
-    let remote = store.remoteStore
-    HStack(spacing: 8) {
-      GlassBubbleButton(
-        layout.narrow ? nil : L10n.tr("cloud.direct.action.configureBYO"),
-        systemImage: "key.horizontal.fill",
-        tooltip: L10n.tr("cloud.direct.action.configureBYO"),
-        isDisabled: remote.isMutationLocked
-      ) {
-        remote.openOAuthSetup(for: remote.providerFilter.provider ?? .googleDrive)
-      }
-      .fixedSize()
-
-      if !remote.connectedAccounts.isEmpty {
-        GlassBubbleButton(
-          layout.narrow ? nil : L10n.tr("cloud.direct.action.scanAll"),
-          systemImage: "arrow.clockwise",
-          tooltip: L10n.tr("cloud.direct.action.scanAll"),
-          tint: Theme.accentBlue,
-          isProminent: !remote.hasAnyReport,
-          isSpinning: remote.isScanning,
-          isDisabled: remote.isMutationLocked || remote.isScanning
-        ) {
-          Task { await remote.scanAllConnectedProviders() }
         }
         .fixedSize()
       }
@@ -450,6 +421,8 @@ public struct CloudCleanupDashboardView: View {
         .buttonStyle(MacButtonStyle(.secondary))
         .disabled(store.isMutationLocked || store.filteredItems.isEmpty)
         .fixedSize()
+
+        LocalCloudAIReviewButton(store: store, hasTriggeredReview: $hasTriggeredLocalAIReview)
 
         Spacer(minLength: 6)
 

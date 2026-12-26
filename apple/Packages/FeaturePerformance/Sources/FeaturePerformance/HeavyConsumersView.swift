@@ -10,12 +10,26 @@ private typealias Theme = OhMyMacTheme
 struct HeavyConsumersView: View {
   @Bindable var store: PerformanceStore
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+  @State private var hasTriggeredAIReview = false
 
   var body: some View {
     OhMyMacScrollView {
       VStack(alignment: .leading, spacing: 16) {
         metricsHeaderGrid
         controlsBar
+
+        if let aiCoordinator, !store.filteredProcesses.isEmpty {
+          PerformanceAIBatchBanner(
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            itemIDs: store.filteredProcesses.map(
+              PerformanceAIReviewSupport.processItemID(for:)
+            ),
+            hasTriggeredReview: hasTriggeredAIReview
+          )
+        }
 
         if let notice = store.processNotice {
           noticeBanner(notice)
@@ -115,6 +129,22 @@ struct HeavyConsumersView: View {
 
       Spacer(minLength: 6)
 
+      if let aiCoordinator, !store.filteredProcesses.isEmpty {
+        AIReviewActionButton(
+          L10n.tr("ai.w2c.action.reviewShort"),
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: hasTriggeredAIReview
+            && aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses),
+          isCompact: layout.narrow,
+          isDisabled: store.isSamplingProcesses
+            || aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses)
+        ) {
+          hasTriggeredAIReview = true
+          triggerProcessReview(coordinator: aiCoordinator)
+        }
+      }
+
       Toggle(L10n.tr("perf.process.toggle.showProtected"), isOn: $store.showProtectedProcesses)
         .toggleStyle(.checkbox)
         .controlSize(.small)
@@ -190,6 +220,19 @@ struct HeavyConsumersView: View {
       }
     }
   }
+
+  /// 对当前实时高负载进程列表批量发起纯元数据 AI 识别与安全退出建议分析。
+  private func triggerProcessReview(coordinator: AIReviewCoordinator) {
+    let inputs = store.filteredProcesses
+      .prefix(PerformanceAIReviewSupport.maxBatchItems)
+      .map(PerformanceAIReviewSupport.makeProcessInput(_:))
+    PerformanceAIReviewSupport.triggerReview(
+      coordinator: coordinator,
+      configActions: aiConfigActions,
+      items: inputs,
+      contextHint: "Explain macOS processes and advise Graceful Quit vs Force Quit safety"
+    )
+  }
 }
 
 /// 呈现单个活跃进程的标识、无响应或保护护栏徽章、实时资源指标及退出控制按钮。
@@ -197,6 +240,9 @@ private struct ProcessConsumerRowView: View {
   let process: ProcessSample
   let narrow: Bool
   let onRequestQuit: (ProcessSignalKind) -> Void
+
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   private var isLockedProtected: Bool {
     process.isSystemProtected || process.isSelfProcess || process.pid <= 1
@@ -274,6 +320,25 @@ private struct ProcessConsumerRowView: View {
             tint: Theme.accentBlue,
             maxWidth: 70
           )
+        }
+        if let aiCoordinator,
+          let verdict = aiCoordinator.verdict(
+            for: PerformanceAIReviewSupport.processItemID(for: process),
+            in: .performanceStartupAndProcesses
+          )
+        {
+          PerformanceAIVerdictBadge(
+            verdict: verdict,
+            compact: true,
+            isRefreshing: aiCoordinator.isReviewing(domain: .performanceStartupAndProcesses)
+          ) {
+            PerformanceAIReviewSupport.triggerReview(
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              items: [PerformanceAIReviewSupport.makeProcessInput(process)],
+              contextHint: "Explain process role and quit safety"
+            )
+          }
         }
       }
 

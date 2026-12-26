@@ -2921,3 +2921,11 @@
 "ai.w2b.clutter.modeVisionBadge" = "Thumbnail Vision Mode (Max 6/Batch)";
 "ai.w2b.smartCare.reviewSkippedButton" = "AI Review Skipped Items";
 "ai.w2b.smartCare.verdictsSectionTitle" = "AI Review Verdicts (%lld)";
+
+/* Wave 2C: AI Protection/Performance/SpaceLens/CloudEmail */
+"ai.w2c.action.reviewShort" = "AI Review";
+"ai.w2c.action.analyze" = "AI Analyze";
+"ai.w2c.action.identifyItem" = "AI Identify Item";
+"ai.w2c.action.reviewQueue" = "AI Review Queue";
+"ai.w2c.action.preShredCheck" = "AI Pre-Shred Check";
+"ai.w2c.notice.queueWarning" = "AI Warning: %lld queued item(s) flagged as Keep or Suspicious. Review carefully before moving to Trash.";
