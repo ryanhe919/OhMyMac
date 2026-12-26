@@ -115,7 +115,16 @@ struct OhMyMacApp: App {
         screenCleaningCoordinator: screenCleaningCoordinator,
         menuBarPreferences: menuBarPreferences,
         hasExternalActiveOperations: { menuBarStore.hasActiveMutation },
-        onActiveOperationsChange: { hasActiveWindowOperations = $0 }
+        onActiveOperationsChange: { active in
+          let wasActive = hasActiveWindowOperations
+          hasActiveWindowOperations = active
+          if wasActive && !active {
+            Task {
+              let latest = await metricsCoordinator.refreshNow()
+              await daemonCoordinator.reconcileAlertsNow(metricsSnapshot: latest)
+            }
+          }
+        }
       )
       .environment(\.locale, localization.effectiveLocale)
       .sheet(

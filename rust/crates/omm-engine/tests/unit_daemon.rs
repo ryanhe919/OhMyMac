@@ -343,3 +343,104 @@ async fn unit_scheduler_recomputes_next_run_and_disk_percent_handles_large_u64()
     );
     Ok(())
 }
+
+/// 验证告警条件恢复后自动清除活跃待处置项，且跨冷却窗口重触发时按类别与主题键去重不堆积重复告警。
+#[test]
+fn unit_health_alerts_auto_resolve_when_cleared_and_deduplicate_across_cooldown() -> TestResult {
+    let engine = OhMyMacEngine::new_in_memory()?;
+    let _ = engine.save_health_alert_config(HealthAlertConfig {
+        enabled: true,
+        low_disk_free_percent_threshold: 10,
+        low_disk_free_gb_threshold: 15,
+        trash_overflow_gb_threshold: 5,
+        memory_pressure_percent_threshold: 85,
+        memory_pressure_sustained_samples: 1,
+        hung_app_alerts_enabled: true,
+        malware_alerts_enabled: true,
+        trash_app_watcher_enabled: true,
+        cooldown_minutes: 10,
+    })?;
+
+    let t0 = 1_770_500_000;
+    let mut strained = healthy_input(t0);
+    strained.startup_disk_free_bytes = 12 * BYTES_PER_DECIMAL_GB;
+    strained.trash_total_bytes = 8 * BYTES_PER_DECIMAL_GB;
+    strained.memory_used_percent = 90;
+    strained.hung_apps = vec![HungAppCandidate {
+        pid: 38059,
+        name: "Xcode".to_string(),
+        bundle_id: Some("com.apple.dt.Xcode".to_string()),
+    }];
+    strained.active_malware_alert_count = 2;
+
+    let first = engine.evaluate_health_alerts(strained.clone())?;
+    assert_eq!(first.triggered_alerts.len(), 5);
+    assert_eq!(engine.list_health_alerts(50, true)?.len(), 5);
+
+    let mut retrigger = strained.clone();
+    retrigger.now_epoch_secs = t0 + 601;
+    retrigger.startup_disk_free_bytes = 10 * BYTES_PER_DECIMAL_GB;
+    let second = engine.evaluate_health_alerts(retrigger)?;
+    assert_eq!(second.triggered_alerts.len(), 5);
+    assert_eq!(engine.list_health_alerts(50, true)?.len(), 5);
+
+    let mut partial = healthy_input(t0 + 660);
+    partial.startup_disk_free_bytes = 11 * BYTES_PER_DECIMAL_GB;
+    let _ = engine.evaluate_health_alerts(partial)?;
+    let remaining = engine.list_health_alerts(50, true)?;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].kind, HealthAlertKind::LowDiskSpace);
+    assert!(remaining[0].detail.contains("11.0 GB"));
+
+    let _ = engine.evaluate_health_alerts(healthy_input(t0 + 720))?;
+    assert!(engine.list_health_alerts(50, true)?.is_empty());
+    Ok(())
+}
+
+/// 验证废纸篓应用残留文件被外部清理或删空时，活跃提议与配对健康告警自动裁剪或消解。
+#[test]
+fn unit_trash_leftover_offers_reconcile_when_leftovers_removed_externally() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let trash = home.join(".Trash");
+    let caches = home.join("Library/Caches/com.reconcile.demo");
+    let logs = home.join("Library/Logs/ReconcileDemo");
+    fs::create_dir_all(&trash)?;
+    fs::create_dir_all(&caches)?;
+    fs::create_dir_all(&logs)?;
+    fs::write(caches.join("cache.dat"), vec![0x22u8; 1024])?;
+    fs::write(logs.join("app.log"), vec![0x33u8; 512])?;
+
+    let app = trash.join("ReconcileDemo.app");
+    fs::create_dir_all(app.join("Contents"))?;
+    fs::write(
+        app.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.reconcile.demo</string>
+<key>CFBundleName</key><string>ReconcileDemo</string>
+</dict></plist>"#,
+    )?;
+
+    let engine = OhMyMacEngine::new_in_memory()?;
+    let offer = engine
+        .inspect_trashed_app_in_trash_now(&app, &trash, &home)?
+        .ok_or("expected initial trash leftover offer")?;
+    assert_eq!(offer.leftover_paths.len(), 2);
+    assert_eq!(engine.list_trash_app_leftover_offers(true)?.len(), 1);
+
+    fs::remove_dir_all(&caches)?;
+    let partial_offers = engine.list_trash_app_leftover_offers(true)?;
+    assert_eq!(partial_offers.len(), 1);
+    assert_eq!(partial_offers[0].leftover_paths.len(), 1);
+
+    fs::remove_dir_all(&logs)?;
+    assert!(engine.list_trash_app_leftover_offers(true)?.is_empty());
+    let remaining_alerts = engine
+        .list_health_alerts(20, true)?
+        .into_iter()
+        .filter(|a| a.kind == HealthAlertKind::TrashAppLeftovers)
+        .count();
+    assert_eq!(remaining_alerts, 0);
+    Ok(())
+}

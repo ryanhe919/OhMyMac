@@ -194,6 +194,10 @@ extension PerformanceStore {
         } else {
           await refreshProcesses()
         }
+        NotificationCenter.default.post(
+          name: BackgroundDaemonCoordinator.didCompleteHostRemediationNotification,
+          object: nil
+        )
       } else {
         processError = result.message
       }

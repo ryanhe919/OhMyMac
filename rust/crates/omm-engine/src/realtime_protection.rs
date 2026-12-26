@@ -1,5 +1,6 @@
 //! 编排实时恶意软件监控会话、持久化告警处置、后台增量扫描缓存更新与安全隔离联动。
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -217,8 +218,9 @@ impl OhMyMacEngine {
         }
     }
 
-    /// 返回当前实时防护运行状态、监听目录数、事件统计、活跃告警数及最近增量扫描摘要。
+    /// 返回当前实时防护运行状态、监听目录数、事件统计、对账后的活跃告警数及最近增量扫描摘要。
     pub fn realtime_protection_status(&self) -> Result<RealtimeProtectionStatus, DomainError> {
+        self.reconcile_active_realtime_alerts()?;
         let active_alert_count = self.persistent_store.count_active_realtime_alerts()?;
         let inc_summary: Option<PersistedIncrementalSummary> = self
             .persistent_store
@@ -248,14 +250,39 @@ impl OhMyMacEngine {
         Ok(status)
     }
 
-    /// 按检出时间倒序查询持久化的实时恶意软件威胁告警列表。
+    /// 按检出时间倒序查询持久化的实时恶意软件威胁告警列表，活跃查询时自动消解已不存在的威胁文件告警。
     pub fn list_realtime_alerts(
         &self,
         limit: u32,
         active_only: bool,
     ) -> Result<Vec<RealtimeMalwareAlert>, DomainError> {
+        if active_only {
+            self.reconcile_active_realtime_alerts()?;
+        }
         self.persistent_store
             .list_realtime_alerts(limit, active_only)
+    }
+
+    /// 对账当前活跃实时恶意威胁告警，自动确认已被外部删除或移走的威胁文件告警并清理去重冷却记录。
+    fn reconcile_active_realtime_alerts(&self) -> Result<(), DomainError> {
+        let active = self
+            .persistent_store
+            .list_realtime_alerts(ALERT_LOOKUP_LIMIT, true)?;
+        for alert in active {
+            if matches!(
+                std::fs::symlink_metadata(&alert.threat.file_path),
+                Err(err) if err.kind() == ErrorKind::NotFound
+            ) {
+                let _ = self
+                    .persistent_store
+                    .acknowledge_realtime_alert(&alert.id)?;
+                self.clear_realtime_dedup_for_target(
+                    &alert.threat.file_path,
+                    &alert.threat.sha256_hex,
+                );
+            }
+        }
+        Ok(())
     }
 
     /// 将指定实时威胁告警标记为已确认忽略，并清理对应活跃去重冷却状态。
@@ -292,6 +319,17 @@ impl OhMyMacEngine {
             .ok_or_else(|| {
                 DomainError::InvalidArgument(format!("unknown realtime alert id: {trimmed}"))
             })?;
+        if matches!(
+            std::fs::symlink_metadata(&alert.threat.file_path),
+            Err(err) if err.kind() == ErrorKind::NotFound
+        ) {
+            let _ = self.persistent_store.acknowledge_realtime_alert(trimmed)?;
+            self.clear_realtime_dedup_for_target(&alert.threat.file_path, &alert.threat.sha256_hex);
+            return Err(DomainError::InvalidArgument(format!(
+                "威胁文件已不存在或已被移除，已自动清除告警：{}",
+                alert.threat.file_path
+            )));
+        }
 
         let entry = self.quarantine_malware_file(QuarantineFileRequest {
             file_path: alert.threat.file_path,

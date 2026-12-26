@@ -1,6 +1,6 @@
 //! 实现废纸篓 `.app` 卸载残留提议的 SQLite 持久化读写、受保护与管理员路径过滤及防复活忽略逻辑。
 
-use omm_domain::{DomainError, TrashAppLeftoverOffer};
+use omm_domain::{AssociatedArtifact, DomainError, TrashAppLeftoverOffer};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::next_unique_id;
@@ -120,6 +120,47 @@ pub(crate) fn trash_offer_app_path_in(
     )
     .optional()
     .map_err(map_sqlite_err)
+}
+
+/// 原地更新指定废纸篓应用残留提议的存活残留条目列表并重算安全字节总量。
+pub(crate) fn update_trash_app_leftover_offer_paths_in(
+    conn: &Connection,
+    offer_id: &str,
+    remaining_paths: &[AssociatedArtifact],
+) -> Result<bool, DomainError> {
+    let trimmed = offer_id.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT offer_json FROM trash_app_leftover_offers WHERE id = ?1 AND dismissed = 0",
+            params![trimmed],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+    let Some(raw_json) = existing else {
+        return Ok(false);
+    };
+    let Ok(mut offer) = serde_json::from_str::<TrashAppLeftoverOffer>(&raw_json) else {
+        return Ok(false);
+    };
+    offer.leftover_paths = remaining_paths
+        .iter()
+        .filter(|item| !item.is_protected && !item.requires_admin)
+        .cloned()
+        .collect();
+    offer.total_leftover_bytes = sum_leftover_bytes(&offer);
+    let next_json = serde_json::to_string(&offer)
+        .map_err(|err| DomainError::InvalidArgument(err.to_string()))?;
+    let changed = conn
+        .execute(
+            "UPDATE trash_app_leftover_offers SET offer_json = ?2 WHERE id = ?1 AND dismissed = 0",
+            params![trimmed, next_json],
+        )
+        .map_err(map_sqlite_err)?;
+    Ok(changed > 0)
 }
 
 /// 将指定废纸篓应用卸载残留提议标记为已处理或已忽略。

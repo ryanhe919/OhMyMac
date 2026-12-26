@@ -2724,6 +2724,7 @@
 "daemon.trashCleanup.succeeded" = "Moved %@ leftovers (%lld item(s), %@) to Trash.";
 "daemon.trashCleanup.partial" = "%@: moved %lld item(s) to Trash, %lld skipped/failed.";
 "daemon.trashCleanup.allFailed" = "Unable to move %@ leftovers to Trash (%lld item(s) failed).";
+"daemon.trashCleanup.alreadyGone" = "Selected leftovers for %@ were already removed; alert updated.";
 "daemon.trashCleanup.noneSelected" = "No removable leftovers selected.";
 "daemon.alert.title.lowDiskSpace" = "Low Startup Disk Space";
 "daemon.alert.title.trashOverflow" = "Trash Exceeded Threshold";
@@ -2746,6 +2747,7 @@
 "daemon.schedule.summary.malwareRuleCheck" = "Read-only rule check completed: DB v%@ (%lld rules, %lld hashes), %lld quarantined (0 files deleted).";
 "daemon.schedule.summary.malwareRuleCheckFallback" = "Read-only malware rule check completed (0 files deleted).";
 "daemon.hungApp.forceQuitSucceeded" = "Force quit \"%@\" (PID %@).";
+"daemon.hungApp.alreadyExited" = "\"%@\" (PID %@) has already exited; alert cleared.";
 "daemon.hungApp.forceQuitFailed" = "Unable to force quit \"%@\": %@";
 "menubar.daemon.alerts.title" = "Health Alerts & Leftovers";
 "menubar.daemon.alerts.activeCount" = "%lld Active";

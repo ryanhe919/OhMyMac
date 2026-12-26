@@ -192,7 +192,8 @@ public final class MenuBarStore {
       startProtectionRefresh()
     }
     if let daemonCoordinator {
-      Task { await daemonCoordinator.refreshState() }
+      let currentSnapshot = snapshot
+      Task { await daemonCoordinator.reconcileAlertsNow(metricsSnapshot: currentSnapshot) }
     }
   }
 
@@ -237,10 +238,10 @@ public final class MenuBarStore {
     selectedCard = nil
   }
 
-  /// 手动立即刷新实时系统指标快照、后台守护告警提议与当前详情页依赖数据。
+  /// 手动立即刷新实时系统指标快照、对账并自动清除已恢复的后台守护告警提议与当前详情页依赖数据。
   public func refreshAll() async {
-    _ = await metricsCoordinator.refreshNow()
-    await daemonCoordinator?.refreshState()
+    let latestSnapshot = await metricsCoordinator.refreshNow()
+    await daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latestSnapshot)
     if snapshot?.trashTotalBytes == 0 {
       postEmptyTrashClearedAt = nil
     }

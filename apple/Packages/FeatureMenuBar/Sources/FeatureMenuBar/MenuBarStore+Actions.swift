@@ -24,7 +24,8 @@ extension MenuBarStore {
         message: L10n.tr("menubar.memory.freeFailed", error.localizedDescription)
       )
     }
-    _ = await metricsCoordinator.refreshNow()
+    let latestSnapshot = await metricsCoordinator.refreshNow()
+    await daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latestSnapshot)
   }
 
   /// 准备不可逆清倒废纸篓的冻结二次确认快照（绝不在首次点击时直接执行清倒）。
@@ -78,8 +79,36 @@ extension MenuBarStore {
       failedMessages: failedMessages,
       totalReclaimed: totalReclaimed
     )
-    _ = await metricsCoordinator.refreshNow()
+    let latestSnapshot = await metricsCoordinator.refreshNow()
+    await reconcileDaemonAfterTrashEmpty(
+      latestSnapshot: latestSnapshot,
+      fullySucceeded: failedMessages.isEmpty
+    )
     return failedMessages.isEmpty
+  }
+
+  /// 在清倒废纸篓后立即基于归零废纸篓字节或最新系统快照对账守护告警与残留提议。
+  private func reconcileDaemonAfterTrashEmpty(
+    latestSnapshot: SystemMetricsSnapshot?,
+    fullySucceeded: Bool
+  ) async {
+    guard let daemonCoordinator else { return }
+    guard fullySucceeded, let base = latestSnapshot else {
+      await daemonCoordinator.reconcileAlertsNow(metricsSnapshot: latestSnapshot)
+      return
+    }
+    let zeroedTrash = SystemMetricsSnapshot(
+      mode: base.mode,
+      sampledAtEpochSecs: base.sampledAtEpochSecs,
+      disk: base.disk,
+      memory: base.memory,
+      cpu: base.cpu,
+      network: base.network,
+      battery: base.battery,
+      trashTotalBytes: 0,
+      externalDevices: base.externalDevices
+    )
+    await daemonCoordinator.reconcileAlertsNow(metricsSnapshot: zeroedTrash)
   }
 
   /// 启动或取消按需网络测速并同步驱动协调器测速状态。
