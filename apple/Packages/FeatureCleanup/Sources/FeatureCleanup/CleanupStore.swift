@@ -236,6 +236,26 @@ public final class CleanupStore {
     }
   }
 
+  /// 依据 AI 判定为安全的条目集合在遵循本地保护与主副本锁定规则的前提下补充勾选。
+  @discardableResult
+  public func applyAISafeSelection(safeIDs: Set<String>) -> Int {
+    selectionGuardNotice = nil
+    var addedCount = 0
+    for item in filteredItems
+    where safeIDs.contains(item.id)
+      && item.risk != .protected
+      && !item.isGroupPrimary
+      && item.isSelectable
+      && !item.action.isDestructiveSystemAction
+    {
+      if !selectedIDs.contains(item.id) && canSelect(item) {
+        selectedIDs.insert(item.id)
+        addedCount += 1
+      }
+    }
+    return addedCount
+  }
+
   /// 取消当前筛选结果中全部条目的勾选状态。
   public func clearSelectionInCurrentFilter() {
     selectionGuardNotice = nil

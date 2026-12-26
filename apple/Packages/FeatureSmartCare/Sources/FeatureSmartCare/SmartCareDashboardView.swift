@@ -11,7 +11,11 @@ public struct SmartCareDashboardView: View {
   @Bindable private var store: SmartCareStore
   private let onNavigateSection: (String) -> Void
   private let onOpenAssistant: () -> Void
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   /// 初始化智能养护工作区视图及导航与助手回调。
   public init(
@@ -30,6 +34,18 @@ public struct SmartCareDashboardView: View {
       OhMyMacScrollView {
         VStack(alignment: .leading, spacing: 18) {
           heroCard
+          if let aiCoordinator {
+            let reviewTargets = SmartCareAIReviewSupport.reviewTargets(from: store.report)
+            SmartCareAIBatchBannerView(
+              targets: reviewTargets,
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              pendingReviewCount: pendingAIReviewCount,
+              showUnconfiguredNotice: $showAIUnconfiguredNotice,
+              secondaryButtonTitle: L10n.tr("smartCare.action.openAssistant"),
+              onSecondaryButton: onOpenAssistant
+            )
+          }
           if let error = store.lastError {
             errorBanner(error)
           }
@@ -204,6 +220,22 @@ public struct SmartCareDashboardView: View {
         .disabled(store.isScanning || store.isExecutingSafeCleanup)
       }
 
+      if let aiCoordinator {
+        let targets = SmartCareAIReviewSupport.reviewTargets(from: store.report)
+        if !targets.isEmpty {
+          AIReviewActionButton(
+            L10n.tr("ai.w2b.smartCare.reviewSkippedButton"),
+            loadingTitle: AIReviewLabels.reviewingButton,
+            tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+            isLoading: aiCoordinator.isReviewing(domain: .smartCareSummary),
+            isCompact: false,
+            isDisabled: store.isScanning || store.isExecutingSafeCleanup
+          ) {
+            triggerSkippedItemsAIReview(targets: targets, coordinator: aiCoordinator)
+          }
+        }
+      }
+
       if !store.recommendations.isEmpty {
         Button {
           onOpenAssistant()
@@ -214,6 +246,29 @@ public struct SmartCareDashboardView: View {
       }
     }
     .padding(.top, 2)
+  }
+
+  /// 对智能养护报告中跳过的待复核条目发起统一 AI 审核并在未配置时打开快捷配置。
+  private func triggerSkippedItemsAIReview(
+    targets: [SmartCareAIReviewTarget],
+    coordinator: AIReviewCoordinator
+  ) {
+    guard !targets.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = targets.count
+    let inputs = targets.map(\.input)
+    Task {
+      await coordinator.review(domain: .smartCareSummary, items: inputs)
+      pendingAIReviewCount = 0
+    }
   }
 
   private var dimensionsSection: some View {

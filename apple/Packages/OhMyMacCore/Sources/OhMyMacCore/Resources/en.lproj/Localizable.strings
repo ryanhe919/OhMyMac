@@ -2911,3 +2911,13 @@
 "ai.mock.uncertain.rationale" = "By conservative safety policy, ambiguous items are never marked safe to proceed.";
 "ai.mock.uncertain.action" = "Reveal in Finder and review manually before deciding.";
 "ai.mock.batchSummary" = "Reviewed %lld items: %lld safe to proceed, %lld recommended to keep, %lld suspicious alerts.";
+
+/* Wave 2B: AI Clean/Soft/Clutter/SmartCare/MenuBar */
+"ai.w2b.reviewingCount" = "Reviewing %lld item(s) with AI…";
+"ai.w2b.reviewSingleTooltip" = "Review this item's risk and purpose with AI";
+"ai.w2b.cleanup.confirmWarningTitle" = "AI Warning: %lld selected item(s) flagged to keep or suspicious";
+"ai.w2b.cleanup.confirmWarningHint" = "Review the AI verdicts or uncheck those items before proceeding.";
+"ai.w2b.clutter.modeMetadataBadge" = "Metadata-Only Mode";
+"ai.w2b.clutter.modeVisionBadge" = "Thumbnail Vision Mode (Max 6/Batch)";
+"ai.w2b.smartCare.reviewSkippedButton" = "AI Review Skipped Items";
+"ai.w2b.smartCare.verdictsSectionTitle" = "AI Review Verdicts (%lld)";

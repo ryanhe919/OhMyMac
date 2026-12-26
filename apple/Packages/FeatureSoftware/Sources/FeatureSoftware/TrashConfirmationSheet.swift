@@ -15,6 +15,7 @@ public struct TrashConfirmationSheet: View {
 
   @State private var selectedIDs: Set<String>
   @State private var quitRunningBeforeClean: Bool
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
 
   /// 创建移入废纸篓确认弹窗视图实例。
   public init(
@@ -185,6 +186,21 @@ public struct TrashConfirmationSheet: View {
 
       OhMyMacScrollView(trailingInset: 0) {
         VStack(alignment: .leading, spacing: 14) {
+          let cautionVerdicts = chosenArtifacts.compactMap { artifact -> AIReviewVerdict? in
+            guard
+              let verdict = aiCoordinator?.verdict(for: artifact.id, in: .softwareLeftovers),
+              verdict.verdict == .recommendKeep || verdict.verdict == .suspicious
+            else {
+              return nil
+            }
+            return verdict
+          }
+          if !cautionVerdicts.isEmpty {
+            SoftwareTrashAIWarningStrip(
+              cautionCount: cautionVerdicts.count,
+              hasSuspicious: cautionVerdicts.contains { $0.verdict == .suspicious }
+            )
+          }
           artifactSection(
             L10n.tr("trash.section.binary"),
             badge: L10n.tr("trash.section.binaryBadge"),
@@ -312,9 +328,14 @@ public struct TrashConfirmationSheet: View {
       .accessibilityValue(checked ? L10n.tr("common.selected") : L10n.tr("common.unselected"))
 
       VStack(alignment: .leading, spacing: 2) {
-        Text(item.displayName)
-          .font(.system(size: 12.5, weight: .medium))
-          .lineLimit(1)
+        HStack(spacing: 6) {
+          Text(item.displayName)
+            .font(.system(size: 12.5, weight: .medium))
+            .lineLimit(1)
+          if let verdict = aiCoordinator?.verdict(for: item.id, in: .softwareLeftovers) {
+            SoftwareVerdictPopoverBadgeView(verdict: verdict, compact: true)
+          }
+        }
         Text(item.shortDisplayPath)
           .font(.system(size: 11, design: .monospaced))
           .foregroundStyle(Theme.detail)

@@ -9,6 +9,10 @@ private typealias Theme = OhMyMacTheme
 /// 呈现可切换四种主副本保留策略且严格锁定每组唯一主副本的重复文件清理视图。
 struct ClutterDuplicatesView: View {
   @Bindable var store: ClutterStore
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -23,12 +27,40 @@ struct ClutterDuplicatesView: View {
           tint: Theme.caskViolet
         )
       } else {
-        ClutterSelectionBar(
-          countText: L10n.tr("clutter.metric.itemsUnit", store.filteredRedundantDuplicateCount),
-          isDisabled: store.isTrashing,
-          onSelectSafe: { store.selectSafeInCurrentTab() },
-          onClearSelection: { store.clearSelectionInCurrentTab() }
-        )
+        let allGroupItems = groups.flatMap(\.items)
+        HStack(spacing: 8) {
+          ClutterSelectionBar(
+            countText: L10n.tr("clutter.metric.itemsUnit", store.filteredRedundantDuplicateCount),
+            isDisabled: store.isTrashing,
+            onSelectSafe: { store.selectSafeInCurrentTab() },
+            onClearSelection: { store.clearSelectionInCurrentTab() }
+          )
+          if let aiCoordinator {
+            AIReviewActionButton(
+              AIReviewLabels.reviewButton,
+              loadingTitle: AIReviewLabels.reviewingButton,
+              tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+              isLoading: aiCoordinator.isReviewing(domain: .clutterFiles),
+              isCompact: true,
+              isDisabled: allGroupItems.isEmpty || store.isTrashing
+            ) {
+              triggerAIReview(items: allGroupItems, coordinator: aiCoordinator)
+            }
+          }
+        }
+
+        if let aiCoordinator {
+          ClutterAIBatchBannerView(
+            domain: .clutterFiles,
+            itemIDs: allGroupItems.map(\.id),
+            coordinator: aiCoordinator,
+            configActions: aiConfigActions,
+            pendingReviewCount: pendingAIReviewCount,
+            showUnconfiguredNotice: $showAIUnconfiguredNotice
+          ) { safeIDs in
+            store.applyAISafeCleanupSelection(items: allGroupItems, safeIDs: safeIDs)
+          }
+        }
 
         LazyVStack(spacing: 12) {
           ForEach(groups) { group in
@@ -136,6 +168,9 @@ struct ClutterDuplicatesView: View {
               tint: Theme.brewAmber
             )
           }
+          if let verdict = aiCoordinator?.verdict(for: item.id, in: .clutterFiles) {
+            ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
+          }
         }
         TruncatedTooltipText(
           ClutterFormatting.compactPath(item.targetPath),
@@ -162,5 +197,25 @@ struct ClutterDuplicatesView: View {
         ? Theme.safeEmerald.opacity(0.06)
         : (isSelected ? Theme.selection.opacity(0.35) : Color.clear)
     )
+  }
+
+  /// 对当前筛选的重复文件副本列表发起纯元数据 AI 审核。
+  private func triggerAIReview(items: [CleanupItem], coordinator: AIReviewCoordinator) {
+    guard !items.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = items.count
+    let inputs = items.map(ClutterAIReviewSupport.makeCleanupItemInput(from:))
+    Task {
+      await coordinator.review(domain: .clutterFiles, items: inputs)
+      pendingAIReviewCount = 0
+    }
   }
 }

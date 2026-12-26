@@ -17,6 +17,10 @@ public struct TrashAppLeftoversConfirmSheet: View {
   private let onConfirm: (Set<String>) -> Void
   private let onCancel: () -> Void
   @State private var selectedIDs: Set<String>
+  @State private var showAIUnconfiguredNotice = false
+  @State private var pendingAIReviewCount = 0
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   /// 使用废纸篓残留提议、执行状态、内联错误消息与确认/取消回调初始化残留清理确认弹窗。
   public init(
@@ -63,6 +67,22 @@ public struct TrashAppLeftoversConfirmSheet: View {
     VStack(alignment: .leading, spacing: 14) {
       headerSection
       selectAllRow
+      if let aiCoordinator {
+        MenuBarLeftoversAIBannerView(
+          offer: offer,
+          selectableArtifacts: selectableArtifacts,
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          pendingReviewCount: pendingAIReviewCount,
+          showUnconfiguredNotice: $showAIUnconfiguredNotice
+        ) { aiSafeIDs in
+          selectedIDs = MenuBarAIReviewSupport.mergeAISafeSelection(
+            current: selectedIDs,
+            offer: offer,
+            aiSafeIDs: aiSafeIDs
+          )
+        }
+      }
       artifactsListSection
       if let errorMessage, !errorMessage.isEmpty {
         errorBanner(errorMessage)
@@ -121,6 +141,19 @@ public struct TrashAppLeftoversConfirmSheet: View {
           .lineLimit(1)
           .truncationMode(.middle)
       }
+
+      if let aiCoordinator {
+        AIReviewActionButton(
+          AIReviewLabels.reviewButton,
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: aiCoordinator.isReviewing(domain: .softwareLeftovers),
+          isCompact: true,
+          isDisabled: selectableArtifacts.isEmpty || isCleaning
+        ) {
+          triggerAIReview(coordinator: aiCoordinator)
+        }
+      }
     }
   }
 
@@ -150,50 +183,56 @@ public struct TrashAppLeftoversConfirmSheet: View {
     let isExact = artifact.confidence == .exact
     let sizeText = MenuBarFormatters.formatDiskBytes(artifact.sizeBytes ?? 0)
 
-    return Button {
-      toggleArtifact(artifact.id)
-    } label: {
-      HStack(spacing: 10) {
+    return HStack(spacing: 10) {
+      Button {
+        toggleArtifact(artifact.id)
+      } label: {
         Image(systemName: isChecked ? "checkmark.square.fill" : "square")
           .font(.system(size: 14))
           .foregroundStyle(isChecked ? Theme.accentBlue : Theme.detail)
-
-        Image(systemName: artifact.category.systemImage)
-          .font(.system(size: 13))
-          .foregroundStyle(Theme.detail)
-          .frame(width: 18)
-
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 6) {
-            Text(artifact.displayName)
-              .font(.system(size: 12.5, weight: .medium))
-              .foregroundStyle(Theme.ink)
-              .lineLimit(1)
-            StatusBadge(
-              isExact
-                ? L10n.tr("menubar.daemon.trashSheet.exactBadge")
-                : L10n.tr("menubar.daemon.trashSheet.heuristicBadge"),
-              tint: isExact ? Theme.safeEmerald : Theme.brewAmber
-            )
-          }
-          Text(artifact.shortDisplayPath)
-            .font(.system(size: 10.5, design: .monospaced))
-            .foregroundStyle(Theme.detail)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(artifact.path)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-
-        Text(sizeText)
-          .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-          .foregroundStyle(Theme.ink)
-          .fixedSize()
       }
-      .padding(.vertical, 8)
-      .contentShape(Rectangle())
+      .buttonStyle(.plain)
+
+      Image(systemName: artifact.category.systemImage)
+        .font(.system(size: 13))
+        .foregroundStyle(Theme.detail)
+        .frame(width: 18)
+
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(artifact.displayName)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Theme.ink)
+            .lineLimit(1)
+          StatusBadge(
+            isExact
+              ? L10n.tr("menubar.daemon.trashSheet.exactBadge")
+              : L10n.tr("menubar.daemon.trashSheet.heuristicBadge"),
+            tint: isExact ? Theme.safeEmerald : Theme.brewAmber
+          )
+          if let verdict = aiCoordinator?.verdict(for: artifact.id, in: .softwareLeftovers) {
+            MenuBarVerdictPopoverBadgeView(verdict: verdict)
+          }
+        }
+        Text(artifact.shortDisplayPath)
+          .font(.system(size: 10.5, design: .monospaced))
+          .foregroundStyle(Theme.detail)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .help(artifact.path)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+      Text(sizeText)
+        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+        .foregroundStyle(Theme.ink)
+        .fixedSize()
     }
-    .buttonStyle(.plain)
+    .padding(.vertical, 8)
+    .contentShape(Rectangle())
+    .onTapGesture {
+      toggleArtifact(artifact.id)
+    }
   }
 
   /// 渲染清理失败时的内联珊瑚红错误横幅，保持弹窗开启以供用户重试或复核。
@@ -302,6 +341,30 @@ public struct TrashAppLeftoversConfirmSheet: View {
       selectedIDs.removeAll()
     } else {
       selectedIDs = Set(selectableArtifacts.map(\.id))
+    }
+  }
+
+  /// 对废纸篓残留弹窗中全部可勾选残留条目发起软件残留域 AI 审核。
+  private func triggerAIReview(coordinator: AIReviewCoordinator) {
+    let inputs = MenuBarAIReviewSupport.makeInputs(from: offer, selectableOnly: true)
+    guard !inputs.isEmpty else { return }
+    guard coordinator.isActiveProviderConfigured else {
+      if let aiConfigActions {
+        aiConfigActions.openQuickSetup()
+      } else {
+        showAIUnconfiguredNotice = true
+      }
+      return
+    }
+    showAIUnconfiguredNotice = false
+    pendingAIReviewCount = inputs.count
+    Task {
+      await coordinator.review(
+        domain: .softwareLeftovers,
+        items: inputs,
+        contextHint: offer.appName
+      )
+      pendingAIReviewCount = 0
     }
   }
 }

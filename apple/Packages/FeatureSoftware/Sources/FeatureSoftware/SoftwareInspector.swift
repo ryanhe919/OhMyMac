@@ -47,7 +47,10 @@ struct SoftwareInspector: View {
   @Environment(\.colorScheme) var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.fullDiskAccessActions) var fdaActions
+  @Environment(\.aiReviewCoordinator) var aiCoordinator
+  @Environment(\.aiConfigActions) var aiConfigActions
   @State private var copied = false
+  @State var showSecurityAIUnconfigured = false
   @FocusState private var closeFocused: Bool
 
   var breakdown: AppStorageBreakdown? {
