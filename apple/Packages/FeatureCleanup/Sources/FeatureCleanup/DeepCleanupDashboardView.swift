@@ -258,21 +258,12 @@ public struct DeepCleanupDashboardView: View {
           }
         }
 
+        if store.hasPendingBackgroundScan {
+          pendingBackgroundScanBanner
+        }
+
         if let execSummary = store.lastExecutionSummary {
-          let bannerText =
-            L10n.tr(
-              "cleanup.banner.completed", execSummary.succeededCount,
-              formatBytes(execSummary.freedBytes))
-            + (execSummary.failedCount > 0
-              ? L10n.tr("cleanup.banner.completedFailedSuffix", execSummary.failedCount) : "")
-          inlineBanner(
-            text: bannerText,
-            systemImage: execSummary.failedCount == 0
-              ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-            tint: execSummary.failedCount == 0 ? OhMyMacTheme.safeEmerald : OhMyMacTheme.brewAmber
-          ) {
-            store.dismissExecutionSummary()
-          }
+          executionSummaryBanner(execSummary)
         }
 
         if !store.visibleWarnings.isEmpty {
@@ -505,6 +496,76 @@ public struct DeepCleanupDashboardView: View {
         }
         .buttonStyle(.plain)
       }
+    }
+  }
+
+  /// 渲染后台静默扫描完成后的温和刷新提示横幅，避免直接覆写用户当前勾选。
+  private var pendingBackgroundScanBanner: some View {
+    GlassSurfaceCard(padding: 10, cornerRadius: 12, tint: OhMyMacTheme.accentBlue) {
+      HStack(spacing: 10) {
+        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(OhMyMacTheme.accentBlue)
+        Text(L10n.tr("sync.backgroundScanAvailable"))
+          .font(.system(size: 12, weight: .medium))
+          .lineLimit(2)
+        Spacer()
+        Button(L10n.tr("common.refresh")) {
+          store.applyPendingBackgroundScan()
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        Button {
+          store.dismissPendingBackgroundScan()
+        } label: {
+          Image(systemName: "xmark")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+  }
+
+  /// 渲染一次批量清理执行完成后的结果横幅，兼容已移除同步态与部分失败态。
+  private func executionSummaryBanner(_ execSummary: CleanupExecutionSummary) -> some View {
+    let isOnlyAlreadyGone =
+      execSummary.succeededCount == 0
+      && execSummary.failedCount == 0
+      && execSummary.alreadyGoneCount > 0
+    let bannerText: String
+    if isOnlyAlreadyGone {
+      bannerText = L10n.tr("sync.alreadyGone.only", execSummary.alreadyGoneCount)
+    } else {
+      let base = L10n.tr(
+        "cleanup.banner.completed",
+        execSummary.succeededCount,
+        formatBytes(execSummary.freedBytes)
+      )
+      let goneSuffix =
+        execSummary.alreadyGoneCount > 0
+        ? L10n.tr("sync.alreadyGone.suffix", execSummary.alreadyGoneCount)
+        : ""
+      let failedSuffix =
+        execSummary.failedCount > 0
+        ? L10n.tr("cleanup.banner.completedFailedSuffix", execSummary.failedCount)
+        : ""
+      bannerText = base + goneSuffix + failedSuffix
+    }
+    let systemImage: String
+    let tint: Color
+    if execSummary.failedCount > 0 {
+      systemImage = "exclamationmark.triangle.fill"
+      tint = OhMyMacTheme.brewAmber
+    } else if isOnlyAlreadyGone {
+      systemImage = "info.circle.fill"
+      tint = OhMyMacTheme.accentBlue
+    } else {
+      systemImage = "checkmark.circle.fill"
+      tint = OhMyMacTheme.safeEmerald
+    }
+    return inlineBanner(text: bannerText, systemImage: systemImage, tint: tint) {
+      store.dismissExecutionSummary()
     }
   }
 

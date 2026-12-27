@@ -19,6 +19,7 @@ public final class CleanupStore {
   public internal(set) var lastExecutionSummary: CleanupExecutionSummary?
   public internal(set) var selectionGuardNotice: String?
   public private(set) var warningsDismissed = false
+  public private(set) var hasPendingBackgroundScan = false
 
   public var selectedFilter: CleanupFilter = .all
   public var sortOrder: CleanupSortOrder = .sizeDescending
@@ -27,6 +28,8 @@ public final class CleanupStore {
   public var selectedItemID: CleanupItem.ID?
 
   let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
+  private var hasCustomSelection = false
 
   /// 使用引擎实例与可选初始状态构建深度清理状态管理器。
   public init(
@@ -37,9 +40,11 @@ public final class CleanupStore {
     initialProgress: ScanProgressEvent? = nil,
     initialError: String? = nil,
     initialFilter: CleanupFilter = .all,
-    initialSelection: CleanupItem.ID? = nil
+    initialSelection: CleanupItem.ID? = nil,
+    mutationBus: WorkspaceMutationBus = .shared
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     self.config = initialConfig ?? engine.cleanupConfig()
     let resolvedReport = initialReport ?? engine.cachedCleanupReport()
     self.report = resolvedReport
@@ -52,6 +57,7 @@ public final class CleanupStore {
     if let resolvedReport {
       self.selectedIDs = Self.defaultSelection(for: resolvedReport.items)
     }
+    subscribeToWorkspaceMutations()
   }
 
   public var allItems: [CleanupItem] {
@@ -214,8 +220,10 @@ public final class CleanupStore {
 
     if selectedIDs.contains(item.id) {
       selectedIDs.remove(item.id)
+      hasCustomSelection = true
     } else if canSelect(item) {
       selectedIDs.insert(item.id)
+      hasCustomSelection = true
     } else {
       selectionGuardNotice = L10n.tr("cleanup.guard.keepOne")
     }
@@ -289,15 +297,27 @@ public final class CleanupStore {
   public func reloadCachedReport(fallbackReport: CleanupScanReport? = nil) {
     guard !isScanning, !isExecutingCleanup else { return }
     guard let latest = engine.cachedCleanupReport() ?? fallbackReport else { return }
+    hasPendingBackgroundScan = false
     guard latest != report else { return }
     report = latest
     warningsDismissed = false
+    hasCustomSelection = false
     selectedIDs = Self.defaultSelection(for: latest.items)
     if let currentID = selectedItemID,
       !latest.items.contains(where: { $0.id == currentID })
     {
       selectedItemID = nil
     }
+  }
+
+  /// 应用挂起的后台定时体检最新扫描结果并清除提示横幅。
+  public func applyPendingBackgroundScan() {
+    reloadCachedReport()
+  }
+
+  /// 忽略当前挂起的后台定时体检刷新提示横幅。
+  public func dismissPendingBackgroundScan() {
+    hasPendingBackgroundScan = false
   }
 
   /// 触发深度清理异步扫描并实时更新进度与结果报告。
@@ -365,6 +385,7 @@ public final class CleanupStore {
       let updated = try engine.addCleanupIgnoredPath(key)
       self.config = updated
       removeItemsFromLocalReport(ids: [item.id])
+      mutationBus.publish(.ignoreRulesChanged(addedTargets: [key]))
       if selectedItemID == item.id {
         selectedItemID = nil
       }
@@ -373,16 +394,27 @@ public final class CleanupStore {
     }
   }
 
-  /// 从本地报告中剔除已处理条目并重新聚合分类统计。
-  func removeItemsFromLocalReport(ids: Set<String>) {
-    selectedIDs.subtract(ids)
-    if let currentID = selectedItemID, ids.contains(currentID) {
+  /// 从本地报告中剔除已处理条目或已移除规范路径并重新聚合分类统计。
+  func removeItemsFromLocalReport(ids: Set<String>, paths: Set<String> = []) {
+    guard let current = report else { return }
+    let normalizedPaths = WorkspacePathMatcher.normalizeSet(paths)
+    var removedIDs = ids
+    if !normalizedPaths.isEmpty {
+      for item in current.items
+      where WorkspacePathMatcher.matches(item.targetPath, against: normalizedPaths) {
+        removedIDs.insert(item.id)
+      }
+    }
+    guard !removedIDs.isEmpty else { return }
+    selectedIDs.subtract(removedIDs)
+    if let currentID = selectedItemID, removedIDs.contains(currentID) {
       selectedItemID = nil
     }
-    guard let current = report else { return }
 
-    let filtered = current.items.filter { !ids.contains($0.id) }
-    let remaining = pruneSingletonGroupPrimaries(from: filtered)
+    let filtered = current.items.filter { !removedIDs.contains($0.id) }
+    let remaining = reconcileDuplicateGroupPrimaries(from: filtered)
+    let validIDs = Set(remaining.map(\.id))
+    selectedIDs.formIntersection(validIDs)
     let aggregated = rebuildCategorySummaries(
       from: remaining,
       previousSummaries: current.categorySummaries
@@ -402,22 +434,103 @@ public final class CleanupStore {
     )
   }
 
-  /// 移除仅剩单份主副本的重复文件或旧安装包分组条目。
-  private func pruneSingletonGroupPrimaries(from items: [CleanupItem]) -> [CleanupItem] {
+  /// 订阅跨模块变更总线以原地同步外部删除、废纸篓清倒、忽略规则与后台静默扫描结果。
+  private func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      guard let self, !self.isScanning, !self.isExecutingCleanup else { return }
+      switch event {
+      case .filesRemoved(let source, let itemIDs, let paths, _):
+        guard source != .deepCleanup else { return }
+        self.removeItemsFromLocalReport(ids: itemIDs, paths: paths)
+      case .trashEmptied(let source, _):
+        guard source != .deepCleanup else { return }
+        let trashIDs = Set(
+          self.allItems.filter { $0.action == .emptyTrashVolume }.map(\.id)
+        )
+        self.removeItemsFromLocalReport(ids: trashIDs)
+      case .ignoreRulesChanged(let addedTargets):
+        self.config = self.engine.cleanupConfig()
+        let matched = Set(
+          self.allItems.filter {
+            WorkspacePathMatcher.matchesIgnored(
+              path: $0.targetPath,
+              itemID: $0.id,
+              resourceID: $0.resourceID,
+              targets: addedTargets
+            )
+          }.map(\.id)
+        )
+        self.removeItemsFromLocalReport(ids: matched)
+      case .backgroundSmartCareScanCompleted:
+        if !self.hasCustomSelection {
+          self.reloadCachedReport()
+        } else {
+          self.hasPendingBackgroundScan = true
+        }
+      default:
+        break
+      }
+    }
+  }
+
+  /// 裁剪仅剩单份的重复文件或旧安装包分组，并在主副本被删时自动提升首个剩余项为主副本。
+  private func reconcileDuplicateGroupPrimaries(from items: [CleanupItem]) -> [CleanupItem] {
     var groupCounts: [String: Int] = [:]
-    for item in items where (item.category == .duplicateFiles || item.category == .oldInstallers) {
-      if let gid = item.groupID {
-        groupCounts[gid, default: 0] += 1
-      }
-    }
-    return items.filter { item in
+    var hasPrimary = Set<String>()
+    for item in items {
       guard item.category == .duplicateFiles || item.category == .oldInstallers,
-        let gid = item.groupID
+        let gid = item.groupID, !gid.isEmpty
       else {
-        return true
+        continue
       }
-      return !((groupCounts[gid] ?? 0) <= 1 && item.isGroupPrimary)
+      let key = "\(item.category.rawValue)::\(gid)"
+      groupCounts[key, default: 0] += 1
+      if item.isGroupPrimary {
+        hasPrimary.insert(key)
+      }
     }
+    var promoted = Set<String>()
+    var result: [CleanupItem] = []
+    for item in items {
+      guard item.category == .duplicateFiles || item.category == .oldInstallers,
+        let gid = item.groupID, !gid.isEmpty
+      else {
+        result.append(item)
+        continue
+      }
+      let key = "\(item.category.rawValue)::\(gid)"
+      guard (groupCounts[key] ?? 0) >= 2 else { continue }
+      if !hasPrimary.contains(key), promoted.insert(key).inserted {
+        selectedIDs.remove(item.id)
+        result.append(
+          CleanupItem(
+            id: item.id,
+            category: item.category,
+            subcategory: item.subcategory,
+            title: item.title,
+            targetPath: item.targetPath,
+            resourceID: item.resourceID,
+            sizeBytes: item.sizeBytes,
+            lastModifiedEpochSecs: item.lastModifiedEpochSecs,
+            inactiveDays: item.inactiveDays,
+            risk: item.risk,
+            action: item.action,
+            recommendedSelected: false,
+            reason: item.reason,
+            rebuildHint: item.rebuildHint,
+            groupID: item.groupID,
+            groupTitle: item.groupTitle,
+            isGroupPrimary: true,
+            projectRoot: item.projectRoot,
+            protectionReason: item.protectionReason,
+            metadataNotes: item.metadataNotes
+          )
+        )
+      } else {
+        result.append(item)
+      }
+    }
+    return result
   }
 
   /// 根据剩余条目重新汇总各分类统计及全局可释放空间。

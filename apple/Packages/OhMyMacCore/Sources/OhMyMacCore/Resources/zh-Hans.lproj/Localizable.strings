@@ -3022,3 +3022,9 @@
 "ai.shell.keySavedSuccess" = "API Key 已安全保存至 macOS 钥匙串。";
 "ai.shell.credentialCleared" = "已从钥匙串移除当前提供商凭证。";
 "ai.shell.codexConnectedSuccess" = "OpenAI Codex 授权已就绪。";
+
+/* Cross-module Sync & Already-Gone Reconciliation */
+"sync.alreadyGone.only" = "所选 %lld 项此前已被移除，已自动同步列表。";
+"sync.alreadyGone.suffix" = "（另有 %lld 项此前已移除并自动同步）";
+"sync.backgroundScanAvailable" = "后台定时体检已完成，点击刷新以加载最新结果。";
+"sync.notification.alreadyGone.title" = "清理状态已同步";

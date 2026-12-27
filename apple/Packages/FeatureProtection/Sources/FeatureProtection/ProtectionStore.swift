@@ -22,6 +22,7 @@ public final class ProtectionStore {
   )
 
   let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   let auditProvider: AuditProvider
   private let settingsURLOpener: SettingsURLOpener
   private let fullDiskAccessOpener: FullDiskAccessOpener
@@ -42,6 +43,7 @@ public final class ProtectionStore {
   public internal(set) var lastError: String?
   public var pendingBatchRevoke: PermissionBatchRevokeRequest?
   public var collapsedGroupIDs: Set<String> = []
+  public internal(set) var needsTccRefresh = false
 
   var scanGeneration: UInt64 = 0
   var activeScanTask: Task<Void, Never>?
@@ -58,12 +60,14 @@ public final class ProtectionStore {
     malwareStore: MalwareStore? = nil,
     realtimeCoordinator: RealtimeProtectionCoordinator? = nil,
     autoScanOnAppear: Bool = true,
+    mutationBus: WorkspaceMutationBus = .shared,
     auditProvider: AuditProvider? = nil,
     settingsURLOpener: SettingsURLOpener? = nil,
     fullDiskAccessOpener: FullDiskAccessOpener? = nil,
     revealFinderHandler: RevealFinderHandler? = nil
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     let resolvedFdaOpener =
       fullDiskAccessOpener ?? { MacOSHostServices.openFullDiskAccessSettings() }
     let resolvedReveal = revealFinderHandler ?? { MacOSHostServices.revealInFinder(path: $0) }
@@ -73,6 +77,7 @@ public final class ProtectionStore {
         engine: engine,
         realtimeCoordinator: realtimeCoordinator,
         autoLoadOnAppear: autoScanOnAppear,
+        mutationBus: mutationBus,
         revealFinderHandler: resolvedReveal
       )
     self.privacyStore =
@@ -80,6 +85,7 @@ public final class ProtectionStore {
       ?? PrivacyStore(
         engine: engine,
         autoScanOnAppear: autoScanOnAppear,
+        mutationBus: mutationBus,
         fullDiskAccessOpener: resolvedFdaOpener
       )
     self.workspaceMode = initialMode
@@ -92,6 +98,7 @@ public final class ProtectionStore {
     self.settingsURLOpener = settingsURLOpener ?? { MacOSHostServices.openExternalURL($0) }
     self.fullDiskAccessOpener = resolvedFdaOpener
     self.revealFinderHandler = resolvedReveal
+    subscribeToWorkspaceMutations()
   }
 
   /// 判断当前工作区是否存在正在进行的查杀、隔离区变更、权限扫描撤销或隐私痕迹清理任务。

@@ -67,6 +67,19 @@ pub fn clean_browser_finding(
             finding_id: finding.id.clone(),
             ..outcome
         },
+        Err(DomainError::Io { ref source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            PrivacyCleanOutcome {
+                finding_id: finding.id.clone(),
+                succeeded: true,
+                items_removed: 0,
+                bytes_reclaimed: 0,
+                preserved_whitelisted_cookies: 0,
+                skipped_reason: None,
+                error: None,
+            }
+        }
         Err(err) => failed_outcome(&finding.id, &err.to_string()),
     }
 }
@@ -116,6 +129,19 @@ fn evaluate_browser_dry_run(
         target,
     ) {
         Ok(path) => path,
+        Err(DomainError::Io { ref source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return PrivacyCleanOutcome {
+                finding_id: finding.id.clone(),
+                succeeded: true,
+                items_removed: 0,
+                bytes_reclaimed: 0,
+                preserved_whitelisted_cookies: 0,
+                skipped_reason: None,
+                error: None,
+            };
+        }
         Err(err) => return failed_outcome(&finding.id, &err.to_string()),
     };
 

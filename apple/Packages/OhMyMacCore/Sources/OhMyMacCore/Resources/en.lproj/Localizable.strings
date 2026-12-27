@@ -3022,3 +3022,9 @@
 "ai.shell.keySavedSuccess" = "API key securely saved to macOS Keychain.";
 "ai.shell.credentialCleared" = "Provider credential cleared from Keychain.";
 "ai.shell.codexConnectedSuccess" = "OpenAI Codex authorization is ready.";
+
+/* Cross-module Sync & Already-Gone Reconciliation */
+"sync.alreadyGone.only" = "Selected %lld item(s) were already removed; list synced automatically.";
+"sync.alreadyGone.suffix" = " (%lld already removed and synced)";
+"sync.backgroundScanAvailable" = "Background Smart Care scan finished. Click Refresh to load the latest results.";
+"sync.notification.alreadyGone.title" = "Cleanup State Synced";

@@ -98,6 +98,7 @@ extension MenuBarStore {
       hasLoadedBrowserCare = true
       if result.succeeded {
         publishFeedback(tone: .success, message: result.summary)
+        mutationBus.publish(.browserCareChanged(source: .menuBar))
         return true
       }
       publishFeedback(tone: .warning, message: result.error ?? result.summary)

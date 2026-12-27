@@ -40,6 +40,8 @@ mod trash_fd;
 pub mod xcode_apple;
 mod xcode_simctl;
 
+pub use report_prune::prune_report_by_ids_and_paths;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -151,11 +153,24 @@ impl DeepCleanupService {
 
     /// 从内存缓存的深度清理报告中移除指定已清理条目并重算汇总统计。
     pub fn prune_cached_items(&self, removed_ids: &HashSet<String>) -> Option<CleanupScanReport> {
-        if removed_ids.is_empty() {
-            return self.cached_report();
+        self.prune_cached_by_ids_and_paths(removed_ids, &HashSet::new())
+    }
+
+    /// 按条目标识或规范路径从内存缓存的深度清理报告中裁剪已移除项并维护重复分组不变量。
+    pub fn prune_cached_by_ids_and_paths(
+        &self,
+        removed_ids: &HashSet<String>,
+        removed_paths: &HashSet<String>,
+    ) -> Option<CleanupScanReport> {
+        if removed_ids.is_empty() && removed_paths.is_empty() {
+            return None;
         }
         let mut slot = self.last_report.write().ok()?;
-        let rebuilt = report_prune::prune_report_items(slot.as_ref()?, removed_ids)?;
+        let rebuilt = report_prune::prune_report_by_ids_and_paths(
+            slot.as_ref()?,
+            removed_ids,
+            removed_paths,
+        )?;
         *slot = Some(rebuilt.clone());
         Some(rebuilt)
     }

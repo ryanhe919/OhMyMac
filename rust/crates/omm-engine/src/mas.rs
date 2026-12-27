@@ -114,6 +114,9 @@ impl OhMyMacEngine {
         finish_pipe_tasks(cancelled, out_task, err_task).await;
         self.cleanup_cancellation(&operation_id);
 
+        if succeeded {
+            self.invalidate_outdated_software_cache();
+        }
         let final_line = format_mas_final_message(succeeded, cancelled);
         emit_finished_log(&on_log, operation_id, final_line, succeeded);
         Ok(succeeded)

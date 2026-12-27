@@ -15,6 +15,7 @@ public final class MenuBarStore {
   public static let postEmptyTrashOverrideTTLSecs: TimeInterval = 16.0  // 覆盖底层 15 秒废纸篓缓存的短暂即时归零窗口秒数
 
   public let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   public let metricsCoordinator: SystemMetricsCoordinator
   public let screenCleaningCoordinator: ScreenCleaningCoordinator?
   public let daemonCoordinator: BackgroundDaemonCoordinator?
@@ -55,6 +56,7 @@ public final class MenuBarStore {
   private var detailFetchGeneration: UInt64 = 0
   private var protectionTask: Task<Void, Never>?
   private var protectionGeneration: UInt64 = 0
+  private var protectionSummaryNeedsRefresh = false
 
   /// 使用核心引擎、指标协调器、后台守护协调器、外置卷服务与可选测试依赖初始化菜单栏状态容器。
   public init(
@@ -65,12 +67,14 @@ public final class MenuBarStore {
     externalVolumeService: ExternalVolumeUtilityService? = nil,
     initialProtectionSummary: MenuBarProtectionSummary = MenuBarProtectionSummary(),
     initialSelectedCard: MenuBarCardKind? = nil,
+    mutationBus: WorkspaceMutationBus = .shared,
     trashTargetsResolver: (@Sendable (SystemMetricsSnapshot?) -> [MenuBarTrashTarget])? = nil,
     nowProvider: @escaping @Sendable () -> Date = Date.init,
     privilegedHelperManager: PrivilegedHelperManager? = nil,
     privilegedRouter: PrivilegedExecutionRouter? = nil
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     self.metricsCoordinator = metricsCoordinator
     self.screenCleaningCoordinator = screenCleaningCoordinator
     self.daemonCoordinator = daemonCoordinator
@@ -85,6 +89,7 @@ public final class MenuBarStore {
         Self.discoverDefaultTrashTargets(from: snapshot)
       }
     self.nowProvider = nowProvider
+    subscribeToWorkspaceMutations()
   }
 
   /// 当前最新采集的全机硬件与系统指标总快照。
@@ -194,7 +199,8 @@ public final class MenuBarStore {
     isPopoverOpen = true
     metricsCoordinator.setSamplingMode(.activePopover)
     metricsCoordinator.start()
-    if !protectionSummary.isLoaded {
+    if !protectionSummary.isLoaded || protectionSummaryNeedsRefresh {
+      protectionSummaryNeedsRefresh = false
       startProtectionRefresh()
     }
     if let daemonCoordinator {
@@ -461,6 +467,7 @@ public final class MenuBarStore {
     let resolvedPrivacy = await privacyReport
 
     guard protectionGeneration == generation, !Task.isCancelled else { return }
+    protectionSummaryNeedsRefresh = false
     protectionSummary = MenuBarProtectionSummary(
       totalAllowedGrants: resolvedTcc.totalAllowedCount,
       highRiskAppCount: resolvedTcc.highRiskAppCount,
@@ -471,6 +478,34 @@ public final class MenuBarStore {
       isThreatDatabaseConfigured: false,
       isLoaded: true
     )
+  }
+
+  /// 订阅全局跨模块状态变更总线以同步废纸篓清空状态、懒刷新保护摘要与浏览器管家视图。
+  private func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      guard let self else { return }
+      switch event {
+      case .trashEmptied(let source, _):
+        guard source != .menuBar else { return }
+        self.markTrashEmptiedNow()
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          let latest = await self.metricsCoordinator.refreshNow()
+          await self.daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latest)
+        }
+      case .tccPermissionsChanged, .privacyCleaned, .malwareStateChanged, .softwareChanged:
+        self.protectionSummaryNeedsRefresh = true
+        if self.isPopoverOpen {
+          self.protectionSummaryNeedsRefresh = false
+          self.startProtectionRefresh()
+        }
+      case .browserCareChanged(let source):
+        guard source != .menuBar, self.isPopoverOpen else { return }
+        self.startBrowserCareRefresh()
+      default:
+        break
+      }
+    }
   }
 
   /// 启动带代际隔离的异步进程采样任务。

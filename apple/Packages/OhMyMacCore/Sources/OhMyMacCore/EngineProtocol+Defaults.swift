@@ -2,6 +2,26 @@
 import Foundation
 
 extension OhMyMacEngineProtocol {
+  /// 默认通过既有按标识裁剪方法回退执行跨模块路径对账。
+  public func reconcileRemovedPaths(
+    removedIDs: [String],
+    removedPaths: [String],
+    trashEmptied: Bool
+  ) throws -> SmartCareReport? {
+    let _ = (removedPaths, trashEmptied)
+    guard !removedIDs.isEmpty else { return try lastSmartCareReport() }
+    return try pruneSmartCareReport(removedItemIDs: removedIDs)
+  }
+
+  /// 默认返回最新已缓存的智能养护报告而不触发额外刷新。
+  public func syncSmartCareLiveDimensions(
+    invalidateOutdatedCache: Bool,
+    resolvedUpdateCount: UInt32
+  ) async throws -> SmartCareReport? {
+    let _ = (invalidateOutdatedCache, resolvedUpdateCount)
+    return try lastSmartCareReport()
+  }
+
   /// 默认直接返回当前缓存软件清单而不触发外部代码签名校验
   public func enrichSoftwareSecurityMetadata(
     appIDs: [String]?,

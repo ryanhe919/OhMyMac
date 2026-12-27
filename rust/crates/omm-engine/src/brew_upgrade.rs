@@ -100,8 +100,13 @@ impl OhMyMacEngine {
             cache_dir: resolve_homebrew_cache_dir(),
             monitor_interval: Duration::from_millis(DEFAULT_MONITOR_INTERVAL_MS),
         };
-        self.run_brew_command_with_config(config, askpass, on_log)
-            .await
+        let succeeded = self
+            .run_brew_command_with_config(config, askpass, on_log)
+            .await?;
+        if succeeded {
+            self.invalidate_outdated_software_cache();
+        }
+        Ok(succeeded)
     }
 
     /// 将已有独立应用纳管为 Homebrew Cask 并可选执行覆盖更新。
@@ -129,8 +134,13 @@ impl OhMyMacEngine {
             cache_dir: resolve_homebrew_cache_dir(),
             monitor_interval: Duration::from_millis(DEFAULT_MONITOR_INTERVAL_MS),
         };
-        self.run_brew_command_with_config(config, askpass, on_log)
-            .await
+        let succeeded = self
+            .run_brew_command_with_config(config, askpass, on_log)
+            .await?;
+        if succeeded {
+            self.invalidate_outdated_software_cache();
+        }
+        Ok(succeeded)
     }
 
     /// 安装指定的 Homebrew Formula 或 Cask 软件包。
@@ -158,8 +168,13 @@ impl OhMyMacEngine {
             cache_dir: resolve_homebrew_cache_dir(),
             monitor_interval: Duration::from_millis(DEFAULT_MONITOR_INTERVAL_MS),
         };
-        self.run_brew_command_with_config(config, askpass, on_log)
-            .await
+        let succeeded = self
+            .run_brew_command_with_config(config, askpass, on_log)
+            .await?;
+        if succeeded {
+            self.invalidate_outdated_software_cache();
+        }
+        Ok(succeeded)
     }
 
     /// 按给定运行配置执行流式 Homebrew 命令并管理取消与下载监控。

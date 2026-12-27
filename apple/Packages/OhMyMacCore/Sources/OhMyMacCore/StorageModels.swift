@@ -275,13 +275,24 @@ public struct TrashExecutionReport: Equatable, Sendable {
   public let freedBytes: UInt64
   public let movedPaths: [String]
   public let failures: [TrashFailure]
+  public let alreadyGoneCount: Int
+  public let alreadyGonePaths: [String]
 
   /// 创建批量废纸篓迁移执行报告
-  public init(movedCount: Int, freedBytes: UInt64, movedPaths: [String], failures: [TrashFailure]) {
+  public init(
+    movedCount: Int,
+    freedBytes: UInt64,
+    movedPaths: [String],
+    failures: [TrashFailure],
+    alreadyGoneCount: Int = 0,
+    alreadyGonePaths: [String] = []
+  ) {
     self.movedCount = movedCount
     self.freedBytes = freedBytes
     self.movedPaths = movedPaths
     self.failures = failures
+    self.alreadyGoneCount = alreadyGoneCount
+    self.alreadyGonePaths = alreadyGonePaths
   }
 }
 

@@ -6,6 +6,8 @@ import OhMyMacCore
 /// 封装批量安全移入废纸篓执行结果。
 struct SafeTrashBatchResult: Sendable {
   let succeededIDs: Set<String>
+  let alreadyGoneIDs: Set<String>
+  let removedPaths: [String]
   let failedCount: Int
   let freedBytes: UInt64
   let outcomes: [CleanupActionOutcome]
@@ -45,15 +47,31 @@ extension SmartCareStore {
       succeededCount: batch.succeededIDs.count,
       failedCount: batch.failedCount,
       skippedUnsafeCount: partitioned.skippedUnsafeCount,
+      alreadyGoneCount: batch.alreadyGoneIDs.count,
       freedBytes: batch.freedBytes,
       outcomes: partitioned.skippedOutcomes + batch.outcomes
     )
 
+    let allPrunedIDs = batch.succeededIDs.union(batch.alreadyGoneIDs)
     recordSafeCleanupActivity(summary: summary)
     let syncedFromEngine = await syncStateAfterSafeCleanup(
       currentReport: currentReport,
-      succeededIDs: batch.succeededIDs
+      prunedIDs: allPrunedIDs,
+      removedPaths: batch.removedPaths
     )
+    if !allPrunedIDs.isEmpty || !batch.removedPaths.isEmpty {
+      mutationBus.publish(
+        .filesRemoved(
+          source: .smartCare,
+          itemIDs: allPrunedIDs,
+          paths: WorkspacePathMatcher.normalizeSet(batch.removedPaths),
+          movedToTrash: !batch.succeededIDs.isEmpty
+        )
+      )
+    }
+    if summary.succeededCount > 0 || summary.failedCount > 0 {
+      mutationBus.publish(.activityRecorded(source: .smartCare))
+    }
     refreshActivities(refreshHealthScore: !syncedFromEngine)
     appendCleanupOutcomeNotification(for: summary)
     lastExecutionSummary = summary
@@ -95,6 +113,8 @@ extension SmartCareStore {
   /// 将逐项移入废纸篓的同步文件系统 I/O 下沉至后台任务，避免阻塞主线程界面刷新。
   private func executeTrashBatch(_ targets: [CleanupItem]) async -> SafeTrashBatchResult {
     var succeededIDs: Set<String> = []
+    var alreadyGoneIDs: Set<String> = []
+    var removedPaths: [String] = []
     var freedBytes: UInt64 = 0
     var failedCount = 0
     var outcomes: [CleanupActionOutcome] = []
@@ -112,6 +132,7 @@ extension SmartCareStore {
       switch result {
       case .success:
         succeededIDs.insert(item.id)
+        removedPaths.append(item.targetPath)
         freedBytes = freedBytes &+ item.sizeBytes
         outcomes.append(
           CleanupActionOutcome(
@@ -122,28 +143,44 @@ extension SmartCareStore {
           )
         )
       case .failure(let error):
-        failedCount += 1
-        outcomes.append(
-          CleanupActionOutcome(
-            itemID: item.id,
-            succeeded: false,
-            reclaimedBytes: 0,
-            message: L10n.tr("cleanup.exec.trashFailed", item.title, error.localizedDescription)
+        if MacOSHostServices.isFileNotFoundError(error) {
+          alreadyGoneIDs.insert(item.id)
+          removedPaths.append(item.targetPath)
+          outcomes.append(
+            CleanupActionOutcome(
+              itemID: item.id,
+              succeeded: true,
+              reclaimedBytes: 0,
+              message: L10n.tr("sync.alreadyGone.only", Int64(1))
+            )
           )
-        )
+        } else {
+          failedCount += 1
+          outcomes.append(
+            CleanupActionOutcome(
+              itemID: item.id,
+              succeeded: false,
+              reclaimedBytes: 0,
+              message: L10n.tr("cleanup.exec.trashFailed", item.title, error.localizedDescription)
+            )
+          )
+        }
       }
     }
 
     return SafeTrashBatchResult(
       succeededIDs: succeededIDs,
+      alreadyGoneIDs: alreadyGoneIDs,
+      removedPaths: removedPaths,
       failedCount: failedCount,
       freedBytes: freedBytes,
       outcomes: outcomes
     )
   }
 
-  /// 在安全清理完成后向持久化存储写入智能养护活动历史事件。
+  /// 在安全清理完成后向持久化存储写入智能养护活动历史事件；仅当全部条目此前已移除时不写入空流水。
   private func recordSafeCleanupActivity(summary: SmartCareExecutionSummary) {
+    guard summary.succeededCount > 0 || summary.failedCount > 0 else { return }
     let status: ActivityStatus
     if summary.failedCount == 0 && summary.succeededCount > 0 {
       status = .succeeded
@@ -172,13 +209,18 @@ extension SmartCareStore {
   /// 同步裁剪 Rust 引擎缓存与 SQLite 快照，并原子刷新当前界面报告与健康评分。
   private func syncStateAfterSafeCleanup(
     currentReport: SmartCareReport,
-    succeededIDs: Set<String>
+    prunedIDs: Set<String>,
+    removedPaths: [String]
   ) async -> Bool {
-    guard !succeededIDs.isEmpty else { return false }
+    guard !prunedIDs.isEmpty else { return false }
     let coreEngine = engine
-    let removedIDs = Array(succeededIDs)
+    let removedIDs = Array(prunedIDs)
     let prunedFromEngine: SmartCareReport? = await Task.detached(priority: .userInitiated) {
-      try? coreEngine.pruneSmartCareReport(removedItemIDs: removedIDs)
+      try? coreEngine.reconcileRemovedPaths(
+        removedIDs: removedIDs,
+        removedPaths: removedPaths,
+        trashEmptied: false
+      )
     }.value
 
     let currentItemIDs = Set((currentReport.cleanupReport?.items ?? []).map(\.id))
@@ -193,14 +235,14 @@ extension SmartCareStore {
     healthScore = latestScore
     applyLocalFallbackPrune(
       current: currentReport,
-      succeededIDs: succeededIDs,
+      succeededIDs: prunedIDs,
       updatedScore: latestScore
     )
     return true
   }
 
   /// 当界面注入了独立离线测试报告时，在本地回退裁剪已移除条目并保持评分同步。
-  private func applyLocalFallbackPrune(
+  func applyLocalFallbackPrune(
     current: SmartCareReport,
     succeededIDs: Set<String>,
     updatedScore: MacHealthScore

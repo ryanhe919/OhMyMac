@@ -248,11 +248,13 @@ pub(crate) fn validate_launch_toggle_request_in_dir(
     }
     validate_plist_path_syntax(&request.plist_path)?;
 
-    let sym_meta = fs::symlink_metadata(&request.plist_path).map_err(|_| {
-        DomainError::InvalidArgument(format!(
-            "无效的 plist 文件路径: {}",
-            request.plist_path.display()
-        ))
+    let sym_meta = fs::symlink_metadata(&request.plist_path).map_err(|err| {
+        let prefix = if err.kind() == std::io::ErrorKind::NotFound {
+            "启动项 plist 文件已不存在或已被移除"
+        } else {
+            "无效的 plist 文件路径"
+        };
+        DomainError::InvalidArgument(format!("{prefix}: {}", request.plist_path.display()))
     })?;
     if sym_meta.file_type().is_symlink() {
         return Err(DomainError::ProtectedPath {
@@ -551,47 +553,36 @@ mod tests {
             Err(DomainError::InvalidArgument(_))
         ));
 
-        let outside = LaunchItemToggleRequest {
-            label: "com.example.evil".to_string(),
-            plist_path: outside_plist.clone(),
-            scope: LaunchItemScope::GlobalDaemon,
-            ..ok_req.clone()
-        };
-        assert!(matches!(
-            validate_launch_toggle_request_in_dir(&outside, &scope_dir),
-            Err(DomainError::ProtectedPath { .. })
-        ));
-
-        let sysprog = LaunchItemToggleRequest {
-            label: "com.example.sysprog".to_string(),
-            plist_path: sys_plist,
-            ..ok_req.clone()
-        };
-        assert!(matches!(
-            validate_launch_toggle_request_in_dir(&sysprog, &scope_dir),
-            Err(DomainError::ProtectedPath { .. })
-        ));
-
-        let traversal = LaunchItemToggleRequest {
-            plist_path: scope_dir.join("../Outside/com.example.evil.plist"),
-            ..ok_req.clone()
-        };
-        assert!(matches!(
-            validate_launch_toggle_request_in_dir(&traversal, &scope_dir),
-            Err(DomainError::ProtectedPath { .. })
-        ));
-
+        let mut blocked = vec![
+            LaunchItemToggleRequest {
+                label: "com.example.evil".to_string(),
+                plist_path: outside_plist.clone(),
+                scope: LaunchItemScope::GlobalDaemon,
+                ..ok_req.clone()
+            },
+            LaunchItemToggleRequest {
+                label: "com.example.sysprog".to_string(),
+                plist_path: sys_plist,
+                ..ok_req.clone()
+            },
+            LaunchItemToggleRequest {
+                plist_path: scope_dir.join("../Outside/com.example.evil.plist"),
+                ..ok_req.clone()
+            },
+        ];
         #[cfg(unix)]
         {
             let link_in_scope = scope_dir.join("com.example.symlink.plist");
             std::os::unix::fs::symlink(&outside_plist, &link_in_scope)?;
-            let symlink_req = LaunchItemToggleRequest {
+            blocked.push(LaunchItemToggleRequest {
                 label: "com.example.evil".to_string(),
                 plist_path: link_in_scope,
                 ..ok_req
-            };
+            });
+        }
+        for req in blocked {
             assert!(matches!(
-                validate_launch_toggle_request_in_dir(&symlink_req, &scope_dir),
+                validate_launch_toggle_request_in_dir(&req, &scope_dir),
                 Err(DomainError::ProtectedPath { .. })
             ));
         }

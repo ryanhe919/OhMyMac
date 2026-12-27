@@ -5,6 +5,7 @@ mod browser_firefox;
 mod browser_privacy;
 mod browser_safari;
 mod browser_sqlite;
+mod login_home;
 mod malware_archive;
 mod malware_crypto;
 mod malware_fs;

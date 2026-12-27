@@ -379,6 +379,18 @@ fn parse_ollama_model_row(line: &str, config: &CleanupConfig) -> Option<CleanupI
     })
 }
 
+/// 校验 Ollama 模型名称仅包含安全字符且不包含选项前缀或路径穿越段。
+fn is_valid_ollama_model_name(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 256
+        && !model.starts_with('-')
+        && !model.starts_with('.')
+        && !model.contains("..")
+        && model.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'@' | b'-')
+        })
+}
+
 /// 执行单个 Ollama 本地模型的移除操作并返回执行结果。
 pub async fn execute_ollama_remove(request: &CleanupActionRequest) -> CleanupActionOutcome {
     let Some(bin) = find_ollama_binary() else {
@@ -390,7 +402,7 @@ pub async fn execute_ollama_remove(request: &CleanupActionRequest) -> CleanupAct
         };
     };
     let model = request.resource_id.trim();
-    if model.is_empty() || model.starts_with('-') {
+    if !is_valid_ollama_model_name(model) {
         return CleanupActionOutcome {
             item_id: request.item_id.clone(),
             succeeded: false,
@@ -409,12 +421,24 @@ pub async fn execute_ollama_remove(request: &CleanupActionRequest) -> CleanupAct
             reclaimed_bytes: 0,
             message: format!("已移除 Ollama 模型 {model}"),
         },
-        Ok(Ok(out)) => CleanupActionOutcome {
-            item_id: request.item_id.clone(),
-            succeeded: false,
-            reclaimed_bytes: 0,
-            message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        },
+        Ok(Ok(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let lower = stderr.to_ascii_lowercase();
+            if lower.contains("not found") || lower.contains("no such") {
+                return CleanupActionOutcome {
+                    item_id: request.item_id.clone(),
+                    succeeded: true,
+                    reclaimed_bytes: 0,
+                    message: format!("Ollama 模型 {model} 此前已移除，已自动同步"),
+                };
+            }
+            CleanupActionOutcome {
+                item_id: request.item_id.clone(),
+                succeeded: false,
+                reclaimed_bytes: 0,
+                message: stderr,
+            }
+        }
         Ok(Err(e)) => CleanupActionOutcome {
             item_id: request.item_id.clone(),
             succeeded: false,

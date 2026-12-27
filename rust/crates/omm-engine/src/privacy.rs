@@ -166,7 +166,7 @@ impl OhMyMacEngine {
     }
 
     /// 清除内存中的隐私扫描缓存快照，避免清理或白名单变更后复用过期数据。
-    fn invalidate_privacy_scan_cache(&self) {
+    pub(crate) fn invalidate_privacy_scan_cache(&self) {
         if let Ok(mut guard) = self.last_privacy_scan.write() {
             *guard = None;
         }

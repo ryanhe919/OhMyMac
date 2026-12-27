@@ -64,8 +64,19 @@ extension SmartCareStore {
     }
   }
 
-  /// 根据安全清理执行的成功、部分失败、全失败或全跳过终态生成准确语义通知。
+  /// 根据安全清理执行的成功、已同步移除、部分失败、全失败或全跳过终态生成准确语义通知。
   func appendCleanupOutcomeNotification(for summary: SmartCareExecutionSummary) {
+    if summary.succeededCount == 0 && summary.failedCount == 0 && summary.alreadyGoneCount > 0 {
+      appendNotification(
+        SmartCareNotification(
+          title: L10n.tr("sync.notification.alreadyGone.title"),
+          detail: L10n.tr("sync.alreadyGone.only", Int64(summary.alreadyGoneCount)),
+          category: .info,
+          targetSection: "smart_care"
+        )
+      )
+      return
+    }
     if summary.succeededCount == 0 && summary.failedCount > 0 {
       appendNotification(
         SmartCareNotification(

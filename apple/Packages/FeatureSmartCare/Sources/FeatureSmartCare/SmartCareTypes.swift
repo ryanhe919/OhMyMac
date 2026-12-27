@@ -11,6 +11,7 @@ public struct SmartCareExecutionSummary: Equatable, Sendable {
   public let succeededCount: Int
   public let failedCount: Int
   public let skippedUnsafeCount: Int
+  public let alreadyGoneCount: Int
   public let freedBytes: UInt64
   public let outcomes: [CleanupActionOutcome]
 
@@ -19,12 +20,14 @@ public struct SmartCareExecutionSummary: Equatable, Sendable {
     succeededCount: Int,
     failedCount: Int,
     skippedUnsafeCount: Int = 0,
+    alreadyGoneCount: Int = 0,
     freedBytes: UInt64,
     outcomes: [CleanupActionOutcome]
   ) {
     self.succeededCount = succeededCount
     self.failedCount = failedCount
     self.skippedUnsafeCount = skippedUnsafeCount
+    self.alreadyGoneCount = alreadyGoneCount
     self.freedBytes = freedBytes
     self.outcomes = outcomes
   }

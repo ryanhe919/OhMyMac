@@ -4,6 +4,26 @@ import Darwin
 import Foundation
 
 extension BackgroundDaemonCoordinator {
+  /// 订阅全局跨模块状态变更总线以同步刷新废纸篓提议与废纸篓溢出告警。
+  func subscribeToWorkspaceMutations() {
+    WorkspaceMutationBus.shared.subscribe(owner: self) { [weak self] event in
+      guard let self else { return }
+      switch event {
+      case .filesRemoved(let source, _, _, _) where source != .daemon:
+        Task { @MainActor [weak self] in
+          await self?.refreshState()
+        }
+      case .trashEmptied(let source, _) where source != .daemon:
+        Task { @MainActor [weak self] in
+          let latest = await self?.metricsCoordinator?.refreshNow()
+          await self?.reconcileAlertsNow(metricsSnapshot: latest)
+        }
+      default:
+        break
+      }
+    }
+  }
+
   /// 仅基于最新系统指标、存活无响应应用与实时恶意威胁对账活跃告警与废纸篓提议，不触发只读定时任务。
   public func reconcileAlertsNow(metricsSnapshot: SystemMetricsSnapshot? = nil) async {
     _ = await evaluateNow(metricsSnapshot: metricsSnapshot, runScheduledTasks: false)
@@ -100,12 +120,32 @@ extension BackgroundDaemonCoordinator {
 
     let feedbackText = formatLeftoverCleanupFeedback(offer: offer, outcome: outcome)
     lastFeedbackMessage = feedbackText
+    let removedPaths = targets.map(\.path)
+    if outcome.removedCount > 0 || outcome.alreadyMissingCount > 0 {
+      let coreEngine = engine
+      await Task.detached(priority: .utility) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: removedPaths,
+          trashEmptied: false
+        )
+      }.value
+      WorkspaceMutationBus.shared.publish(
+        .filesRemoved(
+          source: .daemon,
+          itemIDs: [],
+          paths: WorkspacePathMatcher.normalizeSet(removedPaths),
+          movedToTrash: outcome.removedCount > 0
+        )
+      )
+    }
     if outcome.removedCount > 0 {
       await recordLeftoverCleanupActivity(
         offer: offer,
         outcome: outcome,
         feedbackText: feedbackText
       )
+      WorkspaceMutationBus.shared.publish(.activityRecorded(source: .daemon))
       await dismissTrashAppLeftoverOffer(id: offer.id)
     } else if outcome.alreadyMissingCount > 0 && outcome.skippedOrFailedCount == 0 {
       let chosenIDs = Set(targets.map(\.id))
@@ -357,8 +397,12 @@ extension BackgroundDaemonCoordinator {
         let (nextBytes, overflow) = reclaimedBytes.addingReportingOverflow(artifact.sizeBytes ?? 0)
         reclaimedBytes = overflow ? UInt64.max : nextBytes
       } catch {
-        skippedOrFailed += 1
-        failures.append(error.localizedDescription)
+        if MacOSHostServices.isFileNotFoundError(error) {
+          alreadyMissingCount += 1
+        } else {
+          skippedOrFailed += 1
+          failures.append(error.localizedDescription)
+        }
       }
     }
 

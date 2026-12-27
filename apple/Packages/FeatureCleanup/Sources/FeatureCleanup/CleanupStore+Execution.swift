@@ -28,15 +28,22 @@ extension CleanupStore {
     executionStatusText = L10n.tr("cleanup.exec.preparing", targets.count)
     var outcomes: [CleanupActionOutcome] = []
     var succeededIDs: Set<String> = []
+    var alreadyGoneIDs: Set<String> = []
+    var removedPaths: [String] = []
+    var emptiedTrashVolumes: Set<String> = []
     var freedBytes: UInt64 = 0
 
     for (idx, item) in targets.enumerated() {
       executionStatusText = L10n.tr("cleanup.exec.item", idx + 1, targets.count, item.title)
 
       if item.action == .moveToTrash {
-        let outcome = executeTrashItem(item)
-        if outcome.succeeded {
+        let (outcome, alreadyGone) = executeTrashItem(item)
+        if alreadyGone {
+          alreadyGoneIDs.insert(item.id)
+          removedPaths.append(item.targetPath)
+        } else if outcome.succeeded {
           succeededIDs.insert(item.id)
+          removedPaths.append(item.targetPath)
           freedBytes += item.sizeBytes
         }
         outcomes.append(outcome)
@@ -45,6 +52,9 @@ extension CleanupStore {
         if outcome.succeeded {
           succeededIDs.insert(item.id)
           freedBytes += outcome.reclaimedBytes
+          if item.action == .emptyTrashVolume {
+            emptiedTrashVolumes.insert(item.targetPath)
+          }
         } else if outcome.reclaimedBytes > 0 {
           freedBytes += outcome.reclaimedBytes
         }
@@ -52,17 +62,46 @@ extension CleanupStore {
       }
     }
 
-    if !succeededIDs.isEmpty {
-      removeItemsFromLocalReport(ids: succeededIDs)
+    let allPrunedIDs = succeededIDs.union(alreadyGoneIDs)
+    if !allPrunedIDs.isEmpty {
+      removeItemsFromLocalReport(ids: allPrunedIDs, paths: Set(removedPaths))
+      let coreEngine = engine
+      let prunedIDList = Array(allPrunedIDs)
+      let didEmptyTrash = !emptiedTrashVolumes.isEmpty
+      await Task.detached(priority: .userInitiated) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: prunedIDList,
+          removedPaths: removedPaths,
+          trashEmptied: didEmptyTrash
+        )
+      }.value
+      mutationBus.publish(
+        .filesRemoved(
+          source: .deepCleanup,
+          itemIDs: allPrunedIDs,
+          paths: WorkspacePathMatcher.normalizeSet(removedPaths),
+          movedToTrash: !succeededIDs.isEmpty && emptiedTrashVolumes.isEmpty
+        )
+      )
+      if !emptiedTrashVolumes.isEmpty {
+        mutationBus.publish(
+          .trashEmptied(source: .deepCleanup, volumePaths: emptiedTrashVolumes)
+        )
+      }
     }
 
+    let failedCount = max(0, outcomes.count - succeededIDs.count - alreadyGoneIDs.count)
     let summary = CleanupExecutionSummary(
       succeededCount: succeededIDs.count,
-      failedCount: outcomes.count - succeededIDs.count,
+      failedCount: failedCount,
+      alreadyGoneCount: alreadyGoneIDs.count,
       freedBytes: freedBytes,
       outcomes: outcomes
     )
     recordCleanupActivity(targets: targets, summary: summary)
+    if summary.succeededCount > 0 || summary.failedCount > 0 {
+      mutationBus.publish(.activityRecorded(source: .deepCleanup))
+    }
     self.lastExecutionSummary = summary
     self.executionStatusText = nil
     self.isExecutingCleanup = false
@@ -94,11 +133,12 @@ extension CleanupStore {
     )
   }
 
-  /// 将本次深度清理执行结果写入持久化活动历史。
+  /// 将本次深度清理执行结果写入持久化活动历史；仅当全部条目此前已移除时不写入空流水。
   private func recordCleanupActivity(
     targets: [CleanupItem],
     summary: CleanupExecutionSummary
   ) {
+    guard summary.succeededCount > 0 || summary.failedCount > 0 else { return }
     let status: ActivityStatus
     if summary.failedCount == 0 {
       status = .succeeded
@@ -145,22 +185,45 @@ extension CleanupStore {
     return ("deep_cleanup", L10n.tr("cleanup.title"))
   }
 
-  /// 将单个文件系统清理条目移入废纸篓并返回执行结果。
-  private func executeTrashItem(_ item: CleanupItem) -> CleanupActionOutcome {
+  /// 将单个文件系统清理条目移入废纸篓并返回执行结果与是否此前已不存在标志。
+  private func executeTrashItem(_ item: CleanupItem) -> (
+    outcome: CleanupActionOutcome, alreadyGone: Bool
+  ) {
     do {
-      _ = try MacOSHostServices.moveToTrash(path: item.targetPath, validatedBy: engine)
-      return CleanupActionOutcome(
-        itemID: item.id,
-        succeeded: true,
-        reclaimedBytes: item.sizeBytes,
-        message: L10n.tr("cleanup.exec.trashed", item.title)
-      )
+      switch try MacOSHostServices.moveToTrashReconcilingMissing(
+        path: item.targetPath,
+        validatedBy: engine
+      ) {
+      case .moved:
+        return (
+          CleanupActionOutcome(
+            itemID: item.id,
+            succeeded: true,
+            reclaimedBytes: item.sizeBytes,
+            message: L10n.tr("cleanup.exec.trashed", item.title)
+          ),
+          false
+        )
+      case .alreadyGone:
+        return (
+          CleanupActionOutcome(
+            itemID: item.id,
+            succeeded: true,
+            reclaimedBytes: 0,
+            message: L10n.tr("sync.alreadyGone.only", Int64(1))
+          ),
+          true
+        )
+      }
     } catch {
-      return CleanupActionOutcome(
-        itemID: item.id,
-        succeeded: false,
-        reclaimedBytes: 0,
-        message: L10n.tr("cleanup.exec.trashFailed", item.title, error.localizedDescription)
+      return (
+        CleanupActionOutcome(
+          itemID: item.id,
+          succeeded: false,
+          reclaimedBytes: 0,
+          message: L10n.tr("cleanup.exec.trashFailed", item.title, error.localizedDescription)
+        ),
+        false
       )
     }
   }

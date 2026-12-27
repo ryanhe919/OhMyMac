@@ -245,9 +245,25 @@ extension SoftwareStore {
         let actionWord =
           enabled ? L10n.tr("inspector.launch.enable") : L10n.tr("inspector.launch.disable")
         lastError = L10n.tr("store.error.launchToggleFailed", actionWord, record.label)
+      } else {
+        mutationBus.publish(
+          .launchItemsChanged(
+            source: .software,
+            plistPaths: WorkspacePathMatcher.normalizeSet([record.plistPath])
+          )
+        )
       }
     } catch {
-      lastError = error.localizedDescription
+      if MacOSHostServices.isFileNotFoundError(error) {
+        mutationBus.publish(
+          .launchItemsChanged(
+            source: .software,
+            plistPaths: WorkspacePathMatcher.normalizeSet([record.plistPath])
+          )
+        )
+      } else {
+        lastError = error.localizedDescription
+      }
     }
     await loadGovernance(for: app, force: true)
   }
@@ -265,6 +281,8 @@ extension SoftwareStore {
       let ok = try await engine.resetAppTccPermission(service: tccName, bundleID: bid)
       if !ok {
         lastError = L10n.tr("store.error.tccResetFailed", app.name, permission.displayName)
+      } else {
+        mutationBus.publish(.tccPermissionsChanged(source: .software, bundleID: bid))
       }
     } catch {
       lastError = error.localizedDescription

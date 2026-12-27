@@ -270,6 +270,7 @@ struct SettingsIgnoreListSection: View {
       newTarget = ""
       newNote = ""
       reloadRules()
+      WorkspaceMutationBus.shared.publish(.ignoreRulesChanged(addedTargets: [trimmedTarget]))
     } catch {
       errorMessage = L10n.tr("settings.ignoreAddFailed", error.localizedDescription)
     }

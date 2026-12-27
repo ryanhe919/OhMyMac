@@ -125,6 +125,7 @@ fn process_pinned_entry(
 
     let stat = match fstatat_nofollow(parent_fd, &name) {
         Ok(s) => s,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return,
         Err(err) => {
             report
                 .failed_entries
@@ -164,6 +165,7 @@ fn descend_into_pinned_subdir(
     }
     let sub_fd = match open_subdir_at(parent_fd, &name) {
         Ok(fd) => fd,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return,
         Err(err) => {
             report
                 .failed_entries
@@ -226,9 +228,11 @@ fn unlink_child_at(
         report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(reclaimed_bytes);
     } else {
         let err = io::Error::last_os_error();
-        report
-            .failed_entries
-            .push(format!("{}: {err}", display_path.display()));
+        if err.kind() != io::ErrorKind::NotFound {
+            report
+                .failed_entries
+                .push(format!("{}: {err}", display_path.display()));
+        }
     }
 }
 

@@ -67,6 +67,10 @@ extension ProtectionStore {
         entry.serviceDisplayName
       )
       await refreshReportDirect()
+      mutationBus.publish(
+        .tccPermissionsChanged(source: .protection, bundleID: entry.clientBundleID)
+      )
+      mutationBus.publish(.activityRecorded(source: .protection))
       return true
     } catch {
       let reason = error.localizedDescription
@@ -296,6 +300,12 @@ extension ProtectionStore {
         reasonText
       )
     }
+    if succeeded > 0 {
+      mutationBus.publish(
+        .tccPermissionsChanged(source: .protection, bundleID: app.clientBundleID)
+      )
+    }
+    mutationBus.publish(.activityRecorded(source: .protection))
   }
 
   /// 将权限撤销事件记录到核心引擎的持久化活动历史日志。

@@ -18,6 +18,7 @@ public final class SmartCareStore {
   static let maxNotificationCount = 50  // 应用内通知列表保留的最大条目数
 
   public let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   let trashExecutor: SmartCareTrashExecutor
   private var cancelledScanOperationIDs: Set<String> = []
 
@@ -48,11 +49,13 @@ public final class SmartCareStore {
     initialNotifications: [SmartCareNotification]? = nil,
     initialIsScanning: Bool = false,
     autoLoadPersisted: Bool = true,
+    mutationBus: WorkspaceMutationBus = .shared,
     trashExecutor: @escaping SmartCareTrashExecutor = { path, core in
       try MacOSHostServices.moveToTrash(path: path, validatedBy: core)
     }
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     self.trashExecutor = trashExecutor
     self.isScanning = initialIsScanning
 
@@ -76,6 +79,7 @@ public final class SmartCareStore {
         ? ((try? engine.activitySummary()) ?? ActivitySummary()) : ActivitySummary())
     self.notifications =
       initialNotifications ?? Self.buildInitialNotifications(from: resolvedReport)
+    subscribeToWorkspaceMutations()
   }
 
   /// 严格校验单条清理项的动作、风险与路径形态是否符合安全一键移入废纸篓门槛。
@@ -274,5 +278,118 @@ public final class SmartCareStore {
   /// 关闭当前展示的安全清理结果提示横幅。
   public func dismissExecutionSummary() {
     lastExecutionSummary = nil
+  }
+
+  /// 订阅全局跨模块状态变更总线以原地同步智能养护卡片、健康分与活动历史。
+  private func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      self?.handleWorkspaceMutation(event)
+    }
+  }
+
+  /// 按变更事件类别决定原地重载报告、刷新实时维度卡片或更新活动统计。
+  private func handleWorkspaceMutation(_ event: WorkspaceMutationEvent) {
+    switch event {
+    case .filesRemoved(let source, let itemIDs, let paths, _):
+      guard source != .smartCare else { return }
+      syncAfterExternalRemoval(itemIDs: itemIDs, paths: paths)
+    case .trashEmptied(let source, _):
+      guard source != .smartCare else { return }
+      reloadCachedReportAndScore()
+    case .ignoreRulesChanged(let addedTargets):
+      syncAfterExternalRemoval(itemIDs: addedTargets, paths: addedTargets)
+    case .maintenanceCompleted, .malwareStateChanged:
+      refreshLiveDimensionsInBackground(invalidateOutdated: false, resolvedUpdates: 0)
+    case .softwareChanged(_, let removedPaths, let resolvedUpdateCount):
+      if !removedPaths.isEmpty {
+        syncAfterExternalRemoval(itemIDs: [], paths: removedPaths)
+      }
+      refreshLiveDimensionsInBackground(
+        invalidateOutdated: true,
+        resolvedUpdates: UInt32(max(0, resolvedUpdateCount))
+      )
+    case .activityRecorded(let source):
+      guard source != .smartCare else { return }
+      refreshActivities(refreshHealthScore: false)
+    case .backgroundSmartCareScanCompleted:
+      guard !isScanning, !isExecutingSafeCleanup else { return }
+      reloadCachedReportAndScore()
+      refreshActivities(refreshHealthScore: false)
+    default:
+      break
+    }
+  }
+
+  /// 在外部模块移除文件或新增忽略项后优先读取引擎最新快照并在缺失时原地裁剪本地报告。
+  private func syncAfterExternalRemoval(itemIDs: Set<String>, paths: Set<String>) {
+    guard !isScanning, !isExecutingSafeCleanup else { return }
+    if let latest = try? engine.lastSmartCareReport(), latest != report {
+      report = latest
+      healthScore = latest.healthScore
+    } else if let current = report {
+      let matchedIDs = collectMatchingCleanupIDs(
+        in: current,
+        removedIDs: itemIDs,
+        removedPaths: paths
+      )
+      if !matchedIDs.isEmpty {
+        let updatedScore = (try? engine.macHealthScore()) ?? healthScore
+        healthScore = updatedScore
+        applyLocalFallbackPrune(
+          current: current,
+          succeededIDs: matchedIDs,
+          updatedScore: updatedScore
+        )
+      }
+    }
+    refreshActivities(refreshHealthScore: false)
+  }
+
+  /// 从引擎缓存与持久化快照重载最新智能养护报告与健康分。
+  private func reloadCachedReportAndScore() {
+    guard !isScanning, !isExecutingSafeCleanup else { return }
+    if let latest = try? engine.lastSmartCareReport() {
+      report = latest
+      healthScore = latest.healthScore
+    } else if let score = try? engine.macHealthScore() {
+      healthScore = score
+    }
+  }
+
+  /// 异步调用引擎原地刷新智能养护中的安全、性能维护与更新维度卡片及健康分。
+  private func refreshLiveDimensionsInBackground(
+    invalidateOutdated: Bool,
+    resolvedUpdates: UInt32
+  ) {
+    let coreEngine = engine
+    Task { @MainActor [weak self] in
+      guard let self, !self.isScanning, !self.isExecutingSafeCleanup else { return }
+      if let updated = try? await coreEngine.syncSmartCareLiveDimensions(
+        invalidateOutdatedCache: invalidateOutdated,
+        resolvedUpdateCount: resolvedUpdates
+      ) {
+        self.report = updated
+        self.healthScore = updated.healthScore
+      }
+      self.refreshActivities(refreshHealthScore: false)
+    }
+  }
+
+  /// 匹配智能养护内嵌清理报告中受外部删除或忽略影响的条目标识集合。
+  private func collectMatchingCleanupIDs(
+    in current: SmartCareReport,
+    removedIDs: Set<String>,
+    removedPaths: Set<String>
+  ) -> Set<String> {
+    let normalizedPaths = WorkspacePathMatcher.normalizeSet(removedPaths)
+    var matched = Set<String>()
+    for item in current.cleanupReport?.items ?? [] {
+      if removedIDs.contains(item.id)
+        || WorkspacePathMatcher.matches(item.targetPath, against: normalizedPaths)
+      {
+        matched.insert(item.id)
+      }
+    }
+    return matched
   }
 }

@@ -31,7 +31,8 @@ public final class CloudCleanupStore {
 
   public let autoScanOnAppear: Bool
 
-  private let engine: any OhMyMacEngineProtocol
+  let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   private let evictionService: ICloudEvictionService
   private let quickLookPreviewer: @MainActor (String) -> Bool
   private var scanGeneration: UInt64 = 0
@@ -50,9 +51,11 @@ public final class CloudCleanupStore {
     initialSafetyChecks: [String: CloudEvictionSafetyCheck] = [:],
     initialAvailabilityFilter: CloudAvailabilityFilter = .downloadedOnly,
     autoScanOnAppear: Bool = true,
+    mutationBus: WorkspaceMutationBus = .shared,
     quickLookPreviewer: @escaping @MainActor (String) -> Bool = MacOSHostServices.previewInQuickLook
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     self.evictionService = evictionService ?? ICloudEvictionService(engine: engine)
     self.remoteStore = remoteStore ?? RemoteCloudStore(engine: engine)
     self.mailStore = mailStore ?? MailCleanupStore(engine: engine)
@@ -62,6 +65,7 @@ public final class CloudCleanupStore {
     self.availabilityFilter = initialAvailabilityFilter
     self.autoScanOnAppear = autoScanOnAppear
     self.quickLookPreviewer = quickLookPreviewer
+    subscribeToWorkspaceMutations()
   }
 
   public var hasActiveOperations: Bool {
@@ -307,51 +311,7 @@ public final class CloudCleanupStore {
     }
     isMutating = false
 
-    let evictedPaths = Set(result.outcomes.filter(\.succeeded).map(\.path))
-    if !evictedPaths.isEmpty {
-      applyEvictedPathsLocally(evictedPaths)
-    }
-    for outcome in result.outcomes {
-      if let blocked = outcome.blockedReason {
-        safetyChecksByPath[outcome.path] = CloudEvictionSafetyCheck(
-          path: outcome.path,
-          canEvict: false,
-          blockReason: blocked,
-          physicalBytes: 0
-        )
-      }
-    }
-
-    if result.evictedCount == 0 {
-      let firstReason =
-        result.outcomes.first?.blockedReason?.localizedDescription
-        ?? result.outcomes.first?.error
-        ?? L10n.tr("cloud.evict.sheet.failedFallback")
-      sheetErrorMessage = firstReason
-      return
-    }
-
-    pendingEvictConfirmation = nil
-    if result.blockedCount > 0 || result.failedCount > 0 {
-      setNotice(
-        L10n.tr(
-          "cloud.notice.evictPartial",
-          Int64(result.evictedCount),
-          CloudFormatting.formatBytes(result.totalReclaimedBytes),
-          Int64(result.blockedCount &+ result.failedCount)
-        ),
-        severity: .warning
-      )
-    } else {
-      setNotice(
-        L10n.tr(
-          "cloud.notice.evictSucceeded",
-          Int64(result.evictedCount),
-          CloudFormatting.formatBytes(result.totalReclaimedBytes)
-        ),
-        severity: .info
-      )
-    }
+    await applyEvictExecutionResult(result)
   }
 
   /// 关闭安全驱逐确认弹窗并清理内联错误提示。
@@ -385,37 +345,7 @@ public final class CloudCleanupStore {
       )
       isMutating = false
 
-      let trashedPaths = Set(result.outcomes.filter(\.succeeded).map(\.path))
-      if !trashedPaths.isEmpty {
-        applyRemovedPathsLocally(trashedPaths)
-      }
-
-      if result.trashedCount == 0 {
-        sheetErrorMessage =
-          result.outcomes.first?.error ?? L10n.tr("cloud.delete.sheet.failedFallback")
-        return
-      }
-
-      pendingDeleteConfirmation = nil
-      if result.failedCount > 0 {
-        setNotice(
-          L10n.tr(
-            "cloud.notice.deletePartial",
-            Int64(result.trashedCount),
-            Int64(result.failedCount)
-          ),
-          severity: .warning
-        )
-      } else {
-        setNotice(
-          L10n.tr(
-            "cloud.notice.deleteSucceeded",
-            Int64(result.trashedCount),
-            CloudFormatting.formatBytes(result.totalReclaimedBytes)
-          ),
-          severity: .info
-        )
-      }
+      await applyDeleteExecutionResult(result)
     } catch {
       isMutating = false
       sheetErrorMessage = error.localizedDescription
@@ -560,8 +490,18 @@ public final class CloudCleanupStore {
   }
 
   /// 设置顶部通知横幅文案与视觉严重度。
-  private func setNotice(_ message: String, severity: CloudNoticeSeverity) {
+  func setNotice(_ message: String, severity: CloudNoticeSeverity) {
     lastNotice = message
     noticeSeverity = severity
+  }
+
+  /// 更新指定路径对应的实时驱逐安全检查缓存。
+  func updateSafetyCheck(path: String, check: CloudEvictionSafetyCheck) {
+    safetyChecksByPath[path] = check
+  }
+
+  /// 更新确认表单内联错误提示文本。
+  func setSheetError(_ message: String?) {
+    sheetErrorMessage = message
   }
 }

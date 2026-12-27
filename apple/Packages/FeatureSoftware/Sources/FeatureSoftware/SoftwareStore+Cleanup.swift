@@ -238,7 +238,9 @@ extension SoftwareStore {
       movedCount: rawReport.movedCount,
       freedBytes: rawReport.freedBytes,
       movedPaths: rawReport.movedPaths,
-      failures: rawReport.failures + quitFailures + resetGuardFailures + blockedBrewFailures
+      failures: rawReport.failures + quitFailures + resetGuardFailures + blockedBrewFailures,
+      alreadyGoneCount: rawReport.alreadyGoneCount,
+      alreadyGonePaths: rawReport.alreadyGonePaths
     )
     self.pendingTrashRequest = nil
     self.lastTrashReceipt = report
@@ -250,15 +252,49 @@ extension SoftwareStore {
       removedBinaries
       ? .appUninstall
       : (effectiveIsAppReset ? .appReset : .spaceCleanup)
+    let allRemovedPaths = rawReport.movedPaths + rawReport.alreadyGonePaths
+    if !allRemovedPaths.isEmpty {
+      let coreEngine = engine
+      await Task.detached(priority: .utility) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: allRemovedPaths,
+          trashEmptied: false
+        )
+      }.value
+      let normalizedRemoved = WorkspacePathMatcher.normalizeSet(allRemovedPaths)
+      mutationBus.publish(
+        .filesRemoved(
+          source: .software,
+          itemIDs: [],
+          paths: normalizedRemoved,
+          movedToTrash: rawReport.movedCount > 0
+        )
+      )
+      if removedBinaries {
+        let uninstalledIDs = Set(effectiveRelatedApps.compactMap(\.bundleID))
+        mutationBus.publish(
+          .softwareChanged(
+            uninstalledBundleIDs: uninstalledIDs,
+            removedPaths: normalizedRemoved,
+            resolvedUpdateCount: 0
+          )
+        )
+      }
+    }
     recordTrashActivity(report: report, actionKind: actionKind)
+    if report.movedCount > 0 || !report.failures.isEmpty {
+      mutationBus.publish(.activityRecorded(source: .software))
+    }
     await refreshAfterTrash(removedBinaries: removedBinaries, relatedApps: effectiveRelatedApps)
   }
 
-  /// 将本次软件卸载、重置或空间清理结果写入持久化活动历史。
+  /// 将本次软件卸载、重置或空间清理结果写入持久化活动历史；全项已不存在时不写入空流水。
   private func recordTrashActivity(
     report: TrashExecutionReport,
     actionKind: TrashActionKind
   ) {
+    guard report.movedCount > 0 || !report.failures.isEmpty else { return }
     let action: String =
       switch actionKind {
       case .appUninstall: "app_uninstall"

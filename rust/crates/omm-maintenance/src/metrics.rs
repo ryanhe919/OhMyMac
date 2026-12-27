@@ -89,6 +89,11 @@ impl SystemMetricsSampler {
         }
     }
 
+    /// 主动清空废纸篓空间短期缓存，确保废纸篓清倒或文件移入后下次采样立即读取最新大小。
+    pub fn invalidate_trash_cache(&mut self) {
+        self.cached_trash_bytes = None;
+    }
+
     /// 按指定采样模式执行一次低开销硬件指标采集并更新差分计数器基线。
     pub fn sample(&mut self, mode: MetricsSamplingMode) -> SystemMetricsSnapshot {
         let now = Instant::now();

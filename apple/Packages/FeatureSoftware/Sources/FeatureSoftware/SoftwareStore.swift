@@ -120,6 +120,7 @@ public final class SoftwareStore {
     @Sendable (String, any OhMyMacEngineProtocol) throws -> URL = MacOSHostServices.moveToTrash
 
   public let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   public let updateRulesStore: UpdateRulesStore
   let updateChecker: UpdateCheckService
   let sparkleUpdater: SparkleUpdaterService
@@ -169,9 +170,11 @@ public final class SoftwareStore {
     initialActiveUpgradeStatusText: String? = nil,
     initialUpgradeTotalCount: Int = 0,
     initialUpgradeCompletedCount: Int = 0,
-    initialExtensionInventory: ExtensionInventory? = nil
+    initialExtensionInventory: ExtensionInventory? = nil,
+    mutationBus: WorkspaceMutationBus = .shared
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     let rules = updateRulesStore ?? UpdateRulesStore()
     self.updateRulesStore = rules
     self.autoCleanBrewCacheAfterUpgrade = rules.autoCleanBrewCacheAfterUpgrade
@@ -205,6 +208,7 @@ public final class SoftwareStore {
       self.selectedSpaceArtifactIDs = Self.defaultSafeSpaceSelection(
         from: report, includeSystem: true)
     }
+    subscribeToWorkspaceMutations()
   }
 
   /// 释放状态容器时取消尚未完成的后台代码签名采集任务。

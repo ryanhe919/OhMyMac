@@ -116,6 +116,8 @@ public final class PerformanceStore {
   public let engine: any OhMyMacEngineProtocol
   internal let privilegedHelperManager: PrivilegedHelperManager?
   internal let privilegedRouterOverride: PrivilegedExecutionRouter?
+  let mutationBus: WorkspaceMutationBus
+  public internal(set) var needsStartupRefresh = false
   internal var cancelledOperationIDs: Set<String> = []
   private var hasCustomizedSelection: Bool
   private var runningTask: Task<Void, Never>?
@@ -189,6 +191,7 @@ public final class PerformanceStore {
     initialStartupInventory: GlobalStartupInventory? = nil,
     initialProcessSnapshot: ProcessSnapshot? = nil,
     initialBrowserCareOverview: BrowserCareOverview? = nil,
+    mutationBus: WorkspaceMutationBus = .shared,
     runningAppOverlayProvider: (@MainActor () -> [UInt32: RunningAppProcessOverlay])? = nil,
     sudoPasswordValidator: (
       @Sendable (String) async -> MacOSHostServices.AdminPasswordValidationResult
@@ -199,6 +202,7 @@ public final class PerformanceStore {
     self.engine = engine
     self.privilegedHelperManager = privilegedHelperManager
     self.privilegedRouterOverride = privilegedRouter
+    self.mutationBus = mutationBus
     self.mode = initialMode
     let resolvedOverview = initialOverview ?? MaintenanceOverview()
     self.overview = resolvedOverview
@@ -228,6 +232,7 @@ public final class PerformanceStore {
     self.sudoPasswordValidator =
       sudoPasswordValidator
       ?? { password in await MacOSHostServices.validateAdminPassword(password) }
+    subscribeToWorkspaceMutations()
   }
 
   /// 按目录展示顺序返回当前已勾选的维护任务标识列表。
@@ -378,6 +383,8 @@ public final class PerformanceStore {
         taskResultsByID[item.taskID] = item
       }
       await refreshOverview()
+      mutationBus.publish(.maintenanceCompleted(source: .performance))
+      mutationBus.publish(.activityRecorded(source: .performance))
     case .failure(let error):
       if Task.isCancelled || cancelledOperationIDs.contains(opID) || error is CancellationError {
         return

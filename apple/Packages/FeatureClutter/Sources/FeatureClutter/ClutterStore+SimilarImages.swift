@@ -355,39 +355,80 @@ extension ClutterStore {
     let engineRef = engine
     let customExecutor = trashExecutor
 
-    let outcome: (trashedPaths: Set<String>, freedBytes: UInt64, failures: [TrashFailure]) =
-      await Task.detached(priority: .userInitiated) {
-        var trashed = Set<String>()
-        var freed: UInt64 = 0
-        var failures: [TrashFailure] = []
-        for target in targets {
-          do {
-            if let customExecutor {
-              try customExecutor(target.path)
-            } else {
-              _ = try MacOSHostServices.moveToTrash(path: target.path, validatedBy: engineRef)
+    let outcome:
+      (
+        trashedPaths: Set<String>,
+        alreadyGonePaths: Set<String>,
+        freedBytes: UInt64,
+        failures: [TrashFailure]
+      ) =
+        await Task.detached(priority: .userInitiated) {
+          var trashed = Set<String>()
+          var alreadyGone = Set<String>()
+          var freed: UInt64 = 0
+          var failures: [TrashFailure] = []
+          for target in targets {
+            do {
+              if let customExecutor {
+                try customExecutor(target.path)
+                trashed.insert(target.path)
+                freed = freed &+ target.sizeBytes
+              } else {
+                switch try MacOSHostServices.moveToTrashReconcilingMissing(
+                  path: target.path,
+                  validatedBy: engineRef
+                ) {
+                case .moved:
+                  trashed.insert(target.path)
+                  freed = freed &+ target.sizeBytes
+                case .alreadyGone:
+                  alreadyGone.insert(target.path)
+                }
+              }
+            } catch {
+              if MacOSHostServices.isFileNotFoundError(error) {
+                alreadyGone.insert(target.path)
+              } else {
+                failures.append(TrashFailure(path: target.path, reason: error.localizedDescription))
+              }
             }
-            trashed.insert(target.path)
-            freed = freed &+ target.sizeBytes
-          } catch {
-            failures.append(TrashFailure(path: target.path, reason: error.localizedDescription))
           }
-        }
-        return (trashed, freed, failures)
-      }.value
+          return (trashed, alreadyGone, freed, failures)
+        }.value
 
-    if !outcome.trashedPaths.isEmpty {
-      pruneTrashedSimilarPhotos(outcome.trashedPaths)
-      pruneTrashedPaths(outcome.trashedPaths)
+    let allRemovedPaths = outcome.trashedPaths.union(outcome.alreadyGonePaths)
+    if !allRemovedPaths.isEmpty {
+      pruneTrashedSimilarPhotos(allRemovedPaths)
+      pruneTrashedPaths(allRemovedPaths)
+      let removedList = Array(allRemovedPaths)
+      await Task.detached(priority: .utility) {
+        _ = try? engineRef.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: removedList,
+          trashEmptied: false
+        )
+      }.value
+      mutationBus.publish(
+        .filesRemoved(
+          source: .clutter,
+          itemIDs: [],
+          paths: WorkspacePathMatcher.normalizeSet(allRemovedPaths),
+          movedToTrash: !outcome.trashedPaths.isEmpty
+        )
+      )
     }
 
     let summary = ClutterTrashSummary(
       movedCount: outcome.trashedPaths.count,
       failedCount: outcome.failures.count,
+      alreadyGoneCount: outcome.alreadyGonePaths.count,
       freedBytes: outcome.freedBytes,
       failures: outcome.failures
     )
     recordSimilarImagesTrashActivity(summary: summary)
+    if summary.movedCount > 0 || summary.failedCount > 0 {
+      mutationBus.publish(.activityRecorded(source: .clutter))
+    }
     lastTrashSummary = summary
     similarState.isTrashing = false
     return summary
@@ -396,10 +437,10 @@ extension ClutterStore {
   /// 从相似图片报告中按精确路径及祖先目录前缀剪枝已移入废纸篓照片，维持唯一主图不变量并刷新焦点。
   func pruneTrashedSimilarPhotos(_ trashedPaths: Set<String>) {
     guard let current = similarState.report else { return }
+    let normalizedRemoved = WorkspacePathMatcher.normalizeSet(trashedPaths)
+    guard !normalizedRemoved.isEmpty else { return }
     let isTrashed: (String) -> Bool = { rawPath in
-      let canon = Self.canonicalPath(rawPath)
-      return trashedPaths.contains(canon)
-        || trashedPaths.contains { trashed in canon.hasPrefix(trashed + "/") }
+      WorkspacePathMatcher.matches(rawPath, against: normalizedRemoved)
     }
     var remainingGroups: [SimilarPhotoGroup] = []
     var validIDs = Set<String>()
@@ -480,8 +521,9 @@ extension ClutterStore {
     }
   }
 
-  /// 将相似图片废纸篓清理结果持久化写入核心引擎 SQLite 操作历史记录。
+  /// 将相似图片废纸篓清理结果持久化写入核心引擎 SQLite 操作历史记录；全项已不存在时不写入空流水。
   private func recordSimilarImagesTrashActivity(summary: ClutterTrashSummary) {
+    guard summary.movedCount > 0 || summary.failedCount > 0 else { return }
     let status: ActivityStatus
     if summary.failedCount == 0 {
       status = .succeeded

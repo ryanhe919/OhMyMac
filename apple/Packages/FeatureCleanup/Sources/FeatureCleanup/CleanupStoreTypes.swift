@@ -53,10 +53,11 @@ public enum CleanupSortOrder: String, CaseIterable, Identifiable, Sendable {
   }
 }
 
-/// 汇总一次批量清理执行后的成功数、失败数、释放字节数与明细列表。
+/// 汇总一次批量清理执行后的成功数、已移除同步数、失败数、释放字节数与明细列表。
 public struct CleanupExecutionSummary: Equatable, Sendable {
   public let succeededCount: Int
   public let failedCount: Int
+  public let alreadyGoneCount: Int
   public let freedBytes: UInt64
   public let outcomes: [CleanupActionOutcome]
 
@@ -64,11 +65,13 @@ public struct CleanupExecutionSummary: Equatable, Sendable {
   public init(
     succeededCount: Int,
     failedCount: Int,
+    alreadyGoneCount: Int = 0,
     freedBytes: UInt64,
     outcomes: [CleanupActionOutcome]
   ) {
     self.succeededCount = succeededCount
     self.failedCount = failedCount
+    self.alreadyGoneCount = alreadyGoneCount
     self.freedBytes = freedBytes
     self.outcomes = outcomes
   }

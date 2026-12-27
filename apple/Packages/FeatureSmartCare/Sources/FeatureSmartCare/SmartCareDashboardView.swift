@@ -346,6 +346,13 @@ public struct SmartCareDashboardView: View {
   private func executionBannerPresentation(
     for summary: SmartCareExecutionSummary
   ) -> (symbol: String, tint: Color, text: String) {
+    if summary.succeededCount == 0 && summary.failedCount == 0 && summary.alreadyGoneCount > 0 {
+      return (
+        "info.circle.fill",
+        Theme.accentBlue,
+        L10n.tr("sync.alreadyGone.only", Int64(summary.alreadyGoneCount))
+      )
+    }
     if summary.succeededCount == 0 && summary.failedCount > 0 {
       return (
         "xmark.octagon.fill",
@@ -360,11 +367,15 @@ public struct SmartCareDashboardView: View {
         L10n.tr("smartCare.exec.bannerAllSkipped", summary.skippedUnsafeCount)
       )
     }
-    let base = L10n.tr(
-      "smartCare.exec.bannerTitle",
-      summary.succeededCount,
-      SmartCareFormatting.formatBytes(summary.freedBytes)
-    )
+    let alreadySuffix =
+      summary.alreadyGoneCount > 0
+      ? L10n.tr("sync.alreadyGone.suffix", Int64(summary.alreadyGoneCount)) : ""
+    let base =
+      L10n.tr(
+        "smartCare.exec.bannerTitle",
+        summary.succeededCount,
+        SmartCareFormatting.formatBytes(summary.freedBytes)
+      ) + alreadySuffix
     if summary.failedCount > 0 {
       return (
         "exclamationmark.triangle.fill",

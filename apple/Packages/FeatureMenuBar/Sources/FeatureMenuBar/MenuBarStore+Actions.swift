@@ -26,6 +26,8 @@ extension MenuBarStore {
       let report = try await engine.runMaintenanceTasks(request, onLog: nil)
       let feedback = resolveRamFeedback(result: report.results.first)
       publishFeedback(tone: feedback.tone, message: feedback.message)
+      mutationBus.publish(.maintenanceCompleted(source: .menuBar))
+      mutationBus.publish(.activityRecorded(source: .menuBar))
     } catch {
       publishFeedback(
         tone: .error,
@@ -116,6 +118,15 @@ extension MenuBarStore {
       failedMessages: failedMessages,
       totalReclaimed: totalReclaimed
     )
+    if succeededCount > 0 {
+      mutationBus.publish(
+        .trashEmptied(
+          source: .menuBar,
+          volumePaths: WorkspacePathMatcher.normalizeSet(frozen.targets.map(\.path))
+        )
+      )
+      mutationBus.publish(.activityRecorded(source: .menuBar))
+    }
     let latestSnapshot = await metricsCoordinator.refreshNow()
     await reconcileDaemonAfterTrashEmpty(
       latestSnapshot: latestSnapshot,

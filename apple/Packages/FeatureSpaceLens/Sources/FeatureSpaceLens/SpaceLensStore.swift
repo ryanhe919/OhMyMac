@@ -11,6 +11,7 @@ public final class SpaceLensStore {
   public static let defaultLevelLimit: UInt32 = 40  // 单层懒加载默认请求的 Top-N 节点数量
 
   public let engine: any OhMyMacEngineProtocol
+  internal let mutationBus: WorkspaceMutationBus
   internal let quickLookHandler: @MainActor (String) -> Bool
   internal let revealInFinderHandler: @MainActor (String) -> Void
   internal let folderPickerHandler: @MainActor (String, String?) -> String?
@@ -46,18 +47,20 @@ public final class SpaceLensStore {
     initialLevel: SpaceLensLevelView? = nil,
     initialViewMode: SpaceLensViewMode = .bubbleMap,
     initialQueue: [SpaceLensQueueItem] = [],
+    mutationBus: WorkspaceMutationBus = .shared,
     quickLookHandler: (@MainActor (String) -> Bool)? = nil,
     revealInFinderHandler: (@MainActor (String) -> Void)? = nil,
     folderPickerHandler: (@MainActor (String, String?) -> String?)? = nil,
     trashMover: (@Sendable (String, any OhMyMacEngineProtocol) throws -> URL)? = nil
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     let fallbackHome = FileManager.default.homeDirectoryForCurrentUser.path
     self.selectedRootPath = Self.normalizePath(
       initialRootPath ?? initialSummary?.rootPath ?? fallbackHome
     )
     self.workspaceMode = initialWorkspaceMode
-    self.shredderStore = shredderStore ?? ShredderStore(engine: engine)
+    self.shredderStore = shredderStore ?? ShredderStore(engine: engine, mutationBus: mutationBus)
     self.summary = initialSummary
     self.currentLevel = initialLevel
     self.viewMode = initialViewMode
@@ -76,6 +79,7 @@ public final class SpaceLensStore {
       ?? { path, coreEngine in
         try MacOSHostServices.moveToTrash(path: path, validatedBy: coreEngine)
       }
+    subscribeToWorkspaceMutations()
   }
 
   /// 返回当前是否存在正在执行中的扫描、废纸篓移动或文件粉碎异步任务。

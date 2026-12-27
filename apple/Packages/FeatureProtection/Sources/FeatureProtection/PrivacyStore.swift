@@ -38,6 +38,7 @@ public final class PrivacyStore {
   public typealias FullDiskAccessOpener = @MainActor @Sendable () -> Void
 
   private let engine: any OhMyMacEngineProtocol
+  private let mutationBus: WorkspaceMutationBus
   private let fullDiskAccessOpener: FullDiskAccessOpener
   private let autoScanOnAppear: Bool
 
@@ -70,9 +71,11 @@ public final class PrivacyStore {
     initialSearchText: String = "",
     initialReport: PrivacyScanReport? = nil,
     autoScanOnAppear: Bool = true,
+    mutationBus: WorkspaceMutationBus = .shared,
     fullDiskAccessOpener: FullDiskAccessOpener? = nil
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     self.filter = initialFilter
     self.searchText = initialSearchText
     self.report = initialReport
@@ -81,6 +84,46 @@ public final class PrivacyStore {
     self.autoScanOnAppear = autoScanOnAppear
     self.fullDiskAccessOpener =
       fullDiskAccessOpener ?? { MacOSHostServices.openFullDiskAccessSettings() }
+    subscribeToWorkspaceMutations()
+  }
+
+  /// 订阅跨模块状态变更总线，当其他模块清理了浏览器缓存等重叠路径时原地剪枝隐私列表。
+  private func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      guard let self, !self.isScanning, !self.isCleaning else { return }
+      switch event {
+      case .filesRemoved(let source, _, let paths, _):
+        guard source != .privacy, !paths.isEmpty else { return }
+        self.pruneFindingsMatchingRemovedPaths(paths)
+      default:
+        break
+      }
+    }
+  }
+
+  /// 按规范路径匹配规则从隐私扫描报告中移除已被外部清理掉的浏览器缓存或最近记录条目。
+  private func pruneFindingsMatchingRemovedPaths(_ paths: Set<String>) {
+    guard let current = report else { return }
+    let normalized = WorkspacePathMatcher.normalizeSet(paths)
+    guard !normalized.isEmpty else { return }
+    let remaining = current.findings.filter { finding in
+      guard let targetPath = finding.targetPath else { return true }
+      return !WorkspacePathMatcher.matches(targetPath, against: normalized)
+    }
+    guard remaining.count != current.findings.count else { return }
+    let validIDs = Set(remaining.map(\.id))
+    selectedFindingIDs.formIntersection(validIDs)
+    report = PrivacyScanReport(
+      findings: remaining,
+      cookieWhitelist: current.cookieWhitelist,
+      runningBrowsers: current.runningBrowsers,
+      safariFdaRestricted: current.safariFdaRestricted,
+      totalSizeBytes: remaining.reduce(UInt64(0)) { $0 &+ $1.sizeBytes },
+      totalItemCount: remaining.reduce(UInt64(0)) { $0 &+ $1.itemCount },
+      warnings: current.warnings,
+      durationMs: current.durationMs,
+      scannedAtEpochSecs: current.scannedAtEpochSecs
+    )
   }
 
   /// 判断当前是否存在正在执行的隐私扫描、清理或白名单落盘任务。
@@ -339,6 +382,7 @@ public final class PrivacyStore {
     }
     guard !isScanning else { return }
 
+    let cleanedPaths = frozenCleanFindings.compactMap(\.targetPath)
     let targetIDs = frozenCleanFindings.map(\.id)
     isCleaning = true
     lastError = nil
@@ -357,6 +401,26 @@ public final class PrivacyStore {
       isConfirmCleanSheetPresented = false
       isCleaning = false
       applyCleanFeedback(cleanReport)
+      if !cleanedPaths.isEmpty && cleanReport.cleanedCount > 0 {
+        let coreEngine = engine
+        await Task.detached(priority: .utility) {
+          _ = try? coreEngine.reconcileRemovedPaths(
+            removedIDs: [],
+            removedPaths: cleanedPaths,
+            trashEmptied: false
+          )
+        }.value
+        mutationBus.publish(
+          .filesRemoved(
+            source: .privacy,
+            itemIDs: [],
+            paths: WorkspacePathMatcher.normalizeSet(cleanedPaths),
+            movedToTrash: false
+          )
+        )
+      }
+      mutationBus.publish(.privacyCleaned(source: .privacy))
+      mutationBus.publish(.activityRecorded(source: .privacy))
       await refresh()
     } catch {
       isCleaning = false

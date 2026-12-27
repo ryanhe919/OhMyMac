@@ -109,6 +109,12 @@ extension PerformanceStore {
       )
       if ok {
         applyLocalStartupToggle(itemID: item.id, enabled: enabled)
+        mutationBus.publish(
+          .launchItemsChanged(
+            source: .performance,
+            plistPaths: WorkspacePathMatcher.normalizeSet([plistPath])
+          )
+        )
         startupNotice =
           enabled
           ? L10n.tr("perf.startup.notice.toggledOn", item.displayName)
@@ -117,7 +123,18 @@ extension PerformanceStore {
         startupError = L10n.tr("perf.startup.error.toggleFailed", item.label)
       }
     } catch {
-      startupError = error.localizedDescription
+      if MacOSHostServices.isFileNotFoundError(error) {
+        removeLocalStartupItem(itemID: item.id)
+        startupNotice = L10n.tr("sync.alreadyGone.only", Int64(1))
+        mutationBus.publish(
+          .launchItemsChanged(
+            source: .performance,
+            plistPaths: WorkspacePathMatcher.normalizeSet([plistPath])
+          )
+        )
+      } else {
+        startupError = error.localizedDescription
+      }
     }
   }
 
@@ -153,22 +170,49 @@ extension PerformanceStore {
     let coreEngine = engine
     let activityTitle = L10n.tr("perf.startup.activity.removeTitle", item.label)
     do {
-      try await Task.detached(priority: .userInitiated) {
-        _ = try MacOSHostServices.moveToTrash(path: plistPath, validatedBy: coreEngine)
-        _ = try? coreEngine.recordActivity(
-          NewActivityEvent(
-            module: .performance,
-            action: "remove_startup_item",
-            title: activityTitle,
-            detail: plistPath,
-            reclaimedBytes: 0,
-            itemCount: 1,
-            status: .succeeded
-          )
+      let outcome = try await Task.detached(priority: .userInitiated) {
+        let moveResult = try MacOSHostServices.moveToTrashReconcilingMissing(
+          path: plistPath,
+          validatedBy: coreEngine
         )
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: [plistPath],
+          trashEmptied: false
+        )
+        if case .moved = moveResult {
+          _ = try? coreEngine.recordActivity(
+            NewActivityEvent(
+              module: .performance,
+              action: "remove_startup_item",
+              title: activityTitle,
+              detail: plistPath,
+              reclaimedBytes: 0,
+              itemCount: 1,
+              status: .succeeded
+            )
+          )
+        }
+        return moveResult
       }.value
       removeLocalStartupItem(itemID: item.id)
-      startupNotice = L10n.tr("perf.startup.notice.trashed", item.displayName)
+      let normalized = WorkspacePathMatcher.normalizeSet([plistPath])
+      let moved = outcome != .alreadyGone
+      mutationBus.publish(
+        .filesRemoved(
+          source: .performance,
+          itemIDs: [],
+          paths: normalized,
+          movedToTrash: moved
+        )
+      )
+      mutationBus.publish(.launchItemsChanged(source: .performance, plistPaths: normalized))
+      if moved {
+        mutationBus.publish(.activityRecorded(source: .performance))
+        startupNotice = L10n.tr("perf.startup.notice.trashed", item.displayName)
+      } else {
+        startupNotice = L10n.tr("sync.alreadyGone.only", Int64(1))
+      }
       startupError = nil
     } catch {
       startupError = error.localizedDescription
@@ -291,7 +335,7 @@ extension PerformanceStore {
   }
 
   /// 在本地内存清单中移除已移入废纸篓的启动项并重算汇总计数。
-  private func removeLocalStartupItem(itemID: String) {
+  func removeLocalStartupItem(itemID: String) {
     let remainingLogins = startupInventory.loginItems.filter { $0.id != itemID }
     let remainingBackground = startupInventory.backgroundItems.filter { $0.id != itemID }
     rebuildStartupInventory(logins: remainingLogins, background: remainingBackground)

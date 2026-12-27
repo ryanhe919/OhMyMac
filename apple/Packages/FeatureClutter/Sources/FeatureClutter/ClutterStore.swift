@@ -35,6 +35,7 @@ public final class ClutterStore {
   public let similarState: SimilarImagesState
 
   let trashExecutor: (@Sendable (String) throws -> Void)?
+  let mutationBus: WorkspaceMutationBus
   var cachedLockedPrimaryPaths: Set<String>
   private var appliedDuplicatePolicy: DuplicateRetentionPolicy
   private var scanGeneration: UInt64 = 0
@@ -49,9 +50,11 @@ public final class ClutterStore {
     initialTab: ClutterTab = .downloads,
     initialScope: ClutterScanScope = .home,
     initialVolumes: [ClutterVolumeOption]? = nil,
+    mutationBus: WorkspaceMutationBus = .shared,
     trashExecutor: (@Sendable (String) throws -> Void)? = nil
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     self.report = initialReport
     self.cachedLockedPrimaryPaths = Self.buildLockedPrimaryPaths(from: initialReport)
     self.activeTab = initialTab
@@ -62,6 +65,7 @@ public final class ClutterStore {
     self.selectedIDs = Self.defaultSelectedIDs(from: initialReport)
     self.trashExecutor = trashExecutor
     self.similarState = SimilarImagesState(initialReport: initialSimilarReport)
+    subscribeToWorkspaceMutations()
   }
 
   /// 返回是否存在正在进行中的扫描或移入废纸篓操作。
