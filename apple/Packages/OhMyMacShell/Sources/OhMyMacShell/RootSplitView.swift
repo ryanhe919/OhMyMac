@@ -411,12 +411,26 @@ public struct RootSplitView: View {
       _ = updateManager.consumePendingSheetAction()
       isShowingUpdateSheet = true
     }
+    .onReceive(
+      NotificationCenter.default.publisher(for: AppUpdateManager.willTerminateForUpdateNotification)
+    ) { _ in
+      isShowingUpdateSheet = false
+      isShowingFDAGuide = false
+      isShowingScreenCleaningSheet = false
+      isShowingAIQuickSetupSheet = false
+    }
     .onReceive(NotificationCenter.default.publisher(for: Self.installReadyUpdateNotification)) {
       _ in
       _ = updateManager.consumePendingSheetAction()
-      isShowingUpdateSheet = true
       if !hasActiveOperations && updateManager.canAutoInstallReadyUpdate {
-        Task { _ = await updateManager.installPreparedUpdateAndRestart() }
+        Task {
+          let started = await updateManager.installPreparedUpdateAndRestart()
+          if !started {
+            isShowingUpdateSheet = true
+          }
+        }
+      } else {
+        isShowingUpdateSheet = true
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.openScreenCleaningNotification)) {
@@ -441,11 +455,17 @@ public struct RootSplitView: View {
         isShowingScreenCleaningSheet = true
       }
       if let pendingUpdateAction = updateManager.consumePendingSheetAction() {
-        isShowingUpdateSheet = true
         if pendingUpdateAction == .installAndRestart
           && !hasActiveOperations && updateManager.canAutoInstallReadyUpdate
         {
-          Task { _ = await updateManager.installPreparedUpdateAndRestart() }
+          Task {
+            let started = await updateManager.installPreparedUpdateAndRestart()
+            if !started {
+              isShowingUpdateSheet = true
+            }
+          }
+        } else {
+          isShowingUpdateSheet = true
         }
       }
     }

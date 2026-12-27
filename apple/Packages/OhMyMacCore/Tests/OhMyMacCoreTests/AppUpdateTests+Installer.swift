@@ -1,5 +1,7 @@
 // 验证原生应用自更新安装器的真实 DMG 静默提取、签名校验、等待退出原子替换及特殊路径免疫能力。
 
+import AppKit
+import Darwin
 import Foundation
 import Testing
 
@@ -279,6 +281,187 @@ extension AppUpdateTests {
     )
     let errorContent = try String(contentsOf: errorLog, encoding: .utf8)
     #expect(errorContent.contains("Staged application bundle is missing"))
+  }
+
+  /// 回归验证触发自动更新重启前会关闭所有阻塞 AppKit 退出的模态表单（含嵌套表单）。
+  @MainActor
+  @Test("installPreparedUpdateAndRestart dismisses attached modal sheets before terminating app")
+  func installPreparedUpdateDismissesBlockingModalSheetsBeforeTerminate() async throws {
+    let app = NSApplication.shared
+    let sandbox = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+      .appendingPathComponent("omm-selfupdate-sheet-\(UUID().uuidString)", isDirectory: true)
+    let updatesDir = sandbox.appendingPathComponent("Updates", isDirectory: true)
+    let stagingDir = updatesDir.appendingPathComponent("staging-sheet", isDirectory: true)
+    try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: sandbox) }
+
+    let targetApp = sandbox.appendingPathComponent("OhMyMac.app", isDirectory: true)
+    try Self.createSignedTestApp(
+      at: targetApp,
+      bundleID: "dev.ohmymac.app",
+      version: "1.1.0",
+      marker: "old"
+    )
+    let stagedApp = stagingDir.appendingPathComponent("OhMyMac.app", isDirectory: true)
+    try Self.createSignedTestApp(
+      at: stagedApp,
+      bundleID: "dev.ohmymac.app",
+      version: "1.1.1",
+      marker: "new"
+    )
+    let release = try Self.makeSyntheticRelease(version: "1.1.1")
+    let prepared = PreparedAppUpdate(
+      localDMGURL: updatesDir.appendingPathComponent("OhMyMac-1.1.1-arm64.dmg"),
+      stagedAppURL: stagedApp,
+      stagingDirectoryURL: stagingDir,
+      targetAppURL: targetApp,
+      sha256Verified: true,
+      canAutoInstall: true
+    )
+
+    let parentWindow = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 320, height: 220),
+      styleMask: [.titled, .closable],
+      backing: .buffered,
+      defer: false
+    )
+    let sheetWindow = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 240, height: 140),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    defer {
+      if let remaining = parentWindow.attachedSheet {
+        parentWindow.endSheet(remaining)
+      }
+      sheetWindow.orderOut(nil)
+      parentWindow.orderOut(nil)
+    }
+
+    parentWindow.orderBack(nil)
+    parentWindow.beginSheet(sheetWindow, completionHandler: nil)
+    #expect(parentWindow.attachedSheet != nil || !parentWindow.sheets.isEmpty)
+
+    let suiteName = "dev.ohmymac.tests.sheet-terminate.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    var sheetStillAttachedAtTerminate = true
+    var terminateCalls = 0
+    let manager = AppUpdateManager(
+      repository: "ryanhe919/OhMyMac",
+      currentVersion: SemanticVersion(major: 1, minor: 1, patch: 0),
+      buildNumber: "42",
+      installer: MockAppUpdateInstaller(),
+      notificationPoster: InMemoryAppUpdateNotificationPoster(),
+      userDefaults: defaults,
+      downloadsDirectory: updatesDir,
+      targetAppURL: targetApp,
+      currentPIDProvider: { 9999 },
+      terminateApplication: {
+        terminateCalls += 1
+        sheetStillAttachedAtTerminate = app.windows.contains {
+          $0.attachedSheet != nil || !$0.sheets.isEmpty
+        }
+      },
+      requestUserAttention: {},
+      relaunchAfterInstall: false,
+      terminationYieldDuration: .zero,
+      launchCheckDelay: .seconds(3600),
+      initialStatus: .readyToInstall(release: release, prepared: prepared),
+      initialAvailableRelease: release
+    )
+
+    let started = await manager.installPreparedUpdateAndRestart()
+    #expect(started)
+    #expect(terminateCalls == 1)
+    #expect(!sheetStillAttachedAtTerminate)
+  }
+
+  /// 回归验证独立更新脚本在脱离主进程独立会话中运行，且旧进程仍存活超时时绝不拉起重复实例。
+  @Test(
+    "Detached updater spawns in isolated POSIX session and skips duplicate relaunch while old PID lives"
+  )
+  func detachedUpdaterSessionIsolationAndNoDuplicateRelaunchOnTimeout() async throws {
+    #expect(
+      MacOSAppUpdateInstaller.detachedUpdaterScript.contains("! /bin/kill -0 \"$OLD_PID\"")
+    )
+
+    let sandbox = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+      .appendingPathComponent("omm-selfupdate-sid-\(UUID().uuidString)", isDirectory: true)
+    let updatesDir = sandbox.appendingPathComponent("Updates", isDirectory: true)
+    let stagingDir = updatesDir.appendingPathComponent("staging-sid", isDirectory: true)
+    try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: sandbox) }
+
+    let targetApp = sandbox.appendingPathComponent("OhMyMac.app", isDirectory: true)
+    try Self.createSignedTestApp(
+      at: targetApp,
+      bundleID: "dev.ohmymac.app",
+      version: "1.1.0",
+      marker: "v110"
+    )
+    let stagedApp = stagingDir.appendingPathComponent("OhMyMac.app", isDirectory: true)
+    try Self.createSignedTestApp(
+      at: stagedApp,
+      bundleID: "dev.ohmymac.app",
+      version: "1.1.1",
+      marker: "v111"
+    )
+
+    let sleeper = Process()
+    sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    sleeper.arguments = ["2"]
+    try sleeper.run()
+    defer {
+      if sleeper.isRunning {
+        sleeper.terminate()
+      }
+    }
+
+    let prepared = PreparedAppUpdate(
+      localDMGURL: updatesDir.appendingPathComponent("none.dmg"),
+      stagedAppURL: stagedApp,
+      stagingDirectoryURL: stagingDir,
+      targetAppURL: targetApp,
+      sha256Verified: true,
+      canAutoInstall: true
+    )
+    try MacOSAppUpdateInstaller().launchDetachedInstall(
+      AppUpdateInstallRequest(
+        release: try Self.makeSyntheticRelease(version: "1.1.1"),
+        prepared: prepared,
+        currentPID: sleeper.processIdentifier,
+        errorLogURL: updatesDir.appendingPathComponent("sid-error.log"),
+        scriptDirectoryURL: updatesDir,
+        relaunchAfterInstall: false
+      )
+    )
+
+    let parentSID = Darwin.getsid(0)
+    var helperPID: pid_t = 0
+    for _ in 0..<40 {
+      let probe = MacOSAppUpdateInstaller.runCommand(
+        "/usr/bin/pgrep",
+        arguments: ["-f", updatesDir.path]
+      )
+      let firstLine = probe.stdout.split(whereSeparator: \.isNewline).first
+      if let firstLine, let parsed = pid_t(firstLine.trimmingCharacters(in: .whitespaces)) {
+        helperPID = parsed
+        break
+      }
+      try await Task.sleep(for: .milliseconds(25))
+    }
+
+    #expect(helperPID > 0)
+    let helperSID = Darwin.getsid(helperPID)
+    #expect(helperSID == helperPID)
+    #expect(helperSID != parentSID)
+
+    sleeper.terminate()
+    let swapped = try await Self.waitForBundleVersion(at: targetApp, expectedVersion: "1.1.1")
+    #expect(swapped)
   }
 
   /// 创建带合法 Info.plist、可执行文件与 Ad-hoc 代码签名的隔离测试应用包。

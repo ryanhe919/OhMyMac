@@ -149,6 +149,11 @@ public struct MacSettingsView: View {
     { _ in
       fdaStatus = MacOSHostServices.fullDiskAccessStatus()
     }
+    .onReceive(
+      NotificationCenter.default.publisher(for: AppUpdateManager.willTerminateForUpdateNotification)
+    ) { _ in
+      isShowingFDAGuide = false
+    }
     .sheet(
       isPresented: $isShowingFDAGuide,
       onDismiss: {

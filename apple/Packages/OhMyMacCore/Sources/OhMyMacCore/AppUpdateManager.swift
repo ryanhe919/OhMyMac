@@ -20,6 +20,10 @@ public final class AppUpdateManager {
     static let pendingInstall = "dev.ohmymac.updater.pendingInstall.v1"  // 跨重启待核验自更新记录键名
   }
 
+  public static let willTerminateForUpdateNotification = Notification.Name(  // 退出更新前通知
+    "dev.ohmymac.updater.willTerminateForUpdate"
+  )
+
   private nonisolated static let fallbackSampleURL = URL(fileURLWithPath: "/")  // 静态示例链接无效时的兜底地址
   private static let minimumSchedulerIntervalSeconds: TimeInterval = 60  // 后台调度最小休眠间隔秒数
 
@@ -67,7 +71,7 @@ public final class AppUpdateManager {
   let bundleIdentifier: String
   let now: @Sendable () -> Date
   let currentPIDProvider: @Sendable () -> pid_t
-  let terminateApplication: @MainActor @Sendable () -> Void
+  let terminateApplication: (@MainActor @Sendable () -> Void)?
   let requestUserAttention: @MainActor @Sendable () -> Void
   let relaunchAfterInstall: Bool
   let terminationYieldDuration: Duration
@@ -95,9 +99,7 @@ public final class AppUpdateManager {
     currentPIDProvider: @escaping @Sendable () -> pid_t = {
       ProcessInfo.processInfo.processIdentifier
     },
-    terminateApplication: @escaping @MainActor @Sendable () -> Void = {
-      NSApp.terminate(nil)
-    },
+    terminateApplication: (@MainActor @Sendable () -> Void)? = nil,
     requestUserAttention: @escaping @MainActor @Sendable () -> Void = {
       if !NSApp.isActive {
         _ = NSApp.requestUserAttention(.informationalRequest)
