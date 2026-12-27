@@ -109,15 +109,30 @@ public struct MenuBarFeedbackBanner: Identifiable, Sendable, Equatable {
   }
 }
 
-/// 描述系统顶栏菜单图标的符号选择、告警圆点状态与无障碍说明。
+/// 标识系统顶栏状态图标的健康严重等级，用于驱动正常无圆点、琥珀提醒与珊瑚危急圆点。
+public enum MenuBarStatusSeverity: String, Sendable, Equatable, CaseIterable {
+  case healthy
+  case warning
+  case critical
+}
+
+/// 描述系统顶栏菜单图标的符号选择、告警圆点严重等级与无障碍说明。
 public struct MenuBarStatusBarIndicator: Sendable, Equatable {
   public let hasWarning: Bool
+  public let severity: MenuBarStatusSeverity
   public let symbolName: String
   public let accessibilityLabel: String
 
   /// 初始化状态栏图标指示模型。
-  public init(hasWarning: Bool, symbolName: String, accessibilityLabel: String) {
-    self.hasWarning = hasWarning
+  public init(
+    hasWarning: Bool,
+    severity: MenuBarStatusSeverity? = nil,
+    symbolName: String,
+    accessibilityLabel: String
+  ) {
+    let resolvedSeverity = severity ?? (hasWarning ? .warning : .healthy)
+    self.severity = resolvedSeverity
+    self.hasWarning = resolvedSeverity != .healthy
     self.symbolName = symbolName
     self.accessibilityLabel = accessibilityLabel
   }

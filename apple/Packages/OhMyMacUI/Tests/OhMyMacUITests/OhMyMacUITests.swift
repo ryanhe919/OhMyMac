@@ -247,6 +247,35 @@ struct OhMyMacUITests {
     }
   }
 
+  /// 验证三套可选品牌图标风格均正确加载高清图标、程序坞图标与单色菜单栏模板图标并可持久化切换。
+  @MainActor
+  @Test("BrandIconStyle loads all three themes and persists selection in isolated UserDefaults")
+  func brandIconStylesLoadAndPersist() {
+    #expect(BrandIconStyle.allCases.count == 3)
+    for style in BrandIconStyle.allCases {
+      #expect(style.iconImage.size.width >= 256)
+      #expect(style.dockIconImage.size.width == 512)
+      let template = style.menuBarTemplateImage
+      #expect(template.isTemplate)
+      #expect(template.size.width > 0)
+      #expect(template.size.height > 0)
+    }
+
+    let suiteName = "dev.ohmymac.tests.brandIcon.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let store = BrandIconStore(defaults: defaults, applyToDock: false)
+    #expect(store.selectedStyle == .liquidRing)
+    store.selectedStyle = .corePrism
+    #expect(
+      defaults.string(forKey: BrandIconStore.defaultsKey) == BrandIconStyle.corePrism.rawValue)
+
+    let reloaded = BrandIconStore(defaults: defaults, applyToDock: false)
+    #expect(reloaded.selectedStyle == .corePrism)
+  }
+
   /// 验证核心界面组件在浅色与深色模式下离屏实例化及宿主视图布局不崩溃。
   @MainActor
   @Test("Core OhMyMacUI components lay out offscreen in light and dark modes without crashing")

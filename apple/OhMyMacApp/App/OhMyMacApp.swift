@@ -4,6 +4,7 @@ import AppKit
 import FeatureMenuBar
 import OhMyMacCore
 import OhMyMacShell
+import OhMyMacUI
 import SwiftUI
 
 /// 应用程序主入口，声明主工作区窗口、常驻菜单栏伴侣与系统设置场景。
@@ -84,6 +85,7 @@ struct OhMyMacApp: App {
         metrics?.start()
       }
       if !isRunningTests {
+        BrandIconStore.shared.applyCurrentDockIcon()
         OhMyMacAppDelegate.notificationDelegate = DaemonNotificationCenterDelegate.installIfAllowed(
           responseHandler: { [weak daemon, weak updater] actionID, userInfo in
             if Self.handleAppUpdateNotification(

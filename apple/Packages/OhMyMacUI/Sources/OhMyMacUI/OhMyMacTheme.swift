@@ -110,15 +110,20 @@ public enum MacArtwork: String, CaseIterable, Sendable {
     return result
   }()
 
-  /// 按指定正方形尺寸渲染当前矢量插图视图。
+  /// 按指定正方形尺寸渲染当前矢量或动态品牌插图视图。
   @MainActor
+  @ViewBuilder
   public func view(_ size: CGFloat) -> some View {
-    Image(nsImage: image)
-      .resizable()
-      .interpolation(.high)
-      .scaledToFit()
-      .frame(width: size, height: size)
-      .shadow(color: .blue.opacity(0.17), radius: size * 0.065, y: size * 0.06)
-      .accessibilityHidden(true)
+    if self == .mark {
+      BrandMarkView(size: size)
+    } else {
+      Image(nsImage: image)
+        .resizable()
+        .interpolation(.high)
+        .scaledToFit()
+        .frame(width: size, height: size)
+        .shadow(color: .blue.opacity(0.17), radius: size * 0.065, y: size * 0.06)
+        .accessibilityHidden(true)
+    }
   }
 }

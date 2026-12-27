@@ -333,4 +333,32 @@ extension MenuBarStore {
       return (.error, text)
     }
   }
+
+  /// 订阅全局跨模块状态变更总线以同步废纸篓清空状态、懒刷新保护摘要与浏览器管家视图。
+  func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      guard let self else { return }
+      switch event {
+      case .trashEmptied(let source, _):
+        guard source != .menuBar else { return }
+        self.markTrashEmptiedNow()
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          let latest = await self.metricsCoordinator.refreshNow()
+          await self.daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latest)
+        }
+      case .tccPermissionsChanged, .privacyCleaned, .malwareStateChanged, .softwareChanged:
+        self.protectionSummaryNeedsRefresh = true
+        if self.isPopoverOpen {
+          self.protectionSummaryNeedsRefresh = false
+          self.startProtectionRefresh()
+        }
+      case .browserCareChanged(let source):
+        guard source != .menuBar, self.isPopoverOpen else { return }
+        self.startBrowserCareRefresh()
+      default:
+        break
+      }
+    }
+  }
 }

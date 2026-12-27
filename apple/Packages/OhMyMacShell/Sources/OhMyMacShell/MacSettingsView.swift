@@ -17,6 +17,7 @@ public struct MacSettingsView: View {
   @State private var isRefreshingFDA = false
   @State private var isShowingFDAGuide = false
   @State private var localization: LocalizationStore
+  @State private var brandIconStore = BrandIconStore.shared
   @State private var menuBarPreferences: MenuBarPreferences
   @State private var privilegedHelperManager: PrivilegedHelperManager
   @State private var realtimeCoordinator: RealtimeProtectionCoordinator?
@@ -272,6 +273,10 @@ public struct MacSettingsView: View {
           .frame(width: 140)
         }
         .padding(.vertical, 10)
+
+        MacRule()
+
+        SettingsBrandIconPicker(store: brandIconStore)
       }
     }
   }

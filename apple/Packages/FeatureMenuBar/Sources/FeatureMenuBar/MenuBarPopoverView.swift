@@ -150,11 +150,17 @@ public struct MenuBarPopoverView: View {
             .foregroundStyle(Theme.detail)
         }
         Spacer(minLength: 4)
+        let badgeTint: Color =
+          switch store.statusBarIndicator.severity {
+          case .healthy: Theme.safeEmerald
+          case .warning: Theme.brewAmber
+          case .critical: Theme.dangerCoral
+          }
         StatusBadge(
           store.statusBarIndicator.hasWarning
             ? L10n.tr("menubar.header.attention")
             : L10n.tr("menubar.header.healthy"),
-          tint: store.statusBarIndicator.hasWarning ? Theme.brewAmber : Theme.safeEmerald
+          tint: badgeTint
         )
       }
 
