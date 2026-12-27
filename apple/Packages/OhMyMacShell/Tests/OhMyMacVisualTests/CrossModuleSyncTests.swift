@@ -14,7 +14,7 @@ import OhMyMacCore
 import Testing
 
 /// 覆盖 12 处跨模块状态关联与“文件已不存在”无报错自动同步行为的端到端集成测试套件。
-@Suite("CrossModuleSyncTests")
+@Suite("CrossModuleSyncTests", .serialized)
 @MainActor
 struct CrossModuleSyncTests {
   /// 验证智能养护一键安全清理后，所有重叠工作区立即同步移除已清理项并维持重复组主副本不变量。
@@ -361,7 +361,14 @@ struct CrossModuleSyncTests {
       .softwareChanged(
         uninstalledBundleIDs: ["com.example.demo"], removedPaths: [], resolvedUpdateCount: 2)
     )
-    try? await Task.sleep(for: .milliseconds(50))
+    let deadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < deadline {
+      let currentCard = smartCare.report?.cards.first(where: { $0.dimension == .update })
+      if currentCard?.issueCount == 0 && currentCard?.status == .clean {
+        break
+      }
+      try? await Task.sleep(for: .milliseconds(25))
+    }
 
     #expect(protection.needsTccRefresh)
     let updateCard = smartCare.report?.cards.first(where: { $0.dimension == .update })

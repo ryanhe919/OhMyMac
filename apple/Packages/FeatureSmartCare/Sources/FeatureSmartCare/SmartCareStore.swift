@@ -21,6 +21,7 @@ public final class SmartCareStore {
   let mutationBus: WorkspaceMutationBus
   let trashExecutor: SmartCareTrashExecutor
   private var cancelledScanOperationIDs: Set<String> = []
+  private var liveDimensionSyncTask: Task<Void, Never>?
 
   public var report: SmartCareReport?
   public var healthScore: MacHealthScore
@@ -361,16 +362,19 @@ public final class SmartCareStore {
     invalidateOutdated: Bool,
     resolvedUpdates: UInt32
   ) {
+    liveDimensionSyncTask?.cancel()
     let coreEngine = engine
-    Task { @MainActor [weak self] in
+    liveDimensionSyncTask = Task { @MainActor [weak self] in
       guard let self, !self.isScanning, !self.isExecutingSafeCleanup else { return }
       if let updated = try? await coreEngine.syncSmartCareLiveDimensions(
         invalidateOutdatedCache: invalidateOutdated,
         resolvedUpdateCount: resolvedUpdates
       ) {
+        guard !Task.isCancelled else { return }
         self.report = updated
         self.healthScore = updated.healthScore
       }
+      guard !Task.isCancelled else { return }
       self.refreshActivities(refreshHealthScore: false)
     }
   }
