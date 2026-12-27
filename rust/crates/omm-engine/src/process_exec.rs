@@ -1,6 +1,7 @@
 //! 外部命令行环境配置、进程组控制与系统安装包执行。
 
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +24,8 @@ const INSTALLER_PROGRESS_SPAN: f64 = 0.30; // 系统安装包执行阶段进度�
 const SIGINT_WAIT_MILLIS: u64 = 1200; // 中断信号发送后的主进程等待毫秒数
 const SIGKILL_WAIT_MILLIS: u64 = 500; // 强杀信号发送后的主进程等待毫秒数
 const SIGTERM_WAIT_MILLIS: u64 = 120; // 清理残留进程组前的等待毫秒数
+const PKGUTIL_SIGNATURE_TIMEOUT_SECS: u64 = 10; // Rust 引擎边界复核安装包签名的超时秒数
+const SUDO_INVALIDATE_TIMEOUT_SECS: u64 = 3; // 安装结束后清空 sudo 凭据缓存的超时秒数
 
 impl OhMyMacEngine {
     /// 以管理员权限执行本地安装包并流式回传安装进度与日志。
@@ -36,34 +39,35 @@ impl OhMyMacEngine {
     where
         F: Fn(OperationLogEvent) + Send + Sync + 'static,
     {
-        validate_pkg_path(&pkg_path)?;
+        let canonical_pkg = validate_pkg_path(&pkg_path)?;
+        let Some(handler) = askpass else {
+            return Err(DomainError::InvalidArgument(
+                "以管理员权限运行系统安装包时必须提供显式授权回调".to_string(),
+            ));
+        };
+        verify_pkg_signature_at_engine_boundary(&canonical_pkg).await?;
 
         let on_log: LogCallback = Arc::new(on_log);
         let cancel_signal = self.register_cancellation(&operation_id);
-        let askpass_bridge = match askpass {
-            Some(handler) => Some(
-                AskpassBridge::start(
-                    operation_id.clone(),
-                    handler,
-                    Arc::clone(&on_log),
-                    Arc::clone(&cancel_signal),
-                )
-                .inspect_err(|_| self.cleanup_cancellation(&operation_id))?,
-            ),
-            None => None,
-        };
+        let askpass_bridge = AskpassBridge::start(
+            operation_id.clone(),
+            handler,
+            Arc::clone(&on_log),
+            Arc::clone(&cancel_signal),
+        )
+        .inspect_err(|_| self.cleanup_cancellation(&operation_id))?;
 
         emit_status_log(
             &on_log,
             &operation_id,
             format!(
-                "$ sudo -A /usr/sbin/installer -verboseR -pkg '{}' -target /",
-                pkg_path.to_string_lossy()
+                "$ sudo -k -A /usr/sbin/installer -verboseR -pkg '{}' -target /",
+                canonical_pkg.to_string_lossy()
             ),
             Some(INSTALLER_BASE_PROGRESS),
         );
 
-        let mut cmd = build_pkg_installer_command(&pkg_path, askpass_bridge.as_ref());
+        let mut cmd = build_pkg_installer_command(&canonical_pkg, Some(&askpass_bridge));
         let mut child = cmd.spawn().map_err(|err| {
             self.cleanup_cancellation(&operation_id);
             DomainError::ProviderFailure {
@@ -98,6 +102,7 @@ impl OhMyMacEngine {
 
         finish_pipe_tasks(cancelled, out_task, err_task).await;
         drop(askpass_bridge);
+        invalidate_sudo_timestamp().await;
         self.cleanup_cancellation(&operation_id);
 
         let final_line = format_installer_final_message(succeeded, cancelled, root_kill_denied);
@@ -106,26 +111,107 @@ impl OhMyMacEngine {
     }
 }
 
-/// 校验本地安装包路径是否存在且扩展名合法。
-fn validate_pkg_path(pkg_path: &Path) -> Result<(), DomainError> {
+/// 校验本地安装包路径为非符号链接常规文件、绝对路径、无目录穿越且扩展名合法。
+fn validate_pkg_path(pkg_path: &Path) -> Result<PathBuf, DomainError> {
+    if !pkg_path.is_absolute()
+        || pkg_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(DomainError::InvalidArgument(format!(
+            "安装包路径必须为绝对路径且禁止包含 . 或 .. 目录穿越：{}",
+            pkg_path.display()
+        )));
+    }
+    let meta = fs::symlink_metadata(pkg_path).map_err(|_| {
+        DomainError::InvalidArgument(format!("无效的安装包路径：{}", pkg_path.display()))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(DomainError::InvalidArgument(format!(
+            "禁止以管理员权限执行符号链接安装包：{}",
+            pkg_path.display()
+        )));
+    }
     let ext = pkg_path
         .extension()
         .and_then(|s| s.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    if !pkg_path.is_file() || (ext != "pkg" && ext != "mpkg") {
+    if !meta.is_file() || (ext != "pkg" && ext != "mpkg") {
         return Err(DomainError::InvalidArgument(format!(
             "无效的安装包路径：{}",
             pkg_path.display()
         )));
     }
+    fs::canonicalize(pkg_path).map_err(|_| {
+        DomainError::InvalidArgument(format!("无法规范化安装包路径：{}", pkg_path.display()))
+    })
+}
+
+/// 在 Rust FFI 引擎边界独立调用 pkgutil 校验安装包的 Apple 开发者签名链。
+async fn verify_pkg_signature_at_engine_boundary(pkg_path: &Path) -> Result<(), DomainError> {
+    let mut cmd = Command::new("/usr/sbin/pkgutil");
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("LC_ALL", "C")
+        .arg("--check-signature")
+        .arg(pkg_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(
+        Duration::from_secs(PKGUTIL_SIGNATURE_TIMEOUT_SECS),
+        cmd.output(),
+    )
+    .await
+    .map_err(|_| DomainError::ProviderFailure {
+        provider: "pkgutil".to_string(),
+        message: "校验安装包签名超时".to_string(),
+    })?
+    .map_err(|err| DomainError::ProviderFailure {
+        provider: "pkgutil".to_string(),
+        message: format!("无法执行安装包签名校验: {err}"),
+    })?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if !output.status.success()
+        || !combined.contains("signed by a developer certificate issued by Apple for distribution")
+    {
+        return Err(DomainError::ProtectedPath {
+            path: pkg_path.to_path_buf(),
+            reason: "安装包未通过 Apple 开发者信任链签名校验，已拒绝特权安装".to_string(),
+        });
+    }
     Ok(())
+}
+
+/// 在特权安装完成后主动失效当前会话的 sudo 时间戳缓存以防凭据残余复用。
+async fn invalidate_sudo_timestamp() {
+    let mut cmd = Command::new("/usr/bin/sudo");
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .arg("-k")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(SUDO_INVALIDATE_TIMEOUT_SECS),
+        cmd.status(),
+    )
+    .await;
 }
 
 /// 构造带授权环境与进程组隔离的系统安装器命令。
 fn build_pkg_installer_command(pkg_path: &Path, askpass_bridge: Option<&AskpassBridge>) -> Command {
     let mut cmd = Command::new("/usr/bin/sudo");
-    cmd.arg("-A")
+    cmd.env_remove("SUDO_ASKPASS")
+        .arg("-k")
+        .arg("-A")
         .arg("/usr/sbin/installer")
         .arg("-verboseR")
         .arg("-pkg")

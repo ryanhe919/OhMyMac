@@ -360,7 +360,7 @@ extension UpdateCheckService {
     }
   }
 
-  /// 校验应用声明的订阅地址是否满足安全访问条件。
+  /// 校验应用声明的订阅地址满足公网主机、非内网 SSRF 与协议安全访问条件。
   private func eligibleSparkleFeedURL(for item: SoftwareItem) -> URL? {
     guard let rawURL = item.sparkleFeedURL,
       let url = URL(string: rawURL),
@@ -369,18 +369,29 @@ extension UpdateCheckService {
     else {
       return nil
     }
+    guard (try? UpdaterNetworkGuard.validateURL(url, allowHTTP: scheme == "http")) != nil else {
+      return nil
+    }
     return url
   }
 
-  /// 拉取并解析单个直连订阅地址的最新兼容版本。
+  /// 拉取并解析单个直连订阅地址的最新兼容版本（带公网 DNS 复核与 4 MiB 流式上限）。
   private static func fetchSingleSparkleFeed(
     url: URL,
     session: URLSession,
     allowPrerelease: Bool
   ) async -> SparkleRelease? {
     do {
-      let (data, response) = try await session.data(from: url)
-      guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+      let hasCustomProtocol = !(session.configuration.protocolClasses ?? []).isEmpty
+      if !hasCustomProtocol {
+        try await UpdaterNetworkGuard.verifyResolvedIPsArePublic(for: url)
+      }
+      let (data, http) = try await UpdaterNetworkGuard.fetchBoundedData(
+        session: session,
+        request: URLRequest(url: url),
+        maxBytes: UpdaterNetworkGuard.defaultMetadataMaxBytes
+      )
+      guard (200..<300).contains(http.statusCode) else {
         return nil
       }
       return SparkleXMLParser.parseLatestRelease(

@@ -136,14 +136,15 @@ public final class OpenAICodexClient: Sendable {
       languageMode: normalized.responseLanguageMode,
       includeThumbnails: attachThumbnails
     )
-    let promptJSON = try AIReviewPromptBuilder.userPromptJSON(
+    let encodedPrompt = try AIReviewPromptBuilder.buildAliasedPrompt(
       domain: domain,
       items: items,
       contextHint: contextHint
     )
     let contentParts = buildInputContentParts(
-      promptJSON: promptJSON,
+      promptJSON: encodedPrompt.promptJSON,
       items: items,
+      realIDToAlias: encodedPrompt.realIDToAlias,
       includeThumbnails: attachThumbnails
     )
     let bodyDict: [String: Any] = [
@@ -169,7 +170,8 @@ public final class OpenAICodexClient: Sendable {
       requestedItemIDs: items.map(\.id),
       provider: .openAICodexOAuth,
       modelID: modelID,
-      nowEpochSecs: now
+      nowEpochSecs: now,
+      aliasToRealID: encodedPrompt.aliasToRealID
     )
     return AIReviewBatchResult(
       domain: domain,
@@ -298,6 +300,7 @@ public final class OpenAICodexClient: Sendable {
   private func buildInputContentParts(
     promptJSON: String,
     items: [AIReviewItemInput],
+    realIDToAlias: [String: String],
     includeThumbnails: Bool
   ) -> [[String: Any]] {
     var parts: [[String: Any]] = [
@@ -314,7 +317,8 @@ public final class OpenAICodexClient: Sendable {
       }
       attachedCount += 1
       let b64 = jpegData.base64EncodedString()
-      parts.append(["type": "input_text", "text": "Thumbnail for itemID: \(item.id)"])
+      let alias = realIDToAlias[item.id] ?? "item-\(attachedCount)"
+      parts.append(["type": "input_text", "text": "Thumbnail for itemID: \(alias)"])
       parts.append([
         "type": "input_image",
         "image_url": "data:image/jpeg;base64,\(b64)",

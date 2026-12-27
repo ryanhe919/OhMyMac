@@ -230,7 +230,7 @@ struct AIReviewCoreTests {
         return try makeHTTPJSON(url: url, body: body)
       }
       let verdictPayload =
-        "```json\n{\"batchSummary\":\"1 safe item\",\"verdicts\":[{\"itemID\":\"img-1\",\"verdict\":\"safe_to_proceed\",\"confidence\":1.4,\"summary\":\"Blurry burst\",\"rationale\":\"Lower sharpness\",\"suggestedAction\":\"Trash\"},{\"itemID\":\"hallucinated-9\",\"verdict\":\"safe_to_proceed\",\"confidence\":0.9,\"summary\":\"Ghost\",\"rationale\":\"Fake\",\"suggestedAction\":\"None\"},{\"itemID\":\"img-2\",\"verdict\":\"unknown_label\",\"confidence\":-0.2,\"summary\":\"Unsure\",\"rationale\":\"Unclear\",\"suggestedAction\":\"Keep\"}]}\n```"
+        "```json\n{\"batchSummary\":\"1 safe item\",\"verdicts\":[{\"itemID\":\"item-1\",\"verdict\":\"safe_to_proceed\",\"confidence\":1.4,\"summary\":\"Blurry burst\",\"rationale\":\"Lower sharpness\",\"suggestedAction\":\"Trash\"},{\"itemID\":\"hallucinated-9\",\"verdict\":\"safe_to_proceed\",\"confidence\":0.9,\"summary\":\"Ghost\",\"rationale\":\"Fake\",\"suggestedAction\":\"None\"},{\"itemID\":\"item-2\",\"verdict\":\"unknown_label\",\"confidence\":-0.2,\"summary\":\"Unsure\",\"rationale\":\"Unclear\",\"suggestedAction\":\"Keep\"}]}\n```"
       let escaped = try JSONEncoder().encode(verdictPayload)
       let escapedLiteral = try #require(String(data: escaped, encoding: .utf8))
       let responseBody =
@@ -285,6 +285,8 @@ struct AIReviewCoreTests {
     let rawBodyStr = String(data: try #require(reviewReq.httpBody), encoding: .utf8) ?? ""
     #expect(rawBodyStr.contains("input_image"))
     #expect(rawBodyStr.contains("data:image/jpeg;base64,"))
+    #expect(rawBodyStr.contains("item-1"))
+    #expect(!rawBodyStr.contains("img-1"))
 
     let models = try await client.fetchModels()
     #expect(models == ["gpt-5.4-mini", "gpt-5.4"])
@@ -402,7 +404,7 @@ struct AIReviewCoreTests {
     )
     let sseStream = [
       "data: {\"type\":\"response.output_text.delta\",\"delta\":\"{\\\"batchSummary\\\":\\\"SSE ok\\\",\"}\n",
-      "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\\\"verdicts\\\":[{\\\"itemID\\\":\\\"c1\\\",\\\"verdict\\\":\\\"recommend_keep\\\",\\\"confidence\\\":0.88,\\\"summary\\\":\\\"Keep app\\\",\\\"rationale\\\":\\\"In active use\\\",\\\"suggestedAction\\\":\\\"Keep\\\"}]}\"}\n",
+      "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\\\"verdicts\\\":[{\\\"itemID\\\":\\\"item-1\\\",\\\"verdict\\\":\\\"recommend_keep\\\",\\\"confidence\\\":0.88,\\\"summary\\\":\\\"Keep app\\\",\\\"rationale\\\":\\\"In active use\\\",\\\"suggestedAction\\\":\\\"Keep\\\"}]}\"}\n",
       "data: [DONE]\n",
     ].joined()
 
@@ -473,7 +475,7 @@ struct AIReviewCoreTests {
         return try makeHTTPJSON(url: url, body: body)
       }
       let inner =
-        "{\"batchSummary\":\"Gemini ok\",\"verdicts\":[{\"itemID\":\"g1\",\"verdict\":\"suspicious\",\"confidence\":0.94,\"summary\":\"Unsigned daemon\",\"rationale\":\"Unknown launch agent\",\"suggestedAction\":\"Quarantine\"}]}"
+        "{\"batchSummary\":\"Gemini ok\",\"verdicts\":[{\"itemID\":\"item-1\",\"verdict\":\"suspicious\",\"confidence\":0.94,\"summary\":\"Unsigned daemon\",\"rationale\":\"Unknown launch agent\",\"suggestedAction\":\"Quarantine\"}]}"
       let encodedInner = try JSONEncoder().encode(inner)
       let innerLiteral = try #require(String(data: encodedInner, encoding: .utf8))
       let geminiBody =

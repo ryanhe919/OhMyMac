@@ -1,6 +1,7 @@
 // 基于 audit_token_t、SecCodeCopyGuestWithAttributes、Designated Requirement、Hardened Runtime 与 Team ID 的特权 XPC 鉴权器。
 
 import Darwin
+import Darwin.membership
 import Foundation
 import Security
 
@@ -49,6 +50,7 @@ public enum PrivilegedAuditRejectionReason: String, Error, Sendable, Equatable {
   case bundleIdentifierMismatch
   case teamIdentifierMismatch
   case designatedRequirementFailed
+  case callerNotAdministrator
   case securityFrameworkFailure
 }
 
@@ -167,6 +169,7 @@ public struct SecurityFrameworkCallerVerifier: PrivilegedClientCodeSigningVerify
 /// 执行默认拒绝（fail-closed）的 XPC 来电进程 audit_token_t、签名要求、Hardened Runtime 与 Team ID 鉴权器。
 public struct PrivilegedHelperAuditValidator: Sendable {
   private static let teamIDLength = 10  // Apple Developer Team ID 固定字符长度
+  private static let adminGroupID: gid_t = 80  // macOS 系统管理员组 admin 的固定 GID
   private static let csValidFlag: UInt32 = 0x0000_0001  // macOS 内核动态代码签名 CS_VALID 有效位
   private static let bundleIDAllowedCharacters = CharacterSet(  // Bundle Identifier 白名单字符集
     charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"
@@ -184,16 +187,50 @@ public struct PrivilegedHelperAuditValidator: Sendable {
   public let expectedBundleIdentifier: String
   public let expectedTeamIdentifier: String?
   private let verifier: any PrivilegedClientCodeSigningVerifying
+  private let adminMembershipChecker: @Sendable (uid_t) -> Bool
 
-  /// 使用预期客户端 Bundle ID、Team ID 与可注入的签名校验实现初始化鉴权器。
+  /// 使用预期客户端 Bundle ID、Team ID、签名校验器与可选管理员归属检查器初始化鉴权器。
   public init(
     expectedBundleIdentifier: String = PrivilegedHelperConstants.appBundleIdentifier,
     expectedTeamIdentifier: String?,
-    verifier: any PrivilegedClientCodeSigningVerifying = SecurityFrameworkCallerVerifier()
+    verifier: any PrivilegedClientCodeSigningVerifying = SecurityFrameworkCallerVerifier(),
+    adminMembershipChecker: @escaping @Sendable (uid_t) -> Bool = PrivilegedHelperAuditValidator
+      .isAdministratorUID
   ) {
     self.expectedBundleIdentifier = expectedBundleIdentifier
     self.expectedTeamIdentifier = expectedTeamIdentifier
     self.verifier = verifier
+    self.adminMembershipChecker = adminMembershipChecker
+  }
+
+  /// 使用线程安全 `<membership.h>` 核验指定 UID 是否为 root 或属于 macOS 管理员组（GID 80）。
+  public static func isAdministratorUID(_ uid: uid_t) -> Bool {
+    if uid == 0 {
+      return true
+    }
+    var userUUID = uuid_t(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    var adminGroupUUID = uuid_t(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    let userOK = withUnsafeMutableBytes(of: &userUUID) { buf -> Int32 in
+      guard let ptr = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+      return mbr_uid_to_uuid(uid, ptr)
+    }
+    guard userOK == 0 else { return false }
+    let groupOK = withUnsafeMutableBytes(of: &adminGroupUUID) { buf -> Int32 in
+      guard let ptr = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+      return mbr_gid_to_uuid(Self.adminGroupID, ptr)
+    }
+    guard groupOK == 0 else { return false }
+    var isMember: Int32 = 0
+    let checkOK = withUnsafePointer(to: userUUID) { uPtr in
+      withUnsafePointer(to: adminGroupUUID) { gPtr in
+        uPtr.withMemoryRebound(to: UInt8.self, capacity: 16) { uBytes in
+          gPtr.withMemoryRebound(to: UInt8.self, capacity: 16) { gBytes in
+            mbr_check_membership(uBytes, gBytes, &isMember)
+          }
+        }
+      }
+    }
+    return checkOK == 0 && isMember != 0
   }
 
   /// 使用当前特权助手进程自身的代码签名 Team ID 构建默认拒绝的生产级鉴权器。
@@ -339,6 +376,10 @@ public struct PrivilegedHelperAuditValidator: Sendable {
     }
     guard identity.satisfiesDesignatedRequirement else {
       throw PrivilegedAuditRejectionReason.designatedRequirementFailed
+    }
+    let callerUID = audit_token_to_euid(auditToken)
+    guard adminMembershipChecker(callerUID) else {
+      throw PrivilegedAuditRejectionReason.callerNotAdministrator
     }
     return identity
   }

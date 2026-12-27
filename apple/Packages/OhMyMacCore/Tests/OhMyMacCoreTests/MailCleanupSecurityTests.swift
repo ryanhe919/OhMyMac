@@ -467,4 +467,80 @@ struct MailCleanupSecurityTests {
       }
     }
   }
+
+  /// 验证 IP 钉扎退订传输的 HTTP 报文构造防注入、3xx 重定向与超限响应解析及 IMAP 恶意续行炸弹拦截。
+  @Test("PinnedIPHTTPSPostTransport wire format/response bounds and IMAP continuation bomb guard")
+  func pinnedUnsubscribeHTTPFormatAndIMAPContinuationBombGuard() async throws {
+    let url = try #require(URL(string: "https://unsub.example.com/rfc8058/one-click?id=42"))
+    let wire = try PinnedIPHTTPSPostTransport.buildHTTPPostRequest(
+      url: url,
+      host: "unsub.example.com",
+      body: Data(MailUnsubscribeClient.oneClickPostBody.utf8),
+      userAgent: "OhMyMac-RFC8058-Unsubscribe/1.0"
+    )
+    let wireText = String(decoding: wire, as: UTF8.self)
+    #expect(wireText.hasPrefix("POST /rfc8058/one-click?id=42 HTTP/1.1\r\n"))
+    #expect(wireText.contains("Host: unsub.example.com\r\n"))
+    #expect(wireText.contains("Connection: close\r\n"))
+    #expect(wireText.hasSuffix("List-Unsubscribe=One-Click"))
+
+    #expect(throws: MailCleanupError.self) {
+      _ = try PinnedIPHTTPSPostTransport.buildHTTPPostRequest(
+        url: url,
+        host: "evil.example.com\r\nX-Injected: true",
+        body: Data(),
+        userAgent: "UA"
+      )
+    }
+
+    let okResp = try PinnedIPHTTPSPostTransport.parseHTTPResponse(
+      Data("HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\n\r\nok".utf8),
+      maxResponseBytes: 1024
+    )
+    #expect(okResp.statusCode == 202)
+
+    let redirectResp = try PinnedIPHTTPSPostTransport.parseHTTPResponse(
+      Data("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/admin\r\n\r\n".utf8),
+      maxResponseBytes: 1024
+    )
+    #expect(redirectResp.statusCode == 302)
+    #expect(redirectResp.locationHeader == "http://127.0.0.1/admin")
+
+    let oversized = Data("HTTP/1.1 200 OK\r\n\r\n".utf8) + Data(repeating: 0x41, count: 2_048)
+    #expect(throws: MailCleanupError.responseTooLarge(1024)) {
+      _ = try PinnedIPHTTPSPostTransport.parseHTTPResponse(oversized, maxResponseBytes: 1024)
+    }
+
+    let engine = try RustOhMyMacEngine(inMemory: true)
+    let continuationBombTransport = ScriptedIMAPTransport {
+      ScriptedIMAPSession { _ in
+        [
+          ScriptedIMAPFrame(line: "+ unexpected continuation 1"),
+          ScriptedIMAPFrame(line: "+ unexpected continuation 2"),
+        ]
+      }
+    }
+    let client = MailIMAPClient(engine: engine, transport: continuationBombTransport)
+    let config = MailServerConfig(
+      preset: .iCloud,
+      email: "safe@icloud.com",
+      imapHost: "imap.mail.me.com",
+      imapPort: 993,
+      tlsRequired: true
+    )
+    var rejected = false
+    do {
+      try await client.verifyConnection(
+        config: config,
+        credential: MailCredentialRecord(
+          accountID: "acct",
+          authKind: .imapPassword,
+          appPassword: "valid-app-password"
+        )
+      )
+    } catch let err as MailCleanupError {
+      if case .imapProtocolError = err { rejected = true }
+    }
+    #expect(rejected)
+  }
 }

@@ -282,10 +282,27 @@ struct CleanupAIReviewUnitTests {
     ]
   }
 
+  /// 构造不可逆 Docker CLI 清理条目以验证 AI 自动勾选守卫会拦截非废纸篓不可逆动作。
+  private func makeIrreversibleDockerFixture() -> CleanupItem {
+    CleanupItem(
+      id: "irreversible-docker-img",
+      category: .devToolCaches,
+      subcategory: "Docker",
+      title: "postgres:16-alpine",
+      targetPath: "docker:image:sha256:abc",
+      resourceID: "sha256:abc",
+      sizeBytes: 250_000_000,
+      risk: .reviewRequired,
+      action: .dockerImageRemove,
+      recommendedSelected: false,
+      reason: "Irreversible Docker CLI removal"
+    )
+  }
+
   /// 验证按 AI 建议勾选安全项绝不勾选受保护项、主副本、破坏性系统动作或建议保留/可疑条目。
   @Test("applyAISafeSelection enforces protected, primary, destructive, and non-safe guardrails")
   func applyAISafeSelectionEnforcesAllGuardrails() async {
-    let items = makeGuardrailFixtures()
+    let items = makeGuardrailFixtures() + [makeIrreversibleDockerFixture()]
     let report = MockOhMyMacEngine.makeReport(
       items: items,
       dockerRuntime: nil,
@@ -303,6 +320,7 @@ struct CleanupAIReviewUnitTests {
         "dup-primary": .safeToProceed,
         "dup-secondary": .safeToProceed,
         "destructive-empty-trash": .safeToProceed,
+        "irreversible-docker-img": .safeToProceed,
       ]
     )
     let inputs = CleanupAIReviewSupport.makeInputs(from: items)
@@ -320,6 +338,7 @@ struct CleanupAIReviewUnitTests {
     #expect(!store.selectedIDs.contains("protected-item"))
     #expect(!store.selectedIDs.contains("dup-primary"))
     #expect(!store.selectedIDs.contains("destructive-empty-trash"))
+    #expect(!store.selectedIDs.contains("irreversible-docker-img"))
 
     let cautions = CleanupAIReviewSupport.cautionVerdicts(
       for: Array(items.prefix(3)),

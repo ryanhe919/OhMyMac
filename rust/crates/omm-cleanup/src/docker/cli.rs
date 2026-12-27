@@ -1,6 +1,7 @@
 //! Docker 命令行查找、超时执行与运行时资源元信息查询。
 
 use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -90,12 +91,15 @@ struct DockerSystemDfRow {
     size: String,
 }
 
-/// 在环境变量与常见桌面运行时安装目录中查找 Docker 可执行文件。
+/// 在环境变量与常见桌面运行时安装目录中安全查找非全局可写的 Docker 可执行文件。
 pub fn find_docker_binary() -> Option<PathBuf> {
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
+            if !is_safe_executable_dir(&dir) {
+                continue;
+            }
             let candidate = dir.join("docker");
-            if candidate.is_file() {
+            if is_safe_executable_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -113,17 +117,38 @@ pub fn find_docker_binary() -> Option<PathBuf> {
         fallbacks.push(h.join(".rd/bin/docker"));
     }
 
-    fallbacks.into_iter().find(|p| p.is_file())
+    fallbacks.into_iter().find(|p| is_safe_executable_file(p))
 }
 
-/// 在指定超时限制内执行 Docker 子命令并返回标准输出文本。
+/// 校验 `$PATH` 搜索目录为绝对路径且不具备全局写权限。
+fn is_safe_executable_dir(dir: &Path) -> bool {
+    if !dir.is_absolute() {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(dir) else {
+        return false;
+    };
+    meta.is_dir() && (meta.permissions().mode() & 0o002) == 0
+}
+
+/// 校验候选可执行文件存在、具备执行位且不具备全局写权限。
+fn is_safe_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let mode = meta.permissions().mode();
+    meta.is_file() && (mode & 0o111) != 0 && (mode & 0o002) == 0
+}
+
+/// 在指定超时限制内执行 Docker 子命令并返回标准输出文本（超时或取消时立即终止子进程）。
 pub(super) async fn run_docker(
     binary: &Path,
     args: &[&str],
     limit: Duration,
 ) -> Result<String, String> {
-    let fut = Command::new(binary).args(args).output();
-    let output = timeout(limit, fut)
+    let mut cmd = Command::new(binary);
+    cmd.args(args).kill_on_drop(true);
+    let output = timeout(limit, cmd.output())
         .await
         .map_err(|_| format!("执行 docker {} 超时", args.join(" ")))?
         .map_err(|e| format!("启动 docker 失败：{e}"))?;

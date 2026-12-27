@@ -1,9 +1,11 @@
 //! 提供 macOS 路径删除安全校验策略与权限判定能力。
 
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
+use std::sync::OnceLock;
 
 use crate::error::DomainError;
+use crate::safety_home::{check_home_protected, lexical_normalize_lower};
 
 /// 定义判断路径是否允许进入删除或移入废纸篓流程的安全防护契约。
 pub trait SafetyGuard: Send + Sync {
@@ -71,77 +73,9 @@ impl MacOsSafetyGuard {
         "/opt/homebrew/bin/",
     ];
 
-    const PROTECTED_HOME_SUBDIRS: &'static [&'static str] = &[
-        // 禁止整目录删除的用户主目录与顶层资源库子目录列表
-        "",
-        "applications",
-        "desktop",
-        "documents",
-        "downloads",
-        "pictures",
-        "movies",
-        "music",
-        "public",
-        "library",
-        "library/application scripts",
-        "library/application support",
-        "library/application support/ohmymac",
-        "library/caches",
-        "library/containers",
-        "library/cookies",
-        "library/group containers",
-        "library/httpstorages",
-        "library/keychains",
-        "library/launchagents",
-        "library/logs",
-        "library/mobile documents",
-        "library/cloudstorage",
-        "library/preferences",
-        "library/saved application state",
-        "library/webkit",
-        ".ssh",
-        ".gnupg",
-        ".aws",
-        ".kube",
-    ];
-
-    const PROTECTED_HOME_PREFIXES: &'static [&'static str] = &[
-        // 禁止删除的用户敏感凭据与自身安全配置目录前缀列表
-        "library/application support/ohmymac/",
-        "library/keychains/",
-        ".ssh/",
-        ".gnupg/",
-        ".aws/",
-        ".kube/",
-    ];
-
-    /// 将路径规整为折叠斜杠后的小写标准表示。
-    fn lexical_normalize_lower(candidate: &Path) -> String {
-        let raw = candidate.to_string_lossy();
-        let mut collapsed = String::with_capacity(raw.len());
-        let mut prev_slash = false;
-        for ch in raw.chars() {
-            if ch == '/' {
-                if !prev_slash {
-                    collapsed.push('/');
-                }
-                prev_slash = true;
-            } else {
-                collapsed.push(ch.to_ascii_lowercase());
-                prev_slash = false;
-            }
-        }
-        let trimmed = collapsed.trim_end_matches('/');
-        if trimmed.is_empty() {
-            "/".to_string()
-        } else {
-            trimmed.to_string()
-        }
-    }
-
     /// 校验规整后的路径是否命中系统级或用户级保护名单。
     fn check_normalized(&self, candidate: &Path) -> Result<(), DomainError> {
-        let normalized = Self::lexical_normalize_lower(candidate);
+        let normalized = lexical_normalize_lower(candidate);
         let with_slash = if normalized == "/" {
             "/".to_string()
         } else {
@@ -164,45 +98,7 @@ impl MacOsSafetyGuard {
             }
         }
 
-        self.check_home_protected(candidate, &normalized, &with_slash)
-    }
-
-    /// 校验目标路径是否命中用户主目录保护规则。
-    fn check_home_protected(
-        &self,
-        candidate: &Path,
-        normalized: &str,
-        with_slash: &str,
-    ) -> Result<(), DomainError> {
-        let Some(home) = std::env::var_os("HOME") else {
-            return Ok(());
-        };
-        let home_norm = Self::lexical_normalize_lower(&PathBuf::from(home));
-        for sub in Self::PROTECTED_HOME_SUBDIRS {
-            let protected = if sub.is_empty() {
-                home_norm.clone()
-            } else {
-                format!("{home_norm}/{sub}")
-            };
-            if normalized == protected {
-                return Err(DomainError::ProtectedPath {
-                    path: candidate.to_path_buf(),
-                    reason: "protected user root or top-level Library directory".to_string(),
-                });
-            }
-        }
-        for sub_prefix in Self::PROTECTED_HOME_PREFIXES {
-            let protected_prefix = format!("{home_norm}/{sub_prefix}");
-            if normalized.starts_with(&protected_prefix)
-                || with_slash.starts_with(&protected_prefix)
-            {
-                return Err(DomainError::ProtectedPath {
-                    path: candidate.to_path_buf(),
-                    reason: format!("protected sensitive user directory ({sub_prefix})"),
-                });
-            }
-        }
-        Ok(())
+        check_home_protected(candidate, &normalized, &with_slash)
     }
 
     /// 校验符号链接及其父级规范路径是否指向受保护位置。
@@ -282,24 +178,29 @@ impl MacOsSafetyGuard {
         false
     }
 
-    /// 判断路径是否位于当前运行中的自身应用包内。
+    /// 按进程级缓存的小写自身应用包路径大小写不敏感地判断候选路径是否命中自身应用包。
     fn is_self_bundle(candidate: &Path) -> bool {
-        let Ok(exe) = std::env::current_exe() else {
+        static SELF_BUNDLE_LOWER: OnceLock<Option<String>> = OnceLock::new();
+        let Some(bundle_lower) = SELF_BUNDLE_LOWER
+            .get_or_init(|| {
+                let exe = std::env::current_exe().ok()?;
+                for ancestor in exe.ancestors() {
+                    if ancestor
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+                    {
+                        return Some(lexical_normalize_lower(ancestor));
+                    }
+                }
+                None
+            })
+            .as_deref()
+        else {
             return false;
         };
-        for ancestor in exe.ancestors() {
-            if ancestor
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("app"))
-            {
-                if candidate == ancestor || candidate.starts_with(ancestor) {
-                    return true;
-                }
-                break;
-            }
-        }
-        false
+        let cand_lower = lexical_normalize_lower(candidate);
+        cand_lower == bundle_lower || cand_lower.starts_with(&format!("{bundle_lower}/"))
     }
 }
 
@@ -355,6 +256,8 @@ impl SafetyGuard for MacOsSafetyGuard {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     /// 验证安全防护会拦截系统根目录、路径遍历及仓库元数据目录。
@@ -532,5 +435,47 @@ mod tests {
             let keychains = PathBuf::from(&home).join("Library/Keychains/login.keychain-db");
             assert!(guard.validate_removable(&keychains).is_err());
         }
+    }
+
+    /// 验证任意 `/Users/*/` 敏感凭据前缀与指向系统路径的悬空相对符号链接均被静态拦截。
+    #[test]
+    fn safety_guard_blocks_generic_users_sensitive_prefixes_and_dangling_relative_symlink()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let guard = MacOsSafetyGuard;
+        assert!(
+            guard
+                .validate_removable(Path::new("/Users/otheruser/.ssh/id_rsa"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new("/Users/otheruser/.aws/credentials"))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new(
+                    "/Users/otheruser/Library/Keychains/login.keychain-db"
+                ))
+                .is_err()
+        );
+        assert!(
+            guard
+                .validate_removable(Path::new(
+                    "/Users/otheruser/Library/Application Support/OhMyMac/state.db"
+                ))
+                .is_err()
+        );
+
+        let dir = std::env::temp_dir().join(format!("omm-safety-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let link = dir.join("escape_link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../../../../../../private/etc/nonexistent-target", &link)?;
+        let res = guard.validate_removable(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err());
+        Ok(())
     }
 }

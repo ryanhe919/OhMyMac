@@ -462,3 +462,40 @@ final class EventSequenceRecorder: @unchecked Sendable {
     lock.withLock { items }
   }
 }
+
+/// 支持模拟系统休眠、锁屏与会话切出中断事件的确定性生命周期观察器测试替身。
+@MainActor
+final class MockScreenCleaningLifecycleObserver: ScreenCleaningSystemLifecycleObserving {
+  /// 标识已注册系统中断观察者的测试令牌。
+  private final class Token: NSObject {}
+
+  private var handlers: [ObjectIdentifier: @MainActor () -> Void] = [:]
+
+  /// 初始化模拟系统生命周期观察器。
+  init() {}
+
+  var activeObserverCount: Int {
+    handlers.count
+  }
+
+  /// 登记中断回调并返回单个可注销令牌。
+  func observeSystemInterruptions(_ handler: @escaping @MainActor () -> Void) -> [AnyObject] {
+    let token = Token()
+    handlers[ObjectIdentifier(token)] = handler
+    return [token]
+  }
+
+  /// 注销指定观察者令牌集合。
+  func stopObserving(_ tokens: [AnyObject]) {
+    for token in tokens {
+      handlers.removeValue(forKey: ObjectIdentifier(token))
+    }
+  }
+
+  /// 模拟系统休眠或屏幕锁定通知并触发所有已注册回调。
+  func simulateSystemInterruption() {
+    for handler in Array(handlers.values) {
+      handler()
+    }
+  }
+}

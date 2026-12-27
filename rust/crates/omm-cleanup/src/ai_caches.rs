@@ -1,15 +1,18 @@
 //! 本地人工智能模型缓存与自动化浏览器内核缓存的扫描与移除。
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use omm_domain::{
     CleanupActionKind, CleanupActionOutcome, CleanupActionRequest, CleanupCategory, CleanupConfig,
     CleanupItem, CleanupRiskLevel, MacOsSafetyGuard, SafetyGuard,
 };
-use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs, now_epoch_secs};
+use omm_scanner::{
+    calculate_path_size_bytes, days_since, mtime_epoch_secs, now_epoch_secs,
+    run_command_output_sync,
+};
 use rayon::prelude::*;
 use tokio::time::timeout;
 
@@ -21,6 +24,7 @@ use crate::docker::parse_human_size;
 
 const MIN_AI_BYTES: u64 = 50 * 1_048_576; // 模型与相关缓存纳入扫描的最小体积阈值
 const OLLAMA_REMOVE_TIMEOUT: Duration = Duration::from_secs(30); // 移除本地模型命令超时时间
+const OLLAMA_LIST_TIMEOUT: Duration = Duration::from_secs(5); // 扫描 Ollama 本地模型列表的同步超时时长
 
 /// 描述单个附加模型或自动化浏览器缓存目录的扫描规则。
 struct ExtraAiCacheRule {
@@ -285,12 +289,15 @@ fn format_hf_cache_name(raw: &str) -> (&'static str, String) {
     }
 }
 
-/// 查找本机可用的 Ollama 可执行文件路径。
+/// 在绝对路径且非全局可写的 `$PATH` 目录及默认安装路径中安全查找 Ollama 可执行文件。
 fn find_ollama_binary() -> Option<PathBuf> {
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
+            if !is_safe_ollama_dir(&dir) {
+                continue;
+            }
             let candidate = dir.join("ollama");
-            if candidate.is_file() {
+            if is_safe_ollama_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -301,15 +308,33 @@ fn find_ollama_binary() -> Option<PathBuf> {
         PathBuf::from("/Applications/Ollama.app/Contents/Resources/ollama"),
     ]
     .into_iter()
-    .find(|p| p.is_file())
+    .find(|p| is_safe_ollama_file(p))
 }
 
-/// 查询本机已安装的 Ollama 模型并生成清理项列表。
+/// 校验 Ollama 搜索目录为绝对路径且不可全局写入。
+fn is_safe_ollama_dir(dir: &Path) -> bool {
+    dir.is_absolute()
+        && fs::metadata(dir)
+            .map(|m| m.is_dir() && (m.permissions().mode() & 0o002) == 0)
+            .unwrap_or(false)
+}
+
+/// 校验 Ollama 候选二进制为常规可执行文件且不可全局写入。
+fn is_safe_ollama_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|m| {
+            let mode = m.permissions().mode();
+            m.is_file() && (mode & 0o111) != 0 && (mode & 0o002) == 0
+        })
+        .unwrap_or(false)
+}
+
+/// 在有界超时内查询本机已安装的 Ollama 模型并生成清理项列表。
 fn scan_ollama_models(config: &CleanupConfig) -> Vec<CleanupItem> {
     let Some(bin) = find_ollama_binary() else {
         return Vec::new();
     };
-    let Ok(output) = Command::new(&bin).arg("list").output() else {
+    let Ok(output) = run_command_output_sync(&bin, &["list"], OLLAMA_LIST_TIMEOUT) else {
         return Vec::new();
     };
     if !output.status.success() {
@@ -411,10 +436,9 @@ pub async fn execute_ollama_remove(request: &CleanupActionRequest) -> CleanupAct
         };
     }
 
-    let fut = tokio::process::Command::new(&bin)
-        .args(["rm", model])
-        .output();
-    match timeout(OLLAMA_REMOVE_TIMEOUT, fut).await {
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.args(["rm", model]).kill_on_drop(true);
+    match timeout(OLLAMA_REMOVE_TIMEOUT, cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => CleanupActionOutcome {
             item_id: request.item_id.clone(),
             succeeded: true,

@@ -138,6 +138,7 @@ struct PerformanceAIReviewUnitTests {
     #expect(processInput.id == "process:4242:WindowServer")
     #expect(processInput.metadata["cpuPercent"] == "45.2%")
     #expect(processInput.metadata["isSystemProtected"] == "true")
+    #expect(processInput.metadata["userName"] == "_windowserver")
 
     let task = MaintenanceTaskDescriptor(
       id: .flushDnsCache,
@@ -300,5 +301,25 @@ struct PerformanceAIReviewUnitTests {
       items: [PerformanceAIReviewSupport.makeMaintenanceTaskInput(task)]
     )
     #expect(setupCount == 1)
+  }
+
+  /// 验证当前登录用户名在进程 AI 输入构造时被脱敏为占位标识，同时保留系统守护账号。
+  @Test("makeProcessInput scrubs current login username while preserving system daemons")
+  func makeProcessInputScrubsCurrentLoginUserName() {
+    let userProcess = ProcessSample(
+      pid: 9001,
+      ppid: 1,
+      name: "HelperAgent",
+      userName: "secretuser",
+      cpuPercentTenths: 50,
+      memoryBytes: 12_000_000,
+      cpuTimeSecs: 10
+    )
+    let scrubbed = PerformanceAIReviewSupport.makeProcessInput(
+      userProcess,
+      currentUserName: "secretuser"
+    )
+    #expect(scrubbed.metadata["userName"] == "current_user")
+    #expect(!scrubbed.subtitle.contains("secretuser"))
   }
 }

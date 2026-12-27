@@ -123,13 +123,22 @@ public enum PerformanceAIReviewSupport {
     return Array(sorted.prefix(maxBatchItems))
   }
 
-  /// 从单条活跃进程采样记录构造纯元数据 AI 复核输入。
+  /// 从单条活跃进程采样记录构造纯元数据 AI 复核输入，自动脱敏当前登录用户名。
   public static func makeProcessInput(_ process: ProcessSample) -> AIReviewItemInput {
+    makeProcessInput(process, currentUserName: NSUserName())
+  }
+
+  /// 从单条活跃进程采样记录构造纯元数据 AI 复核输入，并按指定当前登录名脱敏进程属主。
+  public static func makeProcessInput(
+    _ process: ProcessSample,
+    currentUserName: String
+  ) -> AIReviewItemInput {
     let cpuFormatted = PerformanceFormatting.formatCPUTenths(process.cpuPercentTenths)
     let riskLabel = processRiskLabel(for: process)
+    let safeUserName = scrubbedProcessUserName(process.userName, currentUserName: currentUserName)
     var metadata: [String: String] = [
       "pid": "\(process.pid)",
-      "userName": process.userName,
+      "userName": safeUserName,
       "cpuPercent": cpuFormatted,
       "memoryBytes": "\(process.memoryBytes)",
       "cpuTimeSecs": "\(process.cpuTimeSecs)",
@@ -147,7 +156,7 @@ public enum PerformanceAIReviewSupport {
     return AIReviewItemInput(
       id: processItemID(for: process),
       title: process.name,
-      subtitle: process.bundleID ?? "PID \(process.pid) · \(process.userName)",
+      subtitle: process.bundleID ?? "PID \(process.pid) · \(safeUserName)",
       path: process.executablePath,
       sizeBytes: process.memoryBytes,
       categoryLabel: process.isGuiApp ? "gui_app_process" : "background_process",
@@ -282,6 +291,27 @@ public enum PerformanceAIReviewSupport {
         contextHint: contextHint
       )
     }
+  }
+
+  /// 将匹配当前本地登录账户的进程用户名脱敏为占位标识，保留系统守护账号。
+  private static func scrubbedProcessUserName(
+    _ rawUserName: String,
+    currentUserName: String
+  ) -> String {
+    let trimmed = rawUserName.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty
+      || trimmed.hasPrefix("_")
+      || trimmed == "root"
+      || trimmed == "nobody"
+      || trimmed == "daemon"
+    {
+      return trimmed
+    }
+    let current = currentUserName.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !current.isEmpty && trimmed.caseInsensitiveCompare(current) == .orderedSame {
+      return "current_user"
+    }
+    return trimmed
   }
 
   /// 依据启动项的系统保护态与孤立残留标记构造风险标签。

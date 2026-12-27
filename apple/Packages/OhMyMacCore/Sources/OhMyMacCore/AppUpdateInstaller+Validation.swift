@@ -11,9 +11,13 @@ extension MacOSAppUpdateInstaller {
     let stderr: String
   }
 
-  /// 记录应用包的代码签名存在状态与开发者团队标识。
+  static let maxStagedAppBytes: UInt64 = 2 * 1024 * 1024 * 1024  // 自更新解压应用包体积安全上限（2 GiB）
+  private static let maxInfoPlistBytes = 1_048_576  // 应用包 Info.plist 最大安全读取上限（1 MiB）
+
+  /// 记录应用包的代码签名存在状态、Apple 信任链锚定状态与开发者团队标识。
   struct SignatureSummary: Sendable {
     let isSigned: Bool
+    let hasAppleGenericAnchor: Bool
     let teamID: String?
   }
 
@@ -36,6 +40,7 @@ extension MacOSAppUpdateInstaller {
     }
 
     try validateStagedExecutable(at: stagedAppURL)
+    try Self.validateNoEscapingSymlinks(inside: stagedAppURL)
     try validateStagedVersion(at: stagedAppURL, request: request)
     try validateStagedCodeSignature(at: stagedAppURL, request: request)
   }
@@ -108,12 +113,30 @@ extension MacOSAppUpdateInstaller {
     }
   }
 
-  /// 按当前应用签名模式校验新版应用的代码签名有效性、团队一致性及摘要约束。
+  /// 按当前应用签名模式校验新版应用（含内嵌助手与 CLI）的 Apple 信任锚、团队一致性及摘要约束。
   private func validateStagedCodeSignature(
     at stagedAppURL: URL,
     request: AppUpdatePrepareRequest
   ) throws {
     guard verifyCodeSignature else { return }
+
+    let currentSig = Self.inspectCodeSignature(at: request.targetAppURL)
+    if currentSig.hasAppleGenericAnchor,
+      let expectedTeam = currentSig.teamID,
+      PrivilegedHelperAuditValidator.isValidTeamIdentifier(expectedTeam)
+    {
+      let requirement =
+        "anchor apple generic and certificate leaf[subject.OU] = \"\(expectedTeam)\" and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */"
+      try Self.verifyCodesignTarget(stagedAppURL, requirement: requirement)
+      let nestedPaths = [
+        stagedAppURL.appendingPathComponent("Contents/Library/HelperTools/OhMyMacPrivilegedHelper"),
+        stagedAppURL.appendingPathComponent("Contents/Helpers/omm"),
+      ]
+      for nested in nestedPaths where FileManager.default.fileExists(atPath: nested.path) {
+        try Self.verifyCodesignTarget(nested, requirement: requirement)
+      }
+      return
+    }
 
     let verify = Self.runCommand(
       "/usr/bin/codesign",
@@ -128,9 +151,8 @@ extension MacOSAppUpdateInstaller {
       )
     }
 
-    let currentSig = Self.inspectCodeSignature(at: request.targetAppURL)
-    let stagedSig = Self.inspectCodeSignature(at: stagedAppURL)
     if let expectedTeam = currentSig.teamID, !expectedTeam.isEmpty {
+      let stagedSig = Self.inspectCodeSignature(at: stagedAppURL)
       guard stagedSig.teamID == expectedTeam else {
         throw AppUpdateError.installIntegrityFailed(
           L10n.tr("updater.error.teamIdMismatch", expectedTeam, stagedSig.teamID ?? "none")
@@ -143,15 +165,36 @@ extension MacOSAppUpdateInstaller {
     }
   }
 
-  /// 检查应用包是否具备有效代码签名并提取开发者团队标识。
+  /// 对单个应用包或内嵌二进制执行带指定信任链约束表达式的严格代码签名验证。
+  private static func verifyCodesignTarget(_ targetURL: URL, requirement: String) throws {
+    let verify = runCommand(
+      "/usr/bin/codesign",
+      arguments: ["--verify", "--strict", "-R", requirement, targetURL.path]
+    )
+    guard verify.exitCode == 0 else {
+      throw AppUpdateError.installIntegrityFailed(
+        L10n.tr(
+          "updater.error.signatureInvalid",
+          verify.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+      )
+    }
+  }
+
+  /// 检查应用包是否具备有效代码签名、Apple 信任链锚定及开发者团队标识。
   static func inspectCodeSignature(at appURL: URL) -> SignatureSummary {
     guard FileManager.default.fileExists(atPath: appURL.path) else {
-      return SignatureSummary(isSigned: false, teamID: nil)
+      return SignatureSummary(isSigned: false, hasAppleGenericAnchor: false, teamID: nil)
     }
     let res = runCommand("/usr/bin/codesign", arguments: ["-dvv", appURL.path])
     guard res.exitCode == 0 else {
-      return SignatureSummary(isSigned: false, teamID: nil)
+      return SignatureSummary(isSigned: false, hasAppleGenericAnchor: false, teamID: nil)
     }
+    let anchorCheck = runCommand(
+      "/usr/bin/codesign",
+      arguments: ["--verify", "--strict", "-R", "anchor apple generic", appURL.path]
+    )
+    let hasAnchor = anchorCheck.exitCode == 0
     let combined = res.stderr + "\n" + res.stdout
     for line in combined.split(whereSeparator: \.isNewline) {
       let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -159,12 +202,33 @@ extension MacOSAppUpdateInstaller {
         let value = String(trimmed.dropFirst("TeamIdentifier=".count))
           .trimmingCharacters(in: .whitespaces)
         if !value.isEmpty && value.lowercased() != "not set" {
-          return SignatureSummary(isSigned: true, teamID: value)
+          return SignatureSummary(isSigned: true, hasAppleGenericAnchor: hasAnchor, teamID: value)
         }
         break
       }
     }
-    return SignatureSummary(isSigned: true, teamID: nil)
+    return SignatureSummary(isSigned: true, hasAppleGenericAnchor: hasAnchor, teamID: nil)
+  }
+
+  /// 校验暂存应用包内部全部符号链接均指向包目录边界内，放行合法相对框架链接并拦截越界逃逸。
+  static func validateNoEscapingSymlinks(inside rootURL: URL) throws {
+    let canonicalRoot = rootURL.resolvingSymlinksInPath().path
+    guard canonicalRoot != "/",
+      let enumerator = FileManager.default.enumerator(
+        at: rootURL,
+        includingPropertiesForKeys: [.isSymbolicLinkKey],
+        options: []
+      )
+    else {
+      return
+    }
+    for case let entry as URL in enumerator {
+      guard isSymbolicLink(atPath: entry.path) else { continue }
+      let resolved = entry.resolvingSymlinksInPath().path
+      guard resolved == canonicalRoot || resolved.hasPrefix(canonicalRoot + "/") else {
+        throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.symlinkStagedApp"))
+      }
+    }
   }
 
   /// 从磁盘映像挂载输出的属性列表文本中提取全部挂载点路径。
@@ -250,11 +314,15 @@ extension MacOSAppUpdateInstaller {
     }
   }
 
-  /// 读取应用包元数据属性列表中指定键对应的非空字符串值。
+  /// 以 O_NOFOLLOW 与 1 MiB 字节上限安全读取应用包 Info.plist 中指定键的非空字符串值。
   static func readInfoPlistString(at appURL: URL, key: String) -> String? {
-    let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
-    guard let data = try? Data(contentsOf: plistURL),
-      let dict = try? PropertyListSerialization.propertyList(from: data, format: nil)
+    guard
+      let payload = POSIXPrivilegedPathInspector.readBoundedRegularFile(
+        relativePath: "Contents/Info.plist",
+        insideDirectory: appURL.path,
+        maxBytes: maxInfoPlistBytes
+      ),
+      let dict = try? PropertyListSerialization.propertyList(from: payload.data, format: nil)
         as? [String: Any],
       let value = dict[key] as? String
     else {
@@ -262,6 +330,89 @@ extension MacOSAppUpdateInstaller {
     }
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : trimmed
+  }
+
+  /// 运行受控解压或复制子进程并在执行期间周期监控目标目录体积，超限时立即终止子进程。
+  static func runCommandWithSizeQuota(
+    _ executable: String,
+    arguments: [String],
+    watchDirectory: URL,
+    maxBytes: UInt64
+  ) -> CommandResult {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: executable)
+    proc.arguments = arguments
+    let stdoutPipe = Pipe()
+    let stderrPipe = Pipe()
+    proc.standardInput = FileHandle.nullDevice
+    proc.standardOutput = stdoutPipe
+    proc.standardError = stderrPipe
+    do {
+      try proc.run()
+    } catch {
+      return CommandResult(exitCode: -1, stdout: "", stderr: error.localizedDescription)
+    }
+
+    let group = DispatchGroup()
+    nonisolated(unsafe) var outData = Data()
+    nonisolated(unsafe) var errData = Data()
+    nonisolated(unsafe) var exceededQuota = false
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+      outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+      group.leave()
+    }
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+      errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+      group.leave()
+    }
+    while proc.isRunning {
+      if directoryAllocatedBytes(at: watchDirectory, stopThreshold: maxBytes) > maxBytes {
+        exceededQuota = true
+        proc.terminate()
+        break
+      }
+      Thread.sleep(forTimeInterval: 0.25)
+    }
+    proc.waitUntilExit()
+    group.wait()
+
+    if exceededQuota {
+      return CommandResult(
+        exitCode: -2,
+        stdout: "",
+        stderr: "Extracted payload exceeded safety size quota (\(maxBytes) bytes)"
+      )
+    }
+    return CommandResult(
+      exitCode: proc.terminationStatus,
+      stdout: String(decoding: outData, as: UTF8.self),
+      stderr: String(decoding: errData, as: UTF8.self)
+    )
+  }
+
+  /// 快速累计目录下常规文件占用体积并在超过警戒阈值时提前返回。
+  static func directoryAllocatedBytes(at directory: URL, stopThreshold: UInt64) -> UInt64 {
+    guard
+      let enumerator = FileManager.default.enumerator(
+        at: directory,
+        includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+        options: []
+      )
+    else {
+      return 0
+    }
+    var total: UInt64 = 0
+    for case let entry as URL in enumerator {
+      let vals = try? entry.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+      guard vals?.isRegularFile == true, let size = vals?.fileSize, size > 0 else { continue }
+      total &+= UInt64(size)
+      if total > stopThreshold {
+        return total
+      }
+    }
+    return total
   }
 
   /// 判断指定文件系统路径条目本身是否为符号链接。

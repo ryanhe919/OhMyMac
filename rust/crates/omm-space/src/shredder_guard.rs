@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 #[cfg(target_os = "macos")]
 use std::os::macos::fs::MetadataExt as MacosMetadataExt;
@@ -221,21 +222,38 @@ fn resolve_home_dir_variants() -> Vec<String> {
     variants
 }
 
-/// 通过 `getpwuid(geteuid())` 查询当前用户的系统主目录以兜底环境变量缺失场景。
+/// 通过线程安全的 `getpwuid_r(geteuid())` 查询并缓存当前用户的系统主目录以兜底环境变量缺失。
 fn lookup_passwd_home_dir() -> Option<PathBuf> {
-    let pw = unsafe { libc::getpwuid(libc::geteuid()) };
-    if pw.is_null() {
-        return None;
-    }
-    let dir_ptr = unsafe { (*pw).pw_dir };
-    if dir_ptr.is_null() {
-        return None;
-    }
-    let c_dir = unsafe { CStr::from_ptr(dir_ptr) };
-    if c_dir.to_bytes().is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(OsStr::from_bytes(c_dir.to_bytes())))
+    static CACHED_HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    CACHED_HOME
+        .get_or_init(|| {
+            let uid = unsafe { libc::geteuid() };
+            let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+            let mut buf = vec![0u8; 4096];
+            let mut result: *mut libc::passwd = std::ptr::null_mut();
+            let rc = unsafe {
+                libc::getpwuid_r(
+                    uid,
+                    pwd.as_mut_ptr(),
+                    buf.as_mut_ptr().cast::<libc::c_char>(),
+                    buf.len(),
+                    &mut result,
+                )
+            };
+            if rc != 0 || result.is_null() {
+                return None;
+            }
+            let dir_ptr = unsafe { (*result).pw_dir };
+            if dir_ptr.is_null() {
+                return None;
+            }
+            let c_dir = unsafe { CStr::from_ptr(dir_ptr) };
+            if c_dir.to_bytes().is_empty() {
+                return None;
+            }
+            Some(PathBuf::from(OsStr::from_bytes(c_dir.to_bytes())))
+        })
+        .clone()
 }
 
 /// 将规整后的小写路径去重追加至候选列表。

@@ -3,6 +3,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 
 /// 封装 GCD 定时源以实现可取消的周期或看门狗调度句柄。
@@ -41,9 +42,9 @@ public struct SystemScreenCleaningScheduler: ScreenCleaningTimerScheduling {
   /// 初始化生产级屏幕清洁定时器调度器。
   public init() {}
 
-  /// 读取当前进程单调递增运行时间秒数。
+  /// 读取跨越系统休眠仍连续单调递增的纳秒时钟秒数，防止合盖休眠冻结倒计时。
   public func now() -> TimeInterval {
-    ProcessInfo.processInfo.systemUptime
+    TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000.0
   }
 
   /// 在主队列按固定周期调度重复回调任务。
@@ -63,14 +64,14 @@ public struct SystemScreenCleaningScheduler: ScreenCleaningTimerScheduling {
     return DispatchTimerHandle(timer: timer)
   }
 
-  /// 在独立后台高优先级队列调度单次硬兜底看门狗任务。
+  /// 在独立后台高优先级队列按挂钟截止点调度单次硬兜底看门狗，休眠唤醒后立即触发。
   public func scheduleWatchdog(
     delay: TimeInterval,
     handler: @escaping @Sendable () -> Void
   ) -> any ScreenCleaningCancellable {
     let clamped = max(0.01, delay)
     let timer = DispatchSource.makeTimerSource(flags: [], queue: Self.watchdogQueue)
-    timer.schedule(deadline: .now() + clamped, leeway: .milliseconds(25))
+    timer.schedule(wallDeadline: .now() + clamped, leeway: .milliseconds(25))
     timer.setEventHandler {
       handler()
     }
@@ -116,6 +117,60 @@ public final class MacOSScreenCleaningDisplayProvider: ScreenCleaningDisplayProv
   /// 注销已注册的显示器参数热插拔观察者令牌。
   public func stopObserving(_ token: AnyObject) {
     NotificationCenter.default.removeObserver(token)
+  }
+}
+
+/// 监听 macOS 休眠、快速切换用户会话与锁屏广播的原生生命周期中断观察器。
+@MainActor
+public final class MacOSScreenCleaningLifecycleObserver: ScreenCleaningSystemLifecycleObserving {
+  private static let screenLockedNotification =  // 屏幕锁定分布式通知名
+    Notification.Name("com.apple.screenIsLocked")
+
+  /// 初始化原生 macOS 系统休眠与锁屏中断观察器。
+  public init() {}
+
+  /// 订阅休眠、会话切出与屏幕锁定通知并在主线程触发安全释放输入锁回调。
+  public func observeSystemInterruptions(_ handler: @escaping @MainActor () -> Void) -> [AnyObject]
+  {
+    let workspaceCenter = NSWorkspace.shared.notificationCenter
+    let sleepToken = workspaceCenter.addObserver(
+      forName: NSWorkspace.willSleepNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      MainActor.assumeIsolated {
+        handler()
+      }
+    }
+    let resignToken = workspaceCenter.addObserver(
+      forName: NSWorkspace.sessionDidResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      MainActor.assumeIsolated {
+        handler()
+      }
+    }
+    let lockToken = DistributedNotificationCenter.default().addObserver(
+      forName: Self.screenLockedNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      MainActor.assumeIsolated {
+        handler()
+      }
+    }
+    return [sleepToken, resignToken, lockToken]
+  }
+
+  /// 从工作区与分布式通知中心安全注销已注册的全部系统中断观察者令牌。
+  public func stopObserving(_ tokens: [AnyObject]) {
+    let workspaceCenter = NSWorkspace.shared.notificationCenter
+    let distributedCenter = DistributedNotificationCenter.default()
+    for token in tokens {
+      workspaceCenter.removeObserver(token)
+      distributedCenter.removeObserver(token)
+    }
   }
 }
 

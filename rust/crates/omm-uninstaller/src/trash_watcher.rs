@@ -9,14 +9,31 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use omm_domain::{
-    ArtifactCategory, AssociatedArtifact, BinaryArchitecture, CodeSignStatus, DomainError,
-    InstallSource, MacOsSafetyGuard, NotarizationStatus, SafetyGuard, SoftwareItem,
+    ArtifactCategory, AssociatedArtifact, BinaryArchitecture, CodeSignStatus, ConfidenceLevel,
+    DomainError, InstallSource, MacOsSafetyGuard, NotarizationStatus, SafetyGuard, SoftwareItem,
     TrashAppLeftoverOffer,
 };
 
 use crate::UninstallerService;
 
 const MAX_INFO_PLIST_BYTES: u64 = 1_048_576; // 单个应用 Info.plist 允许读取的最大字节上限（1 MiB）
+const GENERIC_BUNDLE_ROOT_SEGMENTS: &[&str] = &[
+    "com",
+    "org",
+    "net",
+    "io",
+    "app",
+    "dev",
+    "co",
+    "me",
+    "edu",
+    "gov",
+    "apple",
+    "google",
+    "microsoft",
+    "adobe",
+    "meta",
+]; // 禁止作为废纸篓两段式伪造 Bundle ID 顶层的泛化域名与大厂前缀集合
 
 /// 解析废纸篓应用包 `Contents/Info.plist` 后提取的应用名称与 Bundle Identifier。
 struct TrashedBundleMetadata {
@@ -56,6 +73,12 @@ pub fn inspect_trashed_app_leftovers_in_trash(
     };
 
     let metadata = read_trashed_bundle_metadata(&canonical_app)?;
+    let Some(ref bundle_id) = metadata.bundle_id else {
+        return Ok(None);
+    };
+    if !is_trustworthy_trashed_bundle_id(bundle_id) {
+        return Ok(None);
+    }
     if is_bundle_still_installed(&metadata.bundle_id, &canonical_app, installed_peers) {
         return Ok(None);
     }
@@ -468,7 +491,7 @@ fn build_synthetic_software_item(
     }
 }
 
-/// 过滤掉应用本体、受保护项、需提权项、符号链接项以及未通过安全守卫校验的候选残留路径。
+/// 过滤掉应用本体、启发式猜测项、Apple/自身前缀项、受保护项、需提权项、符号链接项以及未通过安全守卫校验的候选残留路径。
 fn filter_safe_leftovers(
     guard: &dyn SafetyGuard,
     artifacts: Vec<AssociatedArtifact>,
@@ -479,12 +502,16 @@ fn filter_safe_leftovers(
         .into_iter()
         .filter(|artifact| {
             if artifact.category == ArtifactCategory::AppBinary
+                || artifact.confidence != ConfidenceLevel::Exact
                 || artifact.is_protected
                 || artifact.requires_admin
             {
                 return false;
             }
             let path = Path::new(&artifact.path);
+            if is_protected_apple_or_self_artifact_path(path) {
+                return false;
+            }
             if path == canonical_app
                 || path == raw_app
                 || path.starts_with(canonical_app)
@@ -501,6 +528,48 @@ fn filter_safe_leftovers(
             }
         })
         .collect()
+}
+
+/// 校验废纸篓中不可信 `.app` 声明的 Bundle ID 具备足够粒度且不属于 Apple 或 OhMyMac 命名空间。
+fn is_trustworthy_trashed_bundle_id(raw_id: &str) -> bool {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 255 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "com.apple"
+        || lower.starts_with("com.apple.")
+        || lower == "dev.ohmymac"
+        || lower.starts_with("dev.ohmymac.")
+    {
+        return false;
+    }
+    let segments: Vec<&str> = lower.split('.').collect();
+    if segments.len() < 2
+        || segments.iter().any(|seg| {
+            seg.is_empty()
+                || !seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+    {
+        return false;
+    }
+    if segments.len() == 2 && GENERIC_BUNDLE_ROOT_SEGMENTS.contains(&segments[0]) {
+        return false;
+    }
+    true
+}
+
+/// 拦截路径组件中命中 `com.apple.` 或 `dev.ohmymac.` 命名空间的候选残留条目。
+fn is_protected_apple_or_self_artifact_path(path: &Path) -> bool {
+    path.components().any(|comp| {
+        let lower = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        lower == "com.apple"
+            || lower.starts_with("com.apple.")
+            || lower == "dev.ohmymac"
+            || lower.starts_with("dev.ohmymac.")
+    })
 }
 
 /// 判断给定主目录是否等同于当前进程宿主机真实 `$HOME` 目录。

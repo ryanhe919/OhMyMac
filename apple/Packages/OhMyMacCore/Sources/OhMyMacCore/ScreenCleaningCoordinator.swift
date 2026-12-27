@@ -13,6 +13,16 @@ private final class DisplayObserverTokenBox: @unchecked Sendable {
   }
 }
 
+/// 包装系统休眠与锁屏观察者令牌数组以支持析构阶段跨线程安全转交主线程注销。
+private final class LifecycleObserverTokensBox: @unchecked Sendable {
+  let tokens: [AnyObject]
+
+  /// 封装系统生命周期中断观察者令牌数组。
+  init(tokens: [AnyObject]) {
+    self.tokens = tokens
+  }
+}
+
 /// 在协调器析构、看门狗触发或紧急中断时按代际安全释放拦截器、定时器、观察者与蒙层的隔离容器。
 private final class ScreenCleaningTeardownBox: @unchecked Sendable {
   /// 保存受锁保护的活跃会话代际、定时器句柄与主线程清理回调。
@@ -22,6 +32,7 @@ private final class ScreenCleaningTeardownBox: @unchecked Sendable {
     var escapeHoldTimer: (any ScreenCleaningCancellable)?
     var watchdogTimer: (any ScreenCleaningCancellable)?
     var displayObserverCleanup: (@MainActor @Sendable () -> Void)?
+    var lifecycleObserverCleanup: (@MainActor @Sendable () -> Void)?
     var overlayHideCleanup: (@MainActor @Sendable () -> Void)?
   }
 
@@ -50,6 +61,18 @@ private final class ScreenCleaningTeardownBox: @unchecked Sendable {
     let previous = lock.withLock { () -> (@MainActor @Sendable () -> Void)? in
       let old = state.displayObserverCleanup
       state.displayObserverCleanup = cleanup
+      return old
+    }
+    if let previous {
+      ScreenCleaningCoordinator.runOnMainActor(previous)
+    }
+  }
+
+  /// 替换当前系统休眠与锁屏观察者注销回调并立即清理旧观察者。
+  func setLifecycleObserverCleanup(_ cleanup: (@MainActor @Sendable () -> Void)?) {
+    let previous = lock.withLock { () -> (@MainActor @Sendable () -> Void)? in
+      let old = state.lifecycleObserverCleanup
+      state.lifecycleObserverCleanup = cleanup
       return old
     }
     if let previous {
@@ -110,12 +133,13 @@ private final class ScreenCleaningTeardownBox: @unchecked Sendable {
     return true
   }
 
-  /// 按先释放输入锁、再取消全部定时器、最后清理显示器观察者与蒙层的顺序执行幂等清理。
+  /// 按先释放输入锁、再取消全部定时器、最后清理观察者与蒙层的顺序执行幂等清理。
   func teardownSync() {
     let drained:
       (
         timers: [any ScreenCleaningCancellable],
         displayCleanup: (@MainActor @Sendable () -> Void)?,
+        lifecycleCleanup: (@MainActor @Sendable () -> Void)?,
         overlayCleanup: (@MainActor @Sendable () -> Void)?
       ) = lock.withLock {
         let timers: [any ScreenCleaningCancellable] = [
@@ -124,20 +148,26 @@ private final class ScreenCleaningTeardownBox: @unchecked Sendable {
           state.watchdogTimer,
         ].compactMap { $0 }
         let displayCleanup = state.displayObserverCleanup
+        let lifecycleCleanup = state.lifecycleObserverCleanup
         let overlayCleanup = state.overlayHideCleanup
         state = State()
-        return (timers, displayCleanup, overlayCleanup)
+        return (timers, displayCleanup, lifecycleCleanup, overlayCleanup)
       }
 
     interceptor.stop()
     for timer in drained.timers {
       timer.cancel()
     }
-    if drained.displayCleanup != nil || drained.overlayCleanup != nil {
+    if drained.displayCleanup != nil
+      || drained.lifecycleCleanup != nil
+      || drained.overlayCleanup != nil
+    {
       let displayCleanup = drained.displayCleanup
+      let lifecycleCleanup = drained.lifecycleCleanup
       let overlayCleanup = drained.overlayCleanup
       ScreenCleaningCoordinator.runOnMainActor {
         displayCleanup?()
+        lifecycleCleanup?()
         overlayCleanup?()
       }
     }
@@ -160,6 +190,7 @@ public final class ScreenCleaningCoordinator {
 
   private let permissionProvider: any ScreenCleaningPermissionChecking
   private let displayProvider: any ScreenCleaningDisplayProviding
+  private let lifecycleObserver: any ScreenCleaningSystemLifecycleObserving
   private let scheduler: any ScreenCleaningTimerScheduling
   private let teardownBox: ScreenCleaningTeardownBox
   private weak var overlayPresenter: (any ScreenCleaningOverlayPresenting)?
@@ -168,18 +199,20 @@ public final class ScreenCleaningCoordinator {
   private var sessionStartTime: TimeInterval?
   private var escapeHoldStartTime: TimeInterval?
 
-  /// 使用可注入权限服务、输入拦截器、显示器提供器、蒙层控制器与时钟调度器初始化屏幕清洁协调器。
+  /// 使用可注入权限服务、输入拦截器、显示器提供器、蒙层控制器、时钟调度器与生命周期观察器初始化协调器。
   public init(
     permissionProvider: any ScreenCleaningPermissionChecking =
       MacOSScreenCleaningPermissionProvider(),
     interceptor: any ScreenCleaningInputInterceptor = CGEventTapInputInterceptor(),
     displayProvider: (any ScreenCleaningDisplayProviding)? = nil,
     overlayPresenter: (any ScreenCleaningOverlayPresenting)? = nil,
-    scheduler: any ScreenCleaningTimerScheduling = SystemScreenCleaningScheduler()
+    scheduler: any ScreenCleaningTimerScheduling = SystemScreenCleaningScheduler(),
+    lifecycleObserver: (any ScreenCleaningSystemLifecycleObserving)? = nil
   ) {
     let resolvedDisplayProvider = displayProvider ?? MacOSScreenCleaningDisplayProvider()
     self.permissionProvider = permissionProvider
     self.displayProvider = resolvedDisplayProvider
+    self.lifecycleObserver = lifecycleObserver ?? MacOSScreenCleaningLifecycleObserver()
     self.scheduler = scheduler
     self.teardownBox = ScreenCleaningTeardownBox(interceptor: interceptor)
     self.overlayPresenter = overlayPresenter
@@ -320,6 +353,7 @@ public final class ScreenCleaningCoordinator {
     overlayPresenter?.showOverlays(for: connectedDisplays, snapshot: snapshot)
 
     registerDisplayHotplugObserver(generation: generation)
+    registerSystemLifecycleObserver(generation: generation)
     scheduleSessionTimers(durationSecs: activeDurationSecs, generation: generation)
   }
 
@@ -348,6 +382,18 @@ public final class ScreenCleaningCoordinator {
     let provider = displayProvider
     teardownBox.setDisplayObserverCleanup {
       provider.stopObserving(tokenBox.token)
+    }
+  }
+
+  /// 注册系统休眠、锁屏与会话切出监听器，在系统锁屏前立即释放输入锁防止无法输入解锁密码。
+  private func registerSystemLifecycleObserver(generation: UInt64) {
+    let tokens = lifecycleObserver.observeSystemInterruptions { [weak self] in
+      self?.handleTapInterrupted(reason: .tapDisabledBySystem, generation: generation)
+    }
+    let tokensBox = LifecycleObserverTokensBox(tokens: tokens)
+    let observer = lifecycleObserver
+    teardownBox.setLifecycleObserverCleanup {
+      observer.stopObserving(tokensBox.tokens)
     }
   }
 

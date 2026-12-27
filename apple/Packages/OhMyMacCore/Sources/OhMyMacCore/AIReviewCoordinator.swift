@@ -8,6 +8,7 @@ import Observation
 @MainActor
 public final class AIReviewCoordinator {
   public static let maxRecentSessions = 50  // 内存中保留的最近 AI 复核历史会话上限
+  public static let minimumSafeAutoSelectionConfidence = 0.75  // 允许 AI 自动勾选安全项的最低置信度门槛
   private static let minAPIKeyLength = 8  // 保存 API Key 时校验的最小字符长度
 
   public private(set) var config: AIProviderConfig
@@ -293,11 +294,14 @@ public final class AIReviewCoordinator {
     return result
   }
 
-  /// 从给定条目 ID 列表中严格筛选仅被 AI 判定为 `safeToProceed` 的可勾选安全项集合。
+  /// 从给定条目 ID 列表中严格筛选被 AI 以高置信度判定为 `safeToProceed` 的可勾选安全项集合。
   public func safeItemIDs(among itemIDs: [String], in domain: AIReviewDomain) -> Set<String> {
     var safe: Set<String> = []
     for itemID in itemIDs {
-      if let verdict = verdict(for: itemID, in: domain), verdict.verdict.isSafeForAutoSelection {
+      if let verdict = verdict(for: itemID, in: domain),
+        verdict.verdict.isSafeForAutoSelection,
+        verdict.confidence >= Self.minimumSafeAutoSelectionConfidence
+      {
         safe.insert(itemID)
       }
     }

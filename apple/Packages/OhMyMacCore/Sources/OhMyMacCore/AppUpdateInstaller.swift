@@ -304,11 +304,6 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
     )
     try? fm.removeItem(at: mountRoot)
 
-    _ = Self.runCommand(
-      "/usr/bin/xattr",
-      arguments: ["-dr", "com.apple.quarantine", stagedAppURL.path]
-    )
-
     do {
       try validateStagedAppBundle(stagedAppURL, request: request)
     } catch let error as AppUpdateError {
@@ -317,6 +312,11 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
       }
       throw error
     }
+
+    _ = Self.runCommand(
+      "/usr/bin/xattr",
+      arguments: ["-dr", "com.apple.quarantine", stagedAppURL.path]
+    )
 
     let unavailableReason = validateTargetEligibility(targetAppURL: request.targetAppURL)
     succeeded = true
@@ -358,8 +358,13 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
       throw AppUpdateError.installPreparationFailed(L10n.tr("updater.error.mountPointMissing"))
     }
 
+    let canonicalMountRoot = mountRoot.resolvingSymlinksInPath().path
     for mountPoint in mountPoints {
       let mountURL = URL(fileURLWithPath: mountPoint, isDirectory: true)
+      let resolvedMount = mountURL.resolvingSymlinksInPath().path
+      guard canonicalMountRoot != "/", resolvedMount.hasPrefix(canonicalMountRoot + "/") else {
+        continue
+      }
       guard
         let appOnDMG = Self.findCandidateAppBundle(
           in: mountURL,
@@ -369,8 +374,12 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
         continue
       }
       let destination = stagingDir.appendingPathComponent(appOnDMG.lastPathComponent)
-      let copyResult = Self.runCommand(
-        "/usr/bin/ditto", arguments: [appOnDMG.path, destination.path])
+      let copyResult = Self.runCommandWithSizeQuota(
+        "/usr/bin/ditto",
+        arguments: [appOnDMG.path, destination.path],
+        watchDirectory: stagingDir,
+        maxBytes: Self.maxStagedAppBytes
+      )
       guard copyResult.exitCode == 0 else {
         throw AppUpdateError.installPreparationFailed(
           copyResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)

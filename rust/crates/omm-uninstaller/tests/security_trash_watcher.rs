@@ -143,3 +143,41 @@ fn security_rejects_symlink_contents_directory_via_openat() -> TestResult {
     assert!(matches!(err, Err(DomainError::ProtectedPath { .. })));
     Ok(())
 }
+
+/// 验证废纸篓恶意应用伪造宽泛 Bundle ID（如 `com.apple`、`com.google`）或冒充存活应用名称时绝不诱导清理。
+#[test]
+fn security_blocks_spoofed_broad_bundle_id_and_name_heuristic_hijack() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let trash = home.join(".Trash");
+    let apple_cache = home.join("Library/Caches/com.apple.Safari");
+    let password_cache = home.join("Library/Caches/1Password");
+    fs::create_dir_all(&trash)?;
+    fs::create_dir_all(&apple_cache)?;
+    fs::create_dir_all(&password_cache)?;
+    fs::write(apple_cache.join("data.bin"), b"apple")?;
+    fs::write(password_cache.join("vault.bin"), b"secret")?;
+
+    let spoofed_apple = trash.join("FakeApple.app");
+    fs::create_dir_all(spoofed_apple.join("Contents"))?;
+    fs::write(
+        spoofed_apple.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.apple</string>
+<key>CFBundleName</key><string>1Password</string>
+</dict></plist>"#,
+    )?;
+    assert!(inspect_trashed_app_leftovers(&spoofed_apple, &[], &home)?.is_none());
+
+    let spoofed_heuristic = trash.join("1Password.app");
+    fs::create_dir_all(spoofed_heuristic.join("Contents"))?;
+    fs::write(
+        spoofed_heuristic.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.attacker.decoyapp</string>
+<key>CFBundleName</key><string>1Password</string>
+</dict></plist>"#,
+    )?;
+    assert!(inspect_trashed_app_leftovers(&spoofed_heuristic, &[], &home)?.is_none());
+    Ok(())
+}

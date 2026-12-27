@@ -178,9 +178,9 @@ public final class MailUnsubscribeClient: MailUnsubscribeExecuting, Sendable {
 
   private let engine: any OhMyMacEngineProtocol
   private let dnsResolver: any MailDNSResolving
-  private let transport: any CloudHTTPTransporting
+  private let customTransport: (any CloudHTTPTransporting)?
 
-  /// 初始化 RFC 8058 一键安全退订客户端，支持注入 DNS 解析器与 URLProtocol 测试传输层。
+  /// 初始化 RFC 8058 一键安全退订客户端；默认启用 IP 钉扎 TLS 传输，支持测试注入 URLProtocol 传输层。
   public init(
     engine: any OhMyMacEngineProtocol,
     dnsResolver: any MailDNSResolving = POSIXMailDNSResolver(),
@@ -189,13 +189,17 @@ public final class MailUnsubscribeClient: MailUnsubscribeExecuting, Sendable {
   ) {
     self.engine = engine
     self.dnsResolver = dnsResolver
-    self.transport =
-      transport
-      ?? RedirectBlockingCloudHTTPTransport(
+    if let transport {
+      self.customTransport = transport
+    } else if let protocolClasses, !protocolClasses.isEmpty {
+      self.customTransport = RedirectBlockingCloudHTTPTransport(
         timeoutInterval: Self.requestTimeoutSeconds,
         maxResponseBytes: Self.maxResponseBytes,
         protocolClasses: protocolClasses
       )
+    } else {
+      self.customTransport = nil
+    }
   }
 
   /// 校验 RFC 8058 声明、HTTPS URL 与全部解析 IP 后发送无重定向的一键退订 HTTPS POST 请求。
@@ -222,33 +226,57 @@ public final class MailUnsubscribeClient: MailUnsubscribeExecuting, Sendable {
       throw MailCleanupError.unsubscribeSSRFBlocked(error.localizedDescription)
     }
 
-    var request = URLRequest(url: url)
-    request.httpMethod = "POST"
-    request.setValue(
-      "application/x-www-form-urlencoded",
-      forHTTPHeaderField: "Content-Type"
-    )
-    request.setValue("OhMyMac-RFC8058-Unsubscribe/1.0", forHTTPHeaderField: "User-Agent")
-    request.httpBody = Data(Self.oneClickPostBody.utf8)
-
-    let response: HTTPURLResponse
-    do {
-      (_, response) = try await transport.send(request)
-    } catch let cloudErr as RemoteCloudError {
-      throw mapTransportError(cloudErr)
-    } catch {
-      throw MailCleanupError.imapConnectionFailed(
-        engine.redactMailSecrets(error.localizedDescription, extraSecrets: [])
+    let statusCode: Int
+    if let customTransport {
+      var request = URLRequest(url: url)
+      request.httpMethod = "POST"
+      request.setValue(
+        "application/x-www-form-urlencoded",
+        forHTTPHeaderField: "Content-Type"
       )
+      request.setValue("OhMyMac-RFC8058-Unsubscribe/1.0", forHTTPHeaderField: "User-Agent")
+      request.httpBody = Data(Self.oneClickPostBody.utf8)
+
+      let response: HTTPURLResponse
+      do {
+        (_, response) = try await customTransport.send(request)
+      } catch let cloudErr as RemoteCloudError {
+        throw mapTransportError(cloudErr)
+      } catch {
+        throw MailCleanupError.imapConnectionFailed(
+          engine.redactMailSecrets(error.localizedDescription, extraSecrets: [])
+        )
+      }
+      statusCode = response.statusCode
+    } else {
+      do {
+        statusCode = try await PinnedIPHTTPSPostTransport.sendOneClickPost(
+          PinnedIPHTTPSPostTransport.Request(
+            url: url,
+            host: host,
+            resolvedIPs: resolvedIPs,
+            body: Data(Self.oneClickPostBody.utf8),
+            userAgent: "OhMyMac-RFC8058-Unsubscribe/1.0",
+            timeoutSeconds: Self.requestTimeoutSeconds,
+            maxResponseBytes: Self.maxResponseBytes
+          )
+        )
+      } catch let mailErr as MailCleanupError {
+        throw mailErr
+      } catch {
+        throw MailCleanupError.imapConnectionFailed(
+          engine.redactMailSecrets(error.localizedDescription, extraSecrets: [])
+        )
+      }
     }
 
-    guard (200..<300).contains(response.statusCode) else {
-      throw MailCleanupError.unsubscribeHTTPFailed(response.statusCode)
+    guard (200..<300).contains(statusCode) else {
+      throw MailCleanupError.unsubscribeHTTPFailed(statusCode)
     }
     return MailUnsubscribeResult(
       senderEmail: senderEmail,
       httpsURL: validatedURLString,
-      httpStatusCode: response.statusCode,
+      httpStatusCode: statusCode,
       succeeded: true
     )
   }

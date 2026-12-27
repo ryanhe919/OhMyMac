@@ -244,7 +244,7 @@ public final class CleanupStore {
     }
   }
 
-  /// 依据 AI 判定为安全的条目集合在遵循本地保护与主副本锁定规则的前提下补充勾选。
+  /// 依据 AI 判定为安全的条目集合在遵循本地保护、主副本锁定与不可逆 CLI 守卫的前提下补充勾选。
   @discardableResult
   public func applyAISafeSelection(safeIDs: Set<String>) -> Int {
     selectionGuardNotice = nil
@@ -254,7 +254,7 @@ public final class CleanupStore {
       && item.risk != .protected
       && !item.isGroupPrimary
       && item.isSelectable
-      && !item.action.isDestructiveSystemAction
+      && !item.action.isIrreversibleCLI
     {
       if !selectedIDs.contains(item.id) && canSelect(item) {
         selectedIDs.insert(item.id)

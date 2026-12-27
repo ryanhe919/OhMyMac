@@ -67,7 +67,7 @@ sign_nested_binaries() {
     sign_single_binary "$helper_bin" "$identity" "dev.ohmymac.app.helper" "$HELPER_ENTITLEMENTS_PATH"
   fi
   if [[ -f "$omm_bin" ]]; then
-    sign_single_binary "$omm_bin" "$identity"
+    sign_single_binary "$omm_bin" "$identity" "dev.ohmymac.app.cli"
   fi
   if [[ -d "$frameworks_dir" ]]; then
     local nested_item
@@ -81,6 +81,7 @@ sign_nested_binaries() {
 sign_app_bundle() {
   local app_path="$1"
   local helper_bin="$app_path/Contents/Library/HelperTools/OhMyMacPrivilegedHelper"
+  local omm_bin="$app_path/Contents/Helpers/omm"
   local identity="-"
 
   if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
@@ -96,6 +97,9 @@ sign_app_bundle() {
   if [[ -f "$helper_bin" ]]; then
     codesign --verify --strict --verbose=2 "$helper_bin"
   fi
+  if [[ -f "$omm_bin" ]]; then
+    codesign --verify --strict --verbose=2 "$omm_bin"
+  fi
   codesign --verify --strict --verbose=2 "$app_path"
 }
 
@@ -107,15 +111,78 @@ notarize_and_staple_dmg() {
     codesign --force --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$dmg_path"
   fi
   if [[ -n "${DEVELOPER_ID_APPLICATION:-}" \
+    && -n "${APPLE_NOTARY_KEY_PATH:-}" \
+    && -n "${APPLE_NOTARY_KEY_ID:-}" \
+    && -n "${APPLE_NOTARY_ISSUER_ID:-}" ]]; then
+    echo "==> Submitting DMG for Apple Notarization via App Store Connect API Key..."
+    xcrun notarytool submit "$dmg_path" \
+      --key "$APPLE_NOTARY_KEY_PATH" \
+      --key-id "$APPLE_NOTARY_KEY_ID" \
+      --issuer "$APPLE_NOTARY_ISSUER_ID" \
+      --wait
+    xcrun stapler staple "$dmg_path"
+  elif [[ -n "${DEVELOPER_ID_APPLICATION:-}" \
     && -n "${APPLE_ID:-}" \
     && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" \
     && -n "${APPLE_TEAM_ID:-}" ]]; then
-    echo "==> Submitting DMG for Apple Notarization..."
-    xcrun notarytool submit "$dmg_path" \
-      --apple-id "$APPLE_ID" \
-      --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-      --team-id "$APPLE_TEAM_ID" \
-      --wait
+    echo "==> Submitting DMG for Apple Notarization via temporary keychain profile..."
+    local notary_dir
+    notary_dir="$(mktemp -d)"
+    chmod 0700 "$notary_dir"
+    local notary_kc="$notary_dir/notary.keychain-db"
+    local notary_kc_pass
+    notary_kc_pass="$(uuidgen)"
+    local notary_profile="ohmymac-notary-$$"
+    (
+      trap 'security delete-keychain "$notary_kc" >/dev/null 2>&1 || true; rm -rf "$notary_dir"' EXIT
+      security create-keychain -p "$notary_kc_pass" "$notary_kc"
+      security unlock-keychain -p "$notary_kc_pass" "$notary_kc"
+      python3 - "$notary_profile" "$notary_kc" <<'PY'
+import os, pty, select, subprocess, sys, time
+
+profile, keychain = sys.argv[1], sys.argv[2]
+password = os.environ["APPLE_APP_SPECIFIC_PASSWORD"] + "\n"
+master_fd, slave_fd = pty.openpty()
+proc = subprocess.Popen(
+    [
+        "xcrun", "notarytool", "store-credentials", profile,
+        "--apple-id", os.environ["APPLE_ID"],
+        "--team-id", os.environ["APPLE_TEAM_ID"],
+        "--keychain", keychain,
+        "--no-validate",
+    ],
+    stdin=slave_fd,
+    stdout=slave_fd,
+    stderr=slave_fd,
+    close_fds=True,
+)
+os.close(slave_fd)
+sent = False
+deadline = time.monotonic() + 30.0
+buf = b""
+while proc.poll() is None and time.monotonic() < deadline:
+    rlist, _, _ = select.select([master_fd], [], [], 0.2)
+    if rlist:
+        try:
+            chunk = os.read(master_fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not sent and b"password" in buf.lower():
+            os.write(master_fd, password.encode("utf-8"))
+            sent = True
+os.close(master_fd)
+rc = proc.wait(timeout=10)
+if rc != 0:
+    sys.exit(rc)
+PY
+      xcrun notarytool submit "$dmg_path" \
+        --keychain-profile "$notary_profile" \
+        --keychain "$notary_kc" \
+        --wait
+    )
     xcrun stapler staple "$dmg_path"
   else
     echo "==> Skipping Apple Notarization (optional credentials not configured)."
@@ -132,7 +199,7 @@ build_release_app() {
   if [[ "$skip_rust_build" -eq 0 ]]; then
     echo "==> [1/6] Building Rust core and omm CLI in release mode..."
     OHMYMAC_RELEASE_VERSION="$version" "$ROOT_DIR/scripts/build-rust-core.sh" --release
-    (cd "$ROOT_DIR/rust" && cargo build --release -p omm-cli --target aarch64-apple-darwin)
+    (cd "$ROOT_DIR/rust" && cargo build --locked --release -p omm-cli --target aarch64-apple-darwin)
   else
     echo "==> [1/6] Reusing pre-built Rust XCFramework..."
   fi
@@ -180,6 +247,7 @@ verify_app_bundle() {
     echo "ERROR: Embedded version ($embedded_version) != expected ($expected_version)" >&2
     exit 1
   fi
+  "$ROOT_DIR/scripts/verify-app-bundle.sh" "$app_path"
   echo "    Verified Info.plist: v${embedded_version} (build ${embedded_build}), repo=${embedded_repo}"
 }
 

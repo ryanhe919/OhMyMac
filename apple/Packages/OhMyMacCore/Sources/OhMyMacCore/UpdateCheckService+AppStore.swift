@@ -180,8 +180,12 @@ extension UpdateCheckService {
     ]
     guard let url = components?.url else { return [] }
     do {
-      let (data, response) = try await session.data(from: url)
-      guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+      let (data, http) = try await UpdaterNetworkGuard.fetchBoundedData(
+        session: session,
+        request: URLRequest(url: url),
+        maxBytes: UpdaterNetworkGuard.defaultMetadataMaxBytes
+      )
+      guard (200..<300).contains(http.statusCode) else {
         return []
       }
       return try JSONDecoder().decode(ITunesLookupResponse.self, from: data).results

@@ -23,7 +23,7 @@ const LSOF_POLL_INTERVAL_MS: u64 = 25; // 占用进程检测响应取消与超�
 #[cfg(target_os = "macos")]
 const MAX_LSOF_STDOUT_BYTES: u64 = 262_144; // 占用进程检测标准输出最大读取字节上限 (256 KiB)
 #[cfg(target_os = "macos")]
-const LSOF_CANDIDATE_PATHS: &[&str] = &["/usr/sbin/lsof", "lsof"]; // macOS 占用进程检测可执行候选路径列表
+const LSOF_BINARY_PATH: &str = "/usr/sbin/lsof"; // macOS 内置占用进程检测工具固定绝对路径
 
 /// 持有待回收 `lsof` 子进程并在作用域提前退出时确保终止并回收僵尸进程的 RAII 守卫。
 #[cfg(target_os = "macos")]
@@ -63,7 +63,10 @@ pub(crate) fn detect_occupying_processes(
 /// 以参数化方式调用 `lsof`、带 256 KiB 输出截断与 25ms 取消轮询并在退出时自动回收子进程。
 #[cfg(target_os = "macos")]
 fn run_bounded_lsof(path: &Path, is_directory: bool, cancel_flag: &AtomicBool) -> Vec<String> {
-    let mut cmd = Command::new(resolve_lsof_binary());
+    let Some(lsof_bin) = resolve_lsof_binary() else {
+        return Vec::new();
+    };
+    let mut cmd = Command::new(lsof_bin);
     cmd.args(["-n", "-P", "-F", "pcn"]);
     if is_directory {
         cmd.arg("+D").arg(path);
@@ -119,15 +122,12 @@ fn read_capped_stdout(pipe: Option<std::process::ChildStdout>) -> Vec<u8> {
     buf
 }
 
-/// 定位当前 macOS 宿主环境中可用的 `lsof` 可执行文件路径。
+/// 仅定位固定系统绝对路径 `/usr/sbin/lsof`，绝不回退至可变 `$PATH` 搜索。
 #[cfg(target_os = "macos")]
-fn resolve_lsof_binary() -> &'static str {
-    for candidate in LSOF_CANDIDATE_PATHS {
-        if Path::new(candidate).is_file() {
-            return candidate;
-        }
-    }
-    "lsof"
+fn resolve_lsof_binary() -> Option<&'static str> {
+    Path::new(LSOF_BINARY_PATH)
+        .is_file()
+        .then_some(LSOF_BINARY_PATH)
 }
 
 /// 解析 `lsof -F pcn` 机器可读输出并生成去重且排除自身进程的占用进程摘要列表。
