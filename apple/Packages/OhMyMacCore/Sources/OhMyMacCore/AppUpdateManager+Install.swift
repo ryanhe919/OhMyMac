@@ -1,5 +1,6 @@
 // 承载应用更新管理器的下载解包流水线、就绪提醒、自动关闭替换重启及重启后结果对账逻辑。
 
+import AppKit
 import Foundation
 
 extension AppUpdateManager {
@@ -79,8 +80,84 @@ extension AppUpdateManager {
     if terminationYieldDuration > .zero {
       try? await Task.sleep(for: terminationYieldDuration)
     }
-    terminateApplication()
+    NotificationCenter.default.post(name: Self.willTerminateForUpdateNotification, object: nil)
+    Self.dismissBlockingModalsAndSheets()
+    if let customTerminate = terminateApplication {
+      customTerminate()
+    } else {
+      Self.terminateCurrentApplicationForUpdate { [weak self] in
+        self?.recoverFromAbortedTermination()
+      }
+    }
     return true
+  }
+
+  /// 结束当前应用所有活跃模态会话与窗口挂载表单，确保系统退出流程不会被模态表单拦截。
+  @MainActor
+  public static func dismissBlockingModalsAndSheets(in app: NSApplication? = nil) {
+    guard let app = app ?? NSApp else { return }
+    if app.modalWindow != nil {
+      app.abortModal()
+    }
+    for _ in 0..<8 {
+      var dismissedAny = false
+      for window in app.windows where dismissAttachedSheets(for: window) {
+        dismissedAny = true
+      }
+      if !dismissedAny {
+        break
+      }
+    }
+  }
+
+  /// 关闭所有阻塞退出的模态表单并请求应用退出，若被异步转场暂时阻断则执行有界重试并在彻底失败时回调恢复。
+  @MainActor
+  static func terminateCurrentApplicationForUpdate(
+    in app: NSApplication? = nil,
+    onAborted: (@MainActor @Sendable () -> Void)? = nil
+  ) {
+    guard let app = app ?? NSApp else {
+      onAborted?()
+      return
+    }
+    NotificationCenter.default.post(name: willTerminateForUpdateNotification, object: nil)
+    dismissBlockingModalsAndSheets(in: app)
+    app.terminate(nil)
+    Task { @MainActor in
+      for _ in 0..<8 {
+        try? await Task.sleep(for: .milliseconds(100))
+        NotificationCenter.default.post(name: willTerminateForUpdateNotification, object: nil)
+        dismissBlockingModalsAndSheets(in: app)
+        app.terminate(nil)
+      }
+      onAborted?()
+    }
+  }
+
+  /// 当应用退出被系统意外中断且有界重试均未生效时，退出安装锁定态并提示用户重试或手动安装。
+  @MainActor
+  func recoverFromAbortedTermination() {
+    guard isInstalling else { return }
+    clearPendingInstall()
+    status = .failed(message: L10n.tr("updater.error.terminateBlocked"))
+    isUpdateBannerVisible = true
+  }
+
+  /// 结束单个窗口上挂载的全部表单并返回本次是否实际关闭了任一表单。
+  @MainActor
+  private static func dismissAttachedSheets(for window: NSWindow) -> Bool {
+    var dismissedAny = false
+    for sheet in window.sheets.reversed() {
+      window.endSheet(sheet, returnCode: .cancel)
+      sheet.orderOut(nil)
+      dismissedAny = true
+    }
+    if let sheet = window.attachedSheet {
+      window.endSheet(sheet, returnCode: .cancel)
+      sheet.orderOut(nil)
+      dismissedAny = true
+    }
+    return dismissedAny
   }
 
   /// 在应用启动后核对上次重启更新记录，清理残留缓存并派发升级成功或回滚失败反馈。

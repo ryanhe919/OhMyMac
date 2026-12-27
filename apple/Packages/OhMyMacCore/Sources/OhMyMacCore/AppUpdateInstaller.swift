@@ -98,7 +98,9 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
       MSG="$1"
       printf '%s\\n' "$MSG" > "$ERROR_LOG" 2>/dev/null || true
       if [ "$RELAUNCH_ENABLED" = "1" ] && [ -d "$TARGET_APP" ]; then
-        /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || /usr/bin/open "$TARGET_APP" >/dev/null 2>&1 || true
+        if ! /bin/kill -0 "$OLD_PID" 2>/dev/null; then
+          /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || /usr/bin/open "$TARGET_APP" >/dev/null 2>&1 || true
+        fi
       fi
       exit 1
     }
@@ -245,9 +247,8 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
     )
     try writeExclusiveExecutableScript(at: scriptURL)
 
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/bin/sh")
-    process.arguments = [
+    let arguments = [
+      "/bin/sh",
       scriptURL.path,
       String(request.currentPID),
       request.prepared.stagedAppURL.path,
@@ -258,15 +259,76 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
       scriptURL.path,
       request.relaunchAfterInstall ? "1" : "0",
     ]
-    process.standardInput = FileHandle.nullDevice
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
-
     do {
-      try process.run()
+      try Self.spawnDetachedShell(arguments: arguments)
     } catch {
       try? fm.removeItem(at: scriptURL)
-      throw AppUpdateError.installLaunchFailed(error.localizedDescription)
+      throw error
+    }
+  }
+
+  /// 以独立 POSIX 会话与默认关闭继承描述符标志启动脱离主进程的更新辅助脚本进程。
+  private static func spawnDetachedShell(arguments: [String]) throws {
+    var attr: posix_spawnattr_t?
+    guard Darwin.posix_spawnattr_init(&attr) == 0 else {
+      throw AppUpdateError.installLaunchFailed(String(cString: strerror(errno)))
+    }
+    defer { Darwin.posix_spawnattr_destroy(&attr) }
+
+    let flags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
+    guard Darwin.posix_spawnattr_setflags(&attr, flags) == 0 else {
+      throw AppUpdateError.installLaunchFailed(String(cString: strerror(errno)))
+    }
+
+    var fileActions: posix_spawn_file_actions_t?
+    guard Darwin.posix_spawn_file_actions_init(&fileActions) == 0 else {
+      throw AppUpdateError.installLaunchFailed(String(cString: strerror(errno)))
+    }
+    defer { Darwin.posix_spawn_file_actions_destroy(&fileActions) }
+
+    _ = Darwin.posix_spawn_file_actions_addopen(
+      &fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+    _ = Darwin.posix_spawn_file_actions_addopen(
+      &fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+    _ = Darwin.posix_spawn_file_actions_addopen(
+      &fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+
+    var cArgs: [UnsafeMutablePointer<CChar>?] = arguments.map { Darwin.strdup($0) } + [nil]
+    defer { freeCStringArray(cArgs) }
+
+    var cEnv: [UnsafeMutablePointer<CChar>?] =
+      buildSanitizedEnvironment().map { Darwin.strdup($0) }
+      + [nil]
+    defer { freeCStringArray(cEnv) }
+
+    var childPID: pid_t = 0
+    let spawnResult = Darwin.posix_spawn(&childPID, "/bin/sh", &fileActions, &attr, &cArgs, &cEnv)
+    guard spawnResult == 0, childPID > 0 else {
+      throw AppUpdateError.installLaunchFailed(String(cString: strerror(spawnResult)))
+    }
+    let spawnedPID = childPID
+    DispatchQueue.global(qos: .utility).async {
+      var exitStatus: Int32 = 0
+      _ = Darwin.waitpid(spawnedPID, &exitStatus, 0)
+    }
+  }
+
+  /// 构造供独立更新替换脚本使用的最小安全环境变量集合。
+  private static func buildSanitizedEnvironment() -> [String] {
+    let sourceEnv = ProcessInfo.processInfo.environment
+    var env = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
+    for key in ["HOME", "TMPDIR", "USER", "LOGNAME"] {
+      if let value = sourceEnv[key], !value.isEmpty {
+        env.append("\(key)=\(value)")
+      }
+    }
+    return env
+  }
+
+  /// 释放调用 `strdup` 分配的以空指针结尾的 C 字符串数组内存。
+  private static func freeCStringArray(_ array: [UnsafeMutablePointer<CChar>?]) {
+    for ptr in array where ptr != nil {
+      Darwin.free(ptr)
     }
   }
 

@@ -166,6 +166,7 @@
 "updater.error.integrityFailed" = "Update bundle integrity check failed: %@";
 "updater.error.unsupportedLocation" = "Automatic replacement is unavailable here: %@";
 "updater.error.installLaunchFailed" = "Failed to launch update helper: %@";
+"updater.error.terminateBlocked" = "OhMyMac could not quit automatically to finish updating. Close any open dialogs and retry, or open the DMG to replace manually.";
 "updater.error.invalidPid" = "Invalid current process identifier";
 "updater.error.mountPointMissing" = "Unable to resolve disk image mount point";
 "updater.error.appNotFoundInDmg" = "OhMyMac.app was not found inside the disk image";

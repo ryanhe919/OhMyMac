@@ -166,6 +166,7 @@
 "updater.error.integrityFailed" = "更新包安全校验未通过：%@";
 "updater.error.unsupportedLocation" = "当前位置不支持自动替换：%@";
 "updater.error.installLaunchFailed" = "启动自动替换进程失败：%@";
+"updater.error.terminateBlocked" = "应用未能自动退出以完成更新，请关闭其他弹窗后重试，或点击「打开安装包」手动替换。";
 "updater.error.invalidPid" = "无法识别当前应用进程标识";
 "updater.error.mountPointMissing" = "无法解析磁盘映像挂载点";
 "updater.error.appNotFoundInDmg" = "磁盘映像中未找到 OhMyMac.app";
