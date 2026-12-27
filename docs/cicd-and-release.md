@@ -80,9 +80,11 @@ git push origin v0.2.0
 3. **打包与校验**：运行 `scripts/package-dmg.sh` 生成 `OhMyMac-<version>-arm64.dmg` 与 `.sha256`。
 4. **发布 GitHub Release**：自动生成 Release Notes 并上传资产；预发布版本自动标记 Pre-release。
 
-### 可选：Apple Developer ID 签名与公证（Notarization）
+### 可选：Apple 代码签名（Developer ID / Apple Development）与公证
 
-未配置证书 Secret 时自动采用 Ad-hoc 签名；配置 `MACOS_CERTIFICATE_P12`、`MACOS_CERTIFICATE_PASSWORD`、`DEVELOPER_ID_APPLICATION`（以及可选的 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`）后自动启用正式签名与公证。
+- **Developer ID 正式签名与公证（推荐）**：配置 `MACOS_CERTIFICATE_P12`、`MACOS_CERTIFICATE_PASSWORD`、`DEVELOPER_ID_APPLICATION`（以及可选的 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`）后，自动启用 Developer ID 签名与公证。
+- **稳定 Apple Development 签名（保留跨版本 TCC / 钥匙串授权）**：配置 `MACOS_SIGNING_IDENTITY`（证书 SHA-1 指纹或完整名称；云端 Runner 需同时配置 `MACOS_CERTIFICATE_P12` 与 `MACOS_CERTIFICATE_PASSWORD`，自托管 macOS Runner 可直接使用本机已解锁钥匙串中的对应证书）。该模式下自动跳过 Apple 公证，并由自更新器按 Apple 信任根 + 同 Team ID + SHA-256 严格核验后续升级包。
+- **Ad-hoc 回退**：未配置任何签名身份时自动回退为 Ad-hoc 签名；若已配置签名身份但证书不可用，发版流水线将故障关闭（不会静默降级为 Ad-hoc 破坏已授权状态）。
 
 ---
 

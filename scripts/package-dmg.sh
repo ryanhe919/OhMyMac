@@ -34,7 +34,29 @@ validate_semver() {
   fi
 }
 
-# 按 Developer ID 或 Ad-hoc 模式对单个内嵌二进制执行代码签名
+# 解析当前构建使用的代码签名身份（优先 Developer ID，其次 Apple Development，默认 Ad-hoc）
+resolve_signing_identity() {
+  if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
+    printf '%s' "$DEVELOPER_ID_APPLICATION"
+  elif [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
+    printf '%s' "$MACOS_SIGNING_IDENTITY"
+  else
+    printf '%s' "-"
+  fi
+}
+
+# 判断当前签名配置是否属于可提交 Apple 公证的 Developer ID Application 身份
+is_developer_id_signing() {
+  if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
+    return 0
+  fi
+  if [[ "${MACOS_SIGNING_IDENTITY:-}" == "Developer ID Application:"* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# 按 Developer ID、Apple Development 或 Ad-hoc 模式对单个内嵌二进制执行代码签名
 sign_single_binary() {
   local target_path="$1"
   local identity="$2"
@@ -44,6 +66,9 @@ sign_single_binary() {
 
   if [[ "$identity" != "-" ]]; then
     args+=(--options runtime --timestamp)
+    if [[ -n "${CODESIGN_KEYCHAIN:-}" ]]; then
+      args+=(--keychain "$CODESIGN_KEYCHAIN")
+    fi
   fi
   if [[ -n "$identifier" ]]; then
     args+=(--identifier "$identifier")
@@ -82,13 +107,15 @@ sign_app_bundle() {
   local app_path="$1"
   local helper_bin="$app_path/Contents/Library/HelperTools/OhMyMacPrivilegedHelper"
   local omm_bin="$app_path/Contents/Helpers/omm"
-  local identity="-"
+  local identity
+  identity="$(resolve_signing_identity)"
 
-  if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
-    identity="$DEVELOPER_ID_APPLICATION"
+  if [[ "$identity" == "-" ]]; then
+    echo "==> Signing OhMyMac.app inside-out with Ad-hoc signature"
+  elif is_developer_id_signing; then
     echo "==> Signing OhMyMac.app inside-out with Developer ID: $identity"
   else
-    echo "==> Signing OhMyMac.app inside-out with Ad-hoc signature"
+    echo "==> Signing OhMyMac.app inside-out with Apple Development identity"
   fi
 
   sign_nested_binaries "$app_path" "$identity"
@@ -103,15 +130,29 @@ sign_app_bundle() {
   codesign --verify --strict --verbose=2 "$app_path"
 }
 
-# 对 DMG 安装包执行可选的 Developer ID 签名与 Apple 公证装订
+# 对 DMG 安装包执行可选代码签名及 Developer ID 专属 Apple 公证装订
 notarize_and_staple_dmg() {
   local dmg_path="$1"
-  if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
-    echo "==> Signing DMG with Developer ID..."
-    codesign --force --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$dmg_path"
+  local identity
+  identity="$(resolve_signing_identity)"
+
+  if [[ "$identity" != "-" ]]; then
+    echo "==> Signing DMG with configured Apple certificate..."
+    local dmg_sign_args=(--force --timestamp)
+    if [[ -n "${CODESIGN_KEYCHAIN:-}" ]]; then
+      dmg_sign_args+=(--keychain "$CODESIGN_KEYCHAIN")
+    fi
+    dmg_sign_args+=(--sign "$identity" "$dmg_path")
+    codesign "${dmg_sign_args[@]}"
+    codesign --verify --strict "$dmg_path"
   fi
-  if [[ -n "${DEVELOPER_ID_APPLICATION:-}" \
-    && -n "${APPLE_NOTARY_KEY_PATH:-}" \
+
+  if ! is_developer_id_signing; then
+    echo "==> Skipping Apple Notarization (requires Developer ID Application certificate)."
+    return 0
+  fi
+
+  if [[ -n "${APPLE_NOTARY_KEY_PATH:-}" \
     && -n "${APPLE_NOTARY_KEY_ID:-}" \
     && -n "${APPLE_NOTARY_ISSUER_ID:-}" ]]; then
     echo "==> Submitting DMG for Apple Notarization via App Store Connect API Key..."
@@ -121,8 +162,7 @@ notarize_and_staple_dmg() {
       --issuer "$APPLE_NOTARY_ISSUER_ID" \
       --wait
     xcrun stapler staple "$dmg_path"
-  elif [[ -n "${DEVELOPER_ID_APPLICATION:-}" \
-    && -n "${APPLE_ID:-}" \
+  elif [[ -n "${APPLE_ID:-}" \
     && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" \
     && -n "${APPLE_TEAM_ID:-}" ]]; then
     echo "==> Submitting DMG for Apple Notarization via temporary keychain profile..."

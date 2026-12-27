@@ -284,4 +284,84 @@ extension CoreSecurityTests {
       try MacOSAppUpdateInstaller.validateNoEscapingSymlinks(inside: appRoot)
     }
   }
+
+  /// 验证自更新代码签名策略对 Developer ID、Apple Development、Ad-hoc 与畸形 Team ID 的分级约束及内联 `-R =...` 校验。
+  @Test(
+    "MacOSAppUpdateInstaller enforces Developer ID vs Apple Development signature requirements and inline codesign -R"
+  )
+  func selfUpdateCodeSigningPolicyAndInlineRequirementVerification() throws {
+    let devIDSummary = MacOSAppUpdateInstaller.SignatureSummary(
+      isSigned: true,
+      hasAppleGenericAnchor: true,
+      hasDeveloperIDAnchor: true,
+      teamID: "K6GAQ4B4FH"
+    )
+    let devIDReq = try #require(
+      MacOSAppUpdateInstaller.buildUpdateVerificationRequirement(for: devIDSummary)
+    )
+    #expect(devIDReq.contains("certificate leaf[subject.OU] = \"K6GAQ4B4FH\""))
+    #expect(devIDReq.contains("1.2.840.113635.100.6.2.6"))
+
+    let appleDevSummary = MacOSAppUpdateInstaller.SignatureSummary(
+      isSigned: true,
+      hasAppleGenericAnchor: true,
+      hasDeveloperIDAnchor: false,
+      teamID: "K6GAQ4B4FH"
+    )
+    let appleDevReq = try #require(
+      MacOSAppUpdateInstaller.buildUpdateVerificationRequirement(for: appleDevSummary)
+    )
+    #expect(appleDevReq == "anchor apple generic and certificate leaf[subject.OU] = \"K6GAQ4B4FH\"")
+
+    let adHocSummary = MacOSAppUpdateInstaller.SignatureSummary(
+      isSigned: true,
+      hasAppleGenericAnchor: false,
+      hasDeveloperIDAnchor: false,
+      teamID: nil
+    )
+    #expect(MacOSAppUpdateInstaller.buildUpdateVerificationRequirement(for: adHocSummary) == nil)
+
+    let injectedTeamSummary = MacOSAppUpdateInstaller.SignatureSummary(
+      isSigned: true,
+      hasAppleGenericAnchor: true,
+      hasDeveloperIDAnchor: false,
+      teamID: "K6GA\" or true"
+    )
+    #expect(
+      MacOSAppUpdateInstaller.buildUpdateVerificationRequirement(for: injectedTeamSummary) == nil
+    )
+
+    let sandbox = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+      .appendingPathComponent("omm-sec-req-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: sandbox) }
+
+    let adHocApp = sandbox.appendingPathComponent("AdHoc.app", isDirectory: true)
+    try AppUpdateTests.createSignedTestApp(
+      at: adHocApp,
+      bundleID: "dev.ohmymac.app",
+      version: "1.0.0",
+      marker: "adhoc"
+    )
+    let inspected = MacOSAppUpdateInstaller.inspectCodeSignature(at: adHocApp)
+    #expect(inspected.isSigned)
+    #expect(!inspected.hasAppleGenericAnchor)
+    #expect(!inspected.hasDeveloperIDAnchor)
+    #expect(inspected.teamID == nil)
+
+    do {
+      try MacOSAppUpdateInstaller.verifyCodesignTarget(
+        adHocApp,
+        requirement: "anchor apple generic"
+      )
+      Issue.record("Expected Ad-hoc app to fail anchor apple generic requirement")
+    } catch let error as AppUpdateError {
+      if case .installIntegrityFailed(let detail) = error {
+        #expect(!detail.contains("No such file or directory"))
+        #expect(detail.localizedCaseInsensitiveContains("failed to satisfy"))
+      } else {
+        Issue.record("Unexpected AppUpdateError variant: \(error)")
+      }
+    }
+  }
 }
