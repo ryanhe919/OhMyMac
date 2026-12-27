@@ -287,16 +287,26 @@ public final class MailIMAPClient: Sendable {
     return collected
   }
 
-  /// 循环消费每条 `UID FETCH` 响应中的全部 `{len}` 字面量（兼容 BODYSTRUCTURE 与邮件头任意顺序）。
+  /// 循环消费每条 `UID FETCH` 响应中的全部 `{len}` 字面量（带总行数与总字面量字节上限保护）。
   private func readFetchResponses(
     session: any MailIMAPWireSession,
     tag: String,
     mailbox: String,
     secrets: [String]
   ) async throws -> [[String: Any]] {
+    let maxBatchLines = 10_000
+    let maxBatchLiteralBytes = 16 * 1024 * 1024
     var results: [[String: Any]] = []
+    var lineCount = 0
+    var totalBatchLiteralBytes = 0
     while true {
       let line = try await session.readLine()
+      lineCount += 1
+      guard lineCount <= maxBatchLines else {
+        throw MailCleanupError.imapProtocolError(
+          "IMAP FETCH response exceeded maximum untagged line limit."
+        )
+      }
       if line.hasPrefix("\(tag) ") {
         if !line.hasPrefix("\(tag) OK") {
           throw MailCleanupError.imapProtocolError(
@@ -306,10 +316,12 @@ public final class MailIMAPClient: Sendable {
         return results
       }
       guard line.hasPrefix("* "), line.uppercased().contains(" FETCH ") else { continue }
-      let (fullMetaLine, rawHeaders) = try await consumeFetchResponseLiterals(
+      let (fullMetaLine, rawHeaders, consumedBytes) = try await consumeFetchResponseLiterals(
         initialLine: line,
-        session: session
+        session: session,
+        remainingBatchBudget: maxBatchLiteralBytes - totalBatchLiteralBytes
       )
+      totalBatchLiteralBytes += consumedBytes
       if let dto = IMAPFetchResponseParser.buildFetchJSONItem(
         metaLine: fullMetaLine,
         rawHeaders: rawHeaders,
@@ -320,22 +332,34 @@ public final class MailIMAPClient: Sendable {
     }
   }
 
-  /// 顺序消费单条 FETCH 响应中的所有 `{len}\r\n<len bytes>` 字面量并分离邮件头与元数据字面量。
+  /// 顺序消费单条 FETCH 响应中的所有 `{len}\r\n<len bytes>` 字面量并施加单封 2 MiB 与批总上限。
   private func consumeFetchResponseLiterals(
     initialLine: String,
-    session: any MailIMAPWireSession
-  ) async throws -> (metaLine: String, rawHeaders: String) {
+    session: any MailIMAPWireSession,
+    remainingBatchBudget: Int
+  ) async throws -> (metaLine: String, rawHeaders: String, consumedBytes: Int) {
+    let maxSingleMessageLiteralBytes = 2 * 1024 * 1024
     var currentLine = initialLine
     var fullMetaLine = ""
     var rawHeaders = ""
     var literalCount = 0
+    var messageLiteralBytes = 0
     while let split = IMAPFetchResponseParser.splitTrailingLiteral(in: currentLine) {
       guard literalCount < Self.maxLiteralsPerFetch else {
         throw MailCleanupError.imapProtocolError(
           "IMAP FETCH response exceeded maximum literal segment limit."
         )
       }
+      guard split.byteCount >= 0,
+        messageLiteralBytes + split.byteCount <= maxSingleMessageLiteralBytes,
+        messageLiteralBytes + split.byteCount <= remainingBatchBudget
+      else {
+        throw MailCleanupError.imapProtocolError(
+          "IMAP FETCH literal payload exceeded aggregate byte limit."
+        )
+      }
       literalCount += 1
+      messageLiteralBytes += split.byteCount
       let literalBytes = try await session.readExact(bytes: split.byteCount)
       let decoded = String(decoding: literalBytes, as: UTF8.self)
       if IMAPFetchResponseParser.isHeaderFieldsLiteralPrefix(split.prefix) {
@@ -347,18 +371,22 @@ public final class MailIMAPClient: Sendable {
       currentLine = try await session.readLine()
     }
     fullMetaLine += currentLine
-    return (fullMetaLine, rawHeaders)
+    return (fullMetaLine, rawHeaders, messageLiteralBytes)
   }
 
-  /// 发送单条带标签命令并收集非标记响应行直至收到同标签终态行（兼容裸 `+` 续行提示）。
+  /// 发送单条带标签命令并收集有界非标记响应行（限制最大行数与 `+` 续行次数防死循环）。
   private func runTaggedCommand(
     session: any MailIMAPWireSession,
     tag: String,
     command: String,
     secrets: [String]
   ) async throws -> IMAPTaggedResponse {
+    let maxUntaggedLines = 10_000
+    let allowContinuations = command.uppercased().contains("AUTHENTICATE ")
+    let maxContinuations = allowContinuations ? 4 : 0
     try await session.sendLine(command)
     var untagged: [String] = []
+    var continuationCount = 0
     while true {
       let line = try await session.readLine()
       if line.hasPrefix("\(tag) ") {
@@ -369,8 +397,19 @@ public final class MailIMAPClient: Sendable {
         )
       }
       if line == "+" || line.hasPrefix("+ ") {
+        continuationCount += 1
+        guard continuationCount <= maxContinuations else {
+          throw MailCleanupError.imapProtocolError(
+            "IMAP server sent unexpected or excessive continuation prompts."
+          )
+        }
         try await session.sendLine("")
         continue
+      }
+      guard untagged.count < maxUntaggedLines else {
+        throw MailCleanupError.imapProtocolError(
+          "IMAP tagged command exceeded maximum untagged line limit."
+        )
       }
       untagged.append(line)
     }

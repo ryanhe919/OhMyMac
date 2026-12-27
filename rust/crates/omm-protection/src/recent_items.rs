@@ -73,6 +73,22 @@ pub fn clean_recent_item(
     }
     let sfl_root = home_dir.join("Library/Application Support/com.apple.sharedfilelist");
     if let Err(err) = ensure_safe_regular_file(home_dir, &sfl_root, target) {
+        if matches!(err, DomainError::Io { ref source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+        {
+            return RecentCleanEffect {
+                outcome: PrivacyCleanOutcome {
+                    finding_id: finding.id.clone(),
+                    succeeded: true,
+                    items_removed: 0,
+                    bytes_reclaimed: 0,
+                    preserved_whitelisted_cookies: 0,
+                    skipped_reason: None,
+                    error: None,
+                },
+                sfl_cleaned: false,
+                finder_plist_cleaned: false,
+            };
+        }
         return failed_effect(&finding.id, &err.to_string());
     }
     if dry_run {

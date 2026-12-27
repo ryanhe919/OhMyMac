@@ -16,6 +16,7 @@ public enum ShredderBannerSeverity: Equatable, Sendable {
 @Observable
 public final class ShredderStore {
   public let engine: any OhMyMacEngineProtocol
+  internal let mutationBus: WorkspaceMutationBus
   internal let quickLookHandler: @MainActor (String) -> Bool
   internal let revealInFinderHandler: @MainActor (String) -> Void
   internal let filePickerHandler: @MainActor (String, String?) -> [String]
@@ -50,11 +51,13 @@ public final class ShredderStore {
     initialTargets: [ShredTargetInspection] = [],
     initialOverwriteMode: ShredOverwriteMode = .singlePassRandom,
     apfsCowNotice: String? = nil,
+    mutationBus: WorkspaceMutationBus = .shared,
     quickLookHandler: (@MainActor (String) -> Bool)? = nil,
     revealInFinderHandler: (@MainActor (String) -> Void)? = nil,
     filePickerHandler: (@MainActor (String, String?) -> [String])? = nil
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     self.targets = initialTargets
     self.overwriteMode = initialOverwriteMode
     self.confirmedOverwriteMode = initialOverwriteMode
@@ -68,6 +71,7 @@ public final class ShredderStore {
       ?? { title, initial in
         MacOSHostServices.chooseFilesAndFoldersPanel(title: title, initialDirectory: initial)
       }
+    subscribeToWorkspaceMutations()
   }
 
   /// 返回当前是否存在进行中的安全预检或不可逆粉碎任务。
@@ -415,23 +419,52 @@ public final class ShredderStore {
     }
   }
 
-  /// 应用成功或部分失败的粉碎报告、移除成功项、记录保留行错误原因并设置横幅严重级别。
+  /// 应用成功、已不存在同步或部分失败的粉碎报告并向跨模块总线广播已移除路径。
   private func applySuccessReport(_ report: ShredExecutionReport) {
     lastOutcome = report
-    let succeededPaths = Set(
-      report.outcomes.filter(\.succeeded).map { Self.normalizePath($0.path) }
-    )
-    targets.removeAll { succeededPaths.contains(Self.normalizePath($0.path)) }
+    let succeededRaw = report.outcomes.filter(\.succeeded).map(\.path)
+    let alreadyGoneRaw = report.outcomes.filter { !$0.succeeded && Self.isAlreadyGoneOutcome($0) }
+      .map(\.path)
+    let allRemovedRaw = succeededRaw + alreadyGoneRaw
+    let removedNormSet = WorkspacePathMatcher.normalizeSet(allRemovedRaw)
+    targets.removeAll { WorkspacePathMatcher.matches($0.path, against: removedNormSet) }
 
     var failedMap: [String: String] = [:]
-    for item in report.outcomes where !item.succeeded {
+    var realFailedCount = 0
+    for item in report.outcomes where !item.succeeded && !Self.isAlreadyGoneOutcome(item) {
+      realFailedCount += 1
       if let err = item.error, !err.isEmpty {
         failedMap[Self.normalizePath(item.path)] = err
       }
     }
     lastItemErrorsByPath = failedMap
 
+    if !allRemovedRaw.isEmpty {
+      let coreEngine = engine
+      Task.detached(priority: .utility) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: allRemovedRaw,
+          trashEmptied: false
+        )
+      }
+      mutationBus.publish(
+        .filesRemoved(
+          source: .shredder,
+          itemIDs: [],
+          paths: removedNormSet,
+          movedToTrash: false
+        )
+      )
+    }
+    if report.shreddedCount > 0 || realFailedCount > 0 {
+      mutationBus.publish(.activityRecorded(source: .shredder))
+    }
+
     let unlockedCount = report.outcomes.filter { $0.succeeded && $0.unlockedImmutable }.count
+    let alreadySuffix =
+      alreadyGoneRaw.isEmpty
+      ? "" : L10n.tr("sync.alreadyGone.suffix", Int64(alreadyGoneRaw.count))
     if report.shreddedCount > 0 {
       var message = L10n.tr(
         "shredder.outcome.completed",
@@ -441,21 +474,50 @@ public final class ShredderStore {
       if unlockedCount > 0 {
         message += L10n.tr("shredder.outcome.unlockedSuffix", Int64(unlockedCount))
       }
-      if report.failedCount > 0 {
-        message += L10n.tr("shredder.outcome.partialSuffix", Int64(report.failedCount))
+      if realFailedCount > 0 {
+        message += L10n.tr("shredder.outcome.partialSuffix", Int64(realFailedCount))
         outcomeBannerSeverity = .warning
       } else {
         outcomeBannerSeverity = .success
       }
-      noticeMessage = message
+      noticeMessage = message + alreadySuffix
+    } else if !alreadyGoneRaw.isEmpty && realFailedCount == 0 {
+      outcomeBannerSeverity = .success
+      noticeMessage = L10n.tr("sync.alreadyGone.only", Int64(alreadyGoneRaw.count))
     } else {
       let firstErr =
-        report.outcomes.first(where: { $0.error != nil })?.error
+        report.outcomes.first(where: { $0.error != nil && !Self.isAlreadyGoneOutcome($0) })?.error
         ?? report.warnings.first
         ?? L10n.tr("shredder.error.confirmationRequired")
       outcomeBannerSeverity = .error
       errorMessage = L10n.tr("shredder.outcome.failed", firstErr)
     }
+  }
+
+  /// 订阅全局跨模块状态变更总线，自动移除已被其他模块删除或驱逐的粉碎候选目标。
+  private func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      guard let self, !self.isShredding else { return }
+      switch event {
+      case .filesRemoved(let source, _, let paths, _):
+        guard source != .shredder, !paths.isEmpty else { return }
+        let norm = WorkspacePathMatcher.normalizeSet(paths)
+        self.targets.removeAll { WorkspacePathMatcher.matches($0.path, against: norm) }
+        self.lastItemErrorsByPath = self.lastItemErrorsByPath.filter {
+          !WorkspacePathMatcher.matches($0.key, against: norm)
+        }
+      default:
+        break
+      }
+    }
+  }
+
+  /// 判断单条粉碎失败回执是否仅由目标文件在执行前已被移除导致。
+  private static func isAlreadyGoneOutcome(_ item: ShredItemOutcome) -> Bool {
+    guard let err = item.error else { return false }
+    return err.localizedCaseInsensitiveContains("no such file or directory")
+      || err.contains("已不存在")
+      || err.contains("已被移除")
   }
 
   /// 在粉碎被中途取消后重新预检列表以剔除已被前期步骤销毁的条目并刷新剩余项状态。

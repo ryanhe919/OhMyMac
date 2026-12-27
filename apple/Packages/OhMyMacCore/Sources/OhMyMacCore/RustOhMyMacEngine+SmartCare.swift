@@ -43,6 +43,38 @@ extension RustOhMyMacEngine {
     }
   }
 
+  /// 按已移除条目标识、规范路径与废纸篓清空信号统一对账并裁剪跨模块引擎缓存。
+  public func reconcileRemovedPaths(
+    removedIDs: [String],
+    removedPaths: [String],
+    trashEmptied: Bool
+  ) throws -> SmartCareReport? {
+    do {
+      return try handle.reconcileRemovedPaths(
+        removedIds: removedIDs,
+        removedPaths: removedPaths,
+        trashEmptied: trashEmptied
+      ).map(Self.mapSmartCareReport)
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
+  /// 同步刷新智能养护中的安全、性能维护与更新维度卡片及最新健康评分。
+  public func syncSmartCareLiveDimensions(
+    invalidateOutdatedCache: Bool,
+    resolvedUpdateCount: UInt32
+  ) async throws -> SmartCareReport? {
+    do {
+      return try await handle.syncSmartCareLiveDimensions(
+        invalidateOutdatedCache: invalidateOutdatedCache,
+        resolvedUpdateCount: resolvedUpdateCount
+      ).map(Self.mapSmartCareReport)
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
   /// 计算并返回当前透明可解释的 Mac 综合健康评分。
   public func macHealthScore() throws -> MacHealthScore {
     do {

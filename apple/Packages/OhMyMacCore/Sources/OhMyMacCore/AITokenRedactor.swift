@@ -19,6 +19,9 @@ public enum AITokenRedactor {
     "state",
     "token",
   ]
+  private static let anthropicKeyRegex = compileRegex(  // 预编译 Anthropic API 密钥明文脱敏正则
+    "sk-ant-[A-Za-z0-9_-]{20,}"
+  )
   private static let openAIProjKeyRegex = compileRegex(  // 预编译 OpenAI 项目级密钥明文脱敏正则
     "sk-proj-[A-Za-z0-9_-]{10,}"
   )
@@ -27,6 +30,15 @@ public enum AITokenRedactor {
   )
   private static let googleAPIKeyRegex = compileRegex(  // 预编译 Google AI Studio 密钥明文脱敏正则
     "AIza[0-9A-Za-z_-]{20,}"
+  )
+  private static let githubTokenRegex = compileRegex(  // 预编译 GitHub 经典与细粒度 PAT 令牌脱敏正则
+    "(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})"
+  )
+  private static let awsAccessKeyRegex = compileRegex(  // 预编译 AWS 访问密钥 ID 脱敏正则
+    "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b"
+  )
+  private static let slackTokenRegex = compileRegex(  // 预编译 Slack API 令牌明文脱敏正则
+    "xox[baprs]-[0-9A-Za-z-]{20,}"
   )
   private static let bearerRegex = compileRegex(  // 预编译 Bearer 认证头令牌脱敏正则
     "(?i)(Bearer\\s+)[^\\s\"',;&\\}\\]\\)>#]+"
@@ -54,9 +66,13 @@ public enum AITokenRedactor {
     for secret in orderedSecrets {
       result = result.replacingOccurrences(of: secret, with: redactedMarker)
     }
+    result = applyRegex(anthropicKeyRegex, to: result, template: redactedMarker)
     result = applyRegex(openAIProjKeyRegex, to: result, template: redactedMarker)
     result = applyRegex(openAIKeyRegex, to: result, template: redactedMarker)
     result = applyRegex(googleAPIKeyRegex, to: result, template: redactedMarker)
+    result = applyRegex(githubTokenRegex, to: result, template: redactedMarker)
+    result = applyRegex(awsAccessKeyRegex, to: result, template: redactedMarker)
+    result = applyRegex(slackTokenRegex, to: result, template: redactedMarker)
     result = applyRegex(bearerRegex, to: result, template: "$1[REDACTED]")
     result = applyRegex(googleHeaderRegex, to: result, template: "$1[REDACTED]")
     result = applyRegex(jsonSecretRegex, to: result, template: "$1[REDACTED]$3")

@@ -1,13 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
 <defs>
-<linearGradient id="blue" x2=".68" y2="1"><stop stop-color="#8feaff"/><stop offset=".45" stop-color="#1783fe"/><stop offset=".96" stop-color="#013aca"/></linearGradient>
-<linearGradient id="ice" x2=".72" y2=".87"><stop stop-color="white"/><stop offset=".55" stop-color="#ecffff"/><stop offset="1" stop-color="#83caff"/></linearGradient>
-<linearGradient id="rim" x2=".18" y2="1"><stop stop-color="#ffffff"/><stop offset=".56" stop-color="#a2e7ff"/><stop offset=".65" stop-color="#045cde"/><stop offset="1" stop-color="#002d92"/></linearGradient>
+<linearGradient id="bg" x1=".12" y1=".04" x2=".88" y2=".98">
+  <stop offset="0" stop-color="#28A0FF"/>
+  <stop offset=".48" stop-color="#0B5CE5"/>
+  <stop offset="1" stop-color="#041957"/>
+</linearGradient>
+<radialGradient id="glow" cx=".26" cy=".18" r=".72">
+  <stop offset="0" stop-color="#76D8FF" stop-opacity=".55"/>
+  <stop offset="1" stop-color="#041957" stop-opacity="0"/>
+</radialGradient>
+<linearGradient id="rim" x1=".15" y1="0" x2=".85" y2="1">
+  <stop offset="0" stop-color="#FFFFFF" stop-opacity=".85"/>
+  <stop offset=".45" stop-color="#84D4FF" stop-opacity=".55"/>
+  <stop offset="1" stop-color="#062270" stop-opacity=".75"/>
+</linearGradient>
+<linearGradient id="ribbonA" x1=".15" y1=".1" x2=".85" y2=".92">
+  <stop offset="0" stop-color="#FFFFFF"/>
+  <stop offset=".52" stop-color="#DFF5FF"/>
+  <stop offset="1" stop-color="#7FC3FF"/>
+</linearGradient>
+<linearGradient id="ribbonB" x1=".85" y1=".15" x2=".15" y2=".9">
+  <stop offset="0" stop-color="#F2FAFF"/>
+  <stop offset=".58" stop-color="#A8DBFF"/>
+  <stop offset="1" stop-color="#4A8EF0"/>
+</linearGradient>
 </defs>
- <rect x="2" y="2" width="96" height="96" rx="25" fill="url(#blue)" stroke="url(#rim)" stroke-width="2"/>
- <path d="M4 59Q31 59 60 33Q77 17 93 15Q82 1 68 3H28Q2 4 4 30Z" fill="white" opacity=".21"/>
- <path d="M14 73C52 79 66 30 97 33v31Q98 97 70 97H29Q10 97 5 79Z" fill="#162ad8" opacity=".26"/>
- <g transform="rotate(32 50 50)"><ellipse cx="50" cy="52" rx="24" ry="31" fill="none" stroke="#002781" opacity=".23" stroke-width="12"/>
- <ellipse cx="50" cy="49" rx="24" ry="31" stroke="url(#ice)" stroke-width="11" fill="none"/>
- <path d="M28 59C18 19 63 2 72 41" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" opacity=".87"/></g>
+<rect x="2" y="2" width="96" height="96" rx="23" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.8"/>
+<rect x="3" y="3" width="94" height="94" rx="22" fill="url(#glow)"/>
+<circle cx="50" cy="52" r="29" fill="none" stroke="#02144A" stroke-width="13" opacity=".32"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="url(#ribbonB)" stroke-width="11.5"/>
+<path d="M50 22C66 22 78 34 78 50" fill="none" stroke="url(#ribbonA)" stroke-width="10.5" stroke-linecap="round"/>
+<path d="M78 50C78 66 66 78 50 78" fill="none" stroke="url(#ribbonB)" stroke-width="9.5" stroke-linecap="round" opacity=".92"/>
+<path d="M50 78C34 78 22 66 22 50" fill="none" stroke="url(#ribbonA)" stroke-width="10.5" stroke-linecap="round"/>
+<path d="M22 50C22 34 34 22 50 22" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" opacity=".95"/>
+<circle cx="50" cy="50" r="19.5" fill="none" stroke="#FFFFFF" stroke-width="1.4" opacity=".62"/>
 </svg>

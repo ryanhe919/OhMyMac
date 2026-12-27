@@ -1,13 +1,13 @@
 //! 实现智能养护清理报告互斥分区统计、路径安全过滤、剪枝重建与五维状态卡片构造逻辑。
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
 use omm_domain::{
-    CategorySummary, CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem,
-    CleanupRiskLevel, CleanupScanReport, MacOsSafetyGuard, MaintenanceOverview, SafetyGuard,
-    SmartCareCard, SmartCareDimension, SmartCareDimensionStatus, SmartCarePreferences,
-    clean_dimension_categories, declutter_dimension_categories, is_declutter_category,
+    CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
+    CleanupScanReport, MacOsSafetyGuard, MaintenanceOverview, SafetyGuard, SmartCareCard,
+    SmartCareDimension, SmartCareDimensionStatus, SmartCarePreferences, clean_dimension_categories,
+    declutter_dimension_categories, is_declutter_category,
 };
 
 use crate::maintenance::build_live_speed_up_card;
@@ -106,78 +106,6 @@ pub(crate) fn partition_cleanup_report(
     }
 
     (clean, declutter)
-}
-
-/// 从清理扫描报告中裁剪已移除条目并重新汇总各分类及全局可回收字节数。
-pub(crate) fn rebuild_pruned_cleanup_report(
-    report: &CleanupScanReport,
-    removed_ids: &HashSet<String>,
-) -> CleanupScanReport {
-    let remaining_items: Vec<CleanupItem> = report
-        .items
-        .iter()
-        .filter(|item| !removed_ids.contains(&item.id))
-        .cloned()
-        .collect();
-    let old_notes: HashMap<CleanupCategory, String> = report
-        .category_summaries
-        .iter()
-        .filter_map(|summary| {
-            summary
-                .status_note
-                .as_ref()
-                .map(|note| (summary.category, note.clone()))
-        })
-        .collect();
-
-    let mut category_summaries = Vec::new();
-    let mut total_reclaimable_bytes: u64 = 0;
-    let mut safe_reclaimable_bytes: u64 = 0;
-
-    for category in CleanupCategory::all() {
-        let mut item_count = 0u32;
-        let mut reclaimable = 0u64;
-        let mut protected_count = 0u32;
-
-        for item in remaining_items.iter().filter(|i| i.category == category) {
-            item_count = item_count.saturating_add(1);
-            if item.risk == CleanupRiskLevel::Protected
-                || item.action == CleanupActionKind::AdvisoryOnly
-            {
-                protected_count = protected_count.saturating_add(1);
-                continue;
-            }
-            if item.is_group_primary {
-                continue;
-            }
-            reclaimable = reclaimable.saturating_add(item.size_bytes);
-            if item.recommended_selected {
-                safe_reclaimable_bytes = safe_reclaimable_bytes.saturating_add(item.size_bytes);
-            }
-        }
-
-        total_reclaimable_bytes = total_reclaimable_bytes.saturating_add(reclaimable);
-        category_summaries.push(CategorySummary {
-            category,
-            item_count,
-            reclaimable_bytes: reclaimable,
-            protected_count,
-            status_note: old_notes.get(&category).cloned(),
-        });
-    }
-
-    CleanupScanReport {
-        items: remaining_items,
-        category_summaries,
-        total_reclaimable_bytes,
-        safe_reclaimable_bytes,
-        scanned_project_roots: report.scanned_project_roots.clone(),
-        scanned_directories: report.scanned_directories.clone(),
-        docker_runtime: report.docker_runtime.clone(),
-        docker_available: report.docker_available,
-        warnings: report.warnings.clone(),
-        duration_ms: report.duration_ms,
-    }
 }
 
 /// 严格校验单条清理项的风险、可逆动作、规范化绝对路径及系统安全守卫边界。

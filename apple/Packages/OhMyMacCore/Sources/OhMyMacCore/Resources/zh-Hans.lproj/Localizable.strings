@@ -3022,3 +3022,21 @@
 "ai.shell.keySavedSuccess" = "API Key 已安全保存至 macOS 钥匙串。";
 "ai.shell.credentialCleared" = "已从钥匙串移除当前提供商凭证。";
 "ai.shell.codexConnectedSuccess" = "OpenAI Codex 授权已就绪。";
+
+/* Cross-module Sync & Already-Gone Reconciliation */
+"sync.alreadyGone.only" = "所选 %lld 项此前已被移除，已自动同步列表。";
+"sync.alreadyGone.suffix" = "（另有 %lld 项此前已移除并自动同步）";
+"sync.backgroundScanAvailable" = "后台定时体检已完成，点击刷新以加载最新结果。";
+"sync.notification.alreadyGone.title" = "清理状态已同步";
+
+/* Brand Icon Style Settings & Menu Bar Status */
+"menubar.statusIcon.critical" = "OhMyMac 菜单栏伴侣（发现危急告警或威胁需立即处理）";
+"settings.brandIcon.title" = "品牌与菜单栏图标风格";
+"settings.brandIcon.hint" = "切换后立即同步程序坞图标、侧边栏标识与顶部菜单栏单色图标。";
+"settings.brandIcon.menuBarBadge" = "顶栏";
+"settings.brandIcon.liquidRing.title" = "液态光环";
+"settings.brandIcon.liquidRing.subtitle" = "流动折射环";
+"settings.brandIcon.precisionOM.title" = "精密几何 OM";
+"settings.brandIcon.precisionOM.subtitle" = "工程双字母";
+"settings.brandIcon.corePrism.title" = "晶核棱镜";
+"settings.brandIcon.corePrism.subtitle" = "守护星芒盾";

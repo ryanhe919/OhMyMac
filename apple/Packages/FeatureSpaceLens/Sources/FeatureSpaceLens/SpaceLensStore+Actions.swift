@@ -172,6 +172,7 @@ extension SpaceLensStore {
 
     let outcome = await Task.detached(priority: .userInitiated) {
       var movedPaths: [String] = []
+      var alreadyGonePaths: [String] = []
       var freedBytes: UInt64 = 0
       var failures: [TrashFailure] = []
       for item in items {
@@ -180,57 +181,132 @@ extension SpaceLensStore {
           movedPaths.append(item.path)
           freedBytes = freedBytes &+ item.sizeBytes
         } catch {
-          failures.append(TrashFailure(path: item.path, reason: error.localizedDescription))
+          if MacOSHostServices.isFileNotFoundError(error) {
+            alreadyGonePaths.append(item.path)
+          } else {
+            failures.append(TrashFailure(path: item.path, reason: error.localizedDescription))
+          }
         }
       }
       return TrashExecutionReport(
         movedCount: movedPaths.count,
         freedBytes: freedBytes,
         movedPaths: movedPaths,
-        failures: failures
+        failures: failures,
+        alreadyGoneCount: alreadyGonePaths.count,
+        alreadyGonePaths: alreadyGonePaths
       )
     }.value
 
-    applyTrashOutcome(outcome, sessionID: capturedSessionID)
+    await applyTrashOutcome(outcome, sessionID: capturedSessionID)
   }
 
-  /// 将后台废纸篓执行报告同步到内存目录树剪枝、当前层级视图与顶部反馈提示。
-  private func applyTrashOutcome(_ report: TrashExecutionReport, sessionID: String?) {
-    let movedSet = Set(report.movedPaths.map(Self.normalizePath))
-    cleanQueue.removeAll { movedSet.contains(Self.normalizePath($0.path)) }
+  /// 订阅全局跨模块状态变更总线以同步移除队列死项并刷新底层已剪枝的空间透镜目录视图。
+  func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      guard let self, !self.isScanning, !self.isMovingToTrash else { return }
+      switch event {
+      case .filesRemoved(let source, _, let paths, _):
+        guard source != .spaceLens, !paths.isEmpty else { return }
+        self.applyExternalRemovedPaths(paths)
+      case .cloudFilesEvicted(let paths):
+        guard !paths.isEmpty else { return }
+        self.applyExternalRemovedPaths(paths)
+      default:
+        break
+      }
+    }
+  }
+
+  /// 当外部模块或粉碎机删除路径后，原地剔除待清理队列失效项并刷新当前层级目录视图。
+  private func applyExternalRemovedPaths(_ removedPaths: Set<String>) {
+    let normalized = WorkspacePathMatcher.normalizeSet(removedPaths)
+    guard !normalized.isEmpty else { return }
+    cleanQueue.removeAll { WorkspacePathMatcher.matches($0.path, against: normalized) }
+    if let rootPath = summary?.rootPath {
+      reloadSurvivingLevel(afterRemoving: normalized, fallbackRoot: rootPath)
+    }
+  }
+
+  /// 将后台废纸篓执行报告同步到内存目录树剪枝、跨模块缓存、当前层级视图与顶部反馈提示。
+  private func applyTrashOutcome(_ report: TrashExecutionReport, sessionID: String?) async {
+    let allRemovedPaths = report.movedPaths + report.alreadyGonePaths
+    let removedSet = WorkspacePathMatcher.normalizeSet(allRemovedPaths)
+    cleanQueue.removeAll { WorkspacePathMatcher.matches($0.path, against: removedSet) }
 
     let failedCount = UInt32(min(report.failures.count, Int(UInt32.max)))
     if let sessionID, !report.movedPaths.isEmpty || failedCount > 0 {
       do {
         let updated = try engine.pruneSpaceLensPaths(
           sessionID: sessionID,
-          removedPaths: report.movedPaths,
+          removedPaths: allRemovedPaths,
           failedCount: failedCount
         )
         summary = updated
-        if !movedSet.isEmpty {
-          reloadSurvivingLevel(afterRemoving: movedSet, fallbackRoot: updated.rootPath)
+        if !removedSet.isEmpty {
+          reloadSurvivingLevel(afterRemoving: removedSet, fallbackRoot: updated.rootPath)
         }
       } catch {
         errorMessage = error.localizedDescription
       }
+    } else if !removedSet.isEmpty {
+      let coreEngine = engine
+      await Task.detached(priority: .utility) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: allRemovedPaths,
+          trashEmptied: false
+        )
+      }.value
+      if let rootPath = summary?.rootPath {
+        reloadSurvivingLevel(afterRemoving: removedSet, fallbackRoot: rootPath)
+      }
     }
 
-    if report.failures.isEmpty && report.movedCount > 0 {
-      noticeMessage = L10n.tr(
-        "spaceLens.trash.completed",
-        Int64(report.movedCount),
-        SpaceLensFormatting.formatBytes(report.freedBytes)
+    if !allRemovedPaths.isEmpty {
+      let coreEngine = engine
+      await Task.detached(priority: .utility) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: allRemovedPaths,
+          trashEmptied: false
+        )
+      }.value
+      mutationBus.publish(
+        .filesRemoved(
+          source: .spaceLens,
+          itemIDs: [],
+          paths: removedSet,
+          movedToTrash: report.movedCount > 0
+        )
       )
+    }
+    if report.movedCount > 0 || !report.failures.isEmpty {
+      mutationBus.publish(.activityRecorded(source: .spaceLens))
+    }
+
+    let alreadySuffix =
+      report.alreadyGoneCount > 0
+      ? L10n.tr("sync.alreadyGone.suffix", Int64(report.alreadyGoneCount)) : ""
+    if report.failures.isEmpty && report.movedCount > 0 {
+      noticeMessage =
+        L10n.tr(
+          "spaceLens.trash.completed",
+          Int64(report.movedCount),
+          SpaceLensFormatting.formatBytes(report.freedBytes)
+        ) + alreadySuffix
+    } else if report.failures.isEmpty && report.alreadyGoneCount > 0 {
+      noticeMessage = L10n.tr("sync.alreadyGone.only", Int64(report.alreadyGoneCount))
     } else if report.movedCount > 0 {
       let firstReason = report.failures.first?.reason ?? ""
-      noticeMessage = L10n.tr(
-        "spaceLens.trash.partial",
-        Int64(report.movedCount),
-        SpaceLensFormatting.formatBytes(report.freedBytes),
-        Int64(report.failures.count),
-        firstReason
-      )
+      noticeMessage =
+        L10n.tr(
+          "spaceLens.trash.partial",
+          Int64(report.movedCount),
+          SpaceLensFormatting.formatBytes(report.freedBytes),
+          Int64(report.failures.count),
+          firstReason
+        ) + alreadySuffix
     } else if let firstFailure = report.failures.first {
       errorMessage = L10n.tr("spaceLens.trash.failed", firstFailure.reason)
     }

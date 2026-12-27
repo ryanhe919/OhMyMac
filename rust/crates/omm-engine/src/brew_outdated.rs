@@ -113,6 +113,7 @@ impl OhMyMacEngine {
                 ),
             });
         }
+        self.invalidate_outdated_software_cache();
         Ok(())
     }
 

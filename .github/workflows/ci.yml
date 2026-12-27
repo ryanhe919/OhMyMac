@@ -132,7 +132,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Run enterprise code quality, architecture & security gates
         run: python3 scripts/check_code_quality.py
@@ -148,10 +148,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Rust toolchain (rustfmt)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
 
@@ -160,7 +160,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@cargo-deny
+        uses: taiki-e/install-action@bdbd0424e15b78b35f9b453b20c4b0ee96c153b1 # cargo-deny
 
       - name: Run cargo-deny (advisories, licenses, bans, sources)
         working-directory: rust
@@ -171,15 +171,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Rust toolchain (clippy)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
           key: rust-clippy-linux
@@ -187,7 +187,7 @@ jobs:
       - name: Run strict Clippy across workspace
         working-directory: rust
         run: |
-          cargo clippy --workspace --all-targets -- \
+          cargo clippy --locked --workspace --all-targets -- \
             -D warnings \
             -D non_snake_case \
             -D non_camel_case_types \
@@ -203,7 +203,7 @@ jobs:
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Select Xcode toolchain
         run: |
@@ -219,7 +219,7 @@ jobs:
 
       - name: Setup Rust toolchain (aarch64-apple-darwin)
         if: runner.environment != 'self-hosted'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
 
@@ -232,7 +232,7 @@ jobs:
 
       - name: Cache Rust build artifacts
         if: runner.environment != 'self-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
           key: rust-macos15-tests-ffi
@@ -240,24 +240,24 @@ jobs:
       - name: Run Rust Unit tests (lib + unit_*)
         working-directory: rust
         run: |
-          cargo test --workspace --lib
-          cargo test --workspace --test 'unit_*'
+          cargo test --locked --workspace --lib
+          cargo test --locked --workspace --test 'unit_*'
 
       - name: Run Rust Security tests (security_*)
         working-directory: rust
-        run: cargo test --workspace --test 'security_*'
+        run: cargo test --locked --workspace --test 'security_*'
 
       - name: Run Rust Stress & CLI E2E tests (stress_* + e2e_*)
         working-directory: rust
         run: |
-          cargo test --workspace --test 'stress_*'
-          cargo test --workspace --test 'e2e_*'
+          cargo test --locked --workspace --test 'stress_*'
+          cargo test --locked --workspace --test 'e2e_*'
 
       - name: Build Rust FFI core & UniFFI XCFramework
         run: ./scripts/build-rust-core.sh
 
       - name: Upload UniFFI Swift bindings & XCFramework
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ohmymac-rust-ffi
           path: |
@@ -275,7 +275,7 @@ jobs:
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Select Xcode toolchain
         run: |
@@ -290,7 +290,7 @@ jobs:
           swift --version
 
       - name: Download prebuilt Rust FFI artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ohmymac-rust-ffi
           path: apple/Packages/OhMyMacCore
@@ -319,7 +319,7 @@ jobs:
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Select Xcode toolchain
         run: |
@@ -334,7 +334,7 @@ jobs:
           swift --version
 
       - name: Download prebuilt Rust FFI artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ohmymac-rust-ffi
           path: apple/Packages/OhMyMacCore
@@ -409,7 +409,7 @@ jobs:
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Select Xcode toolchain
         run: |
@@ -424,7 +424,7 @@ jobs:
           swift --version
 
       - name: Download prebuilt Rust FFI artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ohmymac-rust-ffi
           path: apple/Packages/OhMyMacCore
@@ -436,7 +436,7 @@ jobs:
       - name: Upload visual snapshots & regression JSON report
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: visual-test-snapshots
           path: build/visual-tests
@@ -449,7 +449,7 @@ jobs:
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Select Xcode toolchain
         run: |
@@ -464,7 +464,7 @@ jobs:
           xcodebuild -version
 
       - name: Download prebuilt Rust FFI artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ohmymac-rust-ffi
           path: apple/Packages/OhMyMacCore

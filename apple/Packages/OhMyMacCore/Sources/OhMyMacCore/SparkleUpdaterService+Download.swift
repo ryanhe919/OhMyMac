@@ -23,6 +23,11 @@ extension SparkleUpdaterService {
     onLog: @escaping @Sendable (OperationLogEvent) -> Void
   ) async throws -> URL {
     if isCancelled(request.operationID) { throw CancellationError() }
+    try UpdaterNetworkGuard.validateURL(request.url, allowHTTP: request.allowHTTPRedirect)
+    let hasCustomProtocol = !(sessionConfiguration.protocolClasses ?? []).isEmpty
+    if !hasCustomProtocol {
+      try await UpdaterNetworkGuard.verifyResolvedIPsArePublic(for: request.url)
+    }
 
     let fallbackFilename =
       request.url.lastPathComponent.isEmpty ? "update.zip" : request.url.lastPathComponent
@@ -136,7 +141,7 @@ private final class SparkleDownloadDelegate: NSObject, URLSessionDownloadDelegat
     stateLock.withLock { self.continuation = cont }
   }
 
-  /// 拦截不安全的跨协议重定向并在满足策略时放行后续请求。
+  /// 拦截不安全的跨协议降级与内网/环回主机重定向并在满足策略时放行后续请求。
   func urlSession(
     _ session: URLSession,
     task: URLSessionTask,
@@ -144,8 +149,15 @@ private final class SparkleDownloadDelegate: NSObject, URLSessionDownloadDelegat
     newRequest request: URLRequest,
     completionHandler: @escaping (URLRequest?) -> Void
   ) {
-    let scheme = request.url?.scheme?.lowercased() ?? ""
-    if scheme == "https" || (scheme == "http" && allowHTTPRedirect) {
+    let prevScheme = response.url?.scheme?.lowercased() ?? ""
+    let nextScheme = request.url?.scheme?.lowercased() ?? ""
+    let downgraded = prevScheme == "https" && nextScheme != "https"
+    if !downgraded, let nextURL = request.url,
+      (try? UpdaterNetworkGuard.validateURL(
+        nextURL,
+        allowHTTP: allowHTTPRedirect && prevScheme != "https"
+      )) != nil
+    {
       completionHandler(request)
     } else {
       finish(
@@ -153,7 +165,7 @@ private final class SparkleDownloadDelegate: NSObject, URLSessionDownloadDelegat
           NSError(
             domain: "OhMyMac.SparkleUpdater",
             code: -1022,
-            userInfo: [NSLocalizedDescriptionKey: "已拦截不安全的下载重定向（\(scheme)://）"]
+            userInfo: [NSLocalizedDescriptionKey: "已拦截不安全或指向内网地址的下载重定向（\(nextScheme)://）"]
           )
         )
       )

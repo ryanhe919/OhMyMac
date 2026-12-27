@@ -279,7 +279,11 @@ extension PrivilegedHelperRequestValidator {
     guard rootLower == "library", components.count >= 3 else {
       throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
     }
-    try validateAllowlistedLibrarySubpath(components: components)
+    try validateAllowlistedLibrarySubpath(
+      components: components,
+      normalized: normalized,
+      inspectBundleInfo: inspectBundleInfo
+    )
   }
 
   /// 校验 /Applications 下的第三方应用包路径并拦截 Apple 系统应用、大小写绕过与自身应用包。
@@ -310,10 +314,14 @@ extension PrivilegedHelperRequestValidator {
     }
   }
 
-  /// 在符号链接校验通过后读取应用包 Info.plist 的 CFBundleIdentifier 并拦截 Apple 与自身标识。
+  /// 在符号链接校验通过后读取应用包 Info.plist 的 CFBundleIdentifier；已存在应用缺少有效标识时默认拒绝。
   func verifyApplicationBundleIdentifier(normalized: String) throws {
     let inspectedPath = prefixedFilesystemPath(normalized)
+    let targetStat = inspector.lstatPath(inspectedPath)
     guard let bundleID = inspector.appBundleIdentifier(at: inspectedPath)?.lowercased() else {
+      if targetStat.exists {
+        throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
+      }
       return
     }
     if bundleID == PrivilegedHelperConstants.appBundleIdentifier
@@ -327,7 +335,11 @@ extension PrivilegedHelperRequestValidator {
   }
 
   /// 校验 /Library 旗下白名单二级目录的子路径深度、受保护系统目录与第三方归属约束。
-  func validateAllowlistedLibrarySubpath(components: [String]) throws {
+  func validateAllowlistedLibrarySubpath(
+    components: [String],
+    normalized: String,
+    inspectBundleInfo: Bool
+  ) throws {
     guard components[0] == "Library" else {
       throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
     }
@@ -351,6 +363,9 @@ extension PrivilegedHelperRequestValidator {
         throw PrivilegedHelperValidationFailure.daemonPlistDepthInvalid
       }
       try validateThirdPartyPlistFilename(entry, isLaunchDaemon: true)
+      if inspectBundleInfo {
+        try verifyLaunchDaemonTrashPlistSafety(normalized: normalized)
+      }
     case "LaunchAgents":
       guard components.count == 3 else {
         throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
@@ -358,6 +373,22 @@ extension PrivilegedHelperRequestValidator {
       try validateThirdPartyPlistFilename(entry, isLaunchDaemon: false)
     default:
       throw PrivilegedHelperValidationFailure.pathOutsideAllowlist
+    }
+  }
+
+  /// 在移入废纸篓前解析 LaunchDaemon plist 内部 Label 与 Program/BundleProgram，拦截重命名伪装的系统守护项。
+  func verifyLaunchDaemonTrashPlistSafety(normalized: String) throws {
+    let inspectedPath = prefixedFilesystemPath(normalized)
+    guard inspector.lstatPath(inspectedPath).exists else { return }
+    guard let metadata = inspector.inspectDaemonPlist(at: inspectedPath), metadata.isValidFormat
+    else {
+      throw PrivilegedHelperValidationFailure.daemonPlistInvalidFormat
+    }
+    if let internalLabel = metadata.label, !internalLabel.isEmpty {
+      try validateDaemonLabel(internalLabel)
+    }
+    for programPath in metadata.programPaths {
+      try validateDaemonProgramPath(programPath)
     }
   }
 

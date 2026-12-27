@@ -154,13 +154,51 @@ extension SoftwareStore {
       )
       extensionStatusMessage = L10n.tr("ext.status.removed", item.name)
       recordExtensionRemovalActivity(item: item, succeeded: true, failureReason: nil)
-    } catch {
-      lastError = error.localizedDescription
-      recordExtensionRemovalActivity(
-        item: item,
-        succeeded: false,
-        failureReason: error.localizedDescription
+      await Task.detached(priority: .utility) {
+        _ = try? currentEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: [item.path],
+          trashEmptied: false
+        )
+      }.value
+      mutationBus.publish(
+        .filesRemoved(
+          source: .software,
+          itemIDs: [],
+          paths: WorkspacePathMatcher.normalizeSet([item.path]),
+          movedToTrash: true
+        )
       )
+      mutationBus.publish(.activityRecorded(source: .software))
+    } catch {
+      if MacOSHostServices.isFileNotFoundError(error) {
+        removeExtensionFromInventory(extensionID: item.id)
+        extensionStatusMessage = L10n.tr("sync.alreadyGone.only", Int64(1))
+        let currentEngine = engine
+        await Task.detached(priority: .utility) {
+          _ = try? currentEngine.reconcileRemovedPaths(
+            removedIDs: [],
+            removedPaths: [item.path],
+            trashEmptied: false
+          )
+        }.value
+        mutationBus.publish(
+          .filesRemoved(
+            source: .software,
+            itemIDs: [],
+            paths: WorkspacePathMatcher.normalizeSet([item.path]),
+            movedToTrash: false
+          )
+        )
+      } else {
+        lastError = error.localizedDescription
+        recordExtensionRemovalActivity(
+          item: item,
+          succeeded: false,
+          failureReason: error.localizedDescription
+        )
+        mutationBus.publish(.activityRecorded(source: .software))
+      }
     }
   }
 

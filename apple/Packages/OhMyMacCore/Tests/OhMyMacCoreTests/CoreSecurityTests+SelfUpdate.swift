@@ -193,4 +193,95 @@ extension CoreSecurityTests {
     }
     #expect(!FileManager.default.fileExists(atPath: dmgURL.path))
   }
+
+  /// 验证更新网络 SSRF 守卫、多行 SHA-256 故障关闭、Release 页域名白名单及应用包逃逸符号链接拦截。
+  @Test(
+    "UpdaterNetworkGuard, multi-line SHA-256 parser, release page URL guard, and symlink escape check"
+  )
+  func updaterNetworkGuardChecksumReleaseURLAndSymlinkContainment() throws {
+    let blockedURLs = [
+      "http://github.com/ryanhe919/OhMyMac",
+      "https://127.0.0.1/appcast.xml",
+      "https://169.254.169.254/latest/meta-data",
+      "https://[::1]/appcast.xml",
+      "https://[2002:7f00:1::1]/appcast.xml",
+      "https://user:pass@github.com/ryanhe919/OhMyMac",
+      "https://localhost.localdomain/appcast.xml",
+    ]
+    for raw in blockedURLs {
+      let url = try #require(URL(string: raw))
+      #expect(throws: (any Error).self, "Expected updater URL blocked: \(raw)") {
+        try UpdaterNetworkGuard.validateURL(url)
+      }
+    }
+    try UpdaterNetworkGuard.validateURL(
+      try #require(URL(string: "https://github.com/ryanhe919/OhMyMac/releases")),
+      allowedDomainSuffixes: UpdaterNetworkGuard.githubAllowedDomainSuffixes
+    )
+
+    let hashA = String(repeating: "a", count: 64)
+    let hashB = String(repeating: "b", count: 64)
+    let multiLine = "\(hashA)  OhMyMac-1.0.dmg\n\(hashB)  OhMyMac-2.0.dmg\n"
+    #expect(
+      GitHubReleaseClient.parseSHA256Checksum(from: multiLine, filename: "OhMyMac-2.0.dmg")
+        == hashB
+    )
+    #expect(
+      GitHubReleaseClient.parseSHA256Checksum(from: multiLine, filename: "OhMyMac-3.0.dmg")
+        == nil
+    )
+    #expect(
+      GitHubReleaseClient.parseSHA256Checksum(from: "\(hashA)\n", filename: "AnyFile.dmg")
+        == hashA
+    )
+
+    let repo = "ryanhe919/OhMyMac"
+    let validRelease = URL(string: "https://github.com/ryanhe919/OhMyMac/releases/tag/v1.2.3")
+    #expect(
+      AppUpdateManager.validatedReleasePageURL(candidate: validRelease, repository: repo)
+        == validRelease
+    )
+    for evilRaw in [
+      "file:///System/Applications/Calculator.app",
+      "http://github.com/ryanhe919/OhMyMac",
+      "https://evil.example.com/phish",
+      "https://user:pass@github.com/ryanhe919/OhMyMac",
+    ] {
+      let evilURL = URL(string: evilRaw)
+      let resolved = AppUpdateManager.validatedReleasePageURL(candidate: evilURL, repository: repo)
+      #expect(resolved?.absoluteString == "https://github.com/ryanhe919/OhMyMac/releases")
+    }
+
+    let sandbox = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+      .appendingPathComponent("omm-sec-sym-\(UUID().uuidString)", isDirectory: true)
+    let appRoot = sandbox.appendingPathComponent("Bundle.app", isDirectory: true)
+    let versionsDir = appRoot.appendingPathComponent(
+      "Contents/Frameworks/Foo.framework/Versions/A",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: versionsDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: sandbox) }
+
+    let internalLink = appRoot.appendingPathComponent(
+      "Contents/Frameworks/Foo.framework/Versions/Current"
+    )
+    try FileManager.default.createSymbolicLink(
+      atPath: internalLink.path,
+      withDestinationPath: "A"
+    )
+    try MacOSAppUpdateInstaller.validateNoEscapingSymlinks(inside: appRoot)
+
+    let escapingLink = appRoot.appendingPathComponent("Contents/Resources/escape")
+    try FileManager.default.createDirectory(
+      at: escapingLink.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    try FileManager.default.createSymbolicLink(
+      atPath: escapingLink.path,
+      withDestinationPath: "../../../../../../etc/hosts"
+    )
+    #expect(throws: AppUpdateError.self) {
+      try MacOSAppUpdateInstaller.validateNoEscapingSymlinks(inside: appRoot)
+    }
+  }
 }

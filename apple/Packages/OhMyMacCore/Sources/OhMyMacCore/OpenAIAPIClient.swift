@@ -60,14 +60,15 @@ public final class OpenAIAPIClient: Sendable {
       languageMode: normalized.responseLanguageMode,
       includeThumbnails: attachThumbnails
     )
-    let promptJSON = try AIReviewPromptBuilder.userPromptJSON(
+    let encodedPrompt = try AIReviewPromptBuilder.buildAliasedPrompt(
       domain: domain,
       items: items,
       contextHint: contextHint
     )
     let contentParts = buildInputContentParts(
-      promptJSON: promptJSON,
+      promptJSON: encodedPrompt.promptJSON,
       items: items,
+      realIDToAlias: encodedPrompt.realIDToAlias,
       includeThumbnails: attachThumbnails
     )
     let bodyDict: [String: Any] = [
@@ -94,7 +95,8 @@ public final class OpenAIAPIClient: Sendable {
       requestedItemIDs: items.map(\.id),
       provider: .openAIAPI,
       modelID: modelID,
-      nowEpochSecs: now
+      nowEpochSecs: now,
+      aliasToRealID: encodedPrompt.aliasToRealID
     )
     return AIReviewBatchResult(
       domain: domain,
@@ -207,6 +209,7 @@ public final class OpenAIAPIClient: Sendable {
   private func buildInputContentParts(
     promptJSON: String,
     items: [AIReviewItemInput],
+    realIDToAlias: [String: String],
     includeThumbnails: Bool
   ) -> [[String: Any]] {
     var parts: [[String: Any]] = [
@@ -223,7 +226,8 @@ public final class OpenAIAPIClient: Sendable {
       }
       attachedCount += 1
       let b64 = jpegData.base64EncodedString()
-      parts.append(["type": "input_text", "text": "Thumbnail for itemID: \(item.id)"])
+      let alias = realIDToAlias[item.id] ?? "item-\(attachedCount)"
+      parts.append(["type": "input_text", "text": "Thumbnail for itemID: \(alias)"])
       parts.append([
         "type": "input_image",
         "image_url": "data:image/jpeg;base64,\(b64)",

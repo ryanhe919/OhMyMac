@@ -142,8 +142,12 @@ extension UpdateCheckService {
       return cachedCaskCatalog?.byAppFilename ?? [:]
     }
     do {
-      let (data, response) = try await session.data(from: url)
-      guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+      let (data, http) = try await UpdaterNetworkGuard.fetchBoundedData(
+        session: session,
+        request: URLRequest(url: url),
+        maxBytes: UpdaterNetworkGuard.defaultCatalogMaxBytes
+      )
+      guard (200..<300).contains(http.statusCode) else {
         return cachedCaskCatalog?.byAppFilename ?? [:]
       }
       let parsed = Self.parsePublicCaskCatalogJSON(data)

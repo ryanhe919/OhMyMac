@@ -5,37 +5,209 @@ import Foundation
 extension MockOhMyMacEngine {
   /// 在模拟安全清理完成后同步裁剪报告、深度清理缓存、健康评分与智能建议。
   public func pruneSmartCareReport(removedItemIDs: [String]) throws -> SmartCareReport? {
-    stateLock.withLock {
+    try reconcileRemovedPaths(removedIDs: removedItemIDs, removedPaths: [], trashEmptied: false)
+  }
+
+  /// 按条目标识、规范路径与废纸篓清空信号统一裁剪模拟引擎中的清理、智能养护与恶意软件状态。
+  public func reconcileRemovedPaths(
+    removedIDs: [String],
+    removedPaths: [String],
+    trashEmptied: Bool
+  ) throws -> SmartCareReport? {
+    let normalizedPaths = WorkspacePathMatcher.normalizeSet(removedPaths)
+    if !normalizedPaths.isEmpty {
+      malwareMock.lock.withLock {
+        guard let malware = malwareMock.lastReport else { return }
+        let keptThreats = malware.threats.filter {
+          !WorkspacePathMatcher.matches($0.filePath, against: normalizedPaths)
+        }
+        guard keptThreats.count != malware.threats.count else { return }
+        malwareMock.lastReport = MalwareScanReport(
+          mode: malware.mode,
+          threats: keptThreats,
+          scannedFileCount: malware.scannedFileCount,
+          scannedArchiveEntries: malware.scannedArchiveEntries,
+          skippedWhitelistedCount: malware.skippedWhitelistedCount,
+          restrictedDirCount: malware.restrictedDirCount,
+          ruleDb: malware.ruleDb,
+          warnings: malware.warnings,
+          durationMs: malware.durationMs,
+          scannedAtEpochSecs: malware.scannedAtEpochSecs
+        )
+      }
+    }
+    return stateLock.withLock {
+      var removedSet = Set(removedIDs.filter { !$0.isEmpty })
+      if trashEmptied {
+        if let cached = mockCleanupReport {
+          for item in cached.items where item.action == .emptyTrashVolume {
+            removedSet.insert(item.id)
+          }
+        }
+        if let smartItems = mockSmartCareReport?.cleanupReport?.items {
+          for item in smartItems where item.action == .emptyTrashVolume {
+            removedSet.insert(item.id)
+          }
+        }
+      }
+
+      if !removedSet.isEmpty || !normalizedPaths.isEmpty {
+        if let cached = mockCleanupReport {
+          let kept = Self.pruneMockCleanupItems(
+            cached.items,
+            removedIDs: removedSet,
+            removedPaths: normalizedPaths
+          )
+          mockCleanupReport = Self.makeReport(
+            items: kept,
+            dockerRuntime: cached.dockerRuntime,
+            dockerAvailable: cached.dockerAvailable
+          )
+        }
+      }
+
       guard let current = mockSmartCareReport else { return nil }
-      let removedSet = Set(removedItemIDs)
-      guard !removedSet.isEmpty else { return current }
+      guard !removedSet.isEmpty || !normalizedPaths.isEmpty else { return current }
 
       let prunedCleanup = current.cleanupReport.map { cleanup -> CleanupScanReport in
-        let kept = cleanup.items.filter { !removedSet.contains($0.id) }
+        let kept = Self.pruneMockCleanupItems(
+          cleanup.items,
+          removedIDs: removedSet,
+          removedPaths: normalizedPaths
+        )
         return Self.makeReport(
           items: kept,
           dockerRuntime: cleanup.dockerRuntime,
           dockerAvailable: cleanup.dockerAvailable
         )
       }
-      if let prunedCleanup, let cached = mockCleanupReport {
-        let keptCached = cached.items.filter { !removedSet.contains($0.id) }
-        mockCleanupReport = Self.makeReport(
-          items: keptCached,
-          dockerRuntime: prunedCleanup.dockerRuntime,
-          dockerAvailable: prunedCleanup.dockerAvailable
-        )
-      }
+
+      let remainingIDs = Set((prunedCleanup?.items ?? []).map(\.id))
+      let removedFromSmartCare = Set(
+        (current.cleanupReport?.items ?? []).map(\.id)
+      ).subtracting(remainingIDs)
 
       let rebuilt = Self.rebuildPrunedMockSmartCareReport(
         from: current,
         prunedCleanup: prunedCleanup,
-        removedSet: removedSet
+        removedSet: removedSet.union(removedFromSmartCare)
       )
       mockSmartCareReport = rebuilt
       mockHealthScore = rebuilt.healthScore
       return rebuilt
     }
+  }
+
+  /// 在模拟引擎中按软件更新解决数同步刷新智能养护卡片与综合健康评分。
+  public func syncSmartCareLiveDimensions(
+    invalidateOutdatedCache: Bool,
+    resolvedUpdateCount: UInt32
+  ) async throws -> SmartCareReport? {
+    let _ = invalidateOutdatedCache
+    return stateLock.withLock {
+      guard let current = mockSmartCareReport else { return nil }
+      guard resolvedUpdateCount > 0 else { return current }
+      let updatedCards = current.cards.map { card -> SmartCareCard in
+        guard card.dimension == .update, card.status != .skipped, card.status != .unavailable else {
+          return card
+        }
+        let nextCount =
+          card.issueCount >= resolvedUpdateCount ? card.issueCount - resolvedUpdateCount : 0
+        return SmartCareCard(
+          dimension: .update,
+          status: nextCount == 0 ? .clean : .actionable,
+          headline: nextCount == 0 ? "全部软件已是最新" : "\(nextCount) 项可用更新",
+          detail: card.detail,
+          reclaimableBytes: 0,
+          safeReclaimableBytes: 0,
+          issueCount: nextCount,
+          safeItemCount: 0,
+          targetSection: card.targetSection
+        )
+      }
+      let totalIssues = updatedCards.reduce(UInt32(0)) { $0 &+ $1.issueCount }
+      let rebuilt = SmartCareReport(
+        cards: updatedCards,
+        healthScore: current.healthScore,
+        totalReclaimableBytes: current.totalReclaimableBytes,
+        safeReclaimableBytes: current.safeReclaimableBytes,
+        totalIssueCount: totalIssues,
+        safeActionableItemIDs: current.safeActionableItemIDs,
+        cleanupReport: current.cleanupReport,
+        recommendations: current.recommendations,
+        scannedAtEpochSecs: current.scannedAtEpochSecs,
+        durationMs: current.durationMs
+      )
+      mockSmartCareReport = rebuilt
+      return rebuilt
+    }
+  }
+
+  /// 按标识与规范路径裁剪模拟清理列表并维护重复文件及旧安装包分组的主副本唯一不变量。
+  private static func pruneMockCleanupItems(
+    _ items: [CleanupItem],
+    removedIDs: Set<String>,
+    removedPaths: Set<String>
+  ) -> [CleanupItem] {
+    let filtered = items.filter { item in
+      !removedIDs.contains(item.id)
+        && !WorkspacePathMatcher.matches(item.targetPath, against: removedPaths)
+    }
+    var counts: [String: Int] = [:]
+    var hasPrimary = Set<String>()
+    for item in filtered {
+      guard item.category == .duplicateFiles || item.category == .oldInstallers,
+        let gid = item.groupID, !gid.isEmpty
+      else {
+        continue
+      }
+      let key = "\(item.category.rawValue)::\(gid)"
+      counts[key, default: 0] += 1
+      if item.isGroupPrimary {
+        hasPrimary.insert(key)
+      }
+    }
+    var promoted = Set<String>()
+    var result: [CleanupItem] = []
+    for item in filtered {
+      guard item.category == .duplicateFiles || item.category == .oldInstallers,
+        let gid = item.groupID, !gid.isEmpty
+      else {
+        result.append(item)
+        continue
+      }
+      let key = "\(item.category.rawValue)::\(gid)"
+      guard (counts[key] ?? 0) >= 2 else { continue }
+      if !hasPrimary.contains(key), promoted.insert(key).inserted {
+        result.append(
+          CleanupItem(
+            id: item.id,
+            category: item.category,
+            subcategory: item.subcategory,
+            title: item.title,
+            targetPath: item.targetPath,
+            resourceID: item.resourceID,
+            sizeBytes: item.sizeBytes,
+            lastModifiedEpochSecs: item.lastModifiedEpochSecs,
+            inactiveDays: item.inactiveDays,
+            risk: item.risk,
+            action: item.action,
+            recommendedSelected: false,
+            reason: item.reason,
+            rebuildHint: item.rebuildHint,
+            groupID: item.groupID,
+            groupTitle: item.groupTitle,
+            isGroupPrimary: true,
+            projectRoot: item.projectRoot,
+            protectionReason: item.protectionReason,
+            metadataNotes: item.metadataNotes
+          )
+        )
+      } else {
+        result.append(item)
+      }
+    }
+    return result
   }
 
   /// 判断模拟清理条目是否符合安全一键移入废纸篓条件。

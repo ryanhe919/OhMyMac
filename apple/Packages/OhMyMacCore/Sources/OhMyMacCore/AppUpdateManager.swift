@@ -388,15 +388,29 @@ public final class AppUpdateManager {
     NSWorkspace.shared.activateFileViewerSelecting([localURL])
   }
 
-  /// 在默认浏览器中打开发布说明页面。
+  /// 在默认浏览器中安全打开发布说明页面（仅允许 github.com 的 HTTPS 链接）。
   public func openReleasePage() {
     guard
-      let url = availableRelease?.htmlURL
-        ?? URL(string: "https://github.com/\(repository)/releases")
-    else {
-      return
+      let safeURL = Self.validatedReleasePageURL(
+        candidate: availableRelease?.htmlURL,
+        repository: repository
+      )
+    else { return }
+    NSWorkspace.shared.open(safeURL)
+  }
+
+  /// 校验发布页链接为无凭据的 `https://github.com` 地址，否则回退至仓库 Releases 页。
+  nonisolated static func validatedReleasePageURL(candidate: URL?, repository: String) -> URL? {
+    let fallbackURL = URL(string: "https://github.com/\(repository)/releases")
+    if let candidate,
+      candidate.scheme?.lowercased() == "https",
+      candidate.host?.lowercased() == "github.com",
+      candidate.user == nil,
+      candidate.password == nil
+    {
+      return candidate
     }
-    NSWorkspace.shared.open(url)
+    return fallbackURL
   }
 
   /// 跳过当前发现的新版本以静默后续自动提示。

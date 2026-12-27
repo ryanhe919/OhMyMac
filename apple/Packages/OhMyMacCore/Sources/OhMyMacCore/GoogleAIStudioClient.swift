@@ -46,14 +46,15 @@ public final class GoogleAIStudioClient: Sendable {
       languageMode: normalized.responseLanguageMode,
       includeThumbnails: attachThumbnails
     )
-    let promptJSON = try AIReviewPromptBuilder.userPromptJSON(
+    let encodedPrompt = try AIReviewPromptBuilder.buildAliasedPrompt(
       domain: domain,
       items: items,
       contextHint: contextHint
     )
     let contentParts = buildContentParts(
-      promptJSON: promptJSON,
+      promptJSON: encodedPrompt.promptJSON,
       items: items,
+      realIDToAlias: encodedPrompt.realIDToAlias,
       includeThumbnails: attachThumbnails
     )
     let bodyDict: [String: Any] = [
@@ -92,7 +93,8 @@ public final class GoogleAIStudioClient: Sendable {
       requestedItemIDs: items.map(\.id),
       provider: .googleAIStudio,
       modelID: modelID,
-      nowEpochSecs: now
+      nowEpochSecs: now,
+      aliasToRealID: encodedPrompt.aliasToRealID
     )
     return AIReviewBatchResult(
       domain: domain,
@@ -242,6 +244,7 @@ public final class GoogleAIStudioClient: Sendable {
   private func buildContentParts(
     promptJSON: String,
     items: [AIReviewItemInput],
+    realIDToAlias: [String: String],
     includeThumbnails: Bool
   ) -> [[String: Any]] {
     var parts: [[String: Any]] = [
@@ -257,7 +260,8 @@ public final class GoogleAIStudioClient: Sendable {
         continue
       }
       attachedCount += 1
-      parts.append(["text": "Thumbnail for itemID: \(item.id)"])
+      let alias = realIDToAlias[item.id] ?? "item-\(attachedCount)"
+      parts.append(["text": "Thumbnail for itemID: \(alias)"])
       parts.append([
         "inlineData": [
           "mimeType": "image/jpeg",

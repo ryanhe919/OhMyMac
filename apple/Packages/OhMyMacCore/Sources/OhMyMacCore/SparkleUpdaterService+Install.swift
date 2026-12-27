@@ -6,9 +6,10 @@ import Foundation
 extension SparkleUpdaterService {
   private static let developerTeamIDLength = 10  // 苹果开发者团队标识的标准字符长度
 
-  /// 记录应用包当前的代码签名状态与开发者团队标识。
+  /// 记录应用包当前的代码签名状态、Apple 信任链锚定状态与开发者团队标识。
   struct CodeSignatureInfo: Sendable {
     let isSigned: Bool
+    let hasAppleGenericAnchor: Bool
     let teamID: String?
   }
 
@@ -142,13 +143,18 @@ extension SparkleUpdaterService {
     }
   }
 
-  /// 检查应用包的代码签名有效性并提取开发者团队标识。
+  /// 检查应用包的代码签名有效性、Apple 信任链锚定状态并提取开发者团队标识。
   static func inspectCodeSignature(at appURL: URL) -> CodeSignatureInfo {
-    let res = runProcess("/usr/bin/codesign", arguments: ["-dvv", appURL.path])
+    let res = runBoundedProcess("/usr/bin/codesign", arguments: ["-dvv", appURL.path])
     let combined = res.stderr + "\n" + res.stdout
     guard res.exitCode == 0 else {
-      return CodeSignatureInfo(isSigned: false, teamID: nil)
+      return CodeSignatureInfo(isSigned: false, hasAppleGenericAnchor: false, teamID: nil)
     }
+    let anchorCheck = runBoundedProcess(
+      "/usr/bin/codesign",
+      arguments: ["--verify", "--strict", "-R", "anchor apple generic", appURL.path]
+    )
+    let hasAnchor = anchorCheck.exitCode == 0
     var teamID: String?
     for line in combined.split(whereSeparator: \.isNewline) {
       let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -162,12 +168,16 @@ extension SparkleUpdaterService {
         break
       }
     }
-    return CodeSignatureInfo(isSigned: true, teamID: teamID)
+    return CodeSignatureInfo(isSigned: true, hasAppleGenericAnchor: hasAnchor, teamID: teamID)
   }
 
-  /// 校验系统安装包的受信任签名链并提取开发者团队标识与证书摘要。
+  /// 在固定英文区域与超时限制下校验系统安装包的受信任签名链并提取开发者团队标识。
   static func inspectPkgSignature(at pkgURL: URL) -> PkgSignatureInfo {
-    let res = runProcess("/usr/sbin/pkgutil", arguments: ["--check-signature", pkgURL.path])
+    let res = runBoundedProcess(
+      "/usr/sbin/pkgutil",
+      arguments: ["--check-signature", pkgURL.path],
+      timeoutSeconds: pkgCheckTimeoutSeconds
+    )
     let text = res.stdout + "\n" + res.stderr
     let trusted =
       res.exitCode == 0
@@ -185,16 +195,9 @@ extension SparkleUpdaterService {
     return PkgSignatureInfo(isTrusted: trusted, teamID: teamID, authoritySummary: firstAuthority)
   }
 
-  /// 读取应用包元数据属性列表中指定键对应的非空字符串值。
+  /// 以 O_NOFOLLOW 与 1 MiB 上限安全读取应用包 Info.plist 中指定键的非空字符串值。
   static func readInfoPlistString(at appURL: URL, key: String) -> String? {
-    let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
-    guard let data = try? Data(contentsOf: plistURL),
-      let dict = try? PropertyListSerialization.propertyList(from: data, format: nil)
-        as? [String: Any],
-      let val = dict[key] as? String
-    else { return nil }
-    let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : trimmed
+    MacOSAppUpdateInstaller.readInfoPlistString(at: appURL, key: key)
   }
 
   /// 从证书机构描述字符串尾部括号中提取标准开发者团队标识。
@@ -236,7 +239,7 @@ extension SparkleUpdaterService {
       )
     }
     if let oldTeam = context.oldCodesign.teamID, !oldTeam.isEmpty {
-      guard pkgSig.teamID == oldTeam || context.edSignatureVerified else {
+      guard pkgSig.teamID == oldTeam else {
         return logger.fail(
           "安装包（\(pkgURL.lastPathComponent)）开发者 Team ID 与当前应用不一致（期望 \(oldTeam)，实际 \(pkgSig.teamID ?? "未知")），已拦截"
         )
@@ -246,7 +249,13 @@ extension SparkleUpdaterService {
         "当前应用无 Team ID 且缺少 Sparkle Ed25519 签名，拒绝自动以管理员权限运行 .pkg 安装包"
       )
     }
-    logger.emit("stdout", "✓ 安装包签名校验通过（\(pkgSig.authoritySummary)）", progress: 0.74)
+    if let gatekeeperError = Self.verifyPkgGatekeeperAssessment(at: pkgURL) {
+      return logger.fail(gatekeeperError)
+    }
+    if let metaError = validatePkgMetadata(at: pkgURL, item: context.request.item) {
+      return logger.fail(metaError)
+    }
+    logger.emit("stdout", "✓ 安装包签名与元数据校验通过（\(pkgSig.authoritySummary)）", progress: 0.74)
 
     if let closeError = await terminateRunningAppIfNeeded(
       item: context.request.item,
@@ -371,20 +380,66 @@ extension SparkleUpdaterService {
       )
     }
 
+    do {
+      try MacOSAppUpdateInstaller.validateNoEscapingSymlinks(inside: stagedAppURL)
+    } catch {
+      return .failure(UpdateFailure(message: "安装包包含指向包外的非法符号链接，已拦截替换"))
+    }
+
     if let sigError = verifyAppCodeSignature(stagedAppURL: stagedAppURL, context: context) {
       return .failure(UpdateFailure(message: sigError))
     }
     return .success(newShortVersion)
   }
 
-  /// 对照旧版本签名状态严格校验新版应用的代码签名完整性与团队归属。
+  /// 对照 .pkg 元数据 XML 校验包标识匹配与防降级版本约束。
+  private func validatePkgMetadata(at pkgURL: URL, item: SoftwareItem) -> String? {
+    let summary = Self.inspectPkgMetadata(at: pkgURL)
+    if let expectedBid = item.bundleID, !expectedBid.isEmpty, !summary.bundleIDs.isEmpty {
+      let matched = summary.bundleIDs.contains { bid in
+        bid.caseInsensitiveCompare(expectedBid) == .orderedSame
+          || bid.lowercased().hasPrefix(expectedBid.lowercased() + ".")
+      }
+      guard matched else {
+        return "安装包内未包含预期 Bundle ID（\(expectedBid)），已拒绝提权安装"
+      }
+    }
+    if let installedVer = item.version, !installedVer.isEmpty, !summary.versions.isEmpty {
+      let hasNonDowngrade = summary.versions.contains { ver in
+        VersionComparator.compare(ver, installedVer) != .orderedAscending
+      }
+      guard hasNonDowngrade else {
+        return "安装包声明版本低于当前已安装版本（\(installedVer)），已阻止降级安装"
+      }
+    }
+    return nil
+  }
+
+  /// 对照旧版本签名状态严格校验新版应用的代码签名完整性、Apple 信任链锚定与团队归属。
   private func verifyAppCodeSignature(
     stagedAppURL: URL,
     context: PayloadInstallContext
   ) -> String? {
-    let newCodesign = Self.inspectCodeSignature(at: stagedAppURL)
     if context.oldCodesign.isSigned {
-      let verify = Self.runProcess(
+      if context.oldCodesign.hasAppleGenericAnchor,
+        let oldTeam = context.oldCodesign.teamID,
+        PrivilegedHelperAuditValidator.isValidTeamIdentifier(oldTeam)
+      {
+        let requirement =
+          "anchor apple generic and certificate leaf[subject.OU] = \"\(oldTeam)\""
+        let verify = Self.runBoundedProcess(
+          "/usr/bin/codesign",
+          arguments: ["--verify", "--strict", "-R", requirement, stagedAppURL.path]
+        )
+        guard verify.exitCode == 0 else {
+          return
+            "新版应用未通过 Apple 信任链与 Team ID（\(oldTeam)）签名校验：\(verify.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }
+        context.logger.emit("stdout", "✓ macOS 开发者代码签名校验通过（Team ID: \(oldTeam)）", progress: 0.84)
+        return nil
+      }
+
+      let verify = Self.runBoundedProcess(
         "/usr/bin/codesign",
         arguments: ["--verify", "--strict", stagedAppURL.path]
       )
@@ -392,6 +447,7 @@ extension SparkleUpdaterService {
         return
           "新版应用 macOS 代码签名验证失败：\(verify.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
       }
+      let newCodesign = Self.inspectCodeSignature(at: stagedAppURL)
       if let oldTeam = context.oldCodesign.teamID, !oldTeam.isEmpty {
         guard newCodesign.teamID == oldTeam else {
           return "新版应用开发者 Team ID 不一致（期望 \(oldTeam)，实际 \(newCodesign.teamID ?? "无")），已拦截替换"

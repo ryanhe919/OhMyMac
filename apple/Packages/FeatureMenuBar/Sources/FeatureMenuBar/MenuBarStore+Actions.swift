@@ -26,6 +26,8 @@ extension MenuBarStore {
       let report = try await engine.runMaintenanceTasks(request, onLog: nil)
       let feedback = resolveRamFeedback(result: report.results.first)
       publishFeedback(tone: feedback.tone, message: feedback.message)
+      mutationBus.publish(.maintenanceCompleted(source: .menuBar))
+      mutationBus.publish(.activityRecorded(source: .menuBar))
     } catch {
       publishFeedback(
         tone: .error,
@@ -116,6 +118,15 @@ extension MenuBarStore {
       failedMessages: failedMessages,
       totalReclaimed: totalReclaimed
     )
+    if succeededCount > 0 {
+      mutationBus.publish(
+        .trashEmptied(
+          source: .menuBar,
+          volumePaths: WorkspacePathMatcher.normalizeSet(frozen.targets.map(\.path))
+        )
+      )
+      mutationBus.publish(.activityRecorded(source: .menuBar))
+    }
     let latestSnapshot = await metricsCoordinator.refreshNow()
     await reconcileDaemonAfterTrashEmpty(
       latestSnapshot: latestSnapshot,
@@ -320,6 +331,34 @@ extension MenuBarStore {
       let text =
         result.summary.isEmpty ? L10n.tr("menubar.memory.freeFailedGeneric") : result.summary
       return (.error, text)
+    }
+  }
+
+  /// 订阅全局跨模块状态变更总线以同步废纸篓清空状态、懒刷新保护摘要与浏览器管家视图。
+  func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      guard let self else { return }
+      switch event {
+      case .trashEmptied(let source, _):
+        guard source != .menuBar else { return }
+        self.markTrashEmptiedNow()
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          let latest = await self.metricsCoordinator.refreshNow()
+          await self.daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latest)
+        }
+      case .tccPermissionsChanged, .privacyCleaned, .malwareStateChanged, .softwareChanged:
+        self.protectionSummaryNeedsRefresh = true
+        if self.isPopoverOpen {
+          self.protectionSummaryNeedsRefresh = false
+          self.startProtectionRefresh()
+        }
+      case .browserCareChanged(let source):
+        guard source != .menuBar, self.isPopoverOpen else { return }
+        self.startBrowserCareRefresh()
+      default:
+        break
+      }
     }
   }
 }

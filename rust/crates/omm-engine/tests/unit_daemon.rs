@@ -404,7 +404,7 @@ fn unit_trash_leftover_offers_reconcile_when_leftovers_removed_externally() -> T
     let home = fs::canonicalize(tmp.path())?;
     let trash = home.join(".Trash");
     let caches = home.join("Library/Caches/com.reconcile.demo");
-    let logs = home.join("Library/Logs/ReconcileDemo");
+    let logs = home.join("Library/Logs/com.reconcile.demo");
     fs::create_dir_all(&trash)?;
     fs::create_dir_all(&caches)?;
     fs::create_dir_all(&logs)?;

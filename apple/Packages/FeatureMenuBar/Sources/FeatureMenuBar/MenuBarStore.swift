@@ -15,6 +15,7 @@ public final class MenuBarStore {
   public static let postEmptyTrashOverrideTTLSecs: TimeInterval = 16.0  // 覆盖底层 15 秒废纸篓缓存的短暂即时归零窗口秒数
 
   public let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   public let metricsCoordinator: SystemMetricsCoordinator
   public let screenCleaningCoordinator: ScreenCleaningCoordinator?
   public let daemonCoordinator: BackgroundDaemonCoordinator?
@@ -55,6 +56,7 @@ public final class MenuBarStore {
   private var detailFetchGeneration: UInt64 = 0
   private var protectionTask: Task<Void, Never>?
   private var protectionGeneration: UInt64 = 0
+  var protectionSummaryNeedsRefresh = false
 
   /// 使用核心引擎、指标协调器、后台守护协调器、外置卷服务与可选测试依赖初始化菜单栏状态容器。
   public init(
@@ -65,12 +67,14 @@ public final class MenuBarStore {
     externalVolumeService: ExternalVolumeUtilityService? = nil,
     initialProtectionSummary: MenuBarProtectionSummary = MenuBarProtectionSummary(),
     initialSelectedCard: MenuBarCardKind? = nil,
+    mutationBus: WorkspaceMutationBus = .shared,
     trashTargetsResolver: (@Sendable (SystemMetricsSnapshot?) -> [MenuBarTrashTarget])? = nil,
     nowProvider: @escaping @Sendable () -> Date = Date.init,
     privilegedHelperManager: PrivilegedHelperManager? = nil,
     privilegedRouter: PrivilegedExecutionRouter? = nil
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     self.metricsCoordinator = metricsCoordinator
     self.screenCleaningCoordinator = screenCleaningCoordinator
     self.daemonCoordinator = daemonCoordinator
@@ -85,6 +89,7 @@ public final class MenuBarStore {
         Self.discoverDefaultTrashTargets(from: snapshot)
       }
     self.nowProvider = nowProvider
+    subscribeToWorkspaceMutations()
   }
 
   /// 当前最新采集的全机硬件与系统指标总快照。
@@ -139,37 +144,54 @@ public final class MenuBarStore {
       || daemonCoordinator?.runningTaskKind != nil
   }
 
-  /// 结合磁盘、内存、电池与后台守护告警健康度计算系统顶栏图标及轻微告警圆点指示。
+  /// 结合磁盘、内存、电池与后台守护告警健康度计算系统顶栏图标及三态告警圆点指示。
   public var statusBarIndicator: MenuBarStatusBarIndicator {
+    let daemonCritical =
+      daemonCoordinator?.displayedHealthAlerts.contains { $0.severity == .critical } == true
     let daemonWarning =
       daemonCoordinator?.hasElevatedWarning == true
       || (daemonCoordinator?.trashLeftoverOffers.isEmpty == false)
-    guard let snapshot else {
-      return MenuBarStatusBarIndicator(
-        hasWarning: daemonWarning,
-        symbolName: "gauge.with.dots.needle.67percent",
-        accessibilityLabel: daemonWarning
-          ? L10n.tr("menubar.statusIcon.attention")
-          : L10n.tr("menubar.statusIcon.healthy")
-      )
+    let severity: MenuBarStatusSeverity
+    if let snapshot {
+      let ramCritical = snapshot.memory.pressure == .critical
+      let ramWarning = snapshot.memory.pressure == .warning
+      let diskLow =
+        snapshot.disk.totalBytes > 0
+        && (Double(snapshot.disk.availableBytes) / Double(snapshot.disk.totalBytes))
+          < Self.lowDiskAvailableRatioThreshold
+      let smartFailing = snapshot.disk.smartStatus == .failing
+      let lowBattery =
+        snapshot.battery.isAvailable
+        && !snapshot.battery.isPluggedIn
+        && (snapshot.battery.chargePercent ?? 100) <= Self.lowBatteryWarningPercent
+      if ramCritical || smartFailing || daemonCritical {
+        severity = .critical
+      } else if ramWarning || diskLow || lowBattery || daemonWarning {
+        severity = .warning
+      } else {
+        severity = .healthy
+      }
+    } else if daemonCritical {
+      severity = .critical
+    } else if daemonWarning {
+      severity = .warning
+    } else {
+      severity = .healthy
     }
-    let ramWarning = snapshot.memory.pressure == .warning || snapshot.memory.pressure == .critical
-    let diskLow =
-      snapshot.disk.totalBytes > 0
-      && (Double(snapshot.disk.availableBytes) / Double(snapshot.disk.totalBytes))
-        < Self.lowDiskAvailableRatioThreshold
-    let smartWarning = snapshot.disk.smartStatus == .failing
-    let lowBattery =
-      snapshot.battery.isAvailable
-      && !snapshot.battery.isPluggedIn
-      && (snapshot.battery.chargePercent ?? 100) <= Self.lowBatteryWarningPercent
-    let hasWarning = ramWarning || diskLow || smartWarning || lowBattery || daemonWarning
+    let accessibilityLabel: String
+    switch severity {
+    case .critical:
+      accessibilityLabel = L10n.tr("menubar.statusIcon.critical")
+    case .warning:
+      accessibilityLabel = L10n.tr("menubar.statusIcon.attention")
+    case .healthy:
+      accessibilityLabel = L10n.tr("menubar.statusIcon.healthy")
+    }
     return MenuBarStatusBarIndicator(
-      hasWarning: hasWarning,
-      symbolName: "gauge.with.dots.needle.67percent",
-      accessibilityLabel: hasWarning
-        ? L10n.tr("menubar.statusIcon.attention")
-        : L10n.tr("menubar.statusIcon.healthy")
+      hasWarning: severity != .healthy,
+      severity: severity,
+      symbolName: "ohmymac.brand",
+      accessibilityLabel: accessibilityLabel
     )
   }
 
@@ -194,7 +216,8 @@ public final class MenuBarStore {
     isPopoverOpen = true
     metricsCoordinator.setSamplingMode(.activePopover)
     metricsCoordinator.start()
-    if !protectionSummary.isLoaded {
+    if !protectionSummary.isLoaded || protectionSummaryNeedsRefresh {
+      protectionSummaryNeedsRefresh = false
       startProtectionRefresh()
     }
     if let daemonCoordinator {
@@ -461,6 +484,7 @@ public final class MenuBarStore {
     let resolvedPrivacy = await privacyReport
 
     guard protectionGeneration == generation, !Task.isCancelled else { return }
+    protectionSummaryNeedsRefresh = false
     protectionSummary = MenuBarProtectionSummary(
       totalAllowedGrants: resolvedTcc.totalAllowedCount,
       highRiskAppCount: resolvedTcc.highRiskAppCount,
@@ -483,7 +507,7 @@ public final class MenuBarStore {
   }
 
   /// 启动带代际隔离的异步安全与隐私摘要加载任务。
-  private func startProtectionRefresh() {
+  func startProtectionRefresh() {
     protectionGeneration &+= 1
     protectionTask?.cancel()
     let generation = protectionGeneration

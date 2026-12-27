@@ -142,7 +142,8 @@ private final class SendableXPCConnectionBox: @unchecked Sendable {
 
 /// 基于 NSXPCConnection、服务端代码签名反向校验与任务取消感知的生产级 XPC 客户端传输实现。
 public final class NSXPCPrivilegedHelperTransport: PrivilegedHelperXPCTransporting, Sendable {
-  public static let defaultTimeoutSeconds: Double = 15.0  // 单次 XPC 远程调用的默认超时秒数
+  public static let defaultTimeoutSeconds: Double = 25.0  // 常规特权 XPC 远程调用的默认超时秒数
+  public static let thinSnapshotsTimeoutSeconds: Double = 65.0  // Time Machine 快照瘦身调用的客户端对齐超时秒数
 
   private let machServiceName: String
   private let timeoutSeconds: Double
@@ -163,7 +164,13 @@ public final class NSXPCPrivilegedHelperTransport: PrivilegedHelperXPCTransporti
   public func execute(_ command: PrivilegedWhitelistedCommand) async throws
     -> PrivilegedHelperCommandOutput
   {
-    try await performWithConnection { proxy, finish in
+    let effectiveTimeout: Double
+    if case .thinSnapshots = command {
+      effectiveTimeout = max(timeoutSeconds, Self.thinSnapshotsTimeoutSeconds)
+    } else {
+      effectiveTimeout = timeoutSeconds
+    }
+    return try await performWithConnection(timeoutOverride: effectiveTimeout) { proxy, finish in
       let replyHandler: @Sendable (PrivilegedHelperReply) -> Void = { reply in
         let output = reply.toCommandOutput()
         if output.succeeded {
@@ -212,6 +219,7 @@ public final class NSXPCPrivilegedHelperTransport: PrivilegedHelperXPCTransporti
 
   /// 建立带服务端代码签名约束、可取消超时与协作式任务取消的一次性特权 XPC 连接。
   private func performWithConnection<ResultValue: Sendable>(
+    timeoutOverride: Double? = nil,
     invoke:
       @escaping @Sendable (
         any PrivilegedHelperXPCProtocol,
@@ -234,7 +242,7 @@ public final class NSXPCPrivilegedHelperTransport: PrivilegedHelperXPCTransporti
     )
     box.connection.remoteObjectInterface = PrivilegedHelperXPCInterfaceFactory.makeInterface()
     box.connection.setCodeSigningRequirement(helperRequirement)
-    let timeout = timeoutSeconds
+    let timeout = timeoutOverride ?? timeoutSeconds
     let settled = Mutex(false)
     let continuationHolder = Mutex<CheckedContinuation<ResultValue, Error>?>(nil)
 

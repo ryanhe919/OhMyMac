@@ -104,12 +104,17 @@ public struct ICloudEvictionService: Sendable {
       var evictedCount: UInt32 = 0
       var blockedCount: UInt32 = 0
       var failedCount: UInt32 = 0
+      var alreadyGoneCount: UInt32 = 0
       var totalReclaimedBytes: UInt64 = 0
 
       for path in paths {
         let check = inspectEvictionSafety(path: path)
         guard check.canEvict else {
-          blockedCount &+= 1
+          if check.blockReason == .missingFile {
+            alreadyGoneCount &+= 1
+          } else {
+            blockedCount &+= 1
+          }
           outcomes.append(
             CloudEvictItemOutcome(
               path: path,
@@ -132,15 +137,27 @@ public struct ICloudEvictionService: Sendable {
             )
           )
         } catch {
-          failedCount &+= 1
-          outcomes.append(
-            CloudEvictItemOutcome(
-              path: path,
-              succeeded: false,
-              bytesReclaimed: 0,
-              error: error.localizedDescription
+          if MacOSHostServices.isFileNotFoundError(error) {
+            alreadyGoneCount &+= 1
+            outcomes.append(
+              CloudEvictItemOutcome(
+                path: path,
+                succeeded: false,
+                bytesReclaimed: 0,
+                blockedReason: .missingFile
+              )
             )
-          )
+          } else {
+            failedCount &+= 1
+            outcomes.append(
+              CloudEvictItemOutcome(
+                path: path,
+                succeeded: false,
+                bytesReclaimed: 0,
+                error: error.localizedDescription
+              )
+            )
+          }
         }
       }
 
@@ -149,6 +166,7 @@ public struct ICloudEvictionService: Sendable {
         evictedCount: evictedCount,
         blockedCount: blockedCount,
         failedCount: failedCount,
+        alreadyGoneCount: alreadyGoneCount,
         totalReclaimedBytes: totalReclaimedBytes
       )
       recordEvictActivity(report: report)
@@ -172,6 +190,7 @@ public struct ICloudEvictionService: Sendable {
       var outcomes: [CloudTrashItemOutcome] = []
       var trashedCount: UInt32 = 0
       var failedCount: UInt32 = 0
+      var alreadyGoneCount: UInt32 = 0
       var totalReclaimedBytes: UInt64 = 0
 
       for path in paths {
@@ -179,6 +198,8 @@ public struct ICloudEvictionService: Sendable {
         if outcome.succeeded {
           trashedCount &+= 1
           totalReclaimedBytes = totalReclaimedBytes &+ outcome.bytesReclaimed
+        } else if outcome.alreadyGone {
+          alreadyGoneCount &+= 1
         } else {
           failedCount &+= 1
         }
@@ -189,6 +210,7 @@ public struct ICloudEvictionService: Sendable {
         outcomes: outcomes,
         trashedCount: trashedCount,
         failedCount: failedCount,
+        alreadyGoneCount: alreadyGoneCount,
         totalReclaimedBytes: totalReclaimedBytes
       )
       recordTrashActivity(report: report)
@@ -334,6 +356,14 @@ public struct ICloudEvictionService: Sendable {
         iCloudCheck: iCloudCheck,
         cloudStorageCheck: cloudStorageCheck
       )
+      if reason == .missingFile {
+        return CloudTrashItemOutcome(
+          path: path,
+          succeeded: false,
+          alreadyGone: true,
+          error: reason.localizedDescription
+        )
+      }
       return CloudTrashItemOutcome(
         path: path,
         succeeded: false,
@@ -343,7 +373,11 @@ public struct ICloudEvictionService: Sendable {
 
     guard let st = lstatEntry(path: path) else {
       return CloudTrashItemOutcome(
-        path: path, succeeded: false, error: L10n.tr("cloud.evict.block.missing"))
+        path: path,
+        succeeded: false,
+        alreadyGone: true,
+        error: L10n.tr("cloud.evict.block.missing")
+      )
     }
     let fileURL = URL(fileURLWithPath: path)
     let isStub = isICloudPlaceholderFilename(fileURL.lastPathComponent)
@@ -358,6 +392,14 @@ public struct ICloudEvictionService: Sendable {
         trashedURL: trashedURL
       )
     } catch {
+      if MacOSHostServices.isFileNotFoundError(error) {
+        return CloudTrashItemOutcome(
+          path: path,
+          succeeded: false,
+          alreadyGone: true,
+          error: L10n.tr("cloud.evict.block.missing")
+        )
+      }
       return CloudTrashItemOutcome(
         path: path, succeeded: false, error: error.localizedDescription)
     }
@@ -439,7 +481,7 @@ public struct ICloudEvictionService: Sendable {
 
   /// 将云盘彻底删除（移入废纸篓）执行结果写入操作历史。
   private func recordTrashActivity(report: CloudTrashReport) {
-    guard !report.outcomes.isEmpty else { return }
+    guard report.trashedCount > 0 || report.failedCount > 0 else { return }
     let status: ActivityStatus
     if report.trashedCount == 0 && report.failedCount > 0 {
       status = .failed

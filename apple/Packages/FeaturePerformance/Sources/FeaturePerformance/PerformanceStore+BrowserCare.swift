@@ -291,6 +291,7 @@ extension PerformanceStore {
       let result = try await engine.executeBrowserCareAction(request)
       if result.succeeded {
         browserCareNotice = result.summary
+        mutationBus.publish(.browserCareChanged(source: .performance))
       } else {
         browserCareError = result.error ?? result.summary
       }

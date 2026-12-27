@@ -270,6 +270,10 @@ public final class ExternalVolumeUtilityService: Sendable {
 
       for candidate in preview.candidates {
         try Task.checkCancellation()
+        var candidateStat = stat()
+        if Darwin.lstat(candidate.path, &candidateStat) != 0 && errno == ENOENT {
+          continue
+        }
         do {
           try validateCandidateBeforeRemoval(candidate.path, insideCanonicalRoot: canonicalVolume)
           _ = try engine.validateRemovablePath(candidate.path)
@@ -277,6 +281,9 @@ public final class ExternalVolumeUtilityService: Sendable {
           removedCount += 1
           reclaimedBytes &+= candidate.sizeBytes
         } catch {
+          if MacOSHostServices.isFileNotFoundError(error) {
+            continue
+          }
           failureMessages.append(error.localizedDescription)
         }
       }

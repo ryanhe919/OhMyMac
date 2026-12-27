@@ -14,6 +14,12 @@ public enum MacOSHostServices {
     case failed(String)
   }
 
+  /// 单项文件移入废纸篓时区分成功移除与目标已不存在的结果状态
+  public enum TrashMoveOutcome: Equatable, Sendable {
+    case moved(URL)
+    case alreadyGone
+  }
+
   /// 在访达中定位并选中指定文件路径
   @MainActor
   public static func revealInFinder(path: String) {
@@ -38,6 +44,59 @@ public enum MacOSHostServices {
     NSPasteboard.general.setString(currentAppBundleURL.path, forType: .string)
   }
 
+  /// 判断底层文件操作或引擎错误是否表示目标文件或目录在磁盘上已不存在
+  public static func isFileNotFoundError(_ error: any Error) -> Bool {
+    if case OhMyMacEngineError.invalidArgument(let reason) = error {
+      return reason.contains("已不存在")
+        || reason.contains("已被移除")
+        || reason.localizedCaseInsensitiveContains("no such file")
+        || reason.localizedCaseInsensitiveContains("not found")
+    }
+    let nsError = error as NSError
+    if nsError.domain == NSCocoaErrorDomain
+      && (nsError.code == NSFileNoSuchFileError || nsError.code == NSFileReadNoSuchFileError)
+    {
+      return true
+    }
+    if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+      return true
+    }
+    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? any Error,
+      isFileNotFoundError(underlying)
+    {
+      return true
+    }
+    if let multiple = nsError.userInfo[NSMultipleUnderlyingErrorsKey] as? [any Error],
+      multiple.contains(where: isFileNotFoundError)
+    {
+      return true
+    }
+    return false
+  }
+
+  /// 校验路径安全性后将单个文件或目录移入废纸篓，若目标在磁盘上已不存在则平静返回已移除状态
+  public static func moveToTrashReconcilingMissing(
+    path: String,
+    validatedBy engine: any OhMyMacEngineProtocol
+  ) throws -> TrashMoveOutcome {
+    _ = try engine.validateRemovablePath(path)
+    var statBuf = stat()
+    if Darwin.lstat(path, &statBuf) != 0 && errno == ENOENT {
+      return .alreadyGone
+    }
+    let sourceURL = URL(fileURLWithPath: path)
+    var trashedURL: NSURL?
+    do {
+      try FileManager.default.trashItem(at: sourceURL, resultingItemURL: &trashedURL)
+      return .moved((trashedURL as URL?) ?? sourceURL)
+    } catch {
+      if isFileNotFoundError(error) {
+        return .alreadyGone
+      }
+      throw error
+    }
+  }
+
   /// 校验路径安全性后将单个文件或目录移入系统废纸篓
   public static func moveToTrash(
     path: String,
@@ -50,24 +109,26 @@ public enum MacOSHostServices {
     return (trashedURL as URL?) ?? sourceURL
   }
 
-  /// 批量校验并将关联文件移入系统废纸篓后返回统计报告
+  /// 批量校验并将关联文件移入系统废纸篓后返回统计报告，目标已不存在时单独归类为已同步项
   public static func moveArtifactsToTrash(
     _ artifacts: [AssociatedArtifact],
     validatedBy engine: any OhMyMacEngineProtocol
   ) async -> TrashExecutionReport {
     await Task.detached(priority: .userInitiated) {
       var movedPaths: [String] = []
+      var alreadyGonePaths: [String] = []
       var freedBytes: UInt64 = 0
       var failures: [TrashFailure] = []
 
       for artifact in artifacts {
-        guard FileManager.default.fileExists(atPath: artifact.path) else {
-          continue
-        }
         do {
-          _ = try moveToTrash(path: artifact.path, validatedBy: engine)
-          movedPaths.append(artifact.path)
-          freedBytes = freedBytes &+ (artifact.sizeBytes ?? 0)
+          switch try moveToTrashReconcilingMissing(path: artifact.path, validatedBy: engine) {
+          case .moved:
+            movedPaths.append(artifact.path)
+            freedBytes = freedBytes &+ (artifact.sizeBytes ?? 0)
+          case .alreadyGone:
+            alreadyGonePaths.append(artifact.path)
+          }
         } catch {
           failures.append(TrashFailure(path: artifact.path, reason: error.localizedDescription))
         }
@@ -76,7 +137,9 @@ public enum MacOSHostServices {
         movedCount: movedPaths.count,
         freedBytes: freedBytes,
         movedPaths: movedPaths,
-        failures: failures
+        failures: failures,
+        alreadyGoneCount: alreadyGonePaths.count,
+        alreadyGonePaths: alreadyGonePaths
       )
     }.value
   }

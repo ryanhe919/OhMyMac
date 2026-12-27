@@ -194,6 +194,16 @@ public protocol ScreenCleaningDisplayProviding: AnyObject {
   func stopObserving(_ token: AnyObject)
 }
 
+/// 抽象系统休眠、锁屏与会话切换中断事件监听协议，确保意外锁屏前立即释放输入锁。
+@MainActor
+public protocol ScreenCleaningSystemLifecycleObserving: AnyObject {
+  /// 订阅系统休眠、会话切出与屏幕锁定通知并在触发时调用中断回调。
+  func observeSystemInterruptions(_ handler: @escaping @MainActor () -> Void) -> [AnyObject]
+
+  /// 注销先前注册的系统生命周期中断观察者令牌集合。
+  func stopObserving(_ tokens: [AnyObject])
+}
+
 /// 抽象屏幕清洁多显示器防反光全屏蒙层的展示、实时更新、热插拔同步与隐藏协议。
 @MainActor
 public protocol ScreenCleaningOverlayPresenting: AnyObject {

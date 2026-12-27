@@ -91,10 +91,11 @@ public struct ClutterDuplicateGroup: Identifiable, Hashable, Sendable {
   }
 }
 
-/// 封装批量移入系统废纸篓的执行统计与失败详情。
+/// 封装批量移入系统废纸篓的执行统计、已移除同步数与失败详情。
 public struct ClutterTrashSummary: Equatable, Sendable {
   public let movedCount: Int
   public let failedCount: Int
+  public let alreadyGoneCount: Int
   public let freedBytes: UInt64
   public let failures: [TrashFailure]
 
@@ -102,11 +103,13 @@ public struct ClutterTrashSummary: Equatable, Sendable {
   public init(
     movedCount: Int,
     failedCount: Int,
+    alreadyGoneCount: Int = 0,
     freedBytes: UInt64,
     failures: [TrashFailure] = []
   ) {
     self.movedCount = movedCount
     self.failedCount = failedCount
+    self.alreadyGoneCount = alreadyGoneCount
     self.freedBytes = freedBytes
     self.failures = failures
   }

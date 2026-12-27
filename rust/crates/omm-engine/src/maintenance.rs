@@ -172,6 +172,7 @@ impl OhMyMacEngine {
 
         drop(askpass_bridge);
         self.record_maintenance_activity(&report);
+        let _ = self.sync_smart_care_live_dimensions(false, 0).await;
         Ok(report)
     }
 

@@ -147,6 +147,9 @@ public struct POSIXPrivilegedPathInspector: PrivilegedPathInspecting, Sendable {
     if let program = plist["Program"] as? String, !program.isEmpty {
       programs.append(program)
     }
+    if let bundleProgram = plist["BundleProgram"] as? String, !bundleProgram.isEmpty {
+      programs.append(bundleProgram)
+    }
     if let programArgs = plist["ProgramArguments"] as? [String],
       let firstArg = programArgs.first,
       !firstArg.isEmpty
@@ -171,6 +174,51 @@ public struct POSIXPrivilegedPathInspector: PrivilegedPathInspecting, Sendable {
       return nil
     }
     var dirFD = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard dirFD >= 0 else { return nil }
+    for component in components.dropLast() {
+      let nextFD = component.withCString { pointer in
+        Darwin.openat(dirFD, pointer, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+      }
+      Darwin.close(dirFD)
+      guard nextFD >= 0 else { return nil }
+      dirFD = nextFD
+    }
+    let fileFD = leaf.withCString { pointer in
+      Darwin.openat(dirFD, pointer, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    }
+    Darwin.close(dirFD)
+    guard fileFD >= 0 else { return nil }
+    defer { Darwin.close(fileFD) }
+
+    var st = stat()
+    guard Darwin.fstat(fileFD, &st) == 0,
+      (st.st_mode & S_IFMT) == S_IFREG,
+      st.st_size >= 0,
+      st.st_size <= Int64(maxBytes)
+    else {
+      return nil
+    }
+    return readAllBytesBounded(fd: fileFD, maxBytes: maxBytes, declaredSize: st.st_size)
+  }
+
+  /// 在已锚定的非符号链接基目录内逐级以 openat(O_NOFOLLOW | O_CLOEXEC) 读取受字节上限保护的常规文件。
+  static func readBoundedRegularFile(
+    relativePath: String,
+    insideDirectory baseDirPath: String,
+    maxBytes: Int
+  ) -> (data: Data, fileSize: Int64)? {
+    let components = relativePath.split(separator: "/", omittingEmptySubsequences: true)
+      .map(String.init)
+    guard !relativePath.hasPrefix("/"),
+      let leaf = components.last,
+      !components.contains("."),
+      !components.contains("..")
+    else {
+      return nil
+    }
+    var dirFD = baseDirPath.withCString { pointer in
+      Darwin.open(pointer, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    }
     guard dirFD >= 0 else { return nil }
     for component in components.dropLast() {
       let nextFD = component.withCString { pointer in
@@ -338,6 +386,11 @@ public struct PrivilegedHelperRequestValidator: Sendable {
     }
     if targetStat.exists && components[0] == "Applications" {
       try verifyApplicationBundleIdentifier(normalized: normalized)
+    }
+    if targetStat.exists && components.count == 3 && components[0] == "Library"
+      && components[1] == "LaunchDaemons"
+    {
+      try verifyLaunchDaemonTrashPlistSafety(normalized: normalized)
     }
     if let externalPathValidator {
       try invokeExternalPathValidator(externalPathValidator, path: normalized)

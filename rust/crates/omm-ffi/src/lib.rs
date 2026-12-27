@@ -32,6 +32,7 @@ mod handle_metrics;
 mod handle_privacy;
 mod handle_processes;
 mod handle_realtime_protection;
+mod handle_reconcile;
 mod handle_remote_cloud;
 mod handle_shredder;
 mod handle_similar_images;

@@ -194,30 +194,43 @@ public struct ClutterDashboardView: View {
   @ViewBuilder
   private var bannersSection: some View {
     if let summary = store.lastTrashSummary {
+      let onlyAlreadyGone =
+        summary.movedCount == 0 && summary.failedCount == 0 && summary.alreadyGoneCount > 0
+      let alreadySuffix =
+        summary.alreadyGoneCount > 0
+        ? L10n.tr("sync.alreadyGone.suffix", Int64(summary.alreadyGoneCount))
+        : ""
       let failedText =
         summary.failedCount > 0
         ? L10n.tr("clutter.banner.failedSuffix", summary.failedCount)
         : ""
+      let bannerTint =
+        onlyAlreadyGone
+        ? Theme.accentBlue
+        : (summary.failedCount > 0 ? Theme.brewAmber : Theme.safeEmerald)
+      let bannerSymbol =
+        onlyAlreadyGone
+        ? "info.circle.fill"
+        : (summary.failedCount > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+      let bannerText =
+        onlyAlreadyGone
+        ? L10n.tr("sync.alreadyGone.only", Int64(summary.alreadyGoneCount))
+        : (L10n.tr(
+          "clutter.banner.trashed",
+          summary.movedCount,
+          ClutterFormatting.formatBytes(summary.freedBytes)
+        ) + alreadySuffix + failedText)
       GlassSurfaceCard(
         padding: 12,
         cornerRadius: 14,
-        tint: summary.failedCount > 0 ? Theme.brewAmber : Theme.safeEmerald,
+        tint: bannerTint,
         isHighlighted: true
       ) {
         HStack(spacing: 10) {
-          Image(
-            systemName: summary.failedCount > 0
-              ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
-          )
-          .foregroundStyle(summary.failedCount > 0 ? Theme.brewAmber : Theme.safeEmerald)
-          Text(
-            L10n.tr(
-              "clutter.banner.trashed",
-              summary.movedCount,
-              ClutterFormatting.formatBytes(summary.freedBytes)
-            ) + failedText
-          )
-          .font(.system(size: 12.5, weight: .medium))
+          Image(systemName: bannerSymbol)
+            .foregroundStyle(bannerTint)
+          Text(bannerText)
+            .font(.system(size: 12.5, weight: .medium))
           Spacer()
           MacIconButton(L10n.tr("clutter.common.close"), symbol: "xmark", style: .close) {
             store.lastTrashSummary = nil

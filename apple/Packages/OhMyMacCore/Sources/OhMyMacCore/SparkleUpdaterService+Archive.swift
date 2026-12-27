@@ -77,10 +77,12 @@ extension SparkleUpdaterService {
     let lowerName = request.archiveURL.lastPathComponent.lowercased()
 
     if ext == "zip" {
-      let res = runTrackedProcess(
+      try Self.precheckZipCentralDirectory(at: request.archiveURL)
+      let res = runTrackedProcessWithSizeQuota(
         operationID: request.operationID,
         executable: "/usr/bin/ditto",
-        arguments: ["-x", "-k", request.archiveURL.path, request.extractDir.path]
+        arguments: ["-x", "-k", request.archiveURL.path, request.extractDir.path],
+        watchDirectory: request.extractDir
       )
       guard res.exitCode == 0 else {
         throw NSError(
@@ -93,10 +95,11 @@ extension SparkleUpdaterService {
     }
 
     if isTarArchive(lowerName: lowerName, ext: ext) {
-      let res = runTrackedProcess(
+      let res = runTrackedProcessWithSizeQuota(
         operationID: request.operationID,
         executable: "/usr/bin/tar",
-        arguments: ["-xf", request.archiveURL.path, "-C", request.extractDir.path]
+        arguments: ["-xf", request.archiveURL.path, "-C", request.extractDir.path],
+        watchDirectory: request.extractDir
       )
       guard res.exitCode == 0 else {
         throw NSError(
@@ -121,17 +124,20 @@ extension SparkleUpdaterService {
 
   /// 对无标准后缀的归档依次尝试通用压缩格式解包。
   private func unpackFallbackArchive(_ request: ArchiveExtractionRequest) throws {
-    let zipTry = runTrackedProcess(
+    try? Self.precheckZipCentralDirectory(at: request.archiveURL)
+    let zipTry = runTrackedProcessWithSizeQuota(
       operationID: request.operationID,
       executable: "/usr/bin/ditto",
-      arguments: ["-x", "-k", request.archiveURL.path, request.extractDir.path]
+      arguments: ["-x", "-k", request.archiveURL.path, request.extractDir.path],
+      watchDirectory: request.extractDir
     )
     if zipTry.exitCode == 0 { return }
 
-    let tarTry = runTrackedProcess(
+    let tarTry = runTrackedProcessWithSizeQuota(
       operationID: request.operationID,
       executable: "/usr/bin/tar",
-      arguments: ["-xf", request.archiveURL.path, "-C", request.extractDir.path]
+      arguments: ["-xf", request.archiveURL.path, "-C", request.extractDir.path],
+      watchDirectory: request.extractDir
     )
     guard tarTry.exitCode == 0 else {
       throw NSError(
@@ -177,7 +183,13 @@ extension SparkleUpdaterService {
       )
     }
 
+    let canonicalMountRoot = request.mountRoot.resolvingSymlinksInPath().path
     for mountPoint in mountPoints {
+      let resolvedMount = URL(fileURLWithPath: mountPoint, isDirectory: true)
+        .resolvingSymlinksInPath().path
+      guard canonicalMountRoot != "/", resolvedMount.hasPrefix(canonicalMountRoot + "/") else {
+        continue
+      }
       if let payload = try copyPayloadFromMountPoint(mountPoint, request: request) {
         return payload
       }
@@ -203,10 +215,11 @@ extension SparkleUpdaterService {
       expectedBundleID: request.expectedBundleID
     ) {
       let copiedApp = request.extractDir.appendingPathComponent(appOnDMG.lastPathComponent)
-      let res = runTrackedProcess(
+      let res = runTrackedProcessWithSizeQuota(
         operationID: request.operationID,
         executable: "/usr/bin/ditto",
-        arguments: [appOnDMG.path, copiedApp.path]
+        arguments: [appOnDMG.path, copiedApp.path],
+        watchDirectory: request.extractDir
       )
       guard res.exitCode == 0 else {
         throw NSError(

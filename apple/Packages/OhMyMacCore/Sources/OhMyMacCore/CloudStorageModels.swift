@@ -317,6 +317,7 @@ public struct CloudEvictReport: Sendable, Equatable, Hashable {
   public let evictedCount: UInt32
   public let blockedCount: UInt32
   public let failedCount: UInt32
+  public let alreadyGoneCount: UInt32
   public let totalReclaimedBytes: UInt64
 
   /// 初始化批量 iCloud 本地副本驱逐汇总报告。
@@ -325,12 +326,14 @@ public struct CloudEvictReport: Sendable, Equatable, Hashable {
     evictedCount: UInt32 = 0,
     blockedCount: UInt32 = 0,
     failedCount: UInt32 = 0,
+    alreadyGoneCount: UInt32 = 0,
     totalReclaimedBytes: UInt64 = 0
   ) {
     self.outcomes = outcomes
     self.evictedCount = evictedCount
     self.blockedCount = blockedCount
     self.failedCount = failedCount
+    self.alreadyGoneCount = alreadyGoneCount
     self.totalReclaimedBytes = totalReclaimedBytes
   }
 }
@@ -339,6 +342,7 @@ public struct CloudEvictReport: Sendable, Equatable, Hashable {
 public struct CloudTrashItemOutcome: Identifiable, Sendable, Equatable, Hashable {
   public let path: String
   public let succeeded: Bool
+  public let alreadyGone: Bool
   public let bytesReclaimed: UInt64
   public let trashedURL: URL?
   public let error: String?
@@ -349,12 +353,14 @@ public struct CloudTrashItemOutcome: Identifiable, Sendable, Equatable, Hashable
   public init(
     path: String,
     succeeded: Bool,
+    alreadyGone: Bool = false,
     bytesReclaimed: UInt64 = 0,
     trashedURL: URL? = nil,
     error: String? = nil
   ) {
     self.path = path
     self.succeeded = succeeded
+    self.alreadyGone = alreadyGone
     self.bytesReclaimed = bytesReclaimed
     self.trashedURL = trashedURL
     self.error = error
@@ -366,6 +372,7 @@ public struct CloudTrashReport: Sendable, Equatable, Hashable {
   public let outcomes: [CloudTrashItemOutcome]
   public let trashedCount: UInt32
   public let failedCount: UInt32
+  public let alreadyGoneCount: UInt32
   public let totalReclaimedBytes: UInt64
 
   /// 初始化批量云盘文件移入废纸篓汇总报告。
@@ -373,11 +380,13 @@ public struct CloudTrashReport: Sendable, Equatable, Hashable {
     outcomes: [CloudTrashItemOutcome] = [],
     trashedCount: UInt32 = 0,
     failedCount: UInt32 = 0,
+    alreadyGoneCount: UInt32 = 0,
     totalReclaimedBytes: UInt64 = 0
   ) {
     self.outcomes = outcomes
     self.trashedCount = trashedCount
     self.failedCount = failedCount
+    self.alreadyGoneCount = alreadyGoneCount
     self.totalReclaimedBytes = totalReclaimedBytes
   }
 }

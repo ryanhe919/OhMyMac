@@ -444,4 +444,47 @@ struct ScreenCleaningUnitTests {
     ScreenCleaningEmergencyTeardownRegistry.shared.teardownAllSync()
     #expect(recorder.events == ["emergency.teardown"])
   }
+
+  /// 验证系统休眠或锁屏通知会立即释放 EventTap、隐藏蒙层并清理生命周期观察者，同时连续单调时钟返回有效正值。
+  @Test(
+    "System sleep/lock immediately releases EventTap and SystemScreenCleaningScheduler uses continuous clock"
+  )
+  @MainActor
+  func systemSleepOrLockImmediatelyTearsDownAndContinuousClockAdvances() {
+    let permissions = StubScreenCleaningPermissionProvider(
+      accessibilityGranted: true,
+      inputMonitoringGranted: true
+    )
+    let interceptor = MockScreenCleaningInterceptor()
+    let displayProvider = MockScreenCleaningDisplayProvider(displays: [Self.primaryDisplay])
+    let overlay = SpyScreenCleaningOverlayPresenter()
+    let scheduler = VirtualScreenCleaningScheduler()
+    let lifecycle = MockScreenCleaningLifecycleObserver()
+
+    let coordinator = ScreenCleaningCoordinator(
+      permissionProvider: permissions,
+      interceptor: interceptor,
+      displayProvider: displayProvider,
+      overlayPresenter: overlay,
+      scheduler: scheduler,
+      lifecycleObserver: lifecycle
+    )
+
+    coordinator.startCleaning(preset: .fiveMinutes)
+    #expect(coordinator.isActive)
+    #expect(lifecycle.activeObserverCount == 1)
+
+    lifecycle.simulateSystemInterruption()
+    #expect(!coordinator.isActive)
+    #expect(coordinator.state == .completed(.tapDisabledBySystem))
+    #expect(!interceptor.isActive)
+    #expect(overlay.hideCount == 1)
+    #expect(lifecycle.activeObserverCount == 0)
+
+    let systemScheduler = SystemScreenCleaningScheduler()
+    let t1 = systemScheduler.now()
+    let t2 = systemScheduler.now()
+    #expect(t1 > 0)
+    #expect(t2 >= t1)
+  }
 }

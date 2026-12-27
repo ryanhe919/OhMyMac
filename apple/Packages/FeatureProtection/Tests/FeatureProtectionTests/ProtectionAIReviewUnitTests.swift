@@ -270,6 +270,9 @@ struct ProtectionAIReviewUnitTests {
       "chrome-cookies": .reviewCarefully,
     ])
     let inputs = findings.map(ProtectionAIReviewSupport.makePrivacyFindingInput(_:))
+    let wifiInput = inputs.first { $0.id == "wifi-locked" }
+    #expect(wifiInput?.title == "Wi-Fi Network (en0)")
+    #expect(wifiInput?.title.contains("Protected Wi-Fi") == false)
     _ = await coordinator.review(domain: .protectionPrivacy, items: inputs)
 
     ProtectionAIReviewSupport.applyAISafePrivacySelection(to: store, coordinator: coordinator)

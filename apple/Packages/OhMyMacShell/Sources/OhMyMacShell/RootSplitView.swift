@@ -253,11 +253,18 @@ public struct RootSplitView: View {
     .onChange(of: selectedSection) { _, nextSection in
       if nextSection == .deepCleanup {
         cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
-      } else if nextSection == .performance && performanceStore.hasLoadedOverview
-        && !performanceStore.isRunning
-      {
+      } else if nextSection == .performance {
+        if performanceStore.hasLoadedOverview && !performanceStore.isRunning {
+          Task {
+            await performanceStore.refreshOverview()
+          }
+        }
         Task {
-          await performanceStore.refreshOverview()
+          await performanceStore.refreshStartupIfStale()
+        }
+      } else if nextSection == .protection {
+        Task {
+          await protectionStore.refreshTccIfStale()
         }
       }
     }

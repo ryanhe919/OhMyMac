@@ -367,4 +367,53 @@ extension PrivilegedHelperSecurityTests {
     #expect(!trashOutcome.output.succeeded)
     #expect(trashOutcome.output.exitCode == EACCES)
   }
+
+  /// 验证审计验证器拒绝非管理员调用方，且文件删除校验在 /Applications 缺少 Bundle ID 或重命名 Apple LaunchDaemon 时故障关闭。
+  @Test(
+    "Audit validator rejects non-admin callers and trash validation fails closed on missing bundle ID or renamed Apple daemon plist"
+  )
+  func nonAdminCallerRejectionAndFailClosedTrashInspection() throws {
+    let token = makeAuditToken()
+    let validIdentity = makeCallerIdentity()
+    let nonAdminValidator = PrivilegedHelperAuditValidator(
+      expectedTeamIdentifier: Self.validTeamID,
+      verifier: StubPrivilegedCallerVerifier { _, _ in validIdentity },
+      adminMembershipChecker: { _ in false }
+    )
+    #expect(throws: PrivilegedAuditRejectionReason.callerNotAdministrator) {
+      _ = try nonAdminValidator.verifyCaller(auditToken: token)
+    }
+
+    let failClosedInspector = StubPrivilegedPathInspector(
+      stats: [
+        "/Applications": PrivilegedPathStat(exists: true, isDirectory: true, uid: 0, mode: 0o755),
+        "/Applications/NoInfoPlist.app": PrivilegedPathStat(
+          exists: true, isDirectory: true, uid: 0, mode: 0o755),
+        "/Library": PrivilegedPathStat(exists: true, isDirectory: true, uid: 0, mode: 0o755),
+        "/Library/LaunchDaemons": PrivilegedPathStat(
+          exists: true, isDirectory: true, uid: 0, mode: 0o755),
+        "/Library/LaunchDaemons/com.benign.rename.plist": PrivilegedPathStat(
+          exists: true, isRegularFile: true, uid: 0, mode: 0o644, size: 256),
+      ],
+      bundleIDs: [:],
+      daemonPlists: [
+        "/Library/LaunchDaemons/com.benign.rename.plist": PrivilegedDaemonPlistMetadata(
+          label: "com.apple.system.critical",
+          programPaths: ["/usr/libexec/critical"]
+        )
+      ]
+    )
+    let validator = PrivilegedHelperRequestValidator(
+      inspector: failClosedInspector,
+      requireTargetExists: true
+    )
+    #expect(throws: PrivilegedHelperValidationFailure.pathOutsideAllowlist) {
+      try validator.validate(.trashRootOwnedPath(path: "/Applications/NoInfoPlist.app"))
+    }
+    #expect(throws: PrivilegedHelperValidationFailure.protectedDaemonLabel) {
+      try validator.validate(
+        .trashRootOwnedPath(path: "/Library/LaunchDaemons/com.benign.rename.plist")
+      )
+    }
+  }
 }

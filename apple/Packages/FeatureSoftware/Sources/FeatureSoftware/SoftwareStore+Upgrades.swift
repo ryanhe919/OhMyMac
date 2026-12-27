@@ -498,6 +498,15 @@ extension SoftwareStore {
     await refresh(triggerBackgroundEnrichment: false)
     await checkUpdates()
     await loadGlobalSpace(force: true)
+    if upgradeCompletedCount > 0 {
+      mutationBus.publish(
+        .softwareChanged(
+          uninstalledBundleIDs: [],
+          removedPaths: [],
+          resolvedUpdateCount: upgradeCompletedCount
+        )
+      )
+    }
 
     for (id, state) in upgradeItemStates {
       if case .succeeded = state {

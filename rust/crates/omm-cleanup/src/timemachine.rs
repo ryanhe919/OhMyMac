@@ -376,6 +376,20 @@ pub(crate) fn format_tmutil_outcome(
         };
     }
 
+    let lower_detail = detail.to_ascii_lowercase();
+    if matches!(command, TimeMachineCommand::DeleteSnapshot(_))
+        && (lower_detail.contains("not found")
+            || lower_detail.contains("no local snapshot")
+            || lower_detail.contains("no such"))
+    {
+        return CleanupActionOutcome {
+            item_id: item_id.to_string(),
+            succeeded: true,
+            reclaimed_bytes: 0,
+            message: "Time Machine 本地快照此前已移除，已自动同步".to_string(),
+        };
+    }
+
     let fallback = format!("tmutil 退出码 {}", output.status);
     CleanupActionOutcome {
         item_id: item_id.to_string(),

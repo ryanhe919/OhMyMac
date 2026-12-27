@@ -1,6 +1,8 @@
 //! 后台启动项控制、应用隐私权限重置与偏好设置缓存清理。
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
@@ -248,11 +250,13 @@ pub(crate) fn validate_launch_toggle_request_in_dir(
     }
     validate_plist_path_syntax(&request.plist_path)?;
 
-    let sym_meta = fs::symlink_metadata(&request.plist_path).map_err(|_| {
-        DomainError::InvalidArgument(format!(
-            "无效的 plist 文件路径: {}",
-            request.plist_path.display()
-        ))
+    let sym_meta = fs::symlink_metadata(&request.plist_path).map_err(|err| {
+        let prefix = if err.kind() == std::io::ErrorKind::NotFound {
+            "启动项 plist 文件已不存在或已被移除"
+        } else {
+            "无效的 plist 文件路径"
+        };
+        DomainError::InvalidArgument(format!("{prefix}: {}", request.plist_path.display()))
     })?;
     if sym_meta.file_type().is_symlink() {
         return Err(DomainError::ProtectedPath {
@@ -283,20 +287,22 @@ pub(crate) fn validate_launch_toggle_request_in_dir(
     if canon_plist.parent() != Some(canon_dir.as_path()) {
         return Err(DomainError::ProtectedPath {
             path: request.plist_path.clone(),
-            reason: format!(
-                "plist 文件必须直接位于对应作用域目录 {} 内",
-                canon_dir.display()
-            ),
+            reason: format!("plist 必须位于对应作用域目录 {} 内", canon_dir.display()),
         });
     }
+    validate_global_launch_ownership(
+        request.scope,
+        expected_dir,
+        &canon_dir,
+        &canon_plist,
+        &sym_meta,
+    )?;
 
     let meta = omm_maintenance::inspect_launch_plist_metadata(&canon_plist)?;
-    if let Some(ref plist_label) = meta.label
-        && plist_label != &request.label
-    {
+    if meta.label.as_deref() != Some(request.label.as_str()) {
         return Err(DomainError::InvalidArgument(format!(
-            "plist 内部 Label ({plist_label}) 与请求 Label ({}) 不一致",
-            request.label
+            "plist 内部 Label ({:?}) 缺失或与请求 Label ({}) 不一致",
+            meta.label, request.label
         )));
     }
 
@@ -316,6 +322,40 @@ pub(crate) fn validate_launch_toggle_request_in_dir(
         });
     }
     Ok(canon_plist)
+}
+
+/// 校验全局 `/Library/Launch*` 作用域下的 plist 与目录均为 root 属主且无组/全局写权限。
+fn validate_global_launch_ownership(
+    scope: LaunchItemScope,
+    expected_dir: &Path,
+    canon_dir: &Path,
+    canon_plist: &Path,
+    sym_meta: &fs::Metadata,
+) -> Result<(), DomainError> {
+    #[cfg(unix)]
+    if matches!(
+        scope,
+        LaunchItemScope::GlobalAgent | LaunchItemScope::GlobalDaemon
+    ) && matches!(
+        expected_dir.to_str(),
+        Some("/Library/LaunchAgents" | "/Library/LaunchDaemons")
+    ) {
+        let dir_meta = fs::metadata(canon_dir).map_err(|_| DomainError::ProtectedPath {
+            path: canon_plist.to_path_buf(),
+            reason: "无法校验全局启动项目录权限".to_string(),
+        })?;
+        if sym_meta.uid() != 0
+            || (sym_meta.mode() & 0o022) != 0
+            || dir_meta.uid() != 0
+            || (dir_meta.mode() & 0o022) != 0
+        {
+            return Err(DomainError::ProtectedPath {
+                path: canon_plist.to_path_buf(),
+                reason: "全局启动项 plist 或所属目录非 root 所有或存在组/全局写权限".to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// 校验候选 plist 路径为绝对路径、不含 . 或 .. 穿越段且扩展名为 .plist。
@@ -493,108 +533,5 @@ fn is_valid_bundle_id(bundle_id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 写入测试用启动项属性列表文件。
-    fn write_plist(path: &Path, label: &str, program: Option<&str>) -> std::io::Result<()> {
-        let prog_xml = program
-            .map(|p| format!("<key>Program</key><string>{p}</string>"))
-            .unwrap_or_default();
-        let xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
-<key>Label</key><string>{label}</string>{prog_xml}</dict></plist>"
-        );
-        fs::write(path, xml)
-    }
-
-    /// 验证作用域目录绑定严格拒绝符号链接、.. 穿越、域外路径、标签不匹配及系统二进制程序。
-    #[test]
-    fn launch_toggle_validator_blocks_symlinks_traversal_scope_escape_and_mismatch()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = tempfile::tempdir()?;
-        let root = fs::canonicalize(tmp.path())?;
-        let scope_dir = root.join("LaunchAgents");
-        let outside_dir = root.join("Outside");
-        fs::create_dir_all(&scope_dir)?;
-        fs::create_dir_all(&outside_dir)?;
-
-        let valid_plist = scope_dir.join("com.example.valid.plist");
-        let outside_plist = outside_dir.join("com.example.evil.plist");
-        let sys_plist = scope_dir.join("com.example.sysprog.plist");
-        write_plist(
-            &valid_plist,
-            "com.example.valid",
-            Some("/Applications/Example.app/Contents/MacOS/Example"),
-        )?;
-        write_plist(&outside_plist, "com.example.evil", None)?;
-        write_plist(&sys_plist, "com.example.sysprog", Some("/sbin/launchd"))?;
-
-        let ok_req = LaunchItemToggleRequest {
-            operation_id: "op-ok".to_string(),
-            label: "com.example.valid".to_string(),
-            plist_path: valid_plist.clone(),
-            scope: LaunchItemScope::UserAgent,
-            enabled: false,
-        };
-        assert_eq!(
-            validate_launch_toggle_request_in_dir(&ok_req, &scope_dir)?,
-            valid_plist
-        );
-
-        let mismatch = LaunchItemToggleRequest {
-            label: "com.example.other".to_string(),
-            ..ok_req.clone()
-        };
-        assert!(matches!(
-            validate_launch_toggle_request_in_dir(&mismatch, &scope_dir),
-            Err(DomainError::InvalidArgument(_))
-        ));
-
-        let outside = LaunchItemToggleRequest {
-            label: "com.example.evil".to_string(),
-            plist_path: outside_plist.clone(),
-            scope: LaunchItemScope::GlobalDaemon,
-            ..ok_req.clone()
-        };
-        assert!(matches!(
-            validate_launch_toggle_request_in_dir(&outside, &scope_dir),
-            Err(DomainError::ProtectedPath { .. })
-        ));
-
-        let sysprog = LaunchItemToggleRequest {
-            label: "com.example.sysprog".to_string(),
-            plist_path: sys_plist,
-            ..ok_req.clone()
-        };
-        assert!(matches!(
-            validate_launch_toggle_request_in_dir(&sysprog, &scope_dir),
-            Err(DomainError::ProtectedPath { .. })
-        ));
-
-        let traversal = LaunchItemToggleRequest {
-            plist_path: scope_dir.join("../Outside/com.example.evil.plist"),
-            ..ok_req.clone()
-        };
-        assert!(matches!(
-            validate_launch_toggle_request_in_dir(&traversal, &scope_dir),
-            Err(DomainError::ProtectedPath { .. })
-        ));
-
-        #[cfg(unix)]
-        {
-            let link_in_scope = scope_dir.join("com.example.symlink.plist");
-            std::os::unix::fs::symlink(&outside_plist, &link_in_scope)?;
-            let symlink_req = LaunchItemToggleRequest {
-                label: "com.example.evil".to_string(),
-                plist_path: link_in_scope,
-                ..ok_req
-            };
-            assert!(matches!(
-                validate_launch_toggle_request_in_dir(&symlink_req, &scope_dir),
-                Err(DomainError::ProtectedPath { .. })
-            ));
-        }
-        Ok(())
-    }
-}
+#[path = "launchctl_tests.rs"]
+mod tests;

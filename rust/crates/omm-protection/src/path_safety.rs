@@ -188,10 +188,16 @@ pub fn remove_safe_target(
     path: &Path,
 ) -> Result<(u64, u64), DomainError> {
     MacOsSafetyGuard.validate_removable(path)?;
-    let meta = fs::symlink_metadata(path).map_err(|source| DomainError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(source) => {
+            return Err(DomainError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
     if meta.file_type().is_symlink() {
         return Err(DomainError::ProtectedPath {
             path: path.to_path_buf(),
@@ -204,32 +210,53 @@ pub fn remove_safe_target(
     } else {
         let canonical = ensure_safe_regular_file(home_dir, expected_root, path)?;
         let size = omm_scanner::calculate_path_size_bytes(&canonical);
-        fs::remove_file(&canonical).map_err(|source| DomainError::Io {
-            path: canonical,
-            source,
-        })?;
-        Ok((1, size))
+        match fs::remove_file(&canonical) {
+            Ok(()) => Ok((1, size)),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok((0, 0)),
+            Err(source) => Err(DomainError::Io {
+                path: canonical,
+                source,
+            }),
+        }
     }
 }
 
 /// 递归清理目录内常规子项并跳过符号链接，返回移除项数与回收字节数。
 fn remove_directory_contents_safely(dir: &Path) -> Result<(u64, u64), DomainError> {
-    let entries = fs::read_dir(dir).map_err(|source| DomainError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(source) => {
+            return Err(DomainError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    };
     let mut removed_items = 0u64;
     let mut reclaimed_bytes = 0u64;
     for entry_res in entries {
-        let entry = entry_res.map_err(|source| DomainError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        let entry = match entry_res {
+            Ok(entry) => entry,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(DomainError::Io {
+                    path: dir.to_path_buf(),
+                    source,
+                });
+            }
+        };
         let child = entry.path();
-        let meta = fs::symlink_metadata(&child).map_err(|source| DomainError::Io {
-            path: child.clone(),
-            source,
-        })?;
+        let meta = match fs::symlink_metadata(&child) {
+            Ok(meta) => meta,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(DomainError::Io {
+                    path: child.clone(),
+                    source,
+                });
+            }
+        };
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -240,12 +267,19 @@ fn remove_directory_contents_safely(dir: &Path) -> Result<(u64, u64), DomainErro
             let _ = fs::remove_dir(&child);
         } else {
             let bytes = omm_scanner::file_disk_bytes(&meta);
-            fs::remove_file(&child).map_err(|source| DomainError::Io {
-                path: child,
-                source,
-            })?;
-            removed_items = removed_items.saturating_add(1);
-            reclaimed_bytes = reclaimed_bytes.saturating_add(bytes);
+            match fs::remove_file(&child) {
+                Ok(()) => {
+                    removed_items = removed_items.saturating_add(1);
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(bytes);
+                }
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(DomainError::Io {
+                        path: child,
+                        source,
+                    });
+                }
+            }
         }
     }
     Ok((removed_items, reclaimed_bytes))
@@ -439,71 +473,7 @@ impl Drop for AtomicFileBackup {
     }
 }
 
-#[cfg(unix)]
-const PASSWD_BUF_INITIAL_LEN: usize = 4096; // getpwuid_r 线程安全缓冲区初始字节长度
-#[cfg(unix)]
-const PASSWD_BUF_MAX_LEN: usize = 65_536; // getpwuid_r 遭遇 ERANGE 扩容时的最大字节上限
-
-/// 判断给定目录是否与当前有效 Unix 用户的真实登录主目录一致，用于保护沙盒测试不向宿主发信号。
-pub fn is_real_login_home(home_dir: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        let Ok(canon_given) = fs::canonicalize(home_dir) else {
-            return false;
-        };
-        let Some(login_path) = lookup_unix_login_home() else {
-            return false;
-        };
-        let Ok(canon_login) = fs::canonicalize(login_path) else {
-            return false;
-        };
-        canon_given == canon_login
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = home_dir;
-        false
-    }
-}
-
-/// 通过线程安全的 POSIX `getpwuid_r` 查询当前有效用户的登录主目录路径。
-#[cfg(unix)]
-fn lookup_unix_login_home() -> Option<PathBuf> {
-    use std::ffi::{CStr, OsString};
-    use std::mem::MaybeUninit;
-    use std::os::unix::ffi::OsStringExt;
-
-    let uid = unsafe { libc::geteuid() };
-    let mut buf_len = PASSWD_BUF_INITIAL_LEN;
-    while buf_len <= PASSWD_BUF_MAX_LEN {
-        let mut pwd = MaybeUninit::<libc::passwd>::zeroed();
-        let mut buf: Vec<libc::c_char> = vec![0; buf_len];
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = unsafe {
-            libc::getpwuid_r(
-                uid,
-                pwd.as_mut_ptr(),
-                buf.as_mut_ptr(),
-                buf.len(),
-                &mut result,
-            )
-        };
-        if rc == libc::ERANGE {
-            buf_len = buf_len.saturating_mul(2);
-            continue;
-        }
-        if rc != 0 || result.is_null() {
-            return None;
-        }
-        let pwd = unsafe { pwd.assume_init() };
-        if pwd.pw_dir.is_null() {
-            return None;
-        }
-        let bytes = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes().to_vec();
-        return Some(PathBuf::from(OsString::from_vec(bytes)));
-    }
-    None
-}
+pub use crate::login_home::is_real_login_home;
 
 /// 计算任意原始标识字符串的确定性 8 位十六进制短哈希后缀以消除规范化后命名冲突。
 pub fn stable_short_hash(raw: &str) -> String {

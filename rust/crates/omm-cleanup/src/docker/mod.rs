@@ -134,7 +134,7 @@ pub async fn execute_docker_action(request: &CleanupActionRequest) -> CleanupAct
 
     let resource = request.resource_id.trim();
     if request.action != CleanupActionKind::DockerBuildCachePrune
-        && (resource.is_empty() || resource.starts_with('-'))
+        && !is_valid_docker_resource_id(resource)
     {
         return action_failure(
             &request.item_id,
@@ -160,8 +160,35 @@ pub async fn execute_docker_action(request: &CleanupActionRequest) -> CleanupAct
                 },
             }
         }
+        Err(err) if is_docker_already_gone_error(&err) => CleanupActionOutcome {
+            item_id: request.item_id.clone(),
+            succeeded: true,
+            reclaimed_bytes: 0,
+            message: "目标此前已移除，已自动同步".to_string(),
+        },
         Err(err) => action_failure(&request.item_id, err),
     }
+}
+
+/// 校验 Docker 镜像、容器或卷标识仅包含安全允许字符且不含路径穿越。
+fn is_valid_docker_resource_id(resource: &str) -> bool {
+    !resource.is_empty()
+        && resource.len() <= 256
+        && !resource.starts_with('-')
+        && !resource.starts_with('.')
+        && !resource.contains("..")
+        && resource.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'@' | b'-')
+        })
+}
+
+/// 判断 Docker CLI 错误输出是否表明目标镜像、容器或卷已不存在。
+fn is_docker_already_gone_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("no such image")
+        || lower.contains("no such container")
+        || lower.contains("no such volume")
+        || lower.contains("not found")
 }
 
 /// 构造运行时不可用时的默认探测结果。

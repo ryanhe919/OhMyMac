@@ -15,7 +15,7 @@ public actor UpdateCheckService {
   let session: URLSession
   var cachedCaskCatalog: (fetchedAt: Date, byAppFilename: [String: [PublicCaskRecord]])?
 
-  /// 创建使用自定义或默认临时网络会话的更新检查服务。
+  /// 创建使用自定义或默认带重定向防降级与 SSRF 守卫的临时网络会话的更新检查服务。
   public init(session: URLSession? = nil) {
     if let session {
       self.session = session
@@ -24,7 +24,11 @@ public actor UpdateCheckService {
       config.timeoutIntervalForRequest = 15
       config.timeoutIntervalForResource = 60
       config.waitsForConnectivity = false
-      self.session = URLSession(configuration: config)
+      config.urlCache = nil
+      config.httpCookieStorage = nil
+      config.httpShouldSetCookies = false
+      let delegate = UpdaterRedirectSecurityDelegate(allowHTTP: false)
+      self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
   }
 

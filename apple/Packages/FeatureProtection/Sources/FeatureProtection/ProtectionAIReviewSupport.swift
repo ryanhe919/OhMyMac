@@ -198,9 +198,15 @@ public enum ProtectionAIReviewSupport {
     if let profileName = finding.profileName, !profileName.isEmpty {
       metadata["profileName"] = profileName
     }
+    let sanitizedTitle: String =
+      if finding.category == .wifiHistory {
+        "Wi-Fi Network (\(finding.wifiInterface ?? "en0"))"
+      } else {
+        finding.title
+      }
     return AIReviewItemInput(
       id: privacyFindingItemID(for: finding),
-      title: finding.title,
+      title: sanitizedTitle,
       subtitle: finding.browser?.displayName ?? finding.category.displayName,
       path: finding.targetPath,
       sizeBytes: finding.sizeBytes,

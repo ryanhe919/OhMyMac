@@ -73,7 +73,7 @@ public final class BackgroundDaemonCoordinator {
 
   let engine: any OhMyMacEngineProtocol
   let trashItemHandler: @Sendable (URL) throws -> URL?
-  private let metricsCoordinator: SystemMetricsCoordinator?
+  let metricsCoordinator: SystemMetricsCoordinator?
   private let realtimeCoordinator: RealtimeProtectionCoordinator?
   private let notificationPoster: any UserNotificationPosting
   private let hungAppDetector: any HungApplicationDetecting
@@ -315,6 +315,9 @@ public final class BackgroundDaemonCoordinator {
     do {
       let result = try await engine.executeScheduledTask(kind: kind, nowEpochSecs: now)
       await refreshState()
+      if kind == .smartCareSilentScan && result.status == "succeeded" {
+        WorkspaceMutationBus.shared.publish(.backgroundSmartCareScanCompleted)
+      }
       return result
     } catch {
       lastError = error.localizedDescription
@@ -365,7 +368,11 @@ public final class BackgroundDaemonCoordinator {
     }
 
     if runScheduledTasks {
-      _ = try? await engine.runDueScheduledTasks(nowEpochSecs: resolvedNow)
+      if let results = try? await engine.runDueScheduledTasks(nowEpochSecs: resolvedNow),
+        results.contains(where: { $0.kind == .smartCareSilentScan && $0.status == "succeeded" })
+      {
+        WorkspaceMutationBus.shared.publish(.backgroundSmartCareScanCompleted)
+      }
     }
     await refreshState()
     return outcome
@@ -430,6 +437,7 @@ public final class BackgroundDaemonCoordinator {
       tokens: [detectToken, updateToken, remediationToken],
       in: notificationCenter
     )
+    subscribeToWorkspaceMutations()
   }
 
   /// 依据当前配置启停废纸篓 `.app` 监听会话与轻量 3 秒提议同步循环。

@@ -3022,3 +3022,21 @@
 "ai.shell.keySavedSuccess" = "API key securely saved to macOS Keychain.";
 "ai.shell.credentialCleared" = "Provider credential cleared from Keychain.";
 "ai.shell.codexConnectedSuccess" = "OpenAI Codex authorization is ready.";
+
+/* Cross-module Sync & Already-Gone Reconciliation */
+"sync.alreadyGone.only" = "Selected %lld item(s) were already removed; list synced automatically.";
+"sync.alreadyGone.suffix" = " (%lld already removed and synced)";
+"sync.backgroundScanAvailable" = "Background Smart Care scan finished. Click Refresh to load the latest results.";
+"sync.notification.alreadyGone.title" = "Cleanup State Synced";
+
+/* Brand Icon Style Settings & Menu Bar Status */
+"menubar.statusIcon.critical" = "OhMyMac Menu Companion (Critical Alert or Threat Requires Immediate Action)";
+"settings.brandIcon.title" = "Brand & Menu Bar Icon Style";
+"settings.brandIcon.hint" = "Updates the Dock icon, sidebar emblem, and monochrome menu bar icon immediately.";
+"settings.brandIcon.menuBarBadge" = "Menu Bar";
+"settings.brandIcon.liquidRing.title" = "Liquid Ring";
+"settings.brandIcon.liquidRing.subtitle" = "Refracted Glass";
+"settings.brandIcon.precisionOM.title" = "Precision OM";
+"settings.brandIcon.precisionOM.subtitle" = "Geometric Mark";
+"settings.brandIcon.corePrism.title" = "Core Prism";
+"settings.brandIcon.corePrism.subtitle" = "Care Shield";

@@ -23,24 +23,49 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
   private static let resourceTimeoutSeconds: TimeInterval = 60 * 15  // 单次资源下载超时秒数
 
   private let session: URLSession
+  private let allowedDomainSuffixes: [String]
+  private let maxDataBytes: Int
+  private let maxDownloadBytes: Int64
 
-  /// 创建带指定请求超时时间的网络传输实例。
-  public init(timeoutInterval: TimeInterval = 30) {
+  /// 创建带指定请求超时时间、重定向白名单与响应体上限的网络传输实例。
+  public init(
+    timeoutInterval: TimeInterval = 30,
+    allowedDomainSuffixes: [String] = UpdaterNetworkGuard.githubAllowedDomainSuffixes,
+    maxDataBytes: Int = UpdaterNetworkGuard.defaultMetadataMaxBytes,
+    maxDownloadBytes: Int64 = UpdaterNetworkGuard.defaultSelfUpdateDMGMaxBytes
+  ) {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = timeoutInterval
     config.timeoutIntervalForResource = Self.resourceTimeoutSeconds
     config.waitsForConnectivity = false
-    self.session = URLSession(configuration: config)
+    config.urlCache = nil
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    let redirectDelegate = UpdaterRedirectSecurityDelegate(
+      allowHTTP: false,
+      allowedDomainSuffixes: allowedDomainSuffixes
+    )
+    self.session = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
+    self.allowedDomainSuffixes = allowedDomainSuffixes
+    self.maxDataBytes = maxDataBytes
+    self.maxDownloadBytes = maxDownloadBytes
   }
 
-  /// 执行普通数据请求并返回响应体与状态码。
+  /// 执行普通数据请求并返回受字节上限保护的响应体与状态码。
   public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     do {
-      let (data, response) = try await session.data(for: request)
-      guard let httpResponse = response as? HTTPURLResponse else {
-        throw AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse"))
+      if let url = request.url {
+        try UpdaterNetworkGuard.validateURL(
+          url,
+          allowHTTP: false,
+          allowedDomainSuffixes: allowedDomainSuffixes
+        )
       }
-      return (data, httpResponse)
+      return try await UpdaterNetworkGuard.fetchBoundedData(
+        session: session,
+        request: request,
+        maxBytes: maxDataBytes
+      )
     } catch let error as AppUpdateError {
       throw error
     } catch {
@@ -48,19 +73,29 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
     }
   }
 
-  /// 流式下载远程文件至指定本地位置并汇报实时进度。
+  /// 流式下载远程文件至指定本地位置并汇报实时进度与体积上限校验。
   public func download(
     for request: URLRequest,
     to destinationURL: URL,
     onProgress: @escaping @Sendable (Int64, Int64) -> Void
   ) async throws -> HTTPURLResponse {
     do {
+      if let url = request.url {
+        try UpdaterNetworkGuard.validateURL(
+          url,
+          allowHTTP: false,
+          allowedDomainSuffixes: allowedDomainSuffixes
+        )
+      }
       let (asyncBytes, response) = try await session.bytes(for: request)
       guard let httpResponse = response as? HTTPURLResponse else {
         throw AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse"))
       }
       guard (200..<300).contains(httpResponse.statusCode) else {
         return httpResponse
+      }
+      if httpResponse.expectedContentLength > maxDownloadBytes {
+        throw AppUpdateError.networkFailure("Installer asset exceeds maximum allowed size")
       }
 
       let partURL = try preparePartFile(for: destinationURL)
@@ -84,21 +119,29 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
     }
   }
 
-  /// 准备目标目录并创建用于暂存下载数据的临时文件。
+  /// 准备 0700 私有目标目录并创建用于暂存下载数据的临时文件。
   private func preparePartFile(for destinationURL: URL) throws -> URL {
     let fileManager = FileManager.default
     let parentDir = destinationURL.deletingLastPathComponent()
-    try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
+    try fileManager.createDirectory(
+      at: parentDir,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
 
     let partURL = destinationURL.appendingPathExtension("part")
     if fileManager.fileExists(atPath: partURL.path) {
       try fileManager.removeItem(at: partURL)
     }
-    fileManager.createFile(atPath: partURL.path, contents: nil)
+    fileManager.createFile(
+      atPath: partURL.path,
+      contents: nil,
+      attributes: [.posixPermissions: 0o600]
+    )
     return partURL
   }
 
-  /// 将异步字节流分块写入暂存文件并按间隔上报已接收字节数。
+  /// 将异步字节流分块写入暂存文件并按间隔上报已接收字节数与强制体积上限。
   private func writeDownloadedStream(
     _ asyncBytes: URLSession.AsyncBytes,
     to partURL: URL,
@@ -114,6 +157,9 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
     do {
       for try await byte in asyncBytes {
         try Task.checkCancellation()
+        if receivedBytes + Int64(buffer.count) >= maxDownloadBytes {
+          throw AppUpdateError.networkFailure("Installer download exceeded maximum allowed size")
+        }
         buffer.append(byte)
         if buffer.count >= Self.writeChunkBytes {
           try handle.write(contentsOf: buffer)
@@ -235,7 +281,8 @@ public final class GitHubReleaseClient: Sendable {
     let checksumText = String(decoding: checksumData, as: UTF8.self)
     guard let expectedHash = Self.parseSHA256Checksum(from: checksumText, filename: safeAssetName)
     else {
-      return (destinationURL, false)
+      try? FileManager.default.removeItem(at: destinationURL)
+      throw AppUpdateError.installIntegrityFailed(L10n.tr("updater.error.sha256Required"))
     }
 
     let actualHash = try Self.computeFileSHA256(at: destinationURL)
@@ -285,7 +332,7 @@ public final class GitHubReleaseClient: Sendable {
     }
   }
 
-  /// 从校验和文本中提取匹配目标文件名的摘要值。
+  /// 从校验和文本中提取匹配目标文件名的摘要值（多行或具名清单严格要求文件名精确匹配）。
   public static func parseSHA256Checksum(from text: String, filename: String) -> String? {
     let lines =
       text
@@ -293,23 +340,27 @@ public final class GitHubReleaseClient: Sendable {
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
 
-    var fallbackHash: String?
-    for line in lines {
-      let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
-      guard let candidate = fields.first?.lowercased(), isValidSHA256Hex(candidate) else {
-        continue
-      }
-      if fields.count >= 2 {
-        let listedName = fields[1].trimmingCharacters(in: CharacterSet(charactersIn: "*"))
-        if listedName == filename || listedName.hasSuffix("/\(filename)") {
-          return candidate
-        }
-      }
-      if fallbackHash == nil {
-        fallbackHash = candidate
+    if lines.count == 1 {
+      let fields = lines[0].split(whereSeparator: \.isWhitespace).map(String.init)
+      if fields.count == 1, let single = fields.first?.lowercased(), isValidSHA256Hex(single) {
+        return single
       }
     }
-    return fallbackHash
+
+    for line in lines {
+      let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
+      guard fields.count >= 2,
+        let candidate = fields.first?.lowercased(),
+        isValidSHA256Hex(candidate)
+      else {
+        continue
+      }
+      let listedName = fields[1].trimmingCharacters(in: CharacterSet(charactersIn: "*"))
+      if listedName == filename || listedName.hasSuffix("/\(filename)") {
+        return candidate
+      }
+    }
+    return nil
   }
 
   /// 构造校验通过的发布列表查询地址。

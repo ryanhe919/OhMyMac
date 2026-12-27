@@ -146,6 +146,17 @@ public protocol OhMyMacEngineProtocol: Sendable {
   func lastSmartCareReport() throws -> SmartCareReport?
   /// 在安全清理完成后裁剪缓存与持久化智能养护报告并重算五维卡片、评分和建议
   func pruneSmartCareReport(removedItemIDs: [String]) throws -> SmartCareReport?
+  /// 按已移除条目标识、规范路径与废纸篓清空信号统一对账并裁剪跨模块引擎缓存
+  func reconcileRemovedPaths(
+    removedIDs: [String],
+    removedPaths: [String],
+    trashEmptied: Bool
+  ) throws -> SmartCareReport?
+  /// 结合最新恶意软件状态、系统维护记录与软件更新变更原地同步刷新智能养护实时维度与评分
+  func syncSmartCareLiveDimensions(
+    invalidateOutdatedCache: Bool,
+    resolvedUpdateCount: UInt32
+  ) async throws -> SmartCareReport?
   /// 计算并返回当前透明可解释的 Mac 综合健康评分
   func macHealthScore() throws -> MacHealthScore
   /// 异步采集系统性能维护任务目录、可选 Spotlight 挂载卷与宿主机实时内存概览

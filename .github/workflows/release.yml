@@ -113,7 +113,7 @@ jobs:
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.tag || github.ref }}
 
@@ -131,7 +131,7 @@ jobs:
 
       - name: Setup Rust toolchain
         if: runner.environment != 'self-hosted'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
           targets: aarch64-apple-darwin
@@ -147,9 +147,16 @@ jobs:
 
       - name: Cache Rust build artifacts
         if: runner.environment != 'self-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@bdbd0424e15b78b35f9b453b20c4b0ee96c153b1 # cargo-deny
+
+      - name: Run cargo-deny supply-chain audit
+        working-directory: rust
+        run: cargo deny check
 
       - name: Ensure shellcheck is available
         run: |
@@ -162,7 +169,7 @@ jobs:
 
       - name: Run Rust workspace tests (unit, security, stress, CLI E2E)
         working-directory: rust
-        run: cargo test --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets
 
       - name: Build Rust core (debug) for Swift tests
         run: ./scripts/build-rust-core.sh
@@ -190,7 +197,7 @@ jobs:
     runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
@@ -209,8 +216,10 @@ jobs:
 
       - name: Resolve release tag and version metadata
         id: meta
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "ERROR: Tag '$TAG' does not match SemVer format vX.Y.Z or vX.Y.Z-prerelease" >&2
             exit 1
@@ -231,7 +240,7 @@ jobs:
 
       - name: Setup Rust toolchain (aarch64-apple-darwin)
         if: runner.environment != 'self-hosted'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
 
@@ -244,7 +253,7 @@ jobs:
 
       - name: Cache Rust build artifacts
         if: runner.environment != 'self-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
 
@@ -261,16 +270,18 @@ jobs:
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           DEVELOPER_ID_APPLICATION: ${{ secrets.DEVELOPER_ID_APPLICATION }}
         run: |
-          if [[ -n "$MACOS_CERTIFICATE_P12" && -n "$MACOS_CERTIFICATE_PASSWORD" && -n "$DEVELOPER_ID_APPLICATION" ]]; then
-            KEYCHAIN_PATH="$RUNNER_TEMP/ohmymac-signing.keychain-db"
-            KEYCHAIN_PASS="$(uuidgen)"
-            CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/ohmymac-signing.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          trap 'rm -f "$CERT_PATH"' EXIT
 
-            echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+          if [[ -n "$MACOS_CERTIFICATE_P12" && -n "$MACOS_CERTIFICATE_PASSWORD" && -n "$DEVELOPER_ID_APPLICATION" ]]; then
+            KEYCHAIN_PASS="$(uuidgen)"
+            umask 077
+            printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
             security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
             security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security import "$CERT_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
             security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             existing_keychains=()
             while IFS= read -r kc; do
@@ -295,25 +306,34 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
         run: |
           ./scripts/package-dmg.sh \
-            --version "${{ steps.meta.outputs.version }}" \
-            --build-number "${{ steps.meta.outputs.build_number }}" \
+            --version "$RELEASE_VERSION" \
+            --build-number "$BUILD_NUMBER" \
             --output-dir dist
 
-      - name: Cleanup temporary signing keychain
-        if: always() && steps.signing.outputs.keychain_path != ''
+      - name: Cleanup temporary signing keychain and certificate
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
         run: |
-          security delete-keychain "${{ steps.signing.outputs.keychain_path }}" || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" || true
+          TARGET_KC="${KEYCHAIN_PATH:-$RUNNER_TEMP/ohmymac-signing.keychain-db}"
+          if [[ -f "$TARGET_KC" ]]; then
+            security delete-keychain "$TARGET_KC" || rm -f "$TARGET_KC" || true
+          fi
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          DMG_NAME: ${{ steps.meta.outputs.dmg_name }}
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
-          DMG_NAME="${{ steps.meta.outputs.dmg_name }}"
-          SIGNING_MODE="${{ steps.signing.outputs.signing_mode }}"
           SHA256="$(awk '{print $1}' "dist/${DMG_NAME}.sha256")"
 
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
@@ -336,7 +356,7 @@ jobs:
           fi
 
           PRERELEASE_ARGS=()
-          if [[ "${{ steps.meta.outputs.is_prerelease }}" == "true" ]]; then
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
             PRERELEASE_ARGS=(--prerelease)
           fi
 
@@ -357,7 +377,7 @@ jobs:
 
       - name: Upload DMG build artifacts (optional)
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OhMyMac-${{ steps.meta.outputs.version }}-arm64
           path: |

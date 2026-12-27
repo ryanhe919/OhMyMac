@@ -16,6 +16,7 @@ mod processes;
 mod realtime_protection;
 mod remote_cloud;
 mod safety;
+mod safety_home;
 mod shredder;
 mod similar_images;
 mod smart_care;

@@ -28,6 +28,7 @@ mod persistence;
 mod privacy;
 mod process_exec;
 mod realtime_protection;
+mod reconcile;
 mod remote_cloud;
 mod shredder;
 mod similar_images;
@@ -435,6 +436,7 @@ impl OhMyMacEngine {
         let saved = self.cleanup.add_ignored_path(trimmed.clone(), true)?;
         if !trimmed.is_empty() {
             self.persist_single_cleanup_ignore(&trimmed);
+            self.prune_caches_for_ignored_target(&trimmed);
         }
         let mut merged = saved;
         self.merge_persistent_ignores_into_cleanup(&mut merged);
@@ -462,12 +464,21 @@ impl OhMyMacEngine {
         Ok(report)
     }
 
-    /// 执行指定的深度清理动作并返回清理结果。
+    /// 执行指定的深度清理动作并在成功后同步剪枝引擎缓存与废纸篓指标缓存。
     pub async fn execute_cleanup_action(
         &self,
         request: &CleanupActionRequest,
     ) -> CleanupActionOutcome {
-        self.cleanup.execute_cli_action(request).await
+        let outcome = self.cleanup.execute_cli_action(request).await;
+        if outcome.succeeded {
+            let trash_emptied = request.action == omm_domain::CleanupActionKind::EmptyTrashVolume;
+            let _ = self.reconcile_removed_paths(
+                vec![request.item_id.clone()],
+                Vec::new(),
+                trash_emptied,
+            );
+        }
+        outcome
     }
 
     /// 为新启动的操作注册并返回可触发取消的信号对象，若命中预取消墓碑则立即标记取消。

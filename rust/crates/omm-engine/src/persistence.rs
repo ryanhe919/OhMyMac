@@ -51,6 +51,10 @@ impl OhMyMacEngine {
         let saved = self.persistent_store.add_ignore_rule(rule)?;
         if matches!(saved.scope, IgnoreScope::Global | IgnoreScope::Cleanup) {
             let _ = self.cleanup.add_ignored_path(saved.target.clone(), false);
+            self.prune_caches_for_ignored_target(&saved.target);
+        }
+        if matches!(saved.scope, IgnoreScope::Global | IgnoreScope::Applications) {
+            self.invalidate_outdated_software_cache();
         }
         Ok(saved)
     }
