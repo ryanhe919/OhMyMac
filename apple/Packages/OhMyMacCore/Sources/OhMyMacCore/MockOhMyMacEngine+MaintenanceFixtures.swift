@@ -125,6 +125,15 @@ extension MockOhMyMacEngine {
     _ request: MaintenanceRunRequest,
     onLog: (@Sendable (MaintenanceLogEvent) -> Void)?
   ) async throws -> MaintenanceRunReport {
+    try await runMaintenanceTasks(request, onLog: onLog, onSudoPrompt: nil)
+  }
+
+  /// 模拟异步执行选定的系统性能维护任务，支持在提供管理员密码回调时验证完整提权与取消流程。
+  public func runMaintenanceTasks(
+    _ request: MaintenanceRunRequest,
+    onLog: (@Sendable (MaintenanceLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> MaintenanceRunReport {
     if request.taskIDs.isEmpty {
       throw OhMyMacEngineError.invalidArgument("至少需要选择一项维护任务")
     }
@@ -167,10 +176,12 @@ extension MockOhMyMacEngine {
         try await Task.sleep(for: .milliseconds(smartCareSimulatedDelayMs))
       }
 
-      let result = Self.buildMockMaintenanceResult(
+      let result = await Self.resolveMockMaintenanceResult(
         taskID: taskID,
         targetVolume: request.targetVolume,
-        mailRunning: mailRunning
+        operationID: opID,
+        mailRunning: mailRunning,
+        onSudoPrompt: onSudoPrompt
       )
       onLog?(
         MaintenanceLogEvent(
@@ -200,6 +211,125 @@ extension MockOhMyMacEngine {
       durationMs: UInt64(max(results.count * 45, 20)),
       completedAtEpochSecs: 1_766_550_005
     )
+  }
+
+  /// 按是否提供管理员授权回调决定模拟系统维护任务返回已提权成功结果或未提权拦截结果。
+  private static func resolveMockMaintenanceResult(
+    taskID: MaintenanceTaskID,
+    targetVolume: String?,
+    operationID: String,
+    mailRunning: Bool,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async -> MaintenanceTaskResult {
+    let requiresAdmin =
+      taskID == .freeUpRam || taskID == .flushDnsCache || taskID == .reindexSpotlight
+    guard requiresAdmin, let onSudoPrompt else {
+      return buildMockMaintenanceResult(
+        taskID: taskID,
+        targetVolume: targetVolume,
+        mailRunning: mailRunning
+      )
+    }
+    if taskID == .reindexSpotlight {
+      let vol = targetVolume ?? "/"
+      if vol.hasPrefix("/System") || vol.contains("..") {
+        return buildMockSystemMaintenanceResult(taskID: taskID, targetVolume: targetVolume)
+      }
+    }
+    let promptRequest = SudoPromptRequest(
+      operationID: operationID,
+      prompt: "Password:",
+      attempt: 1
+    )
+    let password = await Task.detached(priority: .userInitiated) {
+      onSudoPrompt(promptRequest)
+    }.value
+    guard let password, !password.isEmpty else {
+      return buildMockCancelledAdminResult(taskID: taskID, targetVolume: targetVolume)
+    }
+    return buildMockElevatedSuccessResult(taskID: taskID, targetVolume: targetVolume)
+  }
+
+  /// 构造完成管理员授权后的模拟特权维护任务成功回执。
+  private static func buildMockElevatedSuccessResult(
+    taskID: MaintenanceTaskID,
+    targetVolume: String?
+  ) -> MaintenanceTaskResult {
+    switch taskID {
+    case .freeUpRam:
+      return MaintenanceTaskResult(
+        taskID: .freeUpRam,
+        status: .succeeded,
+        summary: "已完成磁盘缓存释放，可用内存增加 1.40 GB",
+        detail: "已通过管理员授权执行 /usr/sbin/purge 并完成前后内存对比。",
+        beforeMetric: "可用 12.88 GB / 总计 34.36 GB",
+        afterMetric: "可用 14.28 GB / 总计 34.36 GB",
+        durationMs: 120
+      )
+    case .flushDnsCache:
+      return MaintenanceTaskResult(
+        taskID: .flushDnsCache,
+        status: .succeeded,
+        summary: "已刷新目录服务缓存并重载 mDNSResponder",
+        detail: "dscacheutil -flushcache 与提权 mDNSResponder 重载均执行成功。",
+        beforeMetric: "DNS 缓存待刷新",
+        afterMetric: "DNS 缓存已完整刷新",
+        durationMs: 95
+      )
+    default:
+      let vol = targetVolume ?? "/"
+      return MaintenanceTaskResult(
+        taskID: .reindexSpotlight,
+        status: .succeeded,
+        summary: "已触发卷 \(vol) 的 Spotlight 索引重建",
+        detail: "mdutil -E \(vol) 已通过管理员授权成功受理。",
+        beforeMetric: "\(vol) · 已启用索引",
+        afterMetric: "\(vol) · 已启用索引",
+        durationMs: 110
+      )
+    }
+  }
+
+  /// 构造用户取消管理员授权弹窗时的模拟特权维护任务受控拦截回执。
+  private static func buildMockCancelledAdminResult(
+    taskID: MaintenanceTaskID,
+    targetVolume: String?
+  ) -> MaintenanceTaskResult {
+    switch taskID {
+    case .freeUpRam:
+      return MaintenanceTaskResult(
+        taskID: .freeUpRam,
+        status: .blocked,
+        summary: "已取消管理员授权，未执行 purge",
+        detail: "未获得管理员授权，可重新运行并完成密码授权。",
+        beforeMetric: "可用 12.88 GB / 总计 34.36 GB",
+        afterMetric: "可用 12.88 GB / 总计 34.36 GB",
+        durationMs: 24,
+        requiresAdminElevation: true
+      )
+    case .flushDnsCache:
+      return MaintenanceTaskResult(
+        taskID: .flushDnsCache,
+        status: .partial,
+        summary: "已刷新用户目录缓存，已取消 mDNSResponder 管理员授权",
+        detail: "dscacheutil -flushcache 已成功执行；未获得 mDNSResponder 重载授权。",
+        beforeMetric: "DNS 缓存待刷新",
+        afterMetric: "已刷新 dscacheutil（mDNSResponder 需提权）",
+        durationMs: 28,
+        requiresAdminElevation: true
+      )
+    default:
+      let vol = targetVolume ?? "/"
+      return MaintenanceTaskResult(
+        taskID: .reindexSpotlight,
+        status: .blocked,
+        summary: "已取消管理员授权，未重建 Spotlight 索引",
+        detail: "已校验目标卷 \(vol) 合法性；未获得管理员授权。",
+        beforeMetric: "\(vol) · 已启用索引",
+        durationMs: 22,
+        requiresAdminElevation: true
+      )
+    }
   }
 
   /// 为单个模拟维护任务构造贴近真实行为的前后对比指标与结果回执。

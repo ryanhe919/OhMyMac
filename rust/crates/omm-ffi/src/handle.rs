@@ -558,15 +558,20 @@ impl OhMyMacCoreHandle {
         self.engine.maintenance_overview().await.into()
     }
 
-    /// 异步执行选定的系统性能维护任务集合并流式回传实时执行日志。
+    /// 异步执行选定的系统性能维护任务集合、流式回传实时执行日志并按需请求管理员提权授权。
     pub async fn run_maintenance_tasks(
         &self,
         request: FfiMaintenanceRunRequest,
         listener: Option<Box<dyn MaintenanceLogListener>>,
+        askpass: Option<Box<dyn SudoAskpassProvider>>,
     ) -> Result<FfiMaintenanceRunReport, FfiError> {
         let report = self
             .engine
-            .run_maintenance_tasks(request.into(), build_maintenance_log_callback(listener))
+            .run_maintenance_tasks_with_askpass(
+                request.into(),
+                build_maintenance_log_callback(listener),
+                build_askpass_callback(askpass),
+            )
             .await?;
         Ok(report.into())
     }

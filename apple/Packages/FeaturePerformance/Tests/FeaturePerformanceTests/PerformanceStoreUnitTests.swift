@@ -2,9 +2,39 @@
 
 import Foundation
 import OhMyMacCore
+import Synchronization
 import Testing
 
 @testable import FeaturePerformance
+
+/// 记录并响应特权 XPC 传输调用的维护路由器测试替身。
+private final class MockMaintenanceXPCTransport: PrivilegedHelperXPCTransporting,
+  @unchecked Sendable
+{
+  private let recorded = Mutex<[PrivilegedWhitelistedCommand]>([])
+
+  /// 记录收到的白名单特权命令并返回成功输出。
+  func execute(_ command: PrivilegedWhitelistedCommand) async throws
+    -> PrivilegedHelperCommandOutput
+  {
+    recorded.withLock { $0.append(command) }
+    return PrivilegedHelperCommandOutput(succeeded: true, exitCode: 0, detail: "xpc-ok")
+  }
+
+  /// 返回模拟的健康检查元数据。
+  func queryHealth() async throws -> PrivilegedHelperHealthInfo {
+    PrivilegedHelperHealthInfo(
+      protocolVersion: PrivilegedHelperConstants.protocolVersion,
+      helperVersion: PrivilegedHelperConstants.helperVersion,
+      capabilities: PrivilegedCapability.allCases
+    )
+  }
+
+  /// 返回已送达 XPC 传输层的全部命令记录快照。
+  func commands() -> [PrivilegedWhitelistedCommand] {
+    recorded.withLock { $0 }
+  }
+}
 
 /// 为日志操作编号过滤与取消回执验证提供定制流式回调的测试引擎包装器。
 private struct FilteredStreamTestEngine: OhMyMacEngineProtocol {
@@ -310,5 +340,114 @@ struct PerformanceStoreUnitTests {
     let ts2 = PerformanceFormatting.formatTimestamp(1_766_550_000)
     #expect(!ts1.isEmpty)
     #expect(ts1 == ts2)
+  }
+
+  /// 验证勾选需管理员权限的维护任务时触发单次密码授权、批量复用并在完成后立即清零凭据缓存。
+  @Test("Admin maintenance batch prompts once via sudo sheet, reuses password, and zeroizes cache")
+  func adminMaintenancePromptsOnceAndSucceeds() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let store = PerformanceStore(
+      engine: engine,
+      sudoPasswordValidator: { password in
+        password == "admin-ok" ? .valid : .incorrectPassword
+      }
+    )
+    await store.loadOverviewIfNeeded()
+
+    store.clearSelection()
+    store.toggleTaskSelection(.freeUpRam)
+    store.toggleTaskSelection(.flushDnsCache)
+    store.toggleTaskSelection(.reindexSpotlight)
+
+    let runTask = Task { await store.runSelectedTasks() }
+    for _ in 0..<80 where store.pendingSudoPrompt == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let prompt = try #require(store.pendingSudoPrompt)
+    #expect(prompt.subtitle == L10n.tr("perf.sudo.maintenanceSubtitle"))
+    #expect(prompt.commandPreview.contains("/usr/sbin/purge"))
+    #expect(prompt.commandPreview.contains("/usr/bin/mdutil -E /"))
+
+    let badRes = await store.submitSudoPassword("wrong")
+    #expect(badRes == .incorrectPassword)
+    #expect(store.pendingSudoPrompt != nil)
+
+    let okRes = await store.submitSudoPassword("admin-ok")
+    #expect(okRes == .valid)
+    #expect(store.pendingSudoPrompt == nil)
+
+    await runTask.value
+    let report = try #require(store.lastReport)
+    #expect(report.succeededCount == 3)
+    #expect(report.failedCount == 0)
+    #expect(report.blockedCount == 0)
+    #expect(store.maintenanceSudoPasswordBytes == nil)
+  }
+
+  /// 验证取消维护提权密码弹窗后立即终止同批后续弹窗且各任务返回受控阻断而非未识别失败。
+  @Test("Cancelling maintenance sudo prompt suppresses follow-up prompts and blocks cleanly")
+  func cancellingMaintenanceSudoPromptBlocksCleanly() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let store = PerformanceStore(engine: engine)
+    await store.loadOverviewIfNeeded()
+
+    store.clearSelection()
+    store.toggleTaskSelection(.freeUpRam)
+    store.toggleTaskSelection(.reindexSpotlight)
+
+    let runTask = Task { await store.runSelectedTasks() }
+    for _ in 0..<80 where store.pendingSudoPrompt == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(store.pendingSudoPrompt != nil)
+    store.cancelSudoPrompt()
+    await runTask.value
+
+    let report = try #require(store.lastReport)
+    #expect(report.failedCount == 0)
+    #expect(report.blockedCount == 2)
+    #expect(store.taskResultsByID[.freeUpRam]?.requiresAdminElevation == true)
+    #expect(store.taskResultsByID[.reindexSpotlight]?.requiresAdminElevation == true)
+    #expect(store.pendingSudoPrompt == nil)
+  }
+
+  /// 验证当特权 XPC 助手激活时白名单维护任务直连免密执行，而 Spotlight 重建自动回退 Askpass 提权。
+  @Test("Active XPC helper executes whitelisted tasks without prompt while Spotlight uses askpass")
+  func activeXPCHelperRoutesWhitelistedAndAskpassHandlesSpotlight() async throws {
+    let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
+    let xpcTransport = MockMaintenanceXPCTransport()
+    let router = PrivilegedExecutionRouter(
+      availability: StaticPrivilegedHelperAvailability(mode: .privilegedXPCHelper),
+      xpcTransport: xpcTransport
+    )
+    let store = PerformanceStore(
+      engine: engine,
+      sudoPasswordValidator: { password in
+        password == "admin-ok" ? .valid : .incorrectPassword
+      },
+      privilegedRouter: router
+    )
+    await store.loadOverviewIfNeeded()
+
+    store.clearSelection()
+    store.toggleTaskSelection(.freeUpRam)
+    store.toggleTaskSelection(.flushDnsCache)
+    store.toggleTaskSelection(.reindexSpotlight)
+
+    let runTask = Task { await store.runSelectedTasks() }
+    for _ in 0..<80 where store.pendingSudoPrompt == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let prompt = try #require(store.pendingSudoPrompt)
+    #expect(prompt.commandPreview.contains("/usr/bin/mdutil -E /"))
+    let okRes = await store.submitSudoPassword("admin-ok")
+    #expect(okRes == .valid)
+
+    await runTask.value
+    #expect(xpcTransport.commands() == [.purgeRAM, .flushDNS])
+    let report = try #require(store.lastReport)
+    #expect(report.succeededCount == 3)
+    #expect(report.failedCount == 0)
+    #expect(report.blockedCount == 0)
   }
 }

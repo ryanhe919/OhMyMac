@@ -19,6 +19,8 @@ public final class MenuBarStore {
   public let screenCleaningCoordinator: ScreenCleaningCoordinator?
   public let daemonCoordinator: BackgroundDaemonCoordinator?
   public let externalVolumeService: ExternalVolumeUtilityService
+  internal let privilegedHelperManager: PrivilegedHelperManager?
+  internal let privilegedRouterOverride: PrivilegedExecutionRouter?
 
   public var selectedCard: MenuBarCardKind?
   public private(set) var isPopoverOpen = false
@@ -64,7 +66,9 @@ public final class MenuBarStore {
     initialProtectionSummary: MenuBarProtectionSummary = MenuBarProtectionSummary(),
     initialSelectedCard: MenuBarCardKind? = nil,
     trashTargetsResolver: (@Sendable (SystemMetricsSnapshot?) -> [MenuBarTrashTarget])? = nil,
-    nowProvider: @escaping @Sendable () -> Date = Date.init
+    nowProvider: @escaping @Sendable () -> Date = Date.init,
+    privilegedHelperManager: PrivilegedHelperManager? = nil,
+    privilegedRouter: PrivilegedExecutionRouter? = nil
   ) {
     self.engine = engine
     self.metricsCoordinator = metricsCoordinator
@@ -72,6 +76,8 @@ public final class MenuBarStore {
     self.daemonCoordinator = daemonCoordinator
     self.externalVolumeService =
       externalVolumeService ?? ExternalVolumeUtilityService(engine: engine)
+    self.privilegedHelperManager = privilegedHelperManager
+    self.privilegedRouterOverride = privilegedRouter
     self.protectionSummary = initialProtectionSummary
     self.selectedCard = initialSelectedCard
     self.trashTargetsResolver =

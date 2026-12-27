@@ -32,7 +32,7 @@ struct PerformanceSudoSheet: View {
           Text(L10n.tr("perf.sudo.title"))
             .font(.system(size: 16.5, weight: .semibold))
             .foregroundStyle(Theme.ink)
-          Text(L10n.tr("perf.sudo.subtitle"))
+          Text(prompt.subtitle ?? L10n.tr("perf.sudo.subtitle"))
             .font(.system(size: 12))
             .foregroundStyle(Theme.detail)
         }

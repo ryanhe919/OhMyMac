@@ -1,6 +1,6 @@
 //! 提供零 Shell 拼接、有界超时、实时双向管道流式日志与取消强杀回收的外部命令执行器。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +16,9 @@ use tokio::time::{Instant, sleep_until};
 
 const MAX_CAPTURED_LOG_LINES: usize = 200; // 单任务结果回执中最多保留的日志行数上限
 const POST_EXIT_DRAIN_MS: u64 = 250; // 子进程退出后等待管道余量排空的最大毫秒数
+const SUDO_BIN: &str = "/usr/bin/sudo"; // macOS 管理员提权命令固定绝对路径
+const MAX_ASKPASS_WAIT_SECS: u64 = 300; // 等待用户完成管理员密码授权的最长宽限秒数
+const ASKPASS_POLL_MS: u64 = 50; // 等待用户授权期间刷新超时截止时间的轮询间隔毫秒数
 
 const PRIVILEGE_ERROR_MARKERS: &[&str] = &[
     // 识别系统命令因缺少管理员权限或提权失败的关键错误特征
@@ -23,6 +26,8 @@ const PRIVILEGE_ERROR_MARKERS: &[&str] = &[
     "permission denied",
     "requires root",
     "must be run as root",
+    "must be root",
+    "try as root",
     "super-user",
     "unable to purge",
     "not privileged",
@@ -30,8 +35,49 @@ const PRIVILEGE_ERROR_MARKERS: &[&str] = &[
     "not authorized",
     "authorization",
     "no matching processes belonging to you",
+    "no password was provided",
+    "a password is required",
+    "incorrect password attempts",
+    "not in the sudoers",
     "eperm",
 ];
+
+const SUDO_AUTH_CANCELLED_MARKERS: &[&str] = &[
+    // 识别用户主动取消或未提供 sudo 管理员密码授权的错误特征
+    "no password was provided",
+    "a password is required",
+];
+
+/// 封装系统维护命令执行期间可选的管理员提权辅助脚本与等待授权超时暂停状态。
+#[derive(Clone, Default)]
+pub struct MaintenanceElevationContext {
+    /// 由引擎为本次批量维护生成的临时 SUDO_ASKPASS 脚本路径。
+    pub askpass_script: Option<PathBuf>,
+    /// 指示当前是否正在等待用户于密码弹窗完成授权以暂停命令超时计时。
+    pub awaiting_askpass: Option<Arc<AtomicBool>>,
+    /// 可选自定义 sudo 可执行文件路径（默认 /usr/bin/sudo，供单元测试注入）。
+    pub sudo_bin: Option<PathBuf>,
+}
+
+impl MaintenanceElevationContext {
+    /// 返回当前上下文是否已启用管理员提权辅助脚本。
+    pub fn is_enabled(&self) -> bool {
+        self.askpass_script.is_some()
+    }
+
+    /// 返回实际用于执行管理员提权的 sudo 二进制路径。
+    pub fn sudo_program(&self) -> &Path {
+        self.sudo_bin
+            .as_deref()
+            .unwrap_or_else(|| Path::new(SUDO_BIN))
+    }
+}
+
+/// 聚合子进程运行期取消令牌与等待管理员密码输入宽限标记。
+struct PipeRunGuard<'a> {
+    cancel: &'a MaintenanceCancelToken,
+    awaiting_askpass: Option<&'a AtomicBool>,
+}
 
 /// 跨异步任务共享的维护操作取消信号状态。
 struct CancelState {
@@ -167,6 +213,14 @@ pub fn is_privilege_error(text: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
+/// 判断子进程错误文本是否表明用户取消或未提供 sudo 管理员授权密码。
+pub fn is_sudo_auth_cancelled(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    SUDO_AUTH_CANCELLED_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
 /// 以参数数组直调方式异步执行外部命令，实时排空双管道并在超时或取消时强杀回收进程。
 pub async fn run_streaming_command<F>(
     spec: &CommandSpec<'_>,
@@ -177,19 +231,70 @@ pub async fn run_streaming_command<F>(
 where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
-    if cancel.is_cancelled() {
-        return CommandRunOutcome {
-            cancelled: true,
-            ..CommandRunOutcome::default()
-        };
-    }
-
     let mut cmd = Command::new(spec.program);
     cmd.args(spec.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    let guard = PipeRunGuard {
+        cancel,
+        awaiting_askpass: None,
+    };
+    spawn_and_drive_command(cmd, spec, &guard, logs, on_log).await
+}
+
+/// 按可选提权上下文以零 Shell 方式执行外部命令，启用提权时通过 sudo -k -A 挂载 askpass 脚本。
+pub async fn run_elevated_streaming_command<F>(
+    spec: &CommandSpec<'_>,
+    elevation: &MaintenanceElevationContext,
+    cancel: &MaintenanceCancelToken,
+    logs: &mut Vec<String>,
+    on_log: &F,
+) -> CommandRunOutcome
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
+    let Some(script_path) = elevation.askpass_script.as_deref() else {
+        return run_streaming_command(spec, cancel, logs, on_log).await;
+    };
+
+    let mut cmd = Command::new(elevation.sudo_program());
+    cmd.arg("-k")
+        .arg("-A")
+        .arg("--")
+        .arg(spec.program)
+        .args(spec.args)
+        .env("SUDO_ASKPASS", script_path)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let guard = PipeRunGuard {
+        cancel,
+        awaiting_askpass: elevation.awaiting_askpass.as_deref(),
+    };
+    spawn_and_drive_command(cmd, spec, &guard, logs, on_log).await
+}
+
+/// 启动预配置外部命令并驱动双向管道读取、超时宽限、取消强杀与协程回收。
+async fn spawn_and_drive_command<F>(
+    mut cmd: Command,
+    spec: &CommandSpec<'_>,
+    guard: &PipeRunGuard<'_>,
+    logs: &mut Vec<String>,
+    on_log: &F,
+) -> CommandRunOutcome
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
+    if guard.cancel.is_cancelled() {
+        return CommandRunOutcome {
+            cancelled: true,
+            ..CommandRunOutcome::default()
+        };
+    }
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -221,17 +326,17 @@ where
         .map(|pipe| spawn_pipe_reader(pipe, "stderr", tx.clone()));
     drop(tx);
 
-    let mut outcome = drive_child_with_pipes(&mut child, rx, spec, cancel, logs, on_log).await;
+    let mut outcome = drive_child_with_pipes(&mut child, rx, spec, guard, logs, on_log).await;
     finish_reader_tasks(&mut outcome, out_task, err_task).await;
     outcome
 }
 
-/// 在主协程内并行监控子进程退出、流式日志通道、超时截止时间与取消信号。
+/// 在主协程内并行监控子进程退出、流式日志通道、等待授权期间的超时宽限与取消信号。
 async fn drive_child_with_pipes<F>(
     child: &mut tokio::process::Child,
     mut rx: mpsc::UnboundedReceiver<(&'static str, String)>,
     spec: &CommandSpec<'_>,
-    cancel: &MaintenanceCancelToken,
+    guard: &PipeRunGuard<'_>,
     logs: &mut Vec<String>,
     on_log: &F,
 ) -> CommandRunOutcome
@@ -239,25 +344,47 @@ where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
     let mut outcome = CommandRunOutcome::default();
-    let deadline = Instant::now() + spec.timeout;
+    let started_at = Instant::now();
+    let mut deadline = started_at + spec.timeout;
+    let mut was_awaiting = false;
     let mut exited = false;
     let mut pipes_closed = false;
 
     while !exited || !pipes_closed {
+        let is_awaiting = !exited && should_extend_for_askpass(guard, started_at);
+        if is_awaiting || was_awaiting {
+            deadline = Instant::now() + spec.timeout;
+        }
+        was_awaiting = is_awaiting;
         let active_deadline = if exited {
             deadline.min(Instant::now() + Duration::from_millis(POST_EXIT_DRAIN_MS))
+        } else if is_awaiting {
+            Instant::now() + Duration::from_millis(ASKPASS_POLL_MS).min(spec.timeout)
         } else {
             deadline
         };
 
         tokio::select! {
             biased;
-            _ = cancel.cancelled(), if !exited => {
+            _ = guard.cancel.cancelled(), if !exited => {
                 outcome.cancelled = true;
                 let _ = child.kill().await;
                 break;
             }
             _ = sleep_until(active_deadline) => {
+                if !exited && should_extend_for_askpass(guard, started_at) {
+                    deadline = Instant::now() + spec.timeout;
+                    was_awaiting = true;
+                    continue;
+                }
+                if !exited && was_awaiting {
+                    deadline = Instant::now() + spec.timeout;
+                    was_awaiting = false;
+                    continue;
+                }
+                if !exited && Instant::now() < deadline {
+                    continue;
+                }
                 if !exited {
                     outcome.timed_out = true;
                     let _ = child.kill().await;
@@ -289,6 +416,14 @@ where
     }
 
     outcome
+}
+
+/// 判断子进程是否正等待用户于授权弹窗输入密码且仍处于最长等待宽限窗口内。
+fn should_extend_for_askpass(guard: &PipeRunGuard<'_>, started_at: Instant) -> bool {
+    guard
+        .awaiting_askpass
+        .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        && started_at.elapsed() < Duration::from_secs(MAX_ASKPASS_WAIT_SECS)
 }
 
 /// 将单行流式子进程输出按流类型记录至有界输出缓存。

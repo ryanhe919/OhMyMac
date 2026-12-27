@@ -80,6 +80,7 @@ public struct RootSplitView: View {
     screenCleaningCoordinator: ScreenCleaningCoordinator? = nil,
     aiReviewCoordinator: AIReviewCoordinator? = nil,
     menuBarPreferences: MenuBarPreferences? = nil,
+    privilegedHelperManager: PrivilegedHelperManager? = nil,
     hasExternalActiveOperations: (@MainActor () -> Bool)? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
@@ -105,7 +106,10 @@ public struct RootSplitView: View {
     _cloudStore = State(
       initialValue: cloudStore ?? CloudCleanupStore(engine: engine, mailStore: mailStore)
     )
-    _performanceStore = State(initialValue: performanceStore ?? PerformanceStore(engine: engine))
+    _performanceStore = State(
+      initialValue: performanceStore
+        ?? PerformanceStore(engine: engine, privilegedHelperManager: privilegedHelperManager)
+    )
     _protectionStore = State(
       initialValue: protectionStore
         ?? ProtectionStore(engine: engine, realtimeCoordinator: realtimeCoordinator)

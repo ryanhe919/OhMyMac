@@ -11,13 +11,15 @@ use crate::memory_disk::{
     MemorySnapshot, format_bytes_compact, format_memory_metric, read_host_memory_snapshot,
 };
 use crate::runner::{
-    CommandRunOutcome, CommandSpec, MaintenanceCancelToken, emit_log, is_privilege_error,
+    CommandRunOutcome, CommandSpec, MaintenanceCancelToken, MaintenanceElevationContext, emit_log,
+    is_privilege_error, is_sudo_auth_cancelled, run_elevated_streaming_command,
     run_streaming_command,
 };
 
 const PURGE_BIN: &str = "/usr/sbin/purge"; // macOS 磁盘缓存内存清理工具绝对路径
 const DSCACHEUTIL_BIN: &str = "/usr/bin/dscacheutil"; // macOS 目录服务缓存管理工具绝对路径
 const KILLALL_BIN: &str = "/usr/bin/killall"; // macOS 进程信号发送工具绝对路径
+const KILLALL_ELEVATED_ARGS: &[&str] = &["-u", "_mdnsresponder", "-HUP", "mDNSResponder"]; // 提权模式下限定向 _mdnsresponder 发送重载信号的参数列表
 const PURGE_TIMEOUT: Duration = Duration::from_secs(30); // purge 内存释放超时上限
 const DNS_STEP_TIMEOUT: Duration = Duration::from_secs(15); // DNS 刷新单步命令超时上限
 
@@ -53,9 +55,10 @@ pub(crate) fn finalize_result(
     }
 }
 
-/// 采集前后内存统计并执行 /usr/sbin/purge，权限不足时提供真实内存对比与提权指引。
+/// 采集前后内存统计并按可选提权上下文执行 /usr/sbin/purge，未授权时返回真实内存对比与提权指引。
 pub async fn run_free_up_ram<F>(
     operation_id: &str,
+    elevation: &MaintenanceElevationContext,
     cancel: &MaintenanceCancelToken,
     on_log: &F,
 ) -> MaintenanceTaskResult
@@ -89,6 +92,19 @@ where
         );
     }
 
+    let cmd_preview = if elevation.is_enabled() {
+        format!("$ sudo -A {PURGE_BIN}")
+    } else {
+        format!("$ {PURGE_BIN}")
+    };
+    emit_log(
+        operation_id,
+        task_id,
+        "status",
+        cmd_preview,
+        &mut logs,
+        on_log,
+    );
     let spec = CommandSpec {
         program: Path::new(PURGE_BIN),
         args: &[],
@@ -96,7 +112,7 @@ where
         operation_id,
         task_id,
     };
-    let outcome = run_streaming_command(&spec, cancel, &mut logs, on_log).await;
+    let outcome = run_elevated_streaming_command(&spec, elevation, cancel, &mut logs, on_log).await;
     let after = read_host_memory_snapshot();
     emit_log(
         operation_id,
@@ -161,7 +177,25 @@ fn interpret_purge_outcome(
     }
 
     let detail = outcome.combined_detail();
-    let needs_admin = is_privilege_error(&detail) || detail.is_empty();
+    let auth_cancelled = is_sudo_auth_cancelled(&detail);
+    let needs_admin = auth_cancelled || is_privilege_error(&detail) || detail.is_empty();
+    let (summary, resolved_detail) = if auth_cancelled {
+        (
+            "已取消管理员授权，未执行 purge".to_string(),
+            format!(
+                "已采集实时前后内存统计；未获得管理员授权，可重新运行并完成密码授权，或在终端执行 `sudo {PURGE_BIN}`。"
+            ),
+        )
+    } else if needs_admin {
+        (
+            "需要管理员权限执行 purge".to_string(),
+            format!(
+                "已采集实时前后内存统计；调用 /usr/sbin/purge 需要管理员权限，请在终端执行 `sudo {PURGE_BIN}`。原始信息：{detail}"
+            ),
+        )
+    } else {
+        ("执行内存释放失败".to_string(), detail)
+    };
     finalize_result(
         TaskResultDraft {
             task_id,
@@ -170,18 +204,8 @@ fn interpret_purge_outcome(
             } else {
                 MaintenanceTaskStatus::Failed
             },
-            summary: if needs_admin {
-                "需要管理员权限执行 purge".to_string()
-            } else {
-                "执行内存释放失败".to_string()
-            },
-            detail: if needs_admin {
-                format!(
-                    "已采集实时前后内存统计；调用 /usr/sbin/purge 需要管理员权限，请在终端执行 `sudo {PURGE_BIN}`。原始信息：{detail}"
-                )
-            } else {
-                detail
-            },
+            summary,
+            detail: resolved_detail,
             before_metric,
             after_metric,
             reclaimed_bytes: 0,
@@ -192,9 +216,10 @@ fn interpret_purge_outcome(
     )
 }
 
-/// 依次执行 dscacheutil -flushcache 与 killall -HUP mDNSResponder 并诚实反馈提权要求。
+/// 依次执行 dscacheutil -flushcache 与按需提权的 mDNSResponder 重载信号并反馈最终结果。
 pub async fn run_flush_dns_cache<F>(
     operation_id: &str,
+    elevation: &MaintenanceElevationContext,
     cancel: &MaintenanceCancelToken,
     on_log: &F,
 ) -> MaintenanceTaskResult
@@ -254,22 +279,33 @@ where
         );
     }
 
+    let step2_args: &[&str] = if elevation.is_enabled() {
+        KILLALL_ELEVATED_ARGS
+    } else {
+        &["-HUP", "mDNSResponder"]
+    };
+    let step2_preview = if elevation.is_enabled() {
+        format!("$ sudo -A {KILLALL_BIN} {}", step2_args.join(" "))
+    } else {
+        format!("$ {KILLALL_BIN} {}", step2_args.join(" "))
+    };
     emit_log(
         operation_id,
         task_id,
         "status",
-        "$ /usr/bin/killall -HUP mDNSResponder",
+        step2_preview,
         &mut logs,
         on_log,
     );
-    let step2 = run_streaming_command(
+    let step2 = run_elevated_streaming_command(
         &CommandSpec {
             program: Path::new(KILLALL_BIN),
-            args: &["-HUP", "mDNSResponder"],
+            args: step2_args,
             timeout: DNS_STEP_TIMEOUT,
             operation_id,
             task_id,
         },
+        elevation,
         cancel,
         &mut logs,
         on_log,
@@ -321,14 +357,28 @@ fn interpret_dns_outcomes(
 
     let err2 = step2.combined_detail();
     if step1.succeeded && is_privilege_error(&err2) {
+        let auth_cancelled = is_sudo_auth_cancelled(&err2);
+        let (summary, detail) = if auth_cancelled {
+            (
+                "已刷新用户目录缓存，已取消 mDNSResponder 管理员授权".to_string(),
+                format!(
+                    "dscacheutil -flushcache 已成功执行；未获得 mDNSResponder 重载授权，可重新运行并授权，或在终端运行 `sudo {KILLALL_BIN} -HUP mDNSResponder`。"
+                ),
+            )
+        } else {
+            (
+                "已刷新用户目录缓存，重载 mDNSResponder 需管理员权限".to_string(),
+                format!(
+                    "dscacheutil -flushcache 已成功执行；向 mDNSResponder 发送 HUP 信号需要管理员权限，可在终端运行 `sudo {KILLALL_BIN} -HUP mDNSResponder`。原始信息：{err2}"
+                ),
+            )
+        };
         return finalize_result(
             TaskResultDraft {
                 task_id,
                 status: MaintenanceTaskStatus::Partial,
-                summary: "已刷新用户目录缓存，重载 mDNSResponder 需管理员权限".to_string(),
-                detail: format!(
-                    "dscacheutil -flushcache 已成功执行；向 mDNSResponder 发送 HUP 信号需要管理员权限，可在终端运行 `sudo {KILLALL_BIN} -HUP mDNSResponder`。原始信息：{err2}"
-                ),
+                summary,
+                detail,
                 before_metric,
                 after_metric: Some("已刷新 dscacheutil（mDNSResponder 需提权）".to_string()),
                 reclaimed_bytes: 0,

@@ -340,10 +340,12 @@ extension PrivilegedHelperSecurityTests {
     )
     let partialOutcome = try await fallbackOnlyRouter.executeWithEngineFallback(
       .flushDNS,
-      engine: partialAdminEngine
+      engine: partialAdminEngine,
+      onSudoPrompt: { _ in "test-secret" }
     )
     #expect(!partialOutcome.output.succeeded)
     #expect(partialOutcome.output.exitCode == EACCES)
+    #expect(partialAdminEngine.recordedMaintenanceSudoPromptFlags() == [true])
 
     let bootoutOutcome = try await fallbackOnlyRouter.executeWithEngineFallback(
       .launchctlDaemon(

@@ -14,7 +14,17 @@ extension RustOhMyMacEngine {
     _ request: MaintenanceRunRequest,
     onLog: (@Sendable (MaintenanceLogEvent) -> Void)?
   ) async throws -> MaintenanceRunReport {
+    try await runMaintenanceTasks(request, onLog: onLog, onSudoPrompt: nil)
+  }
+
+  /// 异步执行选定的系统性能维护任务、实时回调流式日志并按需通过 Askpass 请求管理员授权。
+  public func runMaintenanceTasks(
+    _ request: MaintenanceRunRequest,
+    onLog: (@Sendable (MaintenanceLogEvent) -> Void)?,
+    onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
+  ) async throws -> MaintenanceRunReport {
     let listener: MaintenanceLogListener? = onLog.map { MaintenanceLogBridge(handler: $0) }
+    let askpass: SudoAskpassProvider? = onSudoPrompt.map { SudoAskpassBridge(handler: $0) }
     do {
       let raw = try await handle.runMaintenanceTasks(
         request: FfiMaintenanceRunRequest(
@@ -22,7 +32,8 @@ extension RustOhMyMacEngine {
           targetVolume: request.targetVolume,
           operationId: request.operationID
         ),
-        listener: listener
+        listener: listener,
+        askpass: askpass
       )
       return Self.mapMaintenanceRunReport(raw)
     } catch let error as FfiError {

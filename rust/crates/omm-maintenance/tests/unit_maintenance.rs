@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use omm_domain::{MaintenanceRiskLevel, MaintenanceTaskId, MaintenanceTaskStatus};
 use omm_maintenance::{
-    CommandSpec, MailBackupSession, MaintenanceCancelToken, MaintenanceService,
-    audit_and_repair_home_permissions, default_task_descriptors, execute_speed_up_mail_in,
-    execute_speed_up_mail_with_probe, inspect_user_diagnostic_logs, is_privilege_error,
-    parse_diskutil_apfs_list, parse_diskutil_verify_verdict, parse_mdutil_status,
-    parse_proc_meminfo_output, parse_ps_for_apple_mail, parse_tmutil_local_snapshot_count,
-    parse_vm_stat_output, read_volume_space_snapshot, recommended_task_count,
+    CommandSpec, MailBackupSession, MaintenanceCancelToken, MaintenanceElevationContext,
+    MaintenanceService, audit_and_repair_home_permissions, default_task_descriptors,
+    execute_speed_up_mail_in, execute_speed_up_mail_with_probe, inspect_user_diagnostic_logs,
+    is_privilege_error, is_sudo_auth_cancelled, parse_diskutil_apfs_list,
+    parse_diskutil_verify_verdict, parse_mdutil_status, parse_proc_meminfo_output,
+    parse_ps_for_apple_mail, parse_tmutil_local_snapshot_count, parse_vm_stat_output,
+    read_volume_space_snapshot, recommended_task_count, run_elevated_streaming_command,
     run_streaming_command, shell_single_quote, validate_spotlight_volume_under,
 };
 use rusqlite::Connection;
@@ -175,6 +176,16 @@ fn status_and_verdict_parsers_handle_expected_outputs() {
         "Unable to purge disk buffers: Operation not permitted"
     ));
     assert!(is_privilege_error("Must be run as root"));
+    assert!(is_privilege_error(
+        "/:\nError: unable to perform operation.  Try as root. (-1)"
+    ));
+    assert!(is_privilege_error(
+        "sudo: no password was provided\nsudo: a password is required"
+    ));
+    assert!(is_sudo_auth_cancelled(
+        "sudo: no password was provided\nsudo: a password is required"
+    ));
+    assert!(!is_sudo_auth_cancelled("Operation not permitted"));
     assert!(!is_privilege_error("Finished successfully"));
 }
 
@@ -382,5 +393,72 @@ async fn streaming_runner_enforces_timeout_and_cancellation() -> TestResult {
         &|_| {},
     );
     assert_eq!(mail_cancelled.status, MaintenanceTaskStatus::Cancelled);
+    Ok(())
+}
+
+/// 验证提权流式执行器通过 sudo -k -A -- 传递参数并在等待用户输入密码期间暂停命令超时计时。
+#[cfg(unix)]
+#[tokio::test]
+async fn elevated_streaming_runner_pauses_timeout_while_awaiting_askpass() -> TestResult {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp = tempfile::tempdir()?;
+    let fake_sudo = tmp.path().join("fake-sudo.sh");
+    let fake_askpass = tmp.path().join("fake-askpass.sh");
+    let ready_file = tmp.path().join("askpass-done.flag");
+    fs::write(&fake_askpass, "#!/bin/sh\necho ok\n")?;
+    fs::set_permissions(&fake_askpass, fs::Permissions::from_mode(0o700))?;
+    fs::write(
+        &fake_sudo,
+        format!(
+            "#!/bin/sh\n\
+             if [ -z \"$SUDO_ASKPASS\" ]; then exit 2; fi\n\
+             while [ ! -f '{}' ]; do sleep 0.02; done\n\
+             echo \"args:$*\"\n\
+             exit 0\n",
+            ready_file.display()
+        ),
+    )?;
+    fs::set_permissions(&fake_sudo, fs::Permissions::from_mode(0o700))?;
+
+    let awaiting = Arc::new(AtomicBool::new(true));
+    let awaiting_toggle = Arc::clone(&awaiting);
+    let ready_clone = ready_file.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(650)).await;
+        let _ = fs::write(&ready_clone, b"ok");
+        awaiting_toggle.store(false, Ordering::SeqCst);
+    });
+
+    let elevation = MaintenanceElevationContext {
+        askpass_script: Some(fake_askpass),
+        awaiting_askpass: Some(awaiting),
+        sudo_bin: Some(fake_sudo),
+    };
+    let cancel = MaintenanceCancelToken::new();
+    let mut logs = Vec::new();
+    let outcome = run_elevated_streaming_command(
+        &CommandSpec {
+            program: Path::new("/usr/bin/mdutil"),
+            args: &["-E", "/"],
+            timeout: Duration::from_millis(450),
+            operation_id: "op-elev-grace",
+            task_id: MaintenanceTaskId::ReindexSpotlight,
+        },
+        &elevation,
+        &cancel,
+        &mut logs,
+        &|_| {},
+    )
+    .await;
+
+    assert!(!outcome.timed_out, "unexpected timeout: {outcome:?}");
+    assert!(outcome.succeeded, "expected success: {outcome:?}");
+    assert!(
+        outcome
+            .stdout_lines
+            .iter()
+            .any(|line| line.contains("-k -A -- /usr/bin/mdutil -E /"))
+    );
     Ok(())
 }

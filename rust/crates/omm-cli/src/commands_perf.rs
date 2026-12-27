@@ -51,7 +51,7 @@ async fn run_perf_run(engine: &OhMyMacEngine, args: PerfRunArgs, json: bool) -> 
     };
 
     let result = engine
-        .run_maintenance_tasks(request, |event| {
+        .run_maintenance_tasks(request, move |event| {
             if !json {
                 eprintln!("[{}:{}] {}", event.task_id.id(), event.stream, event.line);
             }

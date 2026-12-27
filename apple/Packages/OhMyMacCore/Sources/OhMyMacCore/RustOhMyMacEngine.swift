@@ -511,7 +511,7 @@ private final class OperationLogBridge: OperationLogListener, Sendable {
 }
 
 /// 将 Rust 管理员提权询问回调转发至 Swift 闭包
-private final class SudoAskpassBridge: SudoAskpassProvider, Sendable {
+internal final class SudoAskpassBridge: SudoAskpassProvider, Sendable {
   private let handler: @Sendable (SudoPromptRequest) -> String?
 
   /// 创建管理员提权回调桥接器

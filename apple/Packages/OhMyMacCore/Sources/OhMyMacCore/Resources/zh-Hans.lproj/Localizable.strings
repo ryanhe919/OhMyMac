@@ -1463,11 +1463,12 @@
 
 "perf.sudo.title" = "需要管理员权限";
 "perf.sudo.subtitle" = "切换全机共享后台代理或守护进程需要 macOS 管理员授权。";
+"perf.sudo.maintenanceSubtitle" = "执行需要管理员权限的系统维护例程需要 macOS 管理员授权（本次批量运行仅需授权一次）。";
 "perf.sudo.placeholder" = "输入管理员密码";
 "perf.sudo.submit" = "授权并继续";
 "perf.sudo.verifying" = "正在校验…";
 "perf.sudo.incorrect" = "管理员密码不正确，请重试。";
-"perf.sudo.notAdmin" = "当前账户不是 macOS 管理员，无法修改全机后台服务。";
+"perf.sudo.notAdmin" = "当前账户不是 macOS 管理员，无法执行需要管理员权限的操作。";
 "perf.sudo.expired" = "管理员授权请求已过期。";
 
 "perf.process.sort.cpu" = "按 CPU%";

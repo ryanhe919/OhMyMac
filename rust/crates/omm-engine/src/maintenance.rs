@@ -1,24 +1,44 @@
 //! 编排系统性能维护服务、取消守卫、操作历史落盘与智能养护加速卡片构造。
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use omm_domain::{
     ActivityModule, ActivityStatus, DomainError, MaintenanceLogEvent, MaintenanceOverview,
-    MaintenanceRunReport, MaintenanceRunRequest, MaintenanceTaskStatus, NewActivityEvent,
-    SmartCareCard, SmartCareDimension, SmartCareDimensionStatus,
+    MaintenanceRunReport, MaintenanceRunRequest, MaintenanceTaskId, MaintenanceTaskStatus,
+    NewActivityEvent, OperationLogEvent, SmartCareCard, SmartCareDimension,
+    SmartCareDimensionStatus,
 };
-use omm_maintenance::{MaintenanceCancelToken, format_bytes_compact};
+use omm_maintenance::{MaintenanceCancelToken, MaintenanceElevationContext, format_bytes_compact};
 use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
+use crate::askpass::{AskpassBridge, SudoAskpassCallback};
+use crate::cancellation::CancellationSignal;
 use crate::smart_care_prune::now_epoch_secs;
 
 const RECENT_MAINTENANCE_DAYS: i64 = 14; // 认定系统维护仍处于近期有效窗口的天数阈值
 const LOW_RAM_AVAILABLE_RATIO: f64 = 0.20; // 触发内存可用偏低维护提示的占比阈值
 const SECS_PER_DAY: i64 = 86_400; // 每日秒数换算基准值
+const ASKPASS_ATTEMPTS_PER_TASK: u32 = 3; // 单项可提权维护例程允许的最大密码交互次数
 
 static MAINTENANCE_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 性能维护任务编号单调递增计数器
+
+/// 在退出作用域时自动复位等待管理员密码输入标记的异常安全守卫。
+struct AwaitingAskpassGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for AwaitingAskpassGuard {
+    /// 复位等待密码输入标记以恢复子进程正常超时计时。
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 封装批量维护执行期间的日志回调类型。
+type MaintenanceLogFn = Arc<dyn Fn(MaintenanceLogEvent) + Send + Sync>;
 
 /// 在作用域退出或任务被提前丢弃时自动注销取消令牌并终止桥接监听协程的守卫。
 struct MaintenanceCancellationGuard<'a> {
@@ -49,7 +69,36 @@ impl OhMyMacEngine {
         on_log: F,
     ) -> Result<MaintenanceRunReport, DomainError>
     where
-        F: Fn(MaintenanceLogEvent) + Send + Sync,
+        F: Fn(MaintenanceLogEvent) + Send + Sync + 'static,
+    {
+        self.run_maintenance_tasks_with_askpass(request, on_log, None)
+            .await
+    }
+
+    /// 异步执行选定的系统维护任务集合，按需通过 Askpass 临时桥接服务完成管理员提权并记录活动历史。
+    pub async fn run_maintenance_tasks_with_askpass<F>(
+        &self,
+        request: MaintenanceRunRequest,
+        on_log: F,
+        askpass: Option<SudoAskpassCallback>,
+    ) -> Result<MaintenanceRunReport, DomainError>
+    where
+        F: Fn(MaintenanceLogEvent) + Send + Sync + 'static,
+    {
+        self.run_maintenance_tasks_with_elevation_options(request, on_log, askpass, None)
+            .await
+    }
+
+    /// 支持注入可选测试用 sudo 二进制路径的系统维护批量执行内部入口。
+    pub(crate) async fn run_maintenance_tasks_with_elevation_options<F>(
+        &self,
+        request: MaintenanceRunRequest,
+        on_log: F,
+        askpass: Option<SudoAskpassCallback>,
+        sudo_bin_override: Option<PathBuf>,
+    ) -> Result<MaintenanceRunReport, DomainError>
+    where
+        F: Fn(MaintenanceLogEvent) + Send + Sync + 'static,
     {
         if request.task_ids.is_empty() {
             return Err(DomainError::InvalidArgument(
@@ -77,6 +126,30 @@ impl OhMyMacEngine {
             bridge_task,
         };
 
+        let on_log_shared: MaintenanceLogFn = Arc::new(on_log);
+        let active_task = Arc::new(Mutex::new(
+            request
+                .task_ids
+                .iter()
+                .copied()
+                .find(|id| task_may_require_admin(*id))
+                .unwrap_or(request.task_ids[0]),
+        ));
+        let (askpass_bridge, elevation) = prepare_maintenance_elevation(
+            &op_id,
+            &request.task_ids,
+            askpass,
+            &cancel_signal,
+            &on_log_shared,
+            &active_task,
+        )?;
+        let effective_elevation = MaintenanceElevationContext {
+            sudo_bin: sudo_bin_override,
+            ..elevation
+        };
+
+        let active_task_for_log = Arc::clone(&active_task);
+        let log_for_runner = Arc::clone(&on_log_shared);
         let effective_request = MaintenanceRunRequest {
             task_ids: request.task_ids,
             target_volume: request.target_volume,
@@ -84,9 +157,20 @@ impl OhMyMacEngine {
         };
         let report = self
             .maintenance
-            .run_tasks(&effective_request, &cancel_token, on_log)
+            .run_tasks_with_elevation(
+                &effective_request,
+                &effective_elevation,
+                &cancel_token,
+                move |event| {
+                    if let Ok(mut guard) = active_task_for_log.lock() {
+                        *guard = event.task_id;
+                    }
+                    log_for_runner(event);
+                },
+            )
             .await;
 
+        drop(askpass_bridge);
         self.record_maintenance_activity(&report);
         Ok(report)
     }
@@ -224,6 +308,86 @@ pub(crate) fn build_live_speed_up_card(overview: &MaintenanceOverview) -> SmartC
     }
 }
 
+/// 判断单项维护任务在执行期间是否需要或可能触发管理员权限提升。
+fn task_may_require_admin(task_id: MaintenanceTaskId) -> bool {
+    matches!(
+        task_id,
+        MaintenanceTaskId::FreeUpRam
+            | MaintenanceTaskId::FlushDnsCache
+            | MaintenanceTaskId::ReindexSpotlight
+            | MaintenanceTaskId::FreeUpPurgeableSpace
+    )
+}
+
+/// 按待执行任务列表与可选密码回调按需启动 Askpass 临时桥接服务并构造提权上下文。
+fn prepare_maintenance_elevation(
+    operation_id: &str,
+    task_ids: &[MaintenanceTaskId],
+    askpass: Option<SudoAskpassCallback>,
+    cancel_signal: &Arc<CancellationSignal>,
+    on_log: &MaintenanceLogFn,
+    active_task: &Arc<Mutex<MaintenanceTaskId>>,
+) -> Result<(Option<AskpassBridge>, MaintenanceElevationContext), DomainError> {
+    let elevatable_count = task_ids
+        .iter()
+        .filter(|id| task_may_require_admin(**id))
+        .count() as u32;
+    let Some(handler) = askpass else {
+        return Ok((None, MaintenanceElevationContext::default()));
+    };
+    if elevatable_count == 0 {
+        return Ok((None, MaintenanceElevationContext::default()));
+    }
+
+    let awaiting_askpass = Arc::new(AtomicBool::new(false));
+    let awaiting_ref = Arc::clone(&awaiting_askpass);
+    let wrapped_handler: SudoAskpassCallback = Arc::new(move |req| {
+        awaiting_ref.store(true, Ordering::SeqCst);
+        let _reset_guard = AwaitingAskpassGuard {
+            flag: Arc::clone(&awaiting_ref),
+        };
+        handler(req)
+    });
+
+    let fallback_task = task_ids
+        .iter()
+        .copied()
+        .find(|id| task_may_require_admin(*id))
+        .unwrap_or(MaintenanceTaskId::FreeUpRam);
+    let active_task_ref = Arc::clone(active_task);
+    let log_sink = Arc::clone(on_log);
+    let op_log_bridge: Arc<dyn Fn(OperationLogEvent) + Send + Sync> = Arc::new(move |evt| {
+        let task_id = active_task_ref
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(fallback_task);
+        log_sink(MaintenanceLogEvent {
+            operation_id: evt.operation_id,
+            task_id,
+            stream: evt.stream,
+            line: evt.line,
+            timestamp_epoch_secs: now_epoch_secs(),
+        });
+    });
+
+    let max_attempts = elevatable_count
+        .saturating_mul(ASKPASS_ATTEMPTS_PER_TASK)
+        .max(ASKPASS_ATTEMPTS_PER_TASK);
+    let bridge = AskpassBridge::start_with_max_attempts(
+        operation_id.to_string(),
+        wrapped_handler,
+        op_log_bridge,
+        Arc::clone(cancel_signal),
+        max_attempts,
+    )?;
+    let context = MaintenanceElevationContext {
+        askpass_script: Some(bridge.script_path().to_path_buf()),
+        awaiting_askpass: Some(awaiting_askpass),
+        sudo_bin: None,
+    };
+    Ok((Some(bridge), context))
+}
+
 /// 生成进程内唯一且不会同秒碰撞的系统维护操作编号。
 fn next_maintenance_operation_id() -> String {
     let seq = MAINTENANCE_OP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -275,6 +439,132 @@ mod tests {
             engine.last_performance_run_epoch_secs(),
             Some(saved_maint.created_at_epoch_secs)
         );
+        Ok(())
+    }
+
+    /// 生成用于单测验证 SUDO_ASKPASS 提权参数与密码校验的临时伪造 sudo 脚本。
+    #[cfg(target_os = "macos")]
+    fn write_fake_maintenance_sudo_script(
+        dir: &std::path::Path,
+        captured_args: &std::path::Path,
+    ) -> std::io::Result<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fake_sudo = dir.join("fake-sudo.sh");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ -z \"$SUDO_ASKPASS\" ]; then\n\
+               echo 'sudo: a password is required' >&2\n\
+               exit 1\n\
+             fi\n\
+             PW=\"$($SUDO_ASKPASS 'Password:')\"\n\
+             if [ -z \"$PW\" ]; then\n\
+               echo 'sudo: no password was provided' >&2\n\
+               echo 'sudo: a password is required' >&2\n\
+               exit 1\n\
+             fi\n\
+             if [ \"$PW\" != 'maint-secret-77' ]; then\n\
+               echo 'sudo: 3 incorrect password attempts' >&2\n\
+               exit 1\n\
+             fi\n\
+             printf '%s\\n' \"$*\" >> '{}'\n\
+             exit 0\n",
+            captured_args.display()
+        );
+        std::fs::write(&fake_sudo, script)?;
+        std::fs::set_permissions(&fake_sudo, std::fs::Permissions::from_mode(0o700))?;
+        Ok(fake_sudo)
+    }
+
+    /// 验证系统维护提权链路通过 Askpass 注入 sudo 授权、绝不泄露密码且在取消与 SIP 拦截下保持安全。
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn maintenance_with_askpass_elevates_via_sudo_and_blocks_safely_on_cancel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let captured_args = tmp.path().join("sudo-args.log");
+        let fake_sudo = write_fake_maintenance_sudo_script(tmp.path(), &captured_args)?;
+
+        let engine = OhMyMacEngine::new_in_memory()?;
+        let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logged_ok = Arc::clone(&logged);
+        let askpass_ok: SudoAskpassCallback = Arc::new(|req| {
+            assert_eq!(req.operation_id, "maint-elev-ok");
+            Some("maint-secret-77".to_string())
+        });
+
+        let report = engine
+            .run_maintenance_tasks_with_elevation_options(
+                MaintenanceRunRequest {
+                    task_ids: vec![
+                        MaintenanceTaskId::FreeUpRam,
+                        MaintenanceTaskId::FlushDnsCache,
+                        MaintenanceTaskId::ReindexSpotlight,
+                    ],
+                    target_volume: Some("/".to_string()),
+                    operation_id: Some("maint-elev-ok".to_string()),
+                },
+                move |evt| {
+                    if let Ok(mut guard) = logged_ok.lock() {
+                        guard.push(evt.line);
+                    }
+                },
+                Some(askpass_ok),
+                Some(fake_sudo.clone()),
+            )
+            .await?;
+
+        assert_eq!(report.succeeded_count, 3);
+        assert_eq!(report.failed_count, 0);
+        assert_eq!(report.blocked_count, 0);
+        let calls = std::fs::read_to_string(&captured_args)?;
+        assert!(calls.contains("-k -A -- /usr/sbin/purge"));
+        assert!(calls.contains("-k -A -- /usr/bin/killall -u _mdnsresponder -HUP mDNSResponder"));
+        assert!(calls.contains("-k -A -- /usr/bin/mdutil -E /"));
+        {
+            let all_logs = logged.lock().map_err(|_| "lock logs")?;
+            assert!(
+                all_logs
+                    .iter()
+                    .all(|line| !line.contains("maint-secret-77"))
+            );
+        }
+
+        let cancel_report = engine
+            .run_maintenance_tasks_with_elevation_options(
+                MaintenanceRunRequest {
+                    task_ids: vec![MaintenanceTaskId::ReindexSpotlight],
+                    target_volume: Some("/".to_string()),
+                    operation_id: Some("maint-elev-cancel".to_string()),
+                },
+                |_| {},
+                Some(Arc::new(|_| None)),
+                Some(fake_sudo.clone()),
+            )
+            .await?;
+        assert_eq!(cancel_report.failed_count, 0);
+        assert_eq!(cancel_report.blocked_count, 1);
+        assert!(cancel_report.results[0].requires_admin_elevation);
+
+        let prompt_called = Arc::new(AtomicBool::new(false));
+        let prompt_flag = Arc::clone(&prompt_called);
+        let blocked_sip = engine
+            .run_maintenance_tasks_with_elevation_options(
+                MaintenanceRunRequest {
+                    task_ids: vec![MaintenanceTaskId::ReindexSpotlight],
+                    target_volume: Some("/System/Volumes/VM".to_string()),
+                    operation_id: Some("maint-elev-sip".to_string()),
+                },
+                |_| {},
+                Some(Arc::new(move |_| {
+                    prompt_flag.store(true, Ordering::SeqCst);
+                    Some("maint-secret-77".to_string())
+                })),
+                Some(fake_sudo),
+            )
+            .await?;
+        assert_eq!(blocked_sip.blocked_count, 1);
+        assert!(!prompt_called.load(Ordering::SeqCst));
         Ok(())
     }
 }
