@@ -1,16 +1,24 @@
 //! 实现智能养护报告清理后剪枝重算、清理间隔统计、健康评分刷新与快照持久化读写。
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use omm_cleanup::prune_report_by_ids_and_paths;
 use omm_domain::{
-    ActivityModule, ActivityStatus, DomainError, MacHealthScore, SmartCareDimension,
+    ActivityModule, ActivityStatus, DomainError, MacHealthScore, SmartCareCard, SmartCareDimension,
     SmartCareDimensionStatus, SmartCareReport,
 };
 
 use crate::OhMyMacEngine;
-use crate::smart_care_cards::extract_score_inputs;
+use crate::maintenance::build_live_speed_up_card;
+use crate::smart_care_cards::{
+    UpdateCheckOutcome, build_clean_card, build_declutter_card, build_update_card,
+    extract_score_inputs, partition_cleanup_report, report_has_permission_warnings,
+};
+use crate::smart_care_protect::{ProtectCheckOutcome, build_live_protect_card};
 use crate::smart_care_score::{
-    HealthScoreSignals, compute_health_score_from_signals, read_root_volume_space,
+    HealthScoreSignals, build_recommendations, compute_health_score_from_signals,
+    read_root_volume_space,
 };
 
 pub(crate) const SNAPSHOT_KEY_SMART_CARE: &str = "smart_care_latest"; // 最新智能养护报告持久化快照键名
@@ -65,6 +73,251 @@ impl OhMyMacEngine {
             tracing::warn!(error = %err, "failed to persist smart_care_latest snapshot");
         }
     }
+
+    /// 结合最新恶意软件状态、系统维护记录与软件更新变更原地刷新智能养护卡片与健康评分。
+    pub async fn sync_smart_care_live_dimensions(
+        &self,
+        invalidate_outdated_cache: bool,
+        resolved_update_count: u32,
+    ) -> Result<Option<SmartCareReport>, DomainError> {
+        if invalidate_outdated_cache {
+            self.invalidate_outdated_software_cache();
+        }
+        let Some(current) = self.last_smart_care_report()? else {
+            return Ok(None);
+        };
+
+        let protect_card = self.rebuild_protect_card_if_enabled(&current.cards);
+        let speed_up_card = if card_is_enabled(&current.cards, SmartCareDimension::SpeedUp) {
+            let overview = self.maintenance_overview().await;
+            Some(build_live_speed_up_card(&overview))
+        } else {
+            None
+        };
+        let update_card =
+            rebuild_update_card_after_resolution(&current.cards, resolved_update_count);
+
+        let cards: Vec<SmartCareCard> = current
+            .cards
+            .into_iter()
+            .map(|card| match card.dimension {
+                SmartCareDimension::Protect => protect_card.clone().unwrap_or(card),
+                SmartCareDimension::SpeedUp => speed_up_card.clone().unwrap_or(card),
+                SmartCareDimension::Update => update_card.clone().unwrap_or(card),
+                _ => card,
+            })
+            .collect();
+
+        let updated = self.rebuild_smart_care_totals(
+            cards,
+            current.cleanup_report,
+            current.safe_actionable_item_ids,
+            current.scanned_at_epoch_secs,
+            current.duration_ms,
+        );
+        self.store_smart_care_report(&updated);
+        Ok(Some(updated))
+    }
+
+    /// 仅基于最新恶意软件缓存与活跃实时告警同步刷新智能养护中的安全防护卡片与健康评分。
+    pub(crate) fn sync_smart_care_protect_card_only(&self) {
+        let Ok(Some(current)) = self.last_smart_care_report() else {
+            return;
+        };
+        let Some(protect_card) = self.rebuild_protect_card_if_enabled(&current.cards) else {
+            return;
+        };
+        let cards: Vec<SmartCareCard> = current
+            .cards
+            .into_iter()
+            .map(|card| {
+                if card.dimension == SmartCareDimension::Protect {
+                    protect_card.clone()
+                } else {
+                    card
+                }
+            })
+            .collect();
+        let updated = self.rebuild_smart_care_totals(
+            cards,
+            current.cleanup_report,
+            current.safe_actionable_item_ids,
+            current.scanned_at_epoch_secs,
+            current.duration_ms,
+        );
+        self.store_smart_care_report(&updated);
+    }
+
+    /// 按条目标识与规范路径剪枝最新智能养护报告的清理与杂乱维度并同步更新安全卡片与评分。
+    pub(crate) fn prune_smart_care_by_ids_and_paths(
+        &self,
+        removed_ids: &HashSet<String>,
+        removed_paths: &HashSet<String>,
+    ) -> Result<Option<SmartCareReport>, DomainError> {
+        self.prune_smart_care_internal(removed_ids, removed_paths, true)
+    }
+
+    /// 仅剪枝智能养护报告的清理与杂乱维度并重算评分，不刷新安全防护维度。
+    pub(crate) fn prune_smart_care_cleanup_only(
+        &self,
+        removed_ids: &HashSet<String>,
+        removed_paths: &HashSet<String>,
+    ) -> Result<Option<SmartCareReport>, DomainError> {
+        self.prune_smart_care_internal(removed_ids, removed_paths, false)
+    }
+
+    /// 剪枝智能养护报告内嵌清理报告、重建清理/杂乱卡片并按需同步刷新安全防护卡片。
+    fn prune_smart_care_internal(
+        &self,
+        removed_ids: &HashSet<String>,
+        removed_paths: &HashSet<String>,
+        refresh_protect_card: bool,
+    ) -> Result<Option<SmartCareReport>, DomainError> {
+        let Some(current) = self.last_smart_care_report()? else {
+            return Ok(None);
+        };
+        if removed_ids.is_empty() && removed_paths.is_empty() {
+            return Ok(Some(current));
+        }
+
+        let pruned_cleanup = current.cleanup_report.as_ref().map(|report| {
+            prune_report_by_ids_and_paths(report, removed_ids, removed_paths)
+                .unwrap_or_else(|| report.clone())
+        });
+        let (clean_metrics, declutter_metrics) = partition_cleanup_report(pruned_cleanup.as_ref());
+        let clean_enabled = card_is_enabled(&current.cards, SmartCareDimension::Clean);
+        let declutter_enabled = card_is_enabled(&current.cards, SmartCareDimension::Declutter);
+        let clean_card = build_clean_card(clean_enabled, &clean_metrics);
+        let declutter_card = build_declutter_card(declutter_enabled, &declutter_metrics);
+        let protect_card = if refresh_protect_card {
+            self.rebuild_protect_card_if_enabled(&current.cards)
+        } else {
+            None
+        };
+
+        let cards: Vec<SmartCareCard> = current
+            .cards
+            .into_iter()
+            .map(|card| match card.dimension {
+                SmartCareDimension::Clean => clean_card.clone(),
+                SmartCareDimension::Declutter => declutter_card.clone(),
+                SmartCareDimension::Protect => protect_card.clone().unwrap_or(card),
+                _ => card,
+            })
+            .collect();
+
+        let mut safe_actionable_item_ids = clean_metrics.safe_item_ids;
+        safe_actionable_item_ids.extend(declutter_metrics.safe_item_ids);
+
+        let updated = self.rebuild_smart_care_totals(
+            cards,
+            pruned_cleanup,
+            safe_actionable_item_ids,
+            current.scanned_at_epoch_secs,
+            current.duration_ms,
+        );
+        self.store_smart_care_report(&updated);
+        Ok(Some(updated))
+    }
+
+    /// 汇总更新后的五维卡片指标并重新计算综合健康评分与智能建议列表。
+    fn rebuild_smart_care_totals(
+        &self,
+        cards: Vec<SmartCareCard>,
+        cleanup_report: Option<omm_domain::CleanupScanReport>,
+        safe_actionable_item_ids: Vec<String>,
+        scanned_at_epoch_secs: i64,
+        duration_ms: u64,
+    ) -> SmartCareReport {
+        let clean_reclaim = card_reclaimable(&cards, SmartCareDimension::Clean);
+        let declutter_reclaim = card_reclaimable(&cards, SmartCareDimension::Declutter);
+        let total_reclaimable_bytes = clean_reclaim.0.saturating_add(declutter_reclaim.0);
+        let safe_reclaimable_bytes = clean_reclaim.1.saturating_add(declutter_reclaim.1);
+        let update_issues = card_issue_count(&cards, SmartCareDimension::Update);
+        let declutter_issues = card_issue_count(&cards, SmartCareDimension::Declutter);
+        let total_issue_count = cards
+            .iter()
+            .fold(0u32, |acc, card| acc.saturating_add(card.issue_count));
+        let has_perm_warnings = cleanup_report
+            .as_ref()
+            .is_some_and(report_has_permission_warnings);
+        let signals = collect_engine_health_signals(
+            self,
+            total_reclaimable_bytes,
+            safe_reclaimable_bytes,
+            update_issues,
+            declutter_issues,
+            has_perm_warnings,
+        );
+
+        SmartCareReport {
+            cards,
+            health_score: compute_health_score_from_signals(&signals),
+            total_reclaimable_bytes,
+            safe_reclaimable_bytes,
+            total_issue_count,
+            safe_actionable_item_ids,
+            cleanup_report,
+            recommendations: build_recommendations(&signals),
+            scanned_at_epoch_secs,
+            duration_ms,
+        }
+    }
+
+    /// 若安全防护维度处于启用态则基于当前恶意软件缓存与活跃实时告警重建实时卡片。
+    fn rebuild_protect_card_if_enabled(&self, cards: &[SmartCareCard]) -> Option<SmartCareCard> {
+        if !card_is_enabled(cards, SmartCareDimension::Protect) {
+            return None;
+        }
+        let overview = self.malware_status().ok()?;
+        let live_scan = self.last_malware_scan_report();
+        let active_realtime_alerts = self.active_realtime_alerts_for_scoring();
+        let outcome = ProtectCheckOutcome {
+            overview,
+            live_scan,
+            active_realtime_alerts,
+            scan_error: None,
+        };
+        Some(build_live_protect_card(&outcome))
+    }
+}
+
+/// 在用户完成若干应用升级后即时扣减智能养护更新卡片上的待更新计数。
+fn rebuild_update_card_after_resolution(
+    cards: &[SmartCareCard],
+    resolved_update_count: u32,
+) -> Option<SmartCareCard> {
+    if resolved_update_count == 0 || !card_is_enabled(cards, SmartCareDimension::Update) {
+        return None;
+    }
+    let existing = cards
+        .iter()
+        .find(|card| card.dimension == SmartCareDimension::Update)?;
+    if existing.status == SmartCareDimensionStatus::Unavailable {
+        return None;
+    }
+    let remaining = existing.issue_count.saturating_sub(resolved_update_count);
+    let outcome = UpdateCheckOutcome {
+        installed_count: 0,
+        outdated_count: remaining,
+        unavailable_reason: None,
+    };
+    let mut rebuilt = build_update_card(true, &outcome);
+    if remaining == 0 {
+        rebuilt.detail = "已同步最新应用更新状态，当前未检测到待更新软件包。".to_string();
+    } else {
+        rebuilt.detail = format!("已同步最新应用状态，仍有 {remaining} 项可前往应用管理更新。");
+    }
+    Some(rebuilt)
+}
+
+/// 读取指定维度卡片的总可回收与安全可回收字节数。
+fn card_reclaimable(cards: &[SmartCareCard], dimension: SmartCareDimension) -> (u64, u64) {
+    cards
+        .iter()
+        .find(|card| card.dimension == dimension)
+        .map(|card| (card.reclaimable_bytes, card.safe_reclaimable_bytes))
+        .unwrap_or((0, 0))
 }
 
 /// 采集当前磁盘空间、清理模块历史间隔与扫描结果构建健康评分信号。
@@ -88,7 +341,7 @@ pub(crate) fn collect_engine_health_signals(
         reclaimable_bytes,
         safe_reclaimable_bytes,
         declutter_issue_count,
-        malware_threat_count: engine.latest_malware_threat_count(),
+        malware_threat_count: engine.effective_malware_threat_count(),
         has_permission_warnings,
     }
 }
@@ -107,10 +360,12 @@ pub(crate) fn compute_days_since_last_cleanup(engine: &OhMyMacEngine) -> Option<
             continue;
         };
         for event in events {
-            let effective = matches!(
-                event.status,
-                ActivityStatus::Succeeded | ActivityStatus::Partial
-            ) && (event.item_count > 0 || event.reclaimed_bytes > 0);
+            let effective = !is_read_only_activity_action(&event.action)
+                && matches!(
+                    event.status,
+                    ActivityStatus::Succeeded | ActivityStatus::Partial
+                )
+                && (event.item_count > 0 || event.reclaimed_bytes > 0);
             if effective {
                 latest_epoch = Some(match latest_epoch {
                     Some(current) => current.max(event.created_at_epoch_secs),
@@ -123,6 +378,15 @@ pub(crate) fn compute_days_since_last_cleanup(engine: &OhMyMacEngine) -> Option<
     let last_epoch = latest_epoch?;
     let elapsed_secs = now_epoch_secs().saturating_sub(last_epoch).max(0);
     Some((elapsed_secs / SECS_PER_DAY) as u32)
+}
+
+/// 判断历史活动动作标识是否属于严格只读扫描或状态巡检（绝不可重置清理养护间隔）。
+fn is_read_only_activity_action(action: &str) -> bool {
+    let normalized = action.trim().to_ascii_lowercase();
+    normalized == "scheduled_smart_care_scan"
+        || normalized.starts_with("scheduled_")
+        || normalized.ends_with("_scan")
+        || normalized.ends_with("_check")
 }
 
 /// 判断指定维度卡片在当前智能养护报告中是否处于启用态。

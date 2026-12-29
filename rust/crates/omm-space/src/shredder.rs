@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -29,7 +30,7 @@ const OVERWRITE_CHUNK_BYTES: usize = 65_536; // 文件随机覆写缓冲区块�
 const DRY_RUN_NOTICE: &str =
     "Dry-run mode: no files were overwritten or deleted. Explicit confirmation is required."; // 预演模式未发生磁盘变更的提示文案
 
-/// 供引擎层在取消中途同步读取已实际粉碎统计的原子计数器。
+/// 供引擎层在取消中途同步读取已实际粉碎统计与路径列表的原子计数器。
 #[derive(Debug, Default)]
 pub struct ShredLiveCounters {
     /// 截至当前已成功粉碎并解除链接的目标数量。
@@ -38,6 +39,25 @@ pub struct ShredLiveCounters {
     pub failed_count: AtomicU32,
     /// 截至当前累计实际覆写并抹除的字节总数。
     pub total_shredded_bytes: AtomicU64,
+    /// 截至当前已实际粉碎销毁的路径列表，供中断取消后同步跨模块缓存对账。
+    shredded_paths: Mutex<Vec<String>>,
+}
+
+impl ShredLiveCounters {
+    /// 记录单条已实际粉碎销毁的路径。
+    pub(crate) fn record_shredded_path(&self, path: String) {
+        if let Ok(mut guard) = self.shredded_paths.lock() {
+            guard.push(path);
+        }
+    }
+
+    /// 返回截至当前已实际粉碎销毁的路径列表快照。
+    pub fn shredded_paths_snapshot(&self) -> Vec<String> {
+        self.shredded_paths
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// 封装批量粉碎执行的配置参数，保持追踪执行入口签名简洁。
@@ -152,6 +172,7 @@ where
             counters
                 .total_shredded_bytes
                 .store(total_shredded_bytes, Ordering::Relaxed);
+            counters.record_shredded_path(outcome.path.clone());
         }
         outcomes.push(outcome);
     }

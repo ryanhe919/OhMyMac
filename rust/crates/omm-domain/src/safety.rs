@@ -5,7 +5,37 @@ use std::path::{Component, Path};
 use std::sync::OnceLock;
 
 use crate::error::DomainError;
-use crate::safety_home::{check_home_protected, lexical_normalize_lower};
+use crate::safety_ai::is_protected_ai_user_dir;
+use crate::safety_home::{
+    check_home_protected, check_scan_root_home_protected, lexical_normalize_lower,
+};
+
+const RESERVED_MACOS_VOLUME_NAMES: &[&str] = &[
+    // 禁止作为用户扫描目标的 APFS 系统保留卷名称集合
+    "vm",
+    "preboot",
+    "recovery",
+    "update",
+    "xarts",
+    "iscpreboot",
+    "hardware",
+    "basesystem",
+    "macos base system",
+];
+
+const SCAN_ROOT_EXTRA_PREFIXES: &[&str] = &[
+    // 扫描根目录额外禁止的系统包管理、系统偏好与特权启动项目录前缀列表
+    "/opt/homebrew/",
+    "/library/preferences/",
+    "/library/launchagents/",
+    "/library/launchdaemons/",
+    "/library/privilegedhelpertools/",
+];
+
+/// 判断挂载卷名称是否属于 APFS 或 macOS 系统保留卷名。
+pub fn is_reserved_macos_volume_name(name: &str) -> bool {
+    RESERVED_MACOS_VOLUME_NAMES.contains(&name.trim().to_ascii_lowercase().as_str())
+}
 
 /// 定义判断路径是否允许进入删除或移入废纸篓流程的安全防护契约。
 pub trait SafetyGuard: Send + Sync {
@@ -72,6 +102,66 @@ impl MacOsSafetyGuard {
         "/library/application support/com.apple.tcc/",
         "/opt/homebrew/bin/",
     ];
+
+    /// 校验规整后的路径是否命中系统级、用户级或自身应用包保护名单（供粉碎器等严格守卫复用）。
+    pub fn check_protected_path(candidate: &Path) -> Result<(), DomainError> {
+        Self.check_normalized(candidate)?;
+        if Self::is_self_bundle(candidate) {
+            return Err(DomainError::ProtectedPath {
+                path: candidate.to_path_buf(),
+                reason: "cannot modify running OhMyMac application bundle".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 校验规范化扫描根目录是否避开系统核心目录、受保护资源库、敏感凭据、`.git` 与 AI 用户数据目录。
+    pub fn validate_scan_root(
+        canonical: &Path,
+        guard: &dyn SafetyGuard,
+    ) -> Result<(), DomainError> {
+        let normalized = lexical_normalize_lower(canonical);
+        let with_slash = if normalized == "/" {
+            "/".to_string()
+        } else {
+            format!("{normalized}/")
+        };
+
+        if Self::PROTECTED_EXACT.contains(&normalized.as_str())
+            || Self::PROTECTED_PREFIXES
+                .iter()
+                .chain(SCAN_ROOT_EXTRA_PREFIXES.iter())
+                .any(|prefix| normalized.starts_with(prefix) || with_slash.starts_with(prefix))
+        {
+            return Err(DomainError::ProtectedPath {
+                path: canonical.to_path_buf(),
+                reason: "protected system, Applications, Library, or SIP root cannot be scanned"
+                    .to_string(),
+            });
+        }
+
+        if canonical
+            .components()
+            .any(|c| matches!(c, Component::Normal(name) if name == ".git"))
+        {
+            return Err(DomainError::ProtectedPath {
+                path: canonical.to_path_buf(),
+                reason: "git metadata directory cannot be scanned".to_string(),
+            });
+        }
+
+        if is_protected_ai_user_dir(canonical) {
+            return Err(DomainError::ProtectedPath {
+                path: canonical.to_path_buf(),
+                reason: "protected AI user configuration or conversation directory is blocked"
+                    .to_string(),
+            });
+        }
+
+        check_scan_root_home_protected(canonical, &normalized, &with_slash)?;
+        let probe = canonical.join(".ohmymac_scan_probe");
+        guard.validate_removable(&probe)
+    }
 
     /// 校验规整后的路径是否命中系统级或用户级保护名单。
     fn check_normalized(&self, candidate: &Path) -> Result<(), DomainError> {

@@ -188,7 +188,7 @@ impl OhMyMacEngine {
         Self {
             providers,
             uninstaller: UninstallerService::default(),
-            cleanup: DeepCleanupService::default(),
+            cleanup: DeepCleanupService::new_in_memory(),
             extensions: ExtensionsService,
             maintenance: MaintenanceService,
             metrics_sampler: Arc::new(Mutex::new(SystemMetricsSampler::new())),
@@ -417,17 +417,22 @@ impl OhMyMacEngine {
         config
     }
 
-    /// 更新并持久化保存深度清理配置。
+    /// 更新并持久化保存深度清理配置，避免将全局忽略规则复制进清理作用域，并为新增项同步裁剪缓存。
     pub fn save_cleanup_config(&self, config: CleanupConfig) -> Result<CleanupConfig, DomainError> {
         let previous = self.cleanup_config().ignored_paths;
-        let saved = self.cleanup.update_config(config, true)?;
-        self.sync_cleanup_ignores_to_storage(&previous, &saved.ignored_paths);
+        let next_raw_ignores = config.ignored_paths.clone();
+        let cleanup_owned = self.strip_global_only_ignores_from_config(config);
+        let saved = self.cleanup.update_config(cleanup_owned, true)?;
+        let added = self.sync_cleanup_ignores_to_storage(&previous, &next_raw_ignores);
+        if !added.is_empty() {
+            self.prune_cleanup_and_smart_care_for_ignored_targets(&added);
+        }
         let mut merged = saved;
         self.merge_persistent_ignores_into_cleanup(&mut merged);
         Ok(merged)
     }
 
-    /// 将指定路径或标识加入深度清理忽略名单并持久化。
+    /// 将指定路径或标识加入深度清理忽略名单并持久化，同时仅裁剪清理与智能养护缓存。
     pub fn add_cleanup_ignored_path(
         &self,
         path_or_id: String,
@@ -436,7 +441,7 @@ impl OhMyMacEngine {
         let saved = self.cleanup.add_ignored_path(trimmed.clone(), true)?;
         if !trimmed.is_empty() {
             self.persist_single_cleanup_ignore(&trimmed);
-            self.prune_caches_for_ignored_target(&trimmed);
+            self.prune_cleanup_and_smart_care_for_ignored_target(&trimmed);
         }
         let mut merged = saved;
         self.merge_persistent_ignores_into_cleanup(&mut merged);
@@ -464,19 +469,14 @@ impl OhMyMacEngine {
         Ok(report)
     }
 
-    /// 执行指定的深度清理动作并在成功后同步剪枝引擎缓存与废纸篓指标缓存。
+    /// 执行指定的深度清理动作并在成功后按动作语义精确同步剪枝或失效相关引擎缓存。
     pub async fn execute_cleanup_action(
         &self,
         request: &CleanupActionRequest,
     ) -> CleanupActionOutcome {
         let outcome = self.cleanup.execute_cli_action(request).await;
         if outcome.succeeded {
-            let trash_emptied = request.action == omm_domain::CleanupActionKind::EmptyTrashVolume;
-            let _ = self.reconcile_removed_paths(
-                vec![request.item_id.clone()],
-                Vec::new(),
-                trash_emptied,
-            );
+            self.reconcile_cleanup_action_outcome(request);
         }
         outcome
     }

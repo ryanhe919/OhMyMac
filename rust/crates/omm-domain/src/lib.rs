@@ -11,11 +11,13 @@ mod mail;
 mod maintenance;
 mod malware;
 mod metrics;
+mod orphan_allowlist;
 mod privacy;
 mod processes;
 mod realtime_protection;
 mod remote_cloud;
 mod safety;
+mod safety_ai;
 mod safety_home;
 mod shredder;
 mod similar_images;
@@ -34,6 +36,7 @@ pub use browser_care::{
 pub use cleanup::{
     CategorySummary, CleanupActionKind, CleanupActionOutcome, CleanupActionRequest,
     CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel, CleanupScanReport,
+    is_safe_one_click_item,
 };
 pub use cloud::{
     CloudProviderKind, CloudProviderSummary, CloudScanReport, CloudScanRequest, CloudStorageItem,
@@ -86,6 +89,7 @@ pub use metrics::{
     MemoryMetricsSnapshot, MemoryPressureLevel, MetricsSamplingMode, NetworkMetricsSnapshot,
     NetworkSpeedTestResult, SmartHealthStatus, SystemMetricsSnapshot, TopConsumerEntry,
 };
+pub use orphan_allowlist::is_protected_orphan_identifier;
 pub use privacy::{
     BrowserKind, PrivacyCategory, PrivacyCleanOutcome, PrivacyCleanReport, PrivacyFinding,
     PrivacyScanReport, cookie_host_matches_whitelist, normalize_cookie_domain,
@@ -109,7 +113,12 @@ pub use remote_cloud::{
     RemoteCloudFile, RemoteCloudPageParseResult, RemoteCloudProvider, RemoteCloudQuota,
     RemoteCloudScanConfig,
 };
-pub use safety::{MacOsSafetyGuard, SafetyGuard};
+pub use safety::{MacOsSafetyGuard, SafetyGuard, is_reserved_macos_volume_name};
+pub use safety_ai::{
+    is_protected_ai_user_data_path, is_protected_ai_user_data_path_in, is_protected_ai_user_dir,
+    is_protected_ai_user_dir_in,
+};
+pub use safety_home::{expand_leading_tilde, lexical_normalize_lower, normalize_reconcile_path};
 pub use shredder::{
     ShredExecutionReport, ShredItemOutcome, ShredOverwriteMode, ShredPlanReport,
     ShredTargetInspection, ShredTargetKind, ShredTargetSafety,

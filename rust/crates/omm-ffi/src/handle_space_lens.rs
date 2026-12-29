@@ -52,6 +52,11 @@ impl OhMyMacCoreHandle {
         Ok(level.into())
     }
 
+    /// 返回当前活跃空间透镜会话的最新统计摘要，无活跃会话时返回空值。
+    pub fn space_lens_session_summary(&self) -> Option<FfiSpaceLensSessionSummary> {
+        self.engine.space_lens_session_summary().map(Into::into)
+    }
+
     /// 将已安全移入废纸篓的路径从内存目录树中剪枝并按失败数准确记录操作历史状态。
     pub fn prune_space_lens_paths(
         &self,

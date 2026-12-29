@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{
     DomainError, IgnoreRule, IgnoreScope, ScanProgressEvent, SimilarImagePreScanReport,
@@ -11,28 +11,11 @@ use omm_domain::{
 };
 use omm_scanner::now_epoch_secs;
 use omm_space::{SimilarImagesScanOptions, SimilarImagesService};
-use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
+use crate::cancellation::CancellationGuard;
 
 static SIMILAR_IMAGES_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 相似图片扫描任务编号单调递增计数器
-
-/// 在作用域退出或异步任务被丢弃时立即置位取消标记并回收取消表登记的 RAII 守卫。
-struct SimilarImagesCancellationGuard<'a> {
-    engine: &'a OhMyMacEngine,
-    operation_id: String,
-    cancel_flag: Arc<AtomicBool>,
-    bridge_task: JoinHandle<()>,
-}
-
-impl Drop for SimilarImagesCancellationGuard<'_> {
-    /// 通知阻塞扫描线程池中止运行、终止取消桥接协程并清理引擎取消表项。
-    fn drop(&mut self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-        self.bridge_task.abort();
-        self.engine.cleanup_cancellation(&self.operation_id);
-    }
-}
 
 impl OhMyMacEngine {
     /// 异步执行相似图片第一阶段并行解码、感知哈希分桶与忽略规则过滤，支持即时取消竞速。
@@ -49,22 +32,9 @@ impl OhMyMacEngine {
             .clone()
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(next_similar_operation_id);
-        let cancel_signal = self.register_cancellation(&op_id);
-        let cancel_flag = Arc::new(AtomicBool::new(cancel_signal.is_cancelled()));
-        let watcher_signal = Arc::clone(&cancel_signal);
-        let watcher_flag = Arc::clone(&cancel_flag);
-        let bridge_task = tokio::spawn(async move {
-            watcher_signal.cancelled().await;
-            watcher_flag.store(true, Ordering::SeqCst);
-        });
-        let _guard = SimilarImagesCancellationGuard {
-            engine: self,
-            operation_id: op_id,
-            cancel_flag: Arc::clone(&cancel_flag),
-            bridge_task,
-        };
+        let guard = CancellationGuard::register_with_flag(self, op_id);
 
-        if cancel_flag.load(Ordering::SeqCst) {
+        if guard.is_cancelled() {
             return Err(similar_scan_cancelled_error());
         }
 
@@ -73,8 +43,9 @@ impl OhMyMacEngine {
             scan_roots: request.scan_roots.into_iter().map(PathBuf::from).collect(),
             time_window_secs: request.time_window_secs,
             max_hamming_distance: request.max_hamming_distance,
-            cancel_flag: Arc::clone(&cancel_flag),
+            cancel_flag: guard.flag(),
         };
+        let cancel_signal = Arc::clone(guard.signal());
         let mut blocking_task = tokio::task::spawn_blocking(move || {
             let mut report = SimilarImagesService::prescan_blocking(options, on_progress)?;
             apply_ignore_rules_to_similar_report(&mut report, &ignore_rules);
@@ -83,7 +54,7 @@ impl OhMyMacEngine {
 
         tokio::select! {
             _ = cancel_signal.cancelled() => {
-                cancel_flag.store(true, Ordering::SeqCst);
+                guard.mark_cancelled();
                 Err(similar_scan_cancelled_error())
             }
             joined = &mut blocking_task => {

@@ -1,12 +1,12 @@
 //! 实现智能养护清理报告互斥分区统计、路径安全过滤、剪枝重建与五维状态卡片构造逻辑。
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path};
 
+pub(crate) use omm_domain::is_safe_one_click_item;
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
-    CleanupScanReport, MacOsSafetyGuard, MaintenanceOverview, SafetyGuard, SmartCareCard,
-    SmartCareDimension, SmartCareDimensionStatus, SmartCarePreferences, clean_dimension_categories,
+    CleanupScanReport, MaintenanceOverview, SmartCareCard, SmartCareDimension,
+    SmartCareDimensionStatus, SmartCarePreferences, clean_dimension_categories,
     declutter_dimension_categories, is_declutter_category,
 };
 
@@ -106,32 +106,6 @@ pub(crate) fn partition_cleanup_report(
     }
 
     (clean, declutter)
-}
-
-/// 严格校验单条清理项的风险、可逆动作、规范化绝对路径及系统安全守卫边界。
-pub(crate) fn is_safe_one_click_item(item: &CleanupItem) -> bool {
-    if item.risk != CleanupRiskLevel::Safe
-        || item.action != CleanupActionKind::MoveToTrash
-        || !item.recommended_selected
-        || item.is_group_primary
-    {
-        return false;
-    }
-    let trimmed = item.target_path.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let path = Path::new(trimmed);
-    if !path.is_absolute() {
-        return false;
-    }
-    let has_traversal = path
-        .components()
-        .any(|comp| matches!(comp, Component::ParentDir | Component::CurDir));
-    if has_traversal {
-        return false;
-    }
-    MacOsSafetyGuard.validate_removable(path).is_ok()
 }
 
 /// 检查深度清理报告告警中是否包含受限目录或权限不足提示。

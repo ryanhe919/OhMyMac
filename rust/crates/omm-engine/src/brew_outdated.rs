@@ -10,12 +10,13 @@ use tokio::process::Command;
 
 use crate::OhMyMacEngine;
 use crate::brew_upgrade::is_valid_brew_token;
-use crate::process_exec::apply_homebrew_env;
+use crate::process_exec::{apply_homebrew_env, resolve_homebrew_cache_dir};
 
 const BREW_OUTDATED_TIMEOUT_SECS: u64 = 60; // 查询过期软件列表的超时秒数
 const BREW_PIN_TIMEOUT_SECS: u64 = 30; // 固定或解除固定版本的超时秒数
 const BREW_CLEANUP_TIMEOUT_SECS: u64 = 60; // 定向清理软件包缓存的超时秒数
 const MAX_CLEANUP_LOG_LINES: usize = 20; // 单次清理最多上报的标准输出行数
+const HOMEBREW_CLEANUP_ITEM_ID: &str = "devcache:homebrew_cache"; // 深度清理中 Homebrew 全局缓存条目固定标识
 
 impl OhMyMacEngine {
     /// 查询本机过期的 Homebrew 软件包并关联手动安装状态。
@@ -169,6 +170,9 @@ impl OhMyMacEngine {
                 })?;
 
         let ok = output.status.success();
+        if ok {
+            self.reconcile_homebrew_cache_cleanup();
+        }
         let stdout = String::from_utf8_lossy(&output.stdout);
         for line in stdout.lines().take(MAX_CLEANUP_LOG_LINES) {
             if !line.trim().is_empty() {
@@ -195,6 +199,15 @@ impl OhMyMacEngine {
             succeeded: Some(ok),
         });
         Ok(ok)
+    }
+
+    /// 在 Homebrew 缓存清理成功后同步裁剪深度清理与智能养护中的过期 Homebrew 缓存条目。
+    pub(crate) fn reconcile_homebrew_cache_cleanup(&self) {
+        let mut targets = vec![HOMEBREW_CLEANUP_ITEM_ID.to_string()];
+        if let Some(cache_dir) = resolve_homebrew_cache_dir() {
+            targets.push(cache_dir.to_string_lossy().to_string());
+        }
+        self.prune_cleanup_and_smart_care_for_ignored_targets(&targets);
     }
 }
 

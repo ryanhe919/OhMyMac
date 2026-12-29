@@ -60,16 +60,23 @@ async fn run_cleanup_scan(engine: &OhMyMacEngine, args: CleanupScanArgs, json: b
         }
     };
 
-    let result = engine
-        .scan_deep_cleanup(Some(config), |event| {
-            if !json {
-                eprintln!(
-                    "[{}/{}] {} (items: {})",
-                    event.completed_steps, event.total_steps, event.message, event.discovered_count
-                );
-            }
-        })
-        .await;
+    let is_subset_scan =
+        !args.categories.is_empty() || !args.scan_dirs.is_empty() || !args.project_roots.is_empty();
+    let progress_cb = |event: omm_domain::ScanProgressEvent| {
+        if !json {
+            eprintln!(
+                "[{}/{}] {} (items: {})",
+                event.completed_steps, event.total_steps, event.message, event.discovered_count
+            );
+        }
+    };
+    let result = if is_subset_scan {
+        engine
+            .scan_deep_cleanup_isolated(Some(config), progress_cb)
+            .await
+    } else {
+        engine.scan_deep_cleanup(Some(config), progress_cb).await
+    };
 
     match result {
         Ok(report) => {

@@ -5,12 +5,14 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
 
 #[cfg(target_os = "macos")]
 use std::os::macos::fs::MetadataExt as MacosMetadataExt;
 
-use omm_domain::{MacOsSafetyGuard, SafetyGuard, ShredTargetKind};
+use omm_domain::{
+    MacOsSafetyGuard, SafetyGuard, ShredTargetKind, is_protected_ai_user_dir,
+    lexical_normalize_lower,
+};
 
 #[cfg(target_os = "macos")]
 use crate::shredder_fd::{SF_IMMUTABLE_FLAG, UF_IMMUTABLE_FLAG};
@@ -18,84 +20,23 @@ use crate::shredder_fd::{SF_IMMUTABLE_FLAG, UF_IMMUTABLE_FLAG};
 /// APFS 固态硬盘写时复制与快照物理限制的标准警示文本。
 pub const APFS_COW_PHYSICAL_NOTICE: &str = "APFS SSD Copy-on-Write (CoW) Notice: On macOS APFS SSDs, flash wear-leveling, Copy-on-Write blocks, and local Time Machine snapshots may retain copies of overwritten data. For full data confidentiality, enable FileVault full-disk encryption."; // APFS 写时复制物理限制提示文案
 
-const SHREDDER_PROTECTED_EXACT: &[&str] = &[
-    // 粉碎器禁止操作的精确系统与根目录路径名单
-    "/",
-    "/system",
-    "/library",
-    "/applications",
-    "/applications/utilities",
-    "/usr",
-    "/usr/local",
-    "/bin",
-    "/sbin",
-    "/etc",
-    "/var",
-    "/dev",
-    "/private",
-    "/private/etc",
-    "/private/var",
+const SHREDDER_EXTRA_EXACT: &[&str] = &[
+    // 粉碎器在核心系统守卫之外额外禁止整目录操作的精确路径名单
     "/private/tmp",
     "/tmp",
-    "/users",
-    "/volumes",
     "/volumes/.timemachine",
-    "/opt",
-    "/opt/homebrew",
 ];
 
-const SHREDDER_PROTECTED_PREFIXES: &[&str] = &[
-    // 粉碎器禁止操作的系统目录前缀名单
-    "/system/",
+const SHREDDER_EXTRA_PREFIXES: &[&str] = &[
+    // 粉碎器在核心系统守卫之外额外禁止粉碎的系统与应用目录前缀名单
     "/library/",
     "/applications/",
     "/usr/",
-    "/bin/",
-    "/sbin/",
-    "/etc/",
-    "/var/",
-    "/dev/",
-    "/private/etc/",
-    "/private/var/db/",
-    "/private/var/root/",
     "/private/var/vm/",
     "/private/var/log/",
     "/private/var/run/",
     "/volumes/.timemachine/",
     "/opt/homebrew/",
-];
-
-const SHREDDER_PROTECTED_HOME_EXACT: &[&str] = &[
-    // 粉碎器禁止整目录操作的用户关键子目录名单
-    "",
-    "library",
-    "desktop",
-    "documents",
-    "downloads",
-    "pictures",
-    "movies",
-    "music",
-    "public",
-    "applications",
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".kube",
-    ".claude",
-    ".codex",
-    ".gemini",
-];
-
-const SHREDDER_PROTECTED_HOME_PREFIXES: &[&str] = &[
-    // 粉碎器禁止粉碎的用户敏感凭据与 AI 数据目录前缀名单
-    "library/keychains/",
-    ".ssh/",
-    ".gnupg/",
-    ".aws/",
-    ".kube/",
-    ".claude/",
-    ".codex/",
-    ".gemini/",
 ];
 
 /// 封装经由安全护栏预检通过后的目标规范路径、已规范父目录、末级名称与设备身份信息。
@@ -119,30 +60,6 @@ pub(crate) fn strip_trailing_slashes(path: &Path) -> PathBuf {
         end -= 1;
     }
     PathBuf::from(OsStr::from_bytes(&raw_bytes[..end]))
-}
-
-/// 将绝对路径规整为折叠斜杠后的小写标准串用于保护名单匹配。
-fn lexical_normalize_lower(candidate: &Path) -> String {
-    let raw = candidate.to_string_lossy();
-    let mut collapsed = String::with_capacity(raw.len());
-    let mut prev_slash = false;
-    for ch in raw.chars() {
-        if ch == '/' {
-            if !prev_slash {
-                collapsed.push('/');
-            }
-            prev_slash = true;
-        } else {
-            collapsed.push(ch.to_ascii_lowercase());
-            prev_slash = false;
-        }
-    }
-    let trimmed = collapsed.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 /// 在不访问磁盘的前提下将基础目录与可能含 `..` 的相对链接目标规整为逻辑绝对路径。
@@ -171,8 +88,10 @@ fn resolve_lexical_link_target(parent_dir: &Path, link_target: &Path) -> PathBuf
     resolved
 }
 
-/// 校验目标路径是否命中系统目录、用户关键目录、AI 敏感数据目录或自身可执行程序保护规则。
+/// 委托全仓安全守卫与 AI 目录保护规则，并叠加粉碎器专属不可粉碎边界与自身进程保护。
 pub(crate) fn check_path_not_protected(candidate: &Path) -> Result<(), String> {
+    MacOsSafetyGuard::check_protected_path(candidate).map_err(|err| err.to_string())?;
+
     let normalized = lexical_normalize_lower(candidate);
     let with_slash = if normalized == "/" {
         "/".to_string()
@@ -180,157 +99,28 @@ pub(crate) fn check_path_not_protected(candidate: &Path) -> Result<(), String> {
         format!("{normalized}/")
     };
 
-    if SHREDDER_PROTECTED_EXACT.contains(&normalized.as_str()) {
+    if SHREDDER_EXTRA_EXACT.contains(&normalized.as_str()) {
         return Err(format!(
             "protected system or root directory ({})",
             candidate.display()
         ));
     }
-    for prefix in SHREDDER_PROTECTED_PREFIXES {
+    for prefix in SHREDDER_EXTRA_PREFIXES {
         if normalized.starts_with(prefix) || with_slash.starts_with(prefix) {
             return Err(format!("protected system prefix ({prefix})"));
         }
     }
-    check_home_protected_paths(candidate, &normalized, &with_slash)?;
+    if is_protected_ai_user_dir(candidate) {
+        return Err(format!(
+            "protected AI user-data directory ({})",
+            candidate.display()
+        ));
+    }
     check_self_executable_protection(candidate)?;
 
-    let guard = MacOsSafetyGuard;
-    guard
+    MacOsSafetyGuard
         .validate_removable(candidate)
         .map_err(|err| err.to_string())
-}
-
-/// 收集环境变量与系统 passwd 中的原始及规范化用户主目录候选路径集合。
-fn resolve_home_dir_variants() -> Vec<String> {
-    let mut raw_homes = Vec::new();
-    if let Some(env_home) = std::env::var_os("HOME")
-        && !env_home.is_empty()
-    {
-        raw_homes.push(PathBuf::from(env_home));
-    }
-    if let Some(pw_home) = lookup_passwd_home_dir() {
-        raw_homes.push(pw_home);
-    }
-
-    let mut variants = Vec::new();
-    for home in raw_homes {
-        push_unique_lower(&mut variants, &home);
-        if let Ok(canon) = fs::canonicalize(&home) {
-            push_unique_lower(&mut variants, &canon);
-        }
-    }
-    variants
-}
-
-/// 通过线程安全的 `getpwuid_r(geteuid())` 查询并缓存当前用户的系统主目录以兜底环境变量缺失。
-fn lookup_passwd_home_dir() -> Option<PathBuf> {
-    static CACHED_HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
-    CACHED_HOME
-        .get_or_init(|| {
-            let uid = unsafe { libc::geteuid() };
-            let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
-            let mut buf = vec![0u8; 4096];
-            let mut result: *mut libc::passwd = std::ptr::null_mut();
-            let rc = unsafe {
-                libc::getpwuid_r(
-                    uid,
-                    pwd.as_mut_ptr(),
-                    buf.as_mut_ptr().cast::<libc::c_char>(),
-                    buf.len(),
-                    &mut result,
-                )
-            };
-            if rc != 0 || result.is_null() {
-                return None;
-            }
-            let dir_ptr = unsafe { (*result).pw_dir };
-            if dir_ptr.is_null() {
-                return None;
-            }
-            let c_dir = unsafe { CStr::from_ptr(dir_ptr) };
-            if c_dir.to_bytes().is_empty() {
-                return None;
-            }
-            Some(PathBuf::from(OsStr::from_bytes(c_dir.to_bytes())))
-        })
-        .clone()
-}
-
-/// 将规整后的小写路径去重追加至候选列表。
-fn push_unique_lower(variants: &mut Vec<String>, path: &Path) {
-    let lower = lexical_normalize_lower(path);
-    if !variants.iter().any(|existing| existing == &lower) {
-        variants.push(lower);
-    }
-}
-
-/// 校验规整后的路径是否命中用户主目录（含规范化变体与通用 `/users/*/` 兜底）保护规则。
-fn check_home_protected_paths(
-    candidate: &Path,
-    normalized: &str,
-    with_slash: &str,
-) -> Result<(), String> {
-    for home_norm in resolve_home_dir_variants() {
-        check_single_home_root(candidate, normalized, with_slash, &home_norm)?;
-    }
-    check_generic_users_sensitive_prefix(normalized, with_slash)
-}
-
-/// 针对单个用户主目录基准路径校验精确受保护目录与敏感凭据前缀。
-fn check_single_home_root(
-    candidate: &Path,
-    normalized: &str,
-    with_slash: &str,
-    home_norm: &str,
-) -> Result<(), String> {
-    for sub in SHREDDER_PROTECTED_HOME_EXACT {
-        let protected = if sub.is_empty() {
-            home_norm.to_string()
-        } else {
-            format!("{home_norm}/{sub}")
-        };
-        if normalized == protected {
-            return Err(format!(
-                "protected user directory ({})",
-                candidate.display()
-            ));
-        }
-    }
-    for sub_prefix in SHREDDER_PROTECTED_HOME_PREFIXES {
-        let protected_prefix = format!("{home_norm}/{sub_prefix}");
-        if normalized.starts_with(&protected_prefix) || with_slash.starts_with(&protected_prefix) {
-            return Err(format!(
-                "protected credential or AI user-data directory ({sub_prefix})"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// 在任意用户主目录路径下兜底拦截 `/users/<user>/.ssh/` 等高敏目录以防 `HOME` 缺失或伪造。
-fn check_generic_users_sensitive_prefix(normalized: &str, with_slash: &str) -> Result<(), String> {
-    let rest = normalized
-        .strip_prefix("/users/")
-        .or_else(|| normalized.strip_prefix("/home/"));
-    let Some(after_users) = rest else {
-        return Ok(());
-    };
-    let Some((_, sub_path)) = after_users.split_once('/') else {
-        return Ok(());
-    };
-    let sub_with_slash = if with_slash.ends_with('/') {
-        format!("{sub_path}/")
-    } else {
-        sub_path.to_string()
-    };
-    for sensitive in SHREDDER_PROTECTED_HOME_PREFIXES {
-        if sub_path.starts_with(sensitive) || sub_with_slash.starts_with(sensitive) {
-            return Err(format!(
-                "protected credential or AI user-data directory ({sensitive})"
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// 校验候选路径是否命中当前运行中的 OhMyMac 可执行文件、其祖先目录或所属 `.app` 应用包。

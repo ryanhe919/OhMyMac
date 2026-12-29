@@ -46,12 +46,21 @@ impl OhMyMacEngine {
         self.persistent_store.list_ignore_rules(scope)
     }
 
-    /// 新增或更新一条跨模块忽略规则，并在清理作用域下同步兼容配置。
+    /// 新增或更新一条跨模块忽略规则，按作用域同步兼容配置、清理缓存与软件更新缓存。
     pub fn add_ignore_rule(&self, rule: NewIgnoreRule) -> Result<IgnoreRule, DomainError> {
         let saved = self.persistent_store.add_ignore_rule(rule)?;
-        if matches!(saved.scope, IgnoreScope::Global | IgnoreScope::Cleanup) {
-            let _ = self.cleanup.add_ignored_path(saved.target.clone(), false);
-            self.prune_caches_for_ignored_target(&saved.target);
+        match saved.scope {
+            IgnoreScope::Cleanup => {
+                let _ = self.cleanup.add_ignored_path(saved.target.clone(), false);
+                self.prune_cleanup_and_smart_care_for_ignored_target(&saved.target);
+            }
+            IgnoreScope::Global => {
+                self.prune_cleanup_and_smart_care_for_ignored_target(&saved.target);
+            }
+            IgnoreScope::Clutter => {
+                self.prune_smart_care_declutter_for_ignored_target(&saved.target);
+            }
+            _ => {}
         }
         if matches!(saved.scope, IgnoreScope::Global | IgnoreScope::Applications) {
             self.invalidate_outdated_software_cache();
@@ -59,23 +68,42 @@ impl OhMyMacEngine {
         Ok(saved)
     }
 
-    /// 按唯一标识删除指定忽略规则并同步清理内存配置缓存。
+    /// 按唯一标识删除指定忽略规则，在无其他规则覆盖时清理兼容配置并对称失效软件更新缓存。
     pub fn remove_ignore_rule(&self, id: &str) -> Result<bool, DomainError> {
-        let existing_target = self
+        let existing_rule = self
             .persistent_store
             .list_ignore_rules(None)
             .ok()
-            .and_then(|rules| rules.into_iter().find(|rule| rule.id == id))
-            .map(|rule| rule.target);
+            .and_then(|rules| rules.into_iter().find(|rule| rule.id == id));
 
         let removed = self.persistent_store.remove_ignore_rule(id)?;
-        if removed && let Some(target) = existing_target {
-            let mut cfg = self.cleanup.config();
-            let before_len = cfg.ignored_paths.len();
-            cfg.ignored_paths
-                .retain(|entry| entry.trim().trim_end_matches('/') != target);
-            if cfg.ignored_paths.len() != before_len {
-                let _ = self.cleanup.update_config(cfg, true);
+        if removed && let Some(rule) = existing_rule {
+            if matches!(rule.scope, IgnoreScope::Global | IgnoreScope::Cleanup) {
+                let target_canon = canonical_ignore_target(rule.match_kind, &rule.target);
+                let remaining = self
+                    .persistent_store
+                    .list_ignore_rules(None)
+                    .unwrap_or_default();
+                let still_covered = remaining.iter().any(|other| {
+                    matches!(other.scope, IgnoreScope::Global | IgnoreScope::Cleanup)
+                        && (canonical_ignore_target(other.match_kind, &other.target)
+                            == target_canon
+                            || other.matches(IgnoreScope::Cleanup, &target_canon))
+                });
+                if !still_covered {
+                    let mut cfg = self.cleanup.config();
+                    let before_len = cfg.ignored_paths.len();
+                    cfg.ignored_paths.retain(|entry| {
+                        canonical_ignore_target(infer_ignore_match_kind(entry), entry)
+                            != target_canon
+                    });
+                    if cfg.ignored_paths.len() != before_len {
+                        let _ = self.cleanup.update_config(cfg, true);
+                    }
+                }
+            }
+            if matches!(rule.scope, IgnoreScope::Global | IgnoreScope::Applications) {
+                self.invalidate_outdated_software_cache();
             }
         }
         Ok(removed)
@@ -133,15 +161,26 @@ impl OhMyMacEngine {
         }
     }
 
-    /// 将旧版深度清理配置中的忽略路径幂等迁移至数据库忽略规则表。
+    /// 将旧版深度清理配置中非全局覆盖的忽略路径幂等迁移至数据库忽略规则表。
     pub(crate) fn migrate_legacy_cleanup_ignores(&self) {
         let legacy = self.cleanup.config().ignored_paths;
         if legacy.is_empty() {
             return;
         }
+        let global_targets = self.collect_scope_targets(IgnoreScope::Global);
+        let filtered: Vec<String> = legacy
+            .into_iter()
+            .filter(|raw| {
+                let norm = canonical_ignore_target(infer_ignore_match_kind(raw), raw);
+                !global_targets.contains(&norm)
+            })
+            .collect();
+        if filtered.is_empty() {
+            return;
+        }
         if let Err(err) = self
             .persistent_store
-            .migrate_legacy_cleanup_ignored_paths(&legacy)
+            .migrate_legacy_cleanup_ignored_paths(&filtered)
         {
             tracing::warn!(error = %err, "failed to migrate legacy cleanup ignored paths");
         }
@@ -149,65 +188,128 @@ impl OhMyMacEngine {
 
     /// 将数据库中生效的全局与清理作用域忽略规则合并进深度清理配置副本。
     pub(crate) fn merge_persistent_ignores_into_cleanup(&self, config: &mut CleanupConfig) {
+        self.merge_scopes_into_cleanup_config(config, false);
+    }
+
+    /// 将数据库中全局、清理与可选杂乱作用域的忽略规则规范化去重合并进清理配置副本。
+    pub(crate) fn merge_scopes_into_cleanup_config(
+        &self,
+        config: &mut CleanupConfig,
+        include_clutter: bool,
+    ) {
         let Ok(rules) = self.persistent_store.list_ignore_rules(None) else {
             return;
         };
         let mut seen: BTreeSet<String> = config
             .ignored_paths
             .iter()
-            .map(|item| item.trim().trim_end_matches('/').to_string())
+            .map(|item| canonical_ignore_target(infer_ignore_match_kind(item), item))
             .collect();
 
         for rule in rules {
-            if !matches!(rule.scope, IgnoreScope::Global | IgnoreScope::Cleanup) {
+            let matched_scope = matches!(rule.scope, IgnoreScope::Global | IgnoreScope::Cleanup)
+                || (include_clutter && rule.scope == IgnoreScope::Clutter);
+            if !matched_scope {
                 continue;
             }
-            if seen.insert(rule.target.clone()) {
-                config.ignored_paths.push(rule.target);
+            let canon = canonical_ignore_target(rule.match_kind, &rule.target);
+            if seen.insert(canon.clone()) {
+                config.ignored_paths.push(canon);
             }
         }
     }
 
-    /// 将深度清理配置中新增或移除的忽略路径同步至数据库清理作用域。
-    pub(crate) fn sync_cleanup_ignores_to_storage(&self, previous: &[String], next: &[String]) {
-        let next_set: BTreeSet<String> = next
-            .iter()
-            .filter_map(|raw| {
-                let kind = infer_ignore_match_kind(raw);
-                normalize_ignore_target(kind, raw).ok()
-            })
-            .collect();
+    /// 从待持久化的清理配置中剥离仅归属全局作用域的忽略项，防止污染清理配置文件与清理作用域。
+    pub(crate) fn strip_global_only_ignores_from_config(
+        &self,
+        mut config: CleanupConfig,
+    ) -> CleanupConfig {
+        let global_targets = self.collect_scope_targets(IgnoreScope::Global);
+        let cleanup_targets = self.collect_scope_targets(IgnoreScope::Cleanup);
+        config.ignored_paths.retain(|raw| {
+            let norm = canonical_ignore_target(infer_ignore_match_kind(raw), raw);
+            !global_targets.contains(&norm) || cleanup_targets.contains(&norm)
+        });
+        config
+    }
 
-        for raw in previous {
-            let kind = infer_ignore_match_kind(raw);
-            if let Ok(norm) = normalize_ignore_target(kind, raw)
-                && !next_set.contains(&norm)
-            {
+    /// 差量同步深度清理配置中的忽略路径至清理作用域（绝不复制全局规则）并返回本次新增条目。
+    pub(crate) fn sync_cleanup_ignores_to_storage(
+        &self,
+        previous: &[String],
+        next: &[String],
+    ) -> Vec<String> {
+        let prev_set = normalize_ignore_entries(previous);
+        let next_set = normalize_ignore_entries(next);
+        let global_targets = self.collect_scope_targets(IgnoreScope::Global);
+        let cleanup_targets = self.collect_scope_targets(IgnoreScope::Cleanup);
+
+        for norm in prev_set.difference(&next_set) {
+            if cleanup_targets.contains(norm) {
                 let _ = self
                     .persistent_store
-                    .remove_ignore_rule_by_target(IgnoreScope::Cleanup, &norm);
+                    .remove_ignore_rule_by_target(IgnoreScope::Cleanup, norm);
             }
         }
 
-        for target in next_set {
-            let match_kind = infer_ignore_match_kind(&target);
+        for target in &next_set {
+            if global_targets.contains(target) || cleanup_targets.contains(target) {
+                continue;
+            }
+            let match_kind = infer_ignore_match_kind(target);
             let _ = self.persistent_store.add_ignore_rule(NewIgnoreRule {
                 scope: IgnoreScope::Cleanup,
                 match_kind,
-                target,
+                target: target.clone(),
                 note: None,
             });
         }
+
+        next_set.difference(&prev_set).cloned().collect()
     }
 
-    /// 将单条清理路径写入数据库清理作用域忽略规则。
+    /// 将单条清理路径写入数据库清理作用域忽略规则（若已被全局规则覆盖则跳过重复写入）。
     pub(crate) fn persist_single_cleanup_ignore(&self, path_or_id: &str) {
         let match_kind: IgnoreMatchKind = infer_ignore_match_kind(path_or_id);
+        let norm = canonical_ignore_target(match_kind, path_or_id);
+        if self
+            .collect_scope_targets(IgnoreScope::Global)
+            .contains(&norm)
+        {
+            return;
+        }
         let _ = self.persistent_store.add_ignore_rule(NewIgnoreRule {
             scope: IgnoreScope::Cleanup,
             match_kind,
-            target: path_or_id.to_string(),
+            target: norm,
             note: None,
         });
     }
+
+    /// 收集指定作用域下全部持久化忽略规则的规范化目标集合。
+    fn collect_scope_targets(&self, scope: IgnoreScope) -> BTreeSet<String> {
+        self.persistent_store
+            .list_ignore_rules(Some(scope))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rule| canonical_ignore_target(rule.match_kind, &rule.target))
+            .collect()
+    }
+}
+
+/// 将忽略规则目标按统一匹配规范归一化为可稳定比对的规范字符串。
+fn canonical_ignore_target(match_kind: IgnoreMatchKind, raw: &str) -> String {
+    normalize_ignore_target(match_kind, raw)
+        .unwrap_or_else(|_| raw.trim().trim_end_matches('/').to_string())
+}
+
+/// 将原始忽略项列表规范化去重为有序目标集合。
+fn normalize_ignore_entries(entries: &[String]) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter_map(|raw| {
+            let kind = infer_ignore_match_kind(raw);
+            normalize_ignore_target(kind, raw).ok()
+        })
+        .collect()
 }
