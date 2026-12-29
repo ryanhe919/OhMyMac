@@ -33,6 +33,20 @@ struct ClutterSimilarImagesView: View {
             tint: Theme.accentBlue
           )
         } else {
+          if let aiCoordinator {
+            ClutterAIBatchBannerView(
+              domain: .clutterSimilarImages,
+              scopeKey: nil,
+              itemIDs: groups.flatMap { $0.photos.map(\.id) },
+              coordinator: aiCoordinator,
+              configActions: aiConfigActions,
+              pendingReviewCount: pendingAIReviewCount,
+              showUnconfiguredNotice: $showAIUnconfiguredNotice
+            ) { safeIDs in
+              store.applyAISafeSimilarPhotoSelection(safeIDs: safeIDs, in: groups)
+            }
+          }
+
           if let activeGroup = store.activeComparisonGroup,
             let primary = activeGroup.primaryPhoto,
             let candidate = store.activeComparisonCandidate
@@ -41,7 +55,9 @@ struct ClutterSimilarImagesView: View {
               store: store,
               group: activeGroup,
               primary: primary,
-              candidate: candidate
+              candidate: candidate,
+              showAIUnconfiguredNotice: $showAIUnconfiguredNotice,
+              pendingAIReviewCount: $pendingAIReviewCount
             )
           }
 
@@ -57,19 +73,6 @@ struct ClutterSimilarImagesView: View {
             onSelectSafe: { store.selectAllRedundantSimilarPhotos() },
             onClearSelection: { store.clearSimilarPhotoSelection() }
           )
-
-          if let aiCoordinator {
-            ClutterAIBatchBannerView(
-              domain: .clutterSimilarImages,
-              itemIDs: groups.flatMap { $0.photos.map(\.id) },
-              coordinator: aiCoordinator,
-              configActions: aiConfigActions,
-              pendingReviewCount: pendingAIReviewCount,
-              showUnconfiguredNotice: $showAIUnconfiguredNotice
-            ) { safeIDs in
-              store.applyAISafeSimilarPhotoSelection(safeIDs: safeIDs, in: groups)
-            }
-          }
 
           LazyVStack(spacing: 12) {
             ForEach(groups) { group in

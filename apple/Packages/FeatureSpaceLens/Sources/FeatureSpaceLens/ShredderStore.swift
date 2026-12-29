@@ -27,10 +27,11 @@ public final class ShredderStore {
   private var inspectGeneration: UInt64 = 0
   private var activeInspectionCount = 0
   private var cancelRequested = false
+  var pendingExternalRemovedPaths: Set<String> = []
 
   public var targets: [ShredTargetInspection]
   public var overwriteMode: ShredOverwriteMode
-  public private(set) var confirmedTargetsSnapshot: [ShredTargetInspection] = []
+  public internal(set) var confirmedTargetsSnapshot: [ShredTargetInspection] = []
   public private(set) var confirmedOverwriteMode: ShredOverwriteMode = .singlePassRandom
   public var isInspecting = false
   public var isShredding = false
@@ -175,11 +176,11 @@ public final class ShredderStore {
   /// 将原始路径列表规范去重后批量送入 Rust 引擎执行代际隔离预检并合并到待粉碎列表。
   public func addPaths(_ rawPaths: [String]) async {
     guard !isMutationLocked else { return }
-    let existingSet = Set(targets.map { Self.normalizePath($0.path) })
+    let existingSet = WorkspacePathMatcher.normalizeSet(targets.map(\.path))
     var seen = existingSet
     var uniqueNewPaths: [String] = []
     for raw in rawPaths {
-      let cleaned = Self.normalizePath(raw)
+      let cleaned = WorkspacePathMatcher.normalize(raw)
       guard !cleaned.isEmpty, seen.insert(cleaned).inserted else { continue }
       uniqueNewPaths.append(cleaned)
     }
@@ -230,8 +231,9 @@ public final class ShredderStore {
   /// 从待粉碎列表中移除指定路径（粉碎执行或高危确认期间锁定禁止改动）。
   public func removeTarget(path: String) {
     guard !isMutationLocked else { return }
-    let norm = Self.normalizePath(path)
-    targets.removeAll { Self.normalizePath($0.path) == norm }
+    let norm = WorkspacePathMatcher.normalize(path)
+    guard !norm.isEmpty else { return }
+    targets.removeAll { WorkspacePathMatcher.normalize($0.path) == norm }
     lastItemErrorsByPath.removeValue(forKey: norm)
   }
 
@@ -345,6 +347,7 @@ public final class ShredderStore {
     cancelRequested = false
 
     await applyExecutionResult(result, wasCancelled: wasCancelled)
+    drainPendingExternalRemovedPaths()
   }
 
   /// 立即请求底层引擎与当前粉碎任务取消执行。
@@ -370,13 +373,13 @@ public final class ShredderStore {
   }
 
   /// 递增活跃预检计数并同步忙碌态标志。
-  private func beginInspection() {
+  func beginInspection() {
     activeInspectionCount += 1
     isInspecting = activeInspectionCount > 0
   }
 
   /// 递减活跃预检计数并同步忙碌态标志。
-  private func endInspection() {
+  func endInspection() {
     activeInspectionCount = max(0, activeInspectionCount - 1)
     isInspecting = activeInspectionCount > 0
   }
@@ -384,171 +387,19 @@ public final class ShredderStore {
   /// 将最新预检条目按规范路径去重后追加或更新到目标列表。
   private func mergeInspectedTargets(_ inspected: [ShredTargetInspection]) {
     var existingByNorm = Dictionary(
-      targets.enumerated().map { (Self.normalizePath($0.element.path), $0.offset) },
+      targets.enumerated().map { (WorkspacePathMatcher.normalize($0.element.path), $0.offset) },
       uniquingKeysWith: { first, _ in first }
     )
     for item in inspected {
-      let norm = Self.normalizePath(item.path)
-      if let idx = existingByNorm[norm] {
+      let norm = WorkspacePathMatcher.normalize(item.path)
+      if !norm.isEmpty, let idx = existingByNorm[norm] {
         targets[idx] = item
       } else {
-        existingByNorm[norm] = targets.count
+        if !norm.isEmpty {
+          existingByNorm[norm] = targets.count
+        }
         targets.append(item)
       }
     }
-  }
-
-  /// 将底层粉碎执行结果同步到剩余列表、逐项错误表与语义化反馈横幅，并在取消后重扫剩余项。
-  private func applyExecutionResult(
-    _ result: Result<ShredExecutionReport, Error>,
-    wasCancelled: Bool
-  ) async {
-    switch result {
-    case .success(let report):
-      applySuccessReport(report)
-    case .failure(let error):
-      if wasCancelled || error is CancellationError || Self.isRustCancellationError(error) {
-        outcomeBannerSeverity = .warning
-        noticeMessage = L10n.tr("shredder.outcome.cancelled")
-        errorMessage = nil
-        await resyncTargetsAfterCancel()
-      } else {
-        outcomeBannerSeverity = .error
-        errorMessage = error.localizedDescription
-      }
-    }
-  }
-
-  /// 应用成功、已不存在同步或部分失败的粉碎报告并向跨模块总线广播已移除路径。
-  private func applySuccessReport(_ report: ShredExecutionReport) {
-    lastOutcome = report
-    let succeededRaw = report.outcomes.filter(\.succeeded).map(\.path)
-    let alreadyGoneRaw = report.outcomes.filter { !$0.succeeded && Self.isAlreadyGoneOutcome($0) }
-      .map(\.path)
-    let allRemovedRaw = succeededRaw + alreadyGoneRaw
-    let removedNormSet = WorkspacePathMatcher.normalizeSet(allRemovedRaw)
-    targets.removeAll { WorkspacePathMatcher.matches($0.path, against: removedNormSet) }
-
-    var failedMap: [String: String] = [:]
-    var realFailedCount = 0
-    for item in report.outcomes where !item.succeeded && !Self.isAlreadyGoneOutcome(item) {
-      realFailedCount += 1
-      if let err = item.error, !err.isEmpty {
-        failedMap[Self.normalizePath(item.path)] = err
-      }
-    }
-    lastItemErrorsByPath = failedMap
-
-    if !allRemovedRaw.isEmpty {
-      let coreEngine = engine
-      Task.detached(priority: .utility) {
-        _ = try? coreEngine.reconcileRemovedPaths(
-          removedIDs: [],
-          removedPaths: allRemovedRaw,
-          trashEmptied: false
-        )
-      }
-      mutationBus.publish(
-        .filesRemoved(
-          source: .shredder,
-          itemIDs: [],
-          paths: removedNormSet,
-          movedToTrash: false
-        )
-      )
-    }
-    if report.shreddedCount > 0 || realFailedCount > 0 {
-      mutationBus.publish(.activityRecorded(source: .shredder))
-    }
-
-    let unlockedCount = report.outcomes.filter { $0.succeeded && $0.unlockedImmutable }.count
-    let alreadySuffix =
-      alreadyGoneRaw.isEmpty
-      ? "" : L10n.tr("sync.alreadyGone.suffix", Int64(alreadyGoneRaw.count))
-    if report.shreddedCount > 0 {
-      var message = L10n.tr(
-        "shredder.outcome.completed",
-        Int64(report.shreddedCount),
-        SpaceLensFormatting.formatBytes(report.totalShreddedBytes)
-      )
-      if unlockedCount > 0 {
-        message += L10n.tr("shredder.outcome.unlockedSuffix", Int64(unlockedCount))
-      }
-      if realFailedCount > 0 {
-        message += L10n.tr("shredder.outcome.partialSuffix", Int64(realFailedCount))
-        outcomeBannerSeverity = .warning
-      } else {
-        outcomeBannerSeverity = .success
-      }
-      noticeMessage = message + alreadySuffix
-    } else if !alreadyGoneRaw.isEmpty && realFailedCount == 0 {
-      outcomeBannerSeverity = .success
-      noticeMessage = L10n.tr("sync.alreadyGone.only", Int64(alreadyGoneRaw.count))
-    } else {
-      let firstErr =
-        report.outcomes.first(where: { $0.error != nil && !Self.isAlreadyGoneOutcome($0) })?.error
-        ?? report.warnings.first
-        ?? L10n.tr("shredder.error.confirmationRequired")
-      outcomeBannerSeverity = .error
-      errorMessage = L10n.tr("shredder.outcome.failed", firstErr)
-    }
-  }
-
-  /// 订阅全局跨模块状态变更总线，自动移除已被其他模块删除或驱逐的粉碎候选目标。
-  private func subscribeToWorkspaceMutations() {
-    mutationBus.subscribe(owner: self) { [weak self] event in
-      guard let self, !self.isShredding else { return }
-      switch event {
-      case .filesRemoved(let source, _, let paths, _):
-        guard source != .shredder, !paths.isEmpty else { return }
-        let norm = WorkspacePathMatcher.normalizeSet(paths)
-        self.targets.removeAll { WorkspacePathMatcher.matches($0.path, against: norm) }
-        self.lastItemErrorsByPath = self.lastItemErrorsByPath.filter {
-          !WorkspacePathMatcher.matches($0.key, against: norm)
-        }
-      default:
-        break
-      }
-    }
-  }
-
-  /// 判断单条粉碎失败回执是否仅由目标文件在执行前已被移除导致。
-  private static func isAlreadyGoneOutcome(_ item: ShredItemOutcome) -> Bool {
-    guard let err = item.error else { return false }
-    return err.localizedCaseInsensitiveContains("no such file or directory")
-      || err.contains("已不存在")
-      || err.contains("已被移除")
-  }
-
-  /// 在粉碎被中途取消后重新预检列表以剔除已被前期步骤销毁的条目并刷新剩余项状态。
-  private func resyncTargetsAfterCancel() async {
-    guard !targets.isEmpty else { return }
-    let paths = targets.map(\.path)
-    beginInspection()
-    defer { endInspection() }
-    if let plan = try? await engine.inspectShredTargets(paths: paths) {
-      targets = plan.targets.filter { target in
-        if let reason = target.blockReason, reason.contains("No such file or directory") {
-          return false
-        }
-        return true
-      }
-    }
-  }
-
-  /// 判断底层 Rust 返回的错误文案是否代表粉碎操作主动取消。
-  private static func isRustCancellationError(_ error: Error) -> Bool {
-    let lower = error.localizedDescription.lowercased()
-    return lower.contains("shredder operation cancelled")
-      || lower.contains("shredder inspection cancelled")
-  }
-
-  /// 清理路径首尾空白并折叠尾部多余斜杠而不解引用符号链接。
-  internal static func normalizePath(_ raw: String) -> String {
-    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    while trimmed.count > 1 && trimmed.hasSuffix("/") {
-      trimmed.removeLast()
-    }
-    return trimmed
   }
 }

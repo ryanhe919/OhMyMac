@@ -36,6 +36,9 @@ public struct SpaceLensAIReviewCounts: Equatable, Sendable {
 /// 封装空间透镜节点、跨层级待清理队列与文件粉碎机目标的纯元数据 AI 复核辅助工具。
 public enum SpaceLensAIReviewSupport {
   public static let maxBatchItems = 35  // 单次批量提交 AI 审核的最大目录或文件条目上限
+  public static let explorerScopeKey = "spaceLens.explorer"  // 空间透镜目录浏览器节点识别独立 AI 审核作用域键
+  public static let queueScopeKey = "spaceLens.queue"  // 空间透镜待清理队列复核独立 AI 审核作用域键
+  public static let shredderScopeKey = "spaceLens.shredder"  // 文件粉碎机销毁预核验独立 AI 审核作用域键
 
   /// 将核心审阅结论等级映射为界面语义配色档位。
   public static func verdictTone(for kind: AIReviewVerdictKind) -> AIVerdictTone {
@@ -156,11 +159,12 @@ public enum SpaceLensAIReviewSupport {
     )
   }
 
-  /// 统计指定条目 ID 列表在空间透镜域下的五档 AI 审核结论计数。
+  /// 统计指定条目 ID 列表在空间透镜域及可选子作用域下的五档 AI 审核结论计数。
   @MainActor
   public static func batchCounts(
     for itemIDs: [String],
-    coordinator: AIReviewCoordinator
+    coordinator: AIReviewCoordinator,
+    scopeKey: String? = nil
   ) -> SpaceLensAIReviewCounts {
     var safe = 0
     var caution = 0
@@ -168,7 +172,10 @@ public enum SpaceLensAIReviewSupport {
     var suspicious = 0
     var uncertain = 0
     for itemID in itemIDs {
-      guard let verdict = coordinator.verdict(for: itemID, in: .spaceLens) else { continue }
+      guard let verdict = coordinator.verdict(for: itemID, in: .spaceLens, scopeKey: scopeKey)
+      else {
+        continue
+      }
       switch verdict.verdict {
       case .safeToProceed: safe += 1
       case .reviewCarefully: caution += 1
@@ -190,10 +197,17 @@ public enum SpaceLensAIReviewSupport {
   @MainActor
   public static func queueWarningCount(
     for items: [SpaceLensQueueItem],
-    coordinator: AIReviewCoordinator
+    coordinator: AIReviewCoordinator,
+    scopeKey: String? = nil
   ) -> Int {
     items.reduce(0) { count, item in
-      guard let verdict = coordinator.verdict(for: queueItemID(for: item), in: .spaceLens) else {
+      guard
+        let verdict = coordinator.verdict(
+          for: queueItemID(for: item),
+          in: .spaceLens,
+          scopeKey: scopeKey
+        )
+      else {
         return count
       }
       return isWarningVerdict(verdict.verdict) ? count + 1 : count
@@ -205,13 +219,14 @@ public enum SpaceLensAIReviewSupport {
     kind == .recommendKeep || kind == .suspicious
   }
 
-  /// 触发空间透镜业务域的 AI 复核；若当前提供商未配置则拉起快捷接入引导。
+  /// 触发空间透镜业务域指定作用域的 AI 复核；若当前提供商未配置则拉起快捷接入引导。
   @MainActor
   public static func triggerReview(
     coordinator: AIReviewCoordinator,
     configActions: AIConfigActions?,
     items: [AIReviewItemInput],
-    contextHint: String? = nil
+    contextHint: String? = nil,
+    scopeKey: String? = nil
   ) {
     guard !items.isEmpty else { return }
     if !coordinator.isActiveProviderConfigured {
@@ -222,7 +237,8 @@ public enum SpaceLensAIReviewSupport {
           _ = await coordinator.review(
             domain: .spaceLens,
             items: items,
-            contextHint: contextHint
+            contextHint: contextHint,
+            scopeKey: scopeKey
           )
         }
       }
@@ -232,25 +248,19 @@ public enum SpaceLensAIReviewSupport {
       _ = await coordinator.review(
         domain: .spaceLens,
         items: items,
-        contextHint: contextHint
+        contextHint: contextHint,
+        scopeKey: scopeKey
       )
     }
   }
 
   /// 对规范化路径计算固定长度 SHA-256 摘要，避免原始用户名路径渗入 AI 载荷的 itemID。
   private static func stablePathDigest(_ raw: String) -> String {
-    let normalized = normalizePath(raw)
-    let digest = SHA256.hash(data: Data(normalized.utf8))
+    let normalized = WorkspacePathMatcher.normalize(raw)
+    let effective =
+      normalized.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : normalized
+    let digest = SHA256.hash(data: Data(effective.utf8))
     return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
-  }
-
-  /// 折叠路径首尾空白与末尾多余斜杠以保证节点、队列与粉碎目标缓存键一致。
-  private static func normalizePath(_ raw: String) -> String {
-    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    while trimmed.count > 1 && trimmed.hasSuffix("/") {
-      trimmed.removeLast()
-    }
-    return trimmed
   }
 
   /// 依据节点的系统保护态、受限态与路径特征生成保守风险标签。

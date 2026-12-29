@@ -30,7 +30,7 @@ struct ClutterDownloadsView: View {
         HStack(spacing: 8) {
           ClutterSelectionBar(
             countText: L10n.tr("clutter.metric.itemsUnit", items.count),
-            isDisabled: store.isTrashing,
+            isDisabled: store.isAnyTrashing,
             onSelectSafe: { store.selectSafeInCurrentTab() },
             onClearSelection: { store.clearSelectionInCurrentTab() }
           )
@@ -39,9 +39,12 @@ struct ClutterDownloadsView: View {
               AIReviewLabels.reviewButton,
               loadingTitle: AIReviewLabels.reviewingButton,
               tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
-              isLoading: aiCoordinator.isReviewing(domain: .clutterFiles),
+              isLoading: aiCoordinator.isReviewing(
+                domain: .clutterFiles,
+                scopeKey: ClutterAIReviewSupport.downloadsScopeKey
+              ),
               isCompact: true,
-              isDisabled: items.isEmpty || store.isTrashing
+              isDisabled: items.isEmpty || store.isAnyTrashing
             ) {
               triggerAIReview(items: items, coordinator: aiCoordinator)
             }
@@ -51,6 +54,7 @@ struct ClutterDownloadsView: View {
         if let aiCoordinator {
           ClutterAIBatchBannerView(
             domain: .clutterFiles,
+            scopeKey: ClutterAIReviewSupport.downloadsScopeKey,
             itemIDs: items.map(\.id),
             coordinator: aiCoordinator,
             configActions: aiConfigActions,
@@ -157,7 +161,7 @@ struct ClutterDownloadsView: View {
       ) {
         store.toggleDownloadSelection(item)
       }
-      .disabled(store.isTrashing)
+      .disabled(store.isAnyTrashing)
 
       Image(nsImage: AppIconCache.shared.icon(forPath: item.path))
         .resizable()
@@ -185,7 +189,11 @@ struct ClutterDownloadsView: View {
               tint: Theme.safeEmerald
             )
           }
-          if let verdict = aiCoordinator?.verdict(for: item.id, in: .clutterFiles) {
+          if let verdict = aiCoordinator?.verdict(
+            for: item.id,
+            in: .clutterFiles,
+            scopeKey: ClutterAIReviewSupport.downloadsScopeKey
+          ) {
             ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
           }
         }
@@ -236,7 +244,11 @@ struct ClutterDownloadsView: View {
     pendingAIReviewCount = items.count
     let inputs = items.map(ClutterAIReviewSupport.makeDownloadItemInput(from:))
     Task {
-      await coordinator.review(domain: .clutterFiles, items: inputs)
+      await coordinator.review(
+        domain: .clutterFiles,
+        items: inputs,
+        scopeKey: ClutterAIReviewSupport.downloadsScopeKey
+      )
       pendingAIReviewCount = 0
     }
   }

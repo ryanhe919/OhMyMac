@@ -66,9 +66,12 @@ final class ClutterSimilarThumbnailCache: @unchecked Sendable {
 
   private let cache: NSCache<NSString, NSImage>
   private let limiter = ThumbnailDecodeLimiter(maxConcurrent: maxConcurrentDecodes)
+  private let keysLock = NSLock()
+  private var keysByNormalizedPath: [String: Set<String>] = [:]
+  private var cacheGeneration: UInt64 = 0
 
   /// 初始化带有数量上限与 64 MB 字节成本配额的缩略图缓存实例。
-  private init() {
+  init() {
     let storage = NSCache<NSString, NSImage>()
     storage.countLimit = Self.cacheCountLimit
     storage.totalCostLimit = Self.cacheByteCostLimit
@@ -77,16 +80,49 @@ final class ClutterSimilarThumbnailCache: @unchecked Sendable {
 
   /// 命中时立即返回缓存中的已下采样缩略图图像。
   func cachedThumbnail(for path: String, maxPixelSize: Int) -> NSImage? {
-    cache.object(forKey: cacheKey(path: path, maxPixelSize: maxPixelSize))
+    cache.object(forKey: cacheKey(path: path, maxPixelSize: maxPixelSize) as NSString)
+  }
+
+  /// 立即淘汰指定路径及其子目录下全部尺寸的已缓存缩略图条目并递增失效代际。
+  func invalidate<S: Sequence>(paths: S) where S.Element == String {
+    let normalizedTargets = WorkspacePathMatcher.normalizeSet(paths)
+    guard !normalizedTargets.isEmpty else { return }
+    let keysToRemove: [String] = keysLock.withLock {
+      cacheGeneration &+= 1
+      let matchedPaths = keysByNormalizedPath.keys.filter { candidate in
+        WorkspacePathMatcher.matches(candidate, against: normalizedTargets)
+      }
+      var collected: [String] = []
+      for path in matchedPaths {
+        if let keys = keysByNormalizedPath.removeValue(forKey: path) {
+          collected.append(contentsOf: keys)
+        }
+      }
+      return collected
+    }
+    for key in keysToRemove {
+      cache.removeObject(forKey: key as NSString)
+    }
+  }
+
+  /// 清空全部已缓存的相似图片缩略图、路径键索引并递增失效代际。
+  func clearAll() {
+    keysLock.withLock {
+      cacheGeneration &+= 1
+      keysByNormalizedPath.removeAll()
+    }
+    cache.removeAllObjects()
   }
 
   /// 在并发限流与协作取消保护下脱离主线程校验并解码本地图片缩略图，按字节成本写入缓存。
   nonisolated func loadThumbnail(for path: String, maxPixelSize: Int) async -> NSImage? {
-    let key = cacheKey(path: path, maxPixelSize: maxPixelSize)
-    if let existing = cache.object(forKey: key) {
+    let normalizedPath = normalizedKeyPath(path)
+    let key = "\(normalizedPath)#\(maxPixelSize)"
+    if let existing = cache.object(forKey: key as NSString) {
       return existing
     }
     guard path.hasPrefix("/") else { return nil }
+    let startGen = keysLock.withLock { cacheGeneration }
     do {
       try await limiter.acquire()
     } catch {
@@ -96,7 +132,7 @@ final class ClutterSimilarThumbnailCache: @unchecked Sendable {
       Task { await limiter.release() }
     }
     guard !Task.isCancelled else { return nil }
-    if let existing = cache.object(forKey: key) {
+    if let existing = cache.object(forKey: key as NSString) {
       return existing
     }
     guard let cgImage = Self.decodeThumbnailCGImage(atPath: path, maxPixelSize: maxPixelSize) else {
@@ -108,7 +144,14 @@ final class ClutterSimilarThumbnailCache: @unchecked Sendable {
       size: NSSize(width: cgImage.width, height: cgImage.height)
     )
     let cost = max(1, cgImage.bytesPerRow * cgImage.height)
-    cache.setObject(image, forKey: key, cost: cost)
+    let shouldStore = keysLock.withLock { () -> Bool in
+      guard cacheGeneration == startGen else { return false }
+      keysByNormalizedPath[normalizedPath, default: []].insert(key)
+      return true
+    }
+    if shouldStore {
+      cache.setObject(image, forKey: key as NSString, cost: cost)
+    }
     return image
   }
 
@@ -129,9 +172,15 @@ final class ClutterSimilarThumbnailCache: @unchecked Sendable {
     }
   }
 
+  /// 统一规范化缩略图索引路径以确保跨前缀路径共享缓存键并精确失效。
+  private func normalizedKeyPath(_ path: String) -> String {
+    let normalized = WorkspacePathMatcher.normalize(path)
+    return normalized.isEmpty ? path : normalized
+  }
+
   /// 构造结合规范文件路径与像素上限的唯一缓存键。
-  private func cacheKey(path: String, maxPixelSize: Int) -> NSString {
-    "\(path)#\(maxPixelSize)" as NSString
+  private func cacheKey(path: String, maxPixelSize: Int) -> String {
+    "\(normalizedKeyPath(path))#\(maxPixelSize)"
   }
 }
 
@@ -167,7 +216,7 @@ struct SimilarPhotoThumbnailView: View {
     }
     .clipped()
     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-    .task(id: "\(photo.path)#\(maxPixelSize)") {
+    .task(id: "\(photo.path)#\(photo.modifiedEpochSecs)#\(photo.sizeBytes)#\(maxPixelSize)") {
       if let cached = ClutterSimilarThumbnailCache.shared.cachedThumbnail(
         for: photo.path,
         maxPixelSize: maxPixelSize

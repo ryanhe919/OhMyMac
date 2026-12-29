@@ -86,7 +86,8 @@ struct SpaceLensAIReviewUnitTests {
       configStore: InMemoryAIProviderConfigStore(),
       credentialStore: credStore,
       codexOAuthClient: OpenAICodexOAuthClient(credentialStore: credStore),
-      service: SpaceLensStubAIReviewService(verdictsByItemID: verdictsByItemID)
+      service: SpaceLensStubAIReviewService(verdictsByItemID: verdictsByItemID),
+      mutationBus: WorkspaceMutationBus()
     )
   }
 

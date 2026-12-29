@@ -36,6 +36,7 @@ public final class ClutterStore {
 
   let trashExecutor: (@Sendable (String) throws -> Void)?
   let mutationBus: WorkspaceMutationBus
+  var thumbnailCache: ClutterSimilarThumbnailCache = .shared
   var cachedLockedPrimaryPaths: Set<String>
   private var appliedDuplicatePolicy: DuplicateRetentionPolicy
   private var scanGeneration: UInt64 = 0
@@ -73,8 +74,13 @@ public final class ClutterStore {
     isScanning || isTrashing || similarState.isScanning || similarState.isTrashing
   }
 
-  /// 返回当前报告按规范路径去重后的可安全回收字节总数。
+  /// 返回杂乱文件与相似图片报告合计的可安全回收字节总数（供侧边栏徽章与总览使用）。
   public var totalReclaimableBytes: UInt64 {
+    mainReclaimableBytes &+ totalSimilarReclaimableBytes
+  }
+
+  /// 返回下载、重复、大旧与 AI 杂乱四个主标签页按规范路径去重后的可安全回收字节总数。
+  var mainReclaimableBytes: UInt64 {
     guard let report else { return 0 }
     return Self.computeReclaimableBytes(for: report)
   }
@@ -209,16 +215,16 @@ public final class ClutterStore {
     let locked = lockedPrimaryPaths
     var raw: [ClutterTrashTarget] = []
     for item in report.downloads where selectedIDs.contains(item.id) {
-      let canon = Self.canonicalPath(item.path)
-      guard !item.isProtected, !locked.contains(canon) else { continue }
+      let canon = WorkspacePathMatcher.normalize(item.path)
+      guard !canon.isEmpty, !item.isProtected, !locked.contains(canon) else { continue }
       raw.append(
         ClutterTrashTarget(id: item.id, title: item.title, path: canon, sizeBytes: item.sizeBytes)
       )
     }
     let cleanupItems = report.duplicates + report.largeOldFiles + report.aiClutter
     for item in cleanupItems where selectedIDs.contains(item.id) {
-      let canon = Self.canonicalPath(item.targetPath)
-      guard !item.isGroupPrimary, item.isSelectable, item.action == .moveToTrash,
+      let canon = WorkspacePathMatcher.normalize(item.targetPath)
+      guard !canon.isEmpty, !item.isGroupPrimary, item.isSelectable, item.action == .moveToTrash,
         !locked.contains(canon)
       else { continue }
       raw.append(
@@ -258,20 +264,13 @@ public final class ClutterStore {
     availableVolumes = volumes
   }
 
-  /// 切换扫描范围时清空非活跃侧陈旧结果并在非清理态且需重扫时启动目标范围扫描。
+  /// 切换扫描范围时取消两侧在途扫描、彻底清空旧范围报告与预览状态，并按需启动目标范围扫描。
   public func selectScope(_ nextScope: ClutterScanScope, rescan: Bool = true) {
     guard !isAnyTrashing else { return }
     let changed = scope != nextScope
     scope = nextScope
     if changed {
-      if activeTab == .similarImages {
-        report = nil
-        selectedIDs.removeAll()
-      } else {
-        similarState.report = nil
-        similarState.selectedPhotoIDs.removeAll()
-        closeSimilarComparison()
-      }
+      resetScopeStateAndCancelScans()
     }
     if rescan {
       if activeTab == .similarImages {
@@ -280,6 +279,23 @@ public final class ClutterStore {
         startScan()
       }
     }
+  }
+
+  /// 取消主扫描与相似图片在途扫描并清理两套报告、选区、错误、预览链接与缩略图缓存。
+  func resetScopeStateAndCancelScans() {
+    cancelScan(revertPendingPolicy: true)
+    cancelSimilarImagesScan(revertPendingSensitivity: true)
+    report = nil
+    selectedIDs.removeAll()
+    lastError = nil
+    guardNotice = nil
+    previewURL = nil
+    similarState.report = nil
+    similarState.selectedPhotoIDs.removeAll()
+    similarState.lastError = nil
+    similarState.focusedPhotoPath = nil
+    closeSimilarComparison()
+    thumbnailCache.clearAll()
   }
 
   /// 切换重复文件主副本保留策略并仅重算重复副本选择，失败或取消时回滚策略显示。
@@ -426,7 +442,10 @@ public final class ClutterStore {
     guard let report else { return [] }
     var set = Set<String>()
     for item in report.duplicates where item.isGroupPrimary {
-      set.insert(canonicalPath(item.targetPath))
+      let canon = WorkspacePathMatcher.normalize(item.targetPath)
+      if !canon.isEmpty {
+        set.insert(canon)
+      }
     }
     return set
   }
@@ -438,8 +457,8 @@ public final class ClutterStore {
   ) -> [ClutterTrashTarget] {
     var targets: [ClutterTrashTarget] = []
     for item in report.downloads where !item.isProtected {
-      let canon = canonicalPath(item.path)
-      if !locked.contains(canon) {
+      let canon = WorkspacePathMatcher.normalize(item.path)
+      if !canon.isEmpty, !locked.contains(canon) {
         targets.append(
           ClutterTrashTarget(id: item.id, title: item.title, path: canon, sizeBytes: item.sizeBytes)
         )
@@ -447,35 +466,14 @@ public final class ClutterStore {
     }
     for item in report.duplicates + report.largeOldFiles + report.aiClutter {
       guard !item.isGroupPrimary, item.isSelectable, item.action == .moveToTrash else { continue }
-      let canon = canonicalPath(item.targetPath)
-      if !locked.contains(canon) {
+      let canon = WorkspacePathMatcher.normalize(item.targetPath)
+      if !canon.isEmpty, !locked.contains(canon) {
         targets.append(
           ClutterTrashTarget(id: item.id, title: item.title, path: canon, sizeBytes: item.sizeBytes)
         )
       }
     }
     return targets
-  }
-
-  /// 以纯词法方式规整绝对路径（折叠斜杠、消解相对段并去除末尾斜杠），避免主线程磁盘系统调用。
-  static func canonicalPath(_ raw: String) -> String {
-    guard !raw.isEmpty else { return raw }
-    let isAbsolute = raw.hasPrefix("/")
-    var parts: [Substring] = []
-    for segment in raw.split(separator: "/", omittingEmptySubsequences: true) {
-      if segment == "." {
-        continue
-      }
-      if segment == ".." {
-        if !parts.isEmpty { parts.removeLast() }
-      } else {
-        parts.append(segment)
-      }
-    }
-    if parts.isEmpty {
-      return isAbsolute ? "/" : ""
-    }
-    return (isAbsolute ? "/" : "") + parts.joined(separator: "/")
   }
 
   /// 按路径长度排序并利用祖先哈希表以近线性复杂度去重，防止重复统计与父子目录重复移入废纸篓。
@@ -529,20 +527,18 @@ public final class ClutterStore {
     previous: Set<String>,
     report: ClutterScanReport
   ) -> Set<String> {
-    let locked = Set(
-      report.duplicates
-        .filter(\.isGroupPrimary)
-        .map { canonicalPath($0.targetPath) }
-    )
+    let locked = buildLockedPrimaryPaths(from: report)
     var next = Set<String>()
     for item in report.downloads where previous.contains(item.id) {
-      if !item.isProtected && !locked.contains(canonicalPath(item.path)) {
+      let canon = WorkspacePathMatcher.normalize(item.path)
+      if !canon.isEmpty, !item.isProtected, !locked.contains(canon) {
         next.insert(item.id)
       }
     }
     for item in report.largeOldFiles + report.aiClutter where previous.contains(item.id) {
-      if !item.isGroupPrimary && item.isSelectable && item.action == .moveToTrash
-        && !locked.contains(canonicalPath(item.targetPath))
+      let canon = WorkspacePathMatcher.normalize(item.targetPath)
+      if !canon.isEmpty, !item.isGroupPrimary, item.isSelectable, item.action == .moveToTrash,
+        !locked.contains(canon)
       {
         next.insert(item.id)
       }
@@ -559,15 +555,12 @@ public final class ClutterStore {
   /// 提取报告中默认建议勾选且受安全护栏允许的初始条目集合（严禁包含重复主副本与非废纸篓项）。
   static func defaultSelectedIDs(from report: ClutterScanReport?) -> Set<String> {
     guard let report else { return [] }
-    let locked = Set(
-      report.duplicates
-        .filter(\.isGroupPrimary)
-        .map { canonicalPath($0.targetPath) }
-    )
+    let locked = buildLockedPrimaryPaths(from: report)
     var ids = Set<String>()
     for item in report.duplicates + report.aiClutter {
-      if item.recommendedSelected && !item.isGroupPrimary && item.isSelectable
-        && item.action == .moveToTrash && !locked.contains(canonicalPath(item.targetPath))
+      let canon = WorkspacePathMatcher.normalize(item.targetPath)
+      if !canon.isEmpty, item.recommendedSelected, !item.isGroupPrimary, item.isSelectable,
+        item.action == .moveToTrash, !locked.contains(canon)
       {
         ids.insert(item.id)
       }
