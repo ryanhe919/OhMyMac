@@ -88,6 +88,9 @@ public struct MenuBarPopoverView: View {
         )
       }
     }
+    .onChange(of: store.daemonCoordinator?.trashLeftoverOffers) { _, _ in
+      store.syncPendingLeftoverOfferWithDaemon()
+    }
     .sheet(
       item: Binding(
         get: { store.pendingLeftoverOfferForSheet },

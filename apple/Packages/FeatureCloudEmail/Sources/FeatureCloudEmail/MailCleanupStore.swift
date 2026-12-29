@@ -142,14 +142,16 @@ public final class MailCleanupStore {
   public internal(set) var lastError: String?
 
   public let autoLoadOnAppear: Bool
+  public var onAccountWiped: (@MainActor () -> Void)?
 
   let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   let service: any MailCleanupServicing
   var scanGenerations: [String: UInt64] = [:]
   var activeScanTasks: [String: Task<Void, Never>] = [:]
   var hasLoadedInitialAccounts = false
 
-  /// 初始化邮箱智能清理状态容器并支持注入自定义服务、预置账号/报告及默认展开分组。
+  /// 初始化邮箱智能清理状态容器并支持注入自定义服务、跨模块变更总线、预置快照与解绑回调。
   public init(
     engine: any OhMyMacEngineProtocol,
     service: (any MailCleanupServicing)? = nil,
@@ -157,7 +159,9 @@ public final class MailCleanupStore {
     initialReports: [String: MailAnalysisReport] = [:],
     initialCategory: MailCategory = .oldPromotions,
     initialExpandedSenderKeys: Set<String> = [],
-    autoLoadOnAppear: Bool = true
+    autoLoadOnAppear: Bool = true,
+    mutationBus: WorkspaceMutationBus = .shared,
+    onAccountWiped: (@MainActor () -> Void)? = nil
   ) {
     let resolvedService: any MailCleanupServicing =
       service
@@ -165,6 +169,8 @@ public final class MailCleanupStore {
         ? MockMailCleanupService(engine: engine, initiallyPopulated: true)
         : LiveMailCleanupService(engine: engine))
     self.engine = engine
+    self.mutationBus = mutationBus
+    self.onAccountWiped = onAccountWiped
     self.service = resolvedService
     self.presets = resolvedService.presets()
     self.accounts = initialAccounts ?? []

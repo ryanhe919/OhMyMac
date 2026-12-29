@@ -115,21 +115,25 @@ public final class RemoteCloudStore {
   public internal(set) var lastError: String?
 
   public let autoLoadOnAppear: Bool
+  public var onAccountWiped: (@MainActor () -> Void)?
 
   let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   let service: any RemoteCloudServicing
   var scanGenerations: [RemoteCloudProvider: UInt64] = [:]
   var activeScanTasks: [RemoteCloudProvider: Task<Void, Never>] = [:]
   var hasLoadedInitialAccounts = false
 
-  /// 初始化第三方云盘直连状态容器并支持注入自定义直连服务与预置测试快照。
+  /// 初始化第三方云盘直连状态容器并支持注入自定义直连服务、跨模块变更总线与账号解绑回调。
   public init(
     engine: any OhMyMacEngineProtocol,
     service: (any RemoteCloudServicing)? = nil,
     initialAccounts: [RemoteCloudAccountSnapshot]? = nil,
     initialReports: [RemoteCloudProvider: RemoteCloudAnalysisReport] = [:],
     initialTab: RemoteCloudFindingsTab = .largeFiles,
-    autoLoadOnAppear: Bool = true
+    autoLoadOnAppear: Bool = true,
+    mutationBus: WorkspaceMutationBus = .shared,
+    onAccountWiped: (@MainActor () -> Void)? = nil
   ) {
     let resolvedService: any RemoteCloudServicing =
       service
@@ -137,6 +141,8 @@ public final class RemoteCloudStore {
         ? MockRemoteCloudService(engine: engine, initiallyConnected: true)
         : RemoteCloudAPIClient(engine: engine))
     self.engine = engine
+    self.mutationBus = mutationBus
+    self.onAccountWiped = onAccountWiped
     self.service = resolvedService
     let resolvedAccounts =
       initialAccounts

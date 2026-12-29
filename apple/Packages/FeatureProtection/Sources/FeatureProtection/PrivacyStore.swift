@@ -37,8 +37,8 @@ public final class PrivacyStore {
   /// 打开完全磁盘访问权限系统设置的注入闭包类型。
   public typealias FullDiskAccessOpener = @MainActor @Sendable () -> Void
 
-  private let engine: any OhMyMacEngineProtocol
-  private let mutationBus: WorkspaceMutationBus
+  let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   private let fullDiskAccessOpener: FullDiskAccessOpener
   private let autoScanOnAppear: Bool
 
@@ -60,6 +60,8 @@ public final class PrivacyStore {
   public internal(set) var lastError: String?
   public internal(set) var whitelistError: String?
 
+  var pendingExternalRefresh = false
+  var pendingExternalRemovedPaths: Set<String> = []
   private var scanGeneration: UInt64 = 0
   private var activeScanTask: Task<Void, Never>?
   private var activeOperationID: String?
@@ -85,45 +87,6 @@ public final class PrivacyStore {
     self.fullDiskAccessOpener =
       fullDiskAccessOpener ?? { MacOSHostServices.openFullDiskAccessSettings() }
     subscribeToWorkspaceMutations()
-  }
-
-  /// 订阅跨模块状态变更总线，当其他模块清理了浏览器缓存等重叠路径时原地剪枝隐私列表。
-  private func subscribeToWorkspaceMutations() {
-    mutationBus.subscribe(owner: self) { [weak self] event in
-      guard let self, !self.isScanning, !self.isCleaning else { return }
-      switch event {
-      case .filesRemoved(let source, _, let paths, _):
-        guard source != .privacy, !paths.isEmpty else { return }
-        self.pruneFindingsMatchingRemovedPaths(paths)
-      default:
-        break
-      }
-    }
-  }
-
-  /// 按规范路径匹配规则从隐私扫描报告中移除已被外部清理掉的浏览器缓存或最近记录条目。
-  private func pruneFindingsMatchingRemovedPaths(_ paths: Set<String>) {
-    guard let current = report else { return }
-    let normalized = WorkspacePathMatcher.normalizeSet(paths)
-    guard !normalized.isEmpty else { return }
-    let remaining = current.findings.filter { finding in
-      guard let targetPath = finding.targetPath else { return true }
-      return !WorkspacePathMatcher.matches(targetPath, against: normalized)
-    }
-    guard remaining.count != current.findings.count else { return }
-    let validIDs = Set(remaining.map(\.id))
-    selectedFindingIDs.formIntersection(validIDs)
-    report = PrivacyScanReport(
-      findings: remaining,
-      cookieWhitelist: current.cookieWhitelist,
-      runningBrowsers: current.runningBrowsers,
-      safariFdaRestricted: current.safariFdaRestricted,
-      totalSizeBytes: remaining.reduce(UInt64(0)) { $0 &+ $1.sizeBytes },
-      totalItemCount: remaining.reduce(UInt64(0)) { $0 &+ $1.itemCount },
-      warnings: current.warnings,
-      durationMs: current.durationMs,
-      scannedAtEpochSecs: current.scannedAtEpochSecs
-    )
   }
 
   /// 判断当前是否存在正在执行的隐私扫描、清理或白名单落盘任务。
@@ -309,6 +272,7 @@ public final class PrivacyStore {
       activeScanTask = nil
       activeOperationID = nil
     }
+    await applyPendingExternalRefreshIfNeeded()
   }
 
   /// 主动取消当前运行中的隐私痕迹扫描任务并推进代际号防止过期回写。
@@ -370,9 +334,12 @@ public final class PrivacyStore {
     isConfirmCleanSheetPresented = false
     frozenCleanFindings = []
     lastError = nil
+    Task { @MainActor [weak self] in
+      await self?.applyPendingExternalRefreshIfNeeded()
+    }
   }
 
-  /// 确保在途扫描已完全停止后执行已冻结隐私条目快照清理，并在成功后刷新扫描视图。
+  /// 确保在途扫描已完全停止后执行已冻结隐私条目快照清理，并在成功后按物理删除口径同步总线与刷新视图。
   public func confirmClean() async {
     guard !isCleaning, !frozenCleanFindings.isEmpty else { return }
     let inFlightScan = activeScanTask
@@ -382,8 +349,8 @@ public final class PrivacyStore {
     }
     guard !isScanning else { return }
 
-    let cleanedPaths = frozenCleanFindings.compactMap(\.targetPath)
-    let targetIDs = frozenCleanFindings.map(\.id)
+    let findingsSnapshot = frozenCleanFindings
+    let targetIDs = findingsSnapshot.map(\.id)
     isCleaning = true
     lastError = nil
     lastNotice = nil
@@ -401,26 +368,12 @@ public final class PrivacyStore {
       isConfirmCleanSheetPresented = false
       isCleaning = false
       applyCleanFeedback(cleanReport)
-      if !cleanedPaths.isEmpty && cleanReport.cleanedCount > 0 {
-        let coreEngine = engine
-        await Task.detached(priority: .utility) {
-          _ = try? coreEngine.reconcileRemovedPaths(
-            removedIDs: [],
-            removedPaths: cleanedPaths,
-            trashEmptied: false
-          )
-        }.value
-        mutationBus.publish(
-          .filesRemoved(
-            source: .privacy,
-            itemIDs: [],
-            paths: WorkspacePathMatcher.normalizeSet(cleanedPaths),
-            movedToTrash: false
-          )
-        )
-      }
-      mutationBus.publish(.privacyCleaned(source: .privacy))
-      mutationBus.publish(.activityRecorded(source: .privacy))
+      await publishPrivacyCleanMutations(
+        findingsSnapshot: findingsSnapshot,
+        cleanReport: cleanReport
+      )
+      pendingExternalRefresh = false
+      pendingExternalRemovedPaths.removeAll()
       await refresh()
     } catch {
       isCleaning = false

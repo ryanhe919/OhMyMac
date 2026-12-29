@@ -113,20 +113,17 @@ extension RemoteCloudStore {
     sheetErrorMessage = nil
   }
 
-  /// 立即取消在途扫描、提交吊销请求、抹除 Keychain 凭证并清空全部本地内存报告与勾选。
+  /// 立即取消在途扫描、提交吊销请求、抹除 Keychain 凭证并清空全部本地内存报告、勾选与关联 AI 结论。
   public func confirmDisconnectAndRevoke() async {
     guard !isMutating, let provider = pendingDisconnectProvider else { return }
     cancelScan(for: provider)
     isMutating = true
     sheetErrorMessage = nil
-    defer {
-      reportsByProvider.removeValue(forKey: provider)
-      pruneSelections(for: provider)
-      isMutating = false
-    }
     do {
       _ = try await service.disconnectAndRevoke(provider: provider)
       pendingDisconnectProvider = nil
+      reportsByProvider.removeValue(forKey: provider)
+      pruneSelections(for: provider)
       await refreshAccounts()
       setNotice(
         L10n.tr("cloud.direct.notice.disconnected", provider.displayName),
@@ -134,9 +131,16 @@ extension RemoteCloudStore {
       )
     } catch {
       pendingDisconnectProvider = nil
+      reportsByProvider.removeValue(forKey: provider)
+      pruneSelections(for: provider)
       await refreshAccounts()
       lastError = CloudTokenRedactor.redactedError(error)
     }
+    isMutating = false
+    mutationBus.publish(
+      .remoteCloudChanged(source: .cloud, provider: provider, trashedCount: 0)
+    )
+    onAccountWiped?()
   }
 
   /// 启动单个已连接云盘的异步代际受控元数据扫描任务。
@@ -252,12 +256,20 @@ extension RemoteCloudStore {
     var totalTrashed: UInt32 = 0
     var totalFailed: UInt32 = 0
     var totalBytes: UInt64 = 0
+    var trashedByProvider: [(provider: RemoteCloudProvider, count: Int)] = []
+    var didRecordActivity = false
     var firstError: String?
 
     for provider in RemoteCloudProvider.allCases {
       guard let batch = grouped[provider], !batch.isEmpty else { continue }
       do {
         let result = try await service.trashItems(batch, provider: provider)
+        if result.trashedCount > 0 || result.failedCount > 0 {
+          didRecordActivity = true
+        }
+        if result.trashedCount > 0 {
+          trashedByProvider.append((provider: provider, count: Int(result.trashedCount)))
+        }
         totalTrashed = RemoteCloudMath.saturatingAdd(totalTrashed, result.trashedCount)
         totalFailed = RemoteCloudMath.saturatingAdd(totalFailed, result.failedCount)
         totalBytes = RemoteCloudMath.saturatingAdd(totalBytes, result.totalReclaimedBytes)
@@ -277,6 +289,18 @@ extension RemoteCloudStore {
     }
 
     isMutating = false
+    if didRecordActivity {
+      mutationBus.publish(.activityRecorded(source: .cloud))
+    }
+    for entry in trashedByProvider where entry.count > 0 {
+      mutationBus.publish(
+        .remoteCloudChanged(
+          source: .cloud,
+          provider: entry.provider,
+          trashedCount: entry.count
+        )
+      )
+    }
     if totalTrashed == 0 {
       sheetErrorMessage = firstError ?? L10n.tr("cloud.direct.confirmTrash.failedFallback")
       return

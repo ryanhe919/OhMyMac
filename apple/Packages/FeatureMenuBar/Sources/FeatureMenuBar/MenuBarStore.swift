@@ -26,8 +26,8 @@ public final class MenuBarStore {
   public var selectedCard: MenuBarCardKind?
   public private(set) var isPopoverOpen = false
   public private(set) var feedbackBanner: MenuBarFeedbackBanner?
-  public private(set) var pendingLeftoverOfferForSheet: TrashAppLeftoverOffer?
-  public private(set) var leftoverSheetError: String?
+  public internal(set) var pendingLeftoverOfferForSheet: TrashAppLeftoverOffer?
+  public internal(set) var leftoverSheetError: String?
 
   public private(set) var protectionSummary: MenuBarProtectionSummary
   public private(set) var isLoadingProtection = false
@@ -40,7 +40,7 @@ public final class MenuBarStore {
   public private(set) var isFreeingRam = false
   public private(set) var pendingTrashConfirmation: MenuBarTrashConfirmation?
   public private(set) var isEmptyingTrash = false
-  public private(set) var externalVolumePreviews: [String: ExternalVolumeCleanupPreview] = [:]
+  public internal(set) var externalVolumePreviews: [String: ExternalVolumeCleanupPreview] = [:]
   public private(set) var busyVolumePaths: Set<String> = []
   public internal(set) var browserCareOverview = BrowserCareOverview()
   public internal(set) var hasLoadedBrowserCare = false
@@ -48,7 +48,9 @@ public final class MenuBarStore {
   public internal(set) var isRunningBrowserCareAction = false
   internal var browserCareTask: Task<Void, Never>?
   internal var browserCareGeneration: UInt64 = 0
-  private var postEmptyTrashClearedAt: Date?
+  internal var browserCareNeedsRefresh = false
+  internal var postEmptyTrashClearedAt: Date?
+  internal var lastKnownMountedVolumePaths: Set<String> = []
 
   let trashTargetsResolver: @Sendable (SystemMetricsSnapshot?) -> [MenuBarTrashTarget]
   let nowProvider: @Sendable () -> Date
@@ -89,7 +91,14 @@ public final class MenuBarStore {
         Self.discoverDefaultTrashTargets(from: snapshot)
       }
     self.nowProvider = nowProvider
+    self.lastKnownMountedVolumePaths = WorkspacePathMatcher.normalizeSet(
+      (metricsCoordinator.latestSnapshot?.externalDevices ?? [])
+        .filter { $0.kind == ExternalDeviceMetric.externalDiskKind }
+        .compactMap(\.mountPath)
+    )
     subscribeToWorkspaceMutations()
+    observeMetricsSnapshotForVolumePruning()
+    observeDaemonOffersForSheetSync()
   }
 
   /// 当前最新采集的全机硬件与系统指标总快照。
@@ -216,9 +225,14 @@ public final class MenuBarStore {
     isPopoverOpen = true
     metricsCoordinator.setSamplingMode(.activePopover)
     metricsCoordinator.start()
+    pruneStaleExternalVolumePreviews()
     if !protectionSummary.isLoaded || protectionSummaryNeedsRefresh {
       protectionSummaryNeedsRefresh = false
       startProtectionRefresh()
+    }
+    if browserCareNeedsRefresh {
+      browserCareNeedsRefresh = false
+      startBrowserCareRefresh()
     }
     if let daemonCoordinator {
       let currentSnapshot = snapshot
@@ -253,6 +267,7 @@ public final class MenuBarStore {
     case .protection:
       startProtectionRefresh()
     case .connectedDevices:
+      pruneStaleExternalVolumePreviews()
       startExternalVolumePreviews()
     case .macintoshHD, .wifi, .battery, .trash:
       break
@@ -270,7 +285,9 @@ public final class MenuBarStore {
   /// 手动立即刷新实时系统指标快照、对账并自动清除已恢复的后台守护告警提议与当前详情页依赖数据。
   public func refreshAll() async {
     let latestSnapshot = await metricsCoordinator.refreshNow()
+    pruneStaleExternalVolumePreviews()
     await daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latestSnapshot)
+    syncPendingLeftoverOfferWithDaemon()
     if snapshot?.trashTotalBytes == 0 {
       postEmptyTrashClearedAt = nil
     }
@@ -286,8 +303,9 @@ public final class MenuBarStore {
     }
   }
 
-  /// 当外置存储卷列表在已打开 Connected Devices 详情页期间更新时按需补齐隐藏文件预检。
+  /// 当外置存储卷列表更新时先剔除已消失卷预检缓存，并在 Connected Devices 详情页补齐新卷预检。
   public func refreshExternalVolumePreviewsIfNeeded() {
+    pruneStaleExternalVolumePreviews()
     guard selectedCard == .connectedDevices else { return }
     let mountedPaths = Set(externalDisks.compactMap(\.mountPath))
     let needsFetch = mountedPaths.contains { externalVolumePreviews[$0] == nil }
@@ -364,9 +382,10 @@ public final class MenuBarStore {
     return outcome
   }
 
-  /// 忽略指定的废纸篓应用卸载残留提议。
+  /// 忽略指定的废纸篓应用卸载残留提议并在弹窗指向该提议时立即同步关闭。
   public func dismissLeftoverOffer(_ offer: TrashAppLeftoverOffer) async {
     await daemonCoordinator?.dismissTrashAppLeftoverOffer(id: offer.id)
+    syncPendingLeftoverOfferWithDaemon()
   }
 
   /// 对无响应应用健康告警执行快捷强制退出并同步发布菜单栏反馈横幅。
@@ -480,11 +499,17 @@ public final class MenuBarStore {
 
     async let tccReport = engine.auditGlobalTccPermissions()
     async let privacyReport: PrivacyScanReport? = try? engine.scanPrivacyTraces(operationID: nil)
+    async let malwareStatusResult: MalwareStatusOverview? = Task.detached(priority: .utility) {
+      try? engine.malwareStatus()
+    }.value
     let resolvedTcc = await tccReport
     let resolvedPrivacy = await privacyReport
+    let resolvedMalware = await malwareStatusResult
 
     guard protectionGeneration == generation, !Task.isCancelled else { return }
     protectionSummaryNeedsRefresh = false
+    let threatDbConfigured =
+      resolvedMalware.map { $0.ruleDb.ruleCount > 0 || $0.ruleDb.hashCount > 0 } ?? false
     protectionSummary = MenuBarProtectionSummary(
       totalAllowedGrants: resolvedTcc.totalAllowedCount,
       highRiskAppCount: resolvedTcc.highRiskAppCount,
@@ -492,7 +517,9 @@ public final class MenuBarStore {
       isPartiallyRestricted: resolvedTcc.isPartiallyRestricted,
       privacyTraceCount: resolvedPrivacy?.totalItemCount ?? 0,
       privacyTraceBytes: resolvedPrivacy?.totalSizeBytes ?? 0,
-      isThreatDatabaseConfigured: false,
+      isThreatDatabaseConfigured: threatDbConfigured,
+      malwareThreatCount: Int(resolvedMalware?.lastThreatCount ?? 0),
+      malwareRuleDbVersion: resolvedMalware?.ruleDb.version ?? 0,
       isLoaded: true
     )
   }
@@ -542,40 +569,5 @@ public final class MenuBarStore {
     protectionTask?.cancel()
     protectionTask = nil
     isLoadingProtection = false
-  }
-
-  /// 发现当前用户启动盘与全部外置挂载卷下真实存在的非符号链接废纸篓目录。
-  public nonisolated static func discoverDefaultTrashTargets(
-    from snapshot: SystemMetricsSnapshot?
-  ) -> [MenuBarTrashTarget] {
-    var targets: [MenuBarTrashTarget] = []
-    let startupPath = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".Trash").path
-    var startupStat = stat()
-    if Darwin.lstat(startupPath, &startupStat) == 0,
-      (startupStat.st_mode & S_IFMT) == S_IFDIR
-    {
-      targets.append(
-        MenuBarTrashTarget(
-          volumeLabel: snapshot?.disk.volumeName ?? "Macintosh HD",
-          path: startupPath
-        )
-      )
-    }
-    let uid = Darwin.geteuid()
-    for device in snapshot?.externalDevices ?? []
-    where device.kind == ExternalDeviceMetric.externalDiskKind {
-      guard let mountPath = device.mountPath else { continue }
-      let volumeTrash = URL(fileURLWithPath: mountPath)
-        .appendingPathComponent(".Trashes")
-        .appendingPathComponent(String(uid)).path
-      var statBuf = stat()
-      if Darwin.lstat(volumeTrash, &statBuf) == 0,
-        (statBuf.st_mode & S_IFMT) == S_IFDIR
-      {
-        targets.append(MenuBarTrashTarget(volumeLabel: device.name, path: volumeTrash))
-      }
-    }
-    return targets
   }
 }

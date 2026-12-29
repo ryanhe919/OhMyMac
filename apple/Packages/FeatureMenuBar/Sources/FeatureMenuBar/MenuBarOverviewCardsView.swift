@@ -142,7 +142,23 @@ struct MenuBarOverviewGridView: View {
       }
       return L10n.tr("menubar.card.protection.protected")
     }()
-    let subtitle = L10n.tr("menubar.card.protection.threatDbPlanned")
+    let subtitle: String = {
+      if summary.isThreatDatabaseConfigured {
+        if summary.malwareThreatCount > 0 {
+          return L10n.tr(
+            "malware.status.threatsFound",
+            Int64(summary.malwareThreatCount),
+            String(summary.malwareRuleDbVersion)
+          )
+        }
+        return L10n.tr("malware.status.idle", String(summary.malwareRuleDbVersion))
+      }
+      return L10n.tr("menubar.card.protection.threatDbPlanned")
+    }()
+    let subtitleTint: Color =
+      summary.malwareThreatCount > 0
+      ? Theme.dangerCoral
+      : (summary.isThreatDatabaseConfigured ? Theme.safeEmerald : Theme.storeIndigo)
 
     return VStack(alignment: .leading, spacing: 5) {
       Text(headline)
@@ -158,7 +174,7 @@ struct MenuBarOverviewGridView: View {
 
       Text(subtitle)
         .font(.system(size: 9.5, weight: .medium))
-        .foregroundStyle(Theme.storeIndigo)
+        .foregroundStyle(subtitleTint)
         .lineLimit(1)
         .truncationMode(.tail)
         .help(subtitle)

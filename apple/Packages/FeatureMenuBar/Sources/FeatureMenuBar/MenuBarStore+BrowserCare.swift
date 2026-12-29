@@ -4,9 +4,9 @@ import Foundation
 import OhMyMacCore
 
 extension MenuBarStore {
-  /// 首次打开 Memory 详情页时懒加载浏览器管家实时标签负载摘要。
+  /// 首次打开 Memory 详情页或收到离线变更脏标记时懒加载浏览器管家实时标签负载摘要。
   public func loadBrowserCareIfNeeded() async {
-    guard !hasLoadedBrowserCare, !isLoadingBrowserCare else { return }
+    guard (!hasLoadedBrowserCare || browserCareNeedsRefresh), !isLoadingBrowserCare else { return }
     await loadBrowserCareNow()
   }
 
@@ -47,6 +47,7 @@ extension MenuBarStore {
 
   /// 启动带代际号保护的异步浏览器管家摘要拉取任务。
   func startBrowserCareRefresh() {
+    browserCareNeedsRefresh = false
     browserCareGeneration &+= 1
     browserCareTask?.cancel()
     let generation = browserCareGeneration
@@ -79,9 +80,10 @@ extension MenuBarStore {
     guard browserCareGeneration == generation, !Task.isCancelled else { return }
     browserCareOverview = latest
     hasLoadedBrowserCare = true
+    browserCareNeedsRefresh = false
   }
 
-  /// 带重入互斥锁地执行单次菜单栏浏览器标签清理动作并更新反馈横幅与实时摘要。
+  /// 带重入互斥锁地执行单次菜单栏浏览器标签清理动作并刷新反馈横幅、实时内存指标与 Top 进程。
   private func executeMenuBarBrowserCareAction(_ request: BrowserCareActionRequest) async -> Bool {
     guard !isRunningBrowserCareAction else { return false }
     isRunningBrowserCareAction = true
@@ -96,13 +98,24 @@ extension MenuBarStore {
       browserCareGeneration &+= 1
       browserCareOverview = refreshed
       hasLoadedBrowserCare = true
+      browserCareNeedsRefresh = false
+      let didChangeTabs = result.succeeded || result.affectedTabs > 0
       if result.succeeded {
         publishFeedback(tone: .success, message: result.summary)
-        mutationBus.publish(.browserCareChanged(source: .menuBar))
-        return true
+      } else {
+        publishFeedback(tone: .warning, message: result.error ?? result.summary)
       }
-      publishFeedback(tone: .warning, message: result.error ?? result.summary)
-      return false
+      if didChangeTabs {
+        mutationBus.publish(.browserCareChanged(source: .menuBar))
+      }
+      if result.affectedTabs > 0 {
+        mutationBus.publish(.activityRecorded(source: .menuBar))
+      }
+      if didChangeTabs {
+        _ = await metricsCoordinator.refreshNow()
+        await loadTopProcessesNow()
+      }
+      return result.succeeded
     } catch {
       publishFeedback(tone: .error, message: error.localizedDescription)
       return false
