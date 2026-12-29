@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{
     ActivityModule, ActivityStatus, DomainError, NewActivityEvent, ScanProgressEvent,
@@ -11,29 +11,12 @@ use omm_domain::{
 use omm_space::{
     ShredBatchConfig, ShredLiveCounters, execute_shred_with_counters, inspect_shred_targets,
 };
-use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
+use crate::cancellation::CancellationGuard;
 use crate::smart_care_prune::now_epoch_secs;
 
 static SHREDDER_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 文件粉碎操作编号单调递增计数器
-
-/// 在作用域退出或异步任务被丢弃时自动置位取消令牌并清理取消表的 RAII 守卫。
-struct ShredderCancellationGuard<'a> {
-    engine: &'a OhMyMacEngine,
-    operation_id: String,
-    cancel_flag: Arc<AtomicBool>,
-    bridge_task: JoinHandle<()>,
-}
-
-impl Drop for ShredderCancellationGuard<'_> {
-    /// 立即通知阻塞粉碎线程停止、中止取消桥接任务并移除引擎取消表记录。
-    fn drop(&mut self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-        self.bridge_task.abort();
-        self.engine.cleanup_cancellation(&self.operation_id);
-    }
-}
 
 /// 封装单次粉碎执行的内部参数载体，保持方法签名简洁清晰。
 struct ShredRunOptions {
@@ -44,13 +27,6 @@ struct ShredRunOptions {
     operation_id: Option<String>,
 }
 
-/// 封装粉碎任务异步取消令牌与 RAII 守卫的生命周期载体。
-struct ShredderCancelBinding<'a> {
-    cancel_flag: Arc<AtomicBool>,
-    cancel_signal: Arc<crate::cancellation::CancellationSignal>,
-    _guard: ShredderCancellationGuard<'a>,
-}
-
 impl OhMyMacEngine {
     /// 异步执行文件粉碎预检，取消时等待阻塞线程静默退出，返回安全判定与 APFS 限制说明。
     pub async fn inspect_shred_targets(
@@ -58,15 +34,15 @@ impl OhMyMacEngine {
         paths: Vec<PathBuf>,
     ) -> Result<ShredPlanReport, DomainError> {
         let op_id = next_shredder_op_id("inspect");
-        let binding = self.bind_shredder_cancellation(op_id);
-        let flag = Arc::clone(&binding.cancel_flag);
-        let cancel_signal = Arc::clone(&binding.cancel_signal);
+        let guard = CancellationGuard::register_with_flag(self, op_id);
+        let flag = guard.flag();
+        let cancel_signal = Arc::clone(guard.signal());
 
         let mut handle = tokio::task::spawn_blocking(move || inspect_shred_targets(&paths, &flag));
         tokio::select! {
             result = &mut handle => flatten_shredder_join(result),
             _ = cancel_signal.cancelled() => {
-                binding.cancel_flag.store(true, Ordering::SeqCst);
+                guard.mark_cancelled();
                 let _ = handle.await;
                 Err(DomainError::ProviderFailure {
                     provider: "shredder".to_string(),
@@ -139,9 +115,9 @@ impl OhMyMacEngine {
             .operation_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| next_shredder_op_id("exec"));
-        let binding = self.bind_shredder_cancellation(op_id);
-        let flag = Arc::clone(&binding.cancel_flag);
-        let cancel_signal = Arc::clone(&binding.cancel_signal);
+        let guard = CancellationGuard::register_with_flag(self, op_id);
+        let flag = guard.flag();
+        let cancel_signal = Arc::clone(guard.signal());
         let counters = Arc::new(ShredLiveCounters::default());
         let worker_counters = Arc::clone(&counters);
         let dry_run = options.dry_run;
@@ -164,7 +140,7 @@ impl OhMyMacEngine {
         let outcome = tokio::select! {
             result = &mut handle => flatten_shredder_join(result),
             _ = cancel_signal.cancelled() => {
-                binding.cancel_flag.store(true, Ordering::SeqCst);
+                guard.mark_cancelled();
                 let _ = handle.await;
                 Err(DomainError::ProviderFailure {
                     provider: "shredder".to_string(),
@@ -175,40 +151,32 @@ impl OhMyMacEngine {
 
         match outcome {
             Ok(report) => {
-                if !dry_run && (report.shredded_count > 0 || report.failed_count > 0) {
-                    self.record_shred_activity(&report);
+                if !dry_run {
+                    if report.shredded_count > 0 || report.failed_count > 0 {
+                        self.record_shred_activity(&report);
+                    }
+                    let shredded_paths: Vec<String> = report
+                        .outcomes
+                        .iter()
+                        .filter(|item| item.succeeded)
+                        .map(|item| item.path.clone())
+                        .collect();
+                    if !shredded_paths.is_empty() {
+                        let _ = self.reconcile_removed_paths(Vec::new(), shredded_paths, false);
+                    }
                 }
                 Ok(report)
             }
             Err(err) => {
                 if !dry_run {
                     self.record_cancelled_shred_activity(mode, &counters);
+                    let partial_paths = counters.shredded_paths_snapshot();
+                    if !partial_paths.is_empty() {
+                        let _ = self.reconcile_removed_paths(Vec::new(), partial_paths, false);
+                    }
                 }
                 Err(err)
             }
-        }
-    }
-
-    /// 为单次粉碎任务注册取消信号、启动异步桥接任务并返回自动清理 RAII 绑定。
-    fn bind_shredder_cancellation(&self, operation_id: String) -> ShredderCancelBinding<'_> {
-        let cancel_signal = self.register_cancellation(&operation_id);
-        let cancel_flag = Arc::new(AtomicBool::new(cancel_signal.is_cancelled()));
-        let watcher_signal = Arc::clone(&cancel_signal);
-        let watcher_flag = Arc::clone(&cancel_flag);
-        let bridge_task = tokio::spawn(async move {
-            watcher_signal.cancelled().await;
-            watcher_flag.store(true, Ordering::SeqCst);
-        });
-        let guard = ShredderCancellationGuard {
-            engine: self,
-            operation_id,
-            cancel_flag: Arc::clone(&cancel_flag),
-            bridge_task,
-        };
-        ShredderCancelBinding {
-            cancel_flag,
-            cancel_signal,
-            _guard: guard,
         }
     }
 

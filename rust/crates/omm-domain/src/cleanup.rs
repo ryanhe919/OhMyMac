@@ -1,8 +1,11 @@
 //! 定义深度磁盘清理策略、候选项、配置项与执行结果的领域模型。
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::safety::{MacOsSafetyGuard, SafetyGuard};
+use crate::safety_home::{expand_leading_tilde, normalize_reconcile_path};
 
 const DEFAULT_STALE_PROJECT_DAYS: u32 = 30; // 休眠项目默认不活跃天数阈值
 const DEFAULT_DUPLICATE_MIN_BYTES: u64 = 1_048_576; // 重复文件默认最小字节阈值
@@ -239,16 +242,63 @@ impl CleanupConfig {
         self.enabled_categories.contains(&category)
     }
 
-    /// 判断给定路径或资源标识是否命中忽略规则。
+    /// 判断给定路径或资源标识是否命中忽略规则（支持展开前导 `~/` 与 `/private` 前缀归一化）。
     pub fn is_ignored(&self, path_or_id: &str) -> bool {
-        let normalized = path_or_id.trim_end_matches('/');
+        let trimmed = path_or_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let expanded_cand = expand_leading_tilde(trimmed);
+        let cand_is_abs = expanded_cand.starts_with('/');
+        let norm_cand = if cand_is_abs {
+            normalize_reconcile_path(&expanded_cand)
+        } else {
+            expanded_cand.trim_end_matches('/').to_string()
+        };
+
         self.ignored_paths.iter().any(|ignored| {
-            let ig = ignored.trim_end_matches('/');
-            !ig.is_empty()
-                && (normalized == ig
-                    || (ig.starts_with('/') && normalized.starts_with(&format!("{ig}/"))))
+            let ig_trimmed = ignored.trim();
+            if ig_trimmed.is_empty() {
+                return false;
+            }
+            let expanded_ig = expand_leading_tilde(ig_trimmed);
+            if expanded_ig.starts_with('/') {
+                let norm_ig = normalize_reconcile_path(&expanded_ig);
+                !norm_ig.is_empty()
+                    && cand_is_abs
+                    && (norm_cand == norm_ig
+                        || (norm_ig != "/" && norm_cand.starts_with(&format!("{norm_ig}/"))))
+            } else {
+                trimmed == ig_trimmed || norm_cand == ig_trimmed.trim_end_matches('/')
+            }
         })
     }
+}
+
+/// 严格校验单条清理项是否满足一键安全移入废纸篓（Safe + MoveToTrash + 推荐勾选 + 非主副本 + 安全路径）条件。
+pub fn is_safe_one_click_item(item: &CleanupItem) -> bool {
+    if item.risk != CleanupRiskLevel::Safe
+        || item.action != CleanupActionKind::MoveToTrash
+        || !item.recommended_selected
+        || item.is_group_primary
+    {
+        return false;
+    }
+    let trimmed = item.target_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return false;
+    }
+    let has_traversal = path
+        .components()
+        .any(|comp| matches!(comp, Component::ParentDir | Component::CurDir));
+    if has_traversal {
+        return false;
+    }
+    MacOsSafetyGuard.validate_removable(path).is_ok()
 }
 
 impl Default for CleanupConfig {

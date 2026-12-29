@@ -1,12 +1,13 @@
 //! 扩展扫描 LM Studio、MLX、ComfyUI 与主流 AI 编程工具的严格可重建缓存，并硬性隔离用户对话与配置数据。
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
     MacOsSafetyGuard, SafetyGuard,
 };
+pub use omm_domain::{is_protected_ai_user_data_path, is_protected_ai_user_data_path_in};
 use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs};
 
 /// 描述单个扩展 AI 模型目录或 AI 编程工具严格可重建缓存目录的扫描规则。
@@ -269,124 +270,6 @@ const AI_CODING_AGENT_CACHE_RULES: &[AiExtendedRule] = &[
     },
 ];
 
-const PROTECTED_AI_DOTDIRS: &[&str] = &[
-    // 严禁触碰的 AI Agent 用户配置、会话历史与凭据隐藏目录列表
-    ".claude",
-    ".codex",
-    ".gemini",
-    ".cursor",
-    ".windsurf",
-    ".config/github-copilot",
-    ".openai",
-    ".anthropic",
-];
-
-const PROTECTED_AI_APP_USER_PREFIXES: &[&str] = &[
-    // 严禁纳入清理或自定义扫描的 AI 桌面应用用户数据目录前缀
-    "library/application support/cursor/user",
-    "library/application support/windsurf/user",
-    "library/application support/claude/local storage",
-    "library/application support/claude/indexeddb",
-    "library/application support/claude/session storage",
-    "library/application support/antigravity/user",
-];
-
-const PROTECTED_AI_EXACT_SEGMENTS: &[&str] = &[
-    // 严禁纳入清理候选的用户会话、状态数据库、配置与存储目录精确名称
-    "settings.json",
-    "config.json",
-    "auth.json",
-    "credentials",
-    ".env",
-    "local storage",
-    "indexeddb",
-    "cookies",
-    "globalstorage",
-    "workspacestorage",
-    "state.vscdb",
-];
-
-const PROTECTED_AI_SEGMENT_TOKENS: &[&str] = &[
-    // 按词边界切分后严禁命中的用户会话、历史与密钥词元（避免误伤 chatterjee/wechat 等普通词）
-    "token",
-    "secret",
-    "credentials",
-    "history",
-    "conversation",
-    "conversations",
-    "session",
-    "sessions",
-    "chat",
-    "chats",
-    "transcript",
-    "transcripts",
-];
-
-const PROTECTED_AI_EXTENSIONS: &[&str] = &[
-    // 严禁纳入清理候选的数据库与密钥文件后缀
-    "sqlite", "sqlite3", "db", "vscdb", "keychain", "pem", "key", "env",
-];
-
-/// 判断目标路径是否触碰受保护的 AI 用户对话记录、配置文件、数据库或 API 密钥（跳过 /Users/<用户名> 段防误伤）。
-pub fn is_protected_ai_user_data_path(path: &Path) -> bool {
-    let env_home = std::env::var_os("HOME").map(PathBuf::from);
-    is_protected_ai_user_data_path_in(path, env_home.as_deref())
-}
-
-/// 在指定主目录基准下判断目标路径是否触碰受保护的 AI 用户数据目录、会话库或密钥文件。
-pub fn is_protected_ai_user_data_path_in(path: &Path, home: Option<&Path>) -> bool {
-    let relative_segments = extract_user_relative_segments(path, home);
-    if relative_segments.is_empty() {
-        return false;
-    }
-
-    if matches_protected_sequence(&relative_segments, PROTECTED_AI_DOTDIRS)
-        || matches_protected_sequence(&relative_segments, PROTECTED_AI_APP_USER_PREFIXES)
-    {
-        return true;
-    }
-
-    for seg in &relative_segments {
-        if is_protected_segment_name(seg) {
-            return true;
-        }
-    }
-
-    if let Some(ext) = path.extension().and_then(|e| e.to_str())
-        && PROTECTED_AI_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
-    {
-        return true;
-    }
-
-    false
-}
-
-/// 判断相对路径分段列表中是否包含任意受保护的连续路径前缀序列。
-fn matches_protected_sequence(segments: &[String], sequences: &[&str]) -> bool {
-    for pattern in sequences {
-        let parts: Vec<&str> = pattern.split('/').collect();
-        if parts.is_empty() || parts.len() > segments.len() {
-            continue;
-        }
-        if segments
-            .windows(parts.len())
-            .any(|window| window.iter().zip(parts.iter()).all(|(a, b)| a == b))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// 判断单个路径分段是否命中受保护的配置文件名、.env 变体或敏感词元。
-fn is_protected_segment_name(seg: &str) -> bool {
-    if seg.starts_with(".env.") || PROTECTED_AI_EXACT_SEGMENTS.contains(&seg) {
-        return true;
-    }
-    seg.split(['_', '-', '.', ' '])
-        .any(|token| !token.is_empty() && PROTECTED_AI_SEGMENT_TOKENS.contains(&token))
-}
-
 /// 校验从基准目录到目标相对路径之间的所有中间目录与末级路径均非符号链接。
 pub(crate) fn has_symlink_between(base: &Path, rel_path: &str) -> bool {
     let mut cursor = base.to_path_buf();
@@ -434,8 +317,12 @@ fn evaluate_ai_extended_rule(
         return None;
     }
     let path = home.join(rule.rel_path);
+    let item_id = format!("ai:ext:{}", rule.id);
     let path_str = path.to_string_lossy().to_string();
-    if config.is_ignored(&path_str) || is_protected_ai_user_data_path_in(&path, Some(home)) {
+    if config.is_ignored(&path_str)
+        || config.is_ignored(&item_id)
+        || is_protected_ai_user_data_path_in(&path, Some(home))
+    {
         return None;
     }
 
@@ -461,7 +348,7 @@ fn evaluate_ai_extended_rule(
     let mtime = mtime_epoch_secs(&canonical);
 
     Some(CleanupItem {
-        id: format!("ai:ext:{}", rule.id),
+        id: item_id,
         category: CleanupCategory::AiModelsAndCaches,
         subcategory: rule.subcategory.to_string(),
         title: rule.title.to_string(),
@@ -514,36 +401,6 @@ pub fn filter_safe_ai_items(items: Vec<CleanupItem>, home: Option<&Path>) -> Vec
             }
             let target = Path::new(&item.target_path);
             !is_protected_ai_user_data_path_in(target, effective_home)
-        })
-        .collect()
-}
-
-/// 提取剔除主目录或 /Users/<用户名> 前缀后的小写相对路径分段列表。
-fn extract_user_relative_segments(path: &Path, home: Option<&Path>) -> Vec<String> {
-    if let Some(home_dir) = home {
-        if let Ok(rel) = path.strip_prefix(home_dir) {
-            return normal_segments_lower(rel);
-        }
-        if let Ok(canon_home) = fs::canonicalize(home_dir)
-            && let Ok(rel) = path.strip_prefix(&canon_home)
-        {
-            return normal_segments_lower(rel);
-        }
-    }
-
-    let all = normal_segments_lower(path);
-    if all.len() >= 2 && (all[0] == "users" || all[0] == "home") {
-        return all[2..].to_vec();
-    }
-    all
-}
-
-/// 提取路径中全部普通目录与文件分段并规整为小写字符串。
-fn normal_segments_lower(path: &Path) -> Vec<String> {
-    path.components()
-        .filter_map(|comp| match comp {
-            Component::Normal(seg) => Some(seg.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
         })
         .collect()
 }

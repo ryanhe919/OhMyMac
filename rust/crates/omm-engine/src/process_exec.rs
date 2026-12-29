@@ -104,6 +104,9 @@ impl OhMyMacEngine {
         drop(askpass_bridge);
         invalidate_sudo_timestamp().await;
         self.cleanup_cancellation(&operation_id);
+        if succeeded {
+            self.invalidate_outdated_software_cache();
+        }
 
         let final_line = format_installer_final_message(succeeded, cancelled, root_kill_denied);
         emit_finished_log(&on_log, operation_id, final_line, succeeded);

@@ -156,8 +156,10 @@ fn build_hf_cache_item(
     min_bytes: u64,
     now: i64,
 ) -> Option<CleanupItem> {
+    let raw_name = dir.file_name()?.to_str()?;
+    let item_id = format!("ai:hf:{raw_name}");
     let raw_str = dir.to_string_lossy().to_string();
-    if config.is_ignored(&raw_str) {
+    if config.is_ignored(&raw_str) || config.is_ignored(&item_id) {
         return None;
     }
     let canonical = fs::canonicalize(&dir).ok()?;
@@ -173,13 +175,12 @@ fn build_hf_cache_item(
     if size_bytes < min_bytes {
         return None;
     }
-    let raw_name = dir.file_name()?.to_str()?;
     let (kind_label, pretty_name) = format_hf_cache_name(raw_name);
     let mtime = mtime_epoch_secs(&canonical);
     let inactive = mtime.map(|ts| days_since(ts, now));
 
     Some(CleanupItem {
-        id: format!("ai:hf:{raw_name}"),
+        id: item_id,
         category: CleanupCategory::AiModelsAndCaches,
         subcategory: format!("Hugging Face {kind_label}"),
         title: pretty_name.clone(),
@@ -223,8 +224,9 @@ fn scan_extra_ai_caches(
             continue;
         }
         let path = home.join(rule.rel_path);
+        let item_id = format!("ai:{}", rule.id);
         let raw_str = path.to_string_lossy().to_string();
-        if config.is_ignored(&raw_str) {
+        if config.is_ignored(&raw_str) || config.is_ignored(&item_id) {
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -249,7 +251,7 @@ fn scan_extra_ai_caches(
         }
         let mtime = mtime_epoch_secs(&canonical);
         items.push(CleanupItem {
-            id: format!("ai:{}", rule.id),
+            id: item_id,
             category: CleanupCategory::AiModelsAndCaches,
             subcategory: rule.subcategory.to_string(),
             title: rule.title.to_string(),
@@ -360,7 +362,8 @@ fn parse_ollama_model_row(line: &str, config: &CleanupConfig) -> Option<CleanupI
         return None;
     }
     let name = cols[0].to_string();
-    if config.is_ignored(&name) {
+    let item_id = format!("ai:ollama:{name}");
+    if config.is_ignored(&name) || config.is_ignored(&item_id) {
         return None;
     }
     let id_short = cols[1].to_string();
@@ -373,7 +376,7 @@ fn parse_ollama_model_row(line: &str, config: &CleanupConfig) -> Option<CleanupI
     };
 
     Some(CleanupItem {
-        id: format!("ai:ollama:{name}"),
+        id: item_id,
         category: CleanupCategory::AiModelsAndCaches,
         subcategory: "Ollama 本地模型".to_string(),
         title: name.clone(),

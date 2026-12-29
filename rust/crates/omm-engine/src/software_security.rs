@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use omm_domain::{
     BinaryArchitecture, CodeSignStatus, DomainError, InstallSource, NotarizationStatus,
-    SoftwareItem,
+    SoftwareItem, normalize_reconcile_path,
 };
 use omm_scanner::SoftwareSignatureMetadata;
 use serde::{Deserialize, Serialize};
@@ -19,24 +19,11 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::OhMyMacEngine;
-use crate::cancellation::CancellationSignal;
+use crate::cancellation::{CancellationGuard, CancellationSignal};
 
 const SECURITY_INSPECT_CONCURRENCY: usize = 6; // 异步应用签名校验的最大并发任务数
 const SNAPSHOT_KEY_SECURITY_FINGERPRINTS: &str = "software_security_fingerprints"; // 应用签名防篡改指纹持久化快照键名
 static SECURITY_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 异步签名采集任务递增编号计数器
-
-/// 在作用域退出或异步任务被提前丢弃时自动注销取消信号的 RAII 守卫。
-struct CancellationGuard<'a> {
-    engine: &'a OhMyMacEngine,
-    operation_id: String,
-}
-
-impl Drop for CancellationGuard<'_> {
-    /// 注销取消表中的当前安全采集任务记录以防取消令牌泄漏。
-    fn drop(&mut self) {
-        self.engine.cleanup_cancellation(&self.operation_id);
-    }
-}
 
 /// 记录单个文件或目录用于检测内容与元数据篡改的纳秒级时间戳和尺寸。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,11 +134,8 @@ impl OhMyMacEngine {
         Fut: Future<Output = SoftwareSignatureMetadata> + Send,
     {
         let op_id = operation_id.unwrap_or_else(next_security_operation_id);
-        let cancel_signal = self.register_cancellation(&op_id);
-        let _cancel_guard = CancellationGuard {
-            engine: self,
-            operation_id: op_id,
-        };
+        let cancel_guard = CancellationGuard::register(self, op_id);
+        let cancel_signal = cancel_guard.signal();
 
         let (start_generation, current) = self.load_or_seed_software_items_with_generation();
         if current.is_empty() {
@@ -169,9 +153,46 @@ impl OhMyMacEngine {
         }
 
         let collected =
-            run_bounded_security_inspection_with(targets, &cancel_signal, Arc::new(inspector))
+            run_bounded_security_inspection_with(targets, cancel_signal, Arc::new(inspector))
                 .await?;
-        self.commit_security_metadata(start_generation, current, collected, &cancel_signal)
+        self.commit_security_metadata(start_generation, current, collected, cancel_signal)
+    }
+
+    /// 在应用瘦身或重签后清除应用安全指纹快照并失效对应缓存软件条目的签名与体积元数据。
+    pub(crate) fn invalidate_software_security_for_bundle(&self, bundle_path: &str) {
+        let _ = self
+            .persistent_store
+            .delete_scan_snapshot(SNAPSHOT_KEY_SECURITY_FINGERPRINTS);
+        let normalized_target = normalize_reconcile_path(bundle_path);
+        if normalized_target.is_empty() {
+            return;
+        }
+        let _guard = self
+            .inventory_write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut items = self.storage.list_all();
+        let mut changed = false;
+        for item in &mut items {
+            let install_norm = normalize_reconcile_path(&item.install_path);
+            let resolved_norm = item
+                .resolved_path
+                .as_deref()
+                .map(normalize_reconcile_path)
+                .unwrap_or_default();
+            if install_norm == normalized_target || resolved_norm == normalized_target {
+                item.code_sign_status = CodeSignStatus::Unknown;
+                item.signing_team_id = None;
+                item.notarization_status = NotarizationStatus::Unknown;
+                item.disk_bytes = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.inventory_generation.fetch_add(1, Ordering::SeqCst);
+            self.storage.replace_all(items.clone());
+            self.persist_software_snapshot(&items);
+        }
     }
 
     /// 刷新软件清单时仅当实时应用包防篡改指纹完全匹配才复用已缓存的签名与公证结果。

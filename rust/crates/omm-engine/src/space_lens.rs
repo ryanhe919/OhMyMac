@@ -1,37 +1,19 @@
 //! 编排空间透镜目录树会话扫描、取消守卫、单层懒加载查询、路径剪枝与活动历史落盘。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{
     ActivityModule, ActivityStatus, DomainError, NewActivityEvent, ScanProgressEvent,
     SpaceLensLevelView, SpaceLensSessionSummary,
 };
 use omm_space::{SpaceLensScanOptions, SpaceLensService};
-use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
+use crate::cancellation::CancellationGuard;
 use crate::smart_care_prune::now_epoch_secs;
 
 static SPACE_LENS_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 空间透镜会话与操作编号单调递增计数器
-
-/// 在作用域退出或异步 Future 被提前丢弃时自动置位取消标志并清理取消表的 RAII 守卫。
-struct SpaceLensCancellationGuard<'a> {
-    engine: &'a OhMyMacEngine,
-    operation_id: String,
-    cancel_flag: Arc<AtomicBool>,
-    bridge_task: JoinHandle<()>,
-}
-
-impl Drop for SpaceLensCancellationGuard<'_> {
-    /// 立即通知阻塞遍历线程中止、终止异步桥接任务并注销引擎取消表记录。
-    fn drop(&mut self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-        self.bridge_task.abort();
-        self.engine.cleanup_cancellation(&self.operation_id);
-    }
-}
 
 impl OhMyMacEngine {
     /// 异步执行空间透镜并行目录树扫描、缓存最新会话索引并返回统计摘要。
@@ -49,26 +31,13 @@ impl OhMyMacEngine {
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(|| session_id.clone());
 
-        let cancel_signal = self.register_cancellation(&op_id);
-        let cancel_flag = Arc::new(AtomicBool::new(cancel_signal.is_cancelled()));
-        let watcher_signal = Arc::clone(&cancel_signal);
-        let watcher_flag = Arc::clone(&cancel_flag);
-        let bridge_task = tokio::spawn(async move {
-            watcher_signal.cancelled().await;
-            watcher_flag.store(true, Ordering::SeqCst);
-        });
-        let _guard = SpaceLensCancellationGuard {
-            engine: self,
-            operation_id: op_id,
-            cancel_flag: Arc::clone(&cancel_flag),
-            bridge_task,
-        };
+        let guard = CancellationGuard::register_with_flag(self, op_id);
 
         let index = SpaceLensService::scan_directory_async(
             SpaceLensScanOptions {
                 root_path,
                 session_id,
-                cancel_flag,
+                cancel_flag: guard.flag(),
             },
             on_progress,
         )
@@ -81,6 +50,15 @@ impl OhMyMacEngine {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *session_guard = Some(index);
         Ok(summary)
+    }
+
+    /// 返回当前活跃空间透镜会话的最新统计摘要副本，无活跃会话时返回空值。
+    pub fn space_lens_session_summary(&self) -> Option<SpaceLensSessionSummary> {
+        let session_guard = self
+            .space_lens_session
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        session_guard.as_ref().map(|index| index.summary().clone())
     }
 
     /// 按会话标识与目标目录路径懒加载单层 Top-N 节点及面包屑视图。
@@ -139,6 +117,10 @@ impl OhMyMacEngine {
                 failed_count,
                 outcome.pruned_bytes,
             );
+        }
+        if !removed_paths.is_empty() {
+            let _ =
+                self.reconcile_removed_paths_without_space_lens(Vec::new(), removed_paths, false);
         }
         Ok(outcome.summary)
     }

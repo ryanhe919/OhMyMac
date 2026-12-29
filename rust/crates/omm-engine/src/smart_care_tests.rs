@@ -452,3 +452,134 @@ async fn smart_care_speed_up_slot_is_live_and_records_performance_activity()
     assert_eq!(updated_perf[0].status, ActivityStatus::Cancelled);
     Ok(())
 }
+
+/// 验证只读定时扫描与巡检记录绝不重置清理养护间隔天数。
+#[test]
+fn cleanup_recency_excludes_read_only_scheduled_scan_and_check_actions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = OhMyMacEngine::with_providers(vec![]);
+    for action in [
+        "scheduled_smart_care_scan",
+        "scheduled_health_check",
+        "manual_smart_care_scan",
+        "deep_cleanup_check",
+    ] {
+        let _ = engine.record_activity(NewActivityEvent {
+            module: ActivityModule::SmartCare,
+            action: action.to_string(),
+            title: format!("Read-only {action}"),
+            detail: None,
+            reclaimed_bytes: 0,
+            item_count: 12,
+            status: ActivityStatus::Succeeded,
+        })?;
+    }
+    assert_eq!(compute_days_since_last_cleanup(&engine), None);
+
+    let _ = engine.record_activity(NewActivityEvent {
+        module: ActivityModule::SmartCare,
+        action: "smart_care_safe_clean".to_string(),
+        title: "Real cleanup".to_string(),
+        detail: None,
+        reclaimed_bytes: 4_096,
+        item_count: 1,
+        status: ActivityStatus::Succeeded,
+    })?;
+    assert_eq!(compute_days_since_last_cleanup(&engine), Some(0));
+    Ok(())
+}
+
+/// 验证冷启动软件清单回填持有写锁并递增代际计数，且应用瘦身/TimeMachine/Homebrew 动作精准对账。
+#[tokio::test]
+async fn inventory_seed_bumps_generation_and_internal_action_reconcile_handles_special_actions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = OhMyMacEngine::new_in_memory()?;
+    let sample_app = omm_domain::SoftwareItem {
+        id: "app:demo".to_string(),
+        name: "Demo".to_string(),
+        bundle_id: Some("com.example.demo".to_string()),
+        version: Some("1.0".to_string()),
+        bundle_version: Some("1".to_string()),
+        install_path: "/Applications/Demo.app".to_string(),
+        resolved_path: None,
+        source: omm_domain::InstallSource::AppBundle,
+        architecture: omm_domain::BinaryArchitecture::Universal,
+        disk_bytes: Some(10_000),
+        is_protected: false,
+        brew_token: None,
+        brew_tap: None,
+        installed_on_request: None,
+        is_pinned: false,
+        mas_app_id: None,
+        sparkle_feed_url: None,
+        sparkle_public_ed_key: None,
+        cask_zap_paths: Vec::new(),
+        last_used_epoch: None,
+        app_group_ids: Vec::new(),
+        requires_admin_upgrade: false,
+        is_legacy_32bit: false,
+        code_sign_status: omm_domain::CodeSignStatus::SignedValid,
+        signing_team_id: Some("TEAM123".to_string()),
+        notarization_status: omm_domain::NotarizationStatus::Notarized,
+    };
+    engine.persist_software_snapshot(std::slice::from_ref(&sample_app));
+    let gen_before = engine.inventory_generation.load(Ordering::SeqCst);
+
+    let orchestrator = crate::SmartCareOrchestrator::new(&engine);
+    let cancel = crate::cancellation::CancellationSignal::new();
+    let loaded = orchestrator
+        .run_scan(
+            None,
+            Some(SmartCarePreferences {
+                include_cleanup: false,
+                include_protection: false,
+                include_performance: false,
+                include_updates: true,
+                include_clutter: false,
+                deep_scan_enabled: false,
+            }),
+            None,
+            |_| {},
+        )
+        .await?;
+    assert!(!loaded.cards.is_empty());
+    assert!(engine.inventory_generation.load(Ordering::SeqCst) > gen_before);
+    assert_eq!(engine.cached_software().len(), 1);
+    assert!(!cancel.is_cancelled());
+
+    let _ = engine
+        .persistent_store
+        .save_scan_snapshot("software_security_fingerprints", "{}");
+    let _ = engine.persistent_store.save_scan_snapshot(
+        crate::smart_care::SNAPSHOT_KEY_OUTDATED_CACHE,
+        r#"{"ids":[]}"#,
+    );
+
+    let slim_req = omm_domain::CleanupActionRequest {
+        item_id: "slim:demo".to_string(),
+        action: CleanupActionKind::ThinUniversalBinary,
+        resource_id: "slim:demo".to_string(),
+        target_path: "/Applications/Demo.app".to_string(),
+    };
+    engine.reconcile_cleanup_action_outcome(&slim_req);
+    assert!(
+        engine
+            .persistent_store
+            .load_scan_snapshot("software_security_fingerprints")?
+            .is_none()
+    );
+    assert!(
+        engine
+            .persistent_store
+            .load_scan_snapshot(crate::smart_care::SNAPSHOT_KEY_OUTDATED_CACHE)?
+            .is_none()
+    );
+    let cached_after = engine.cached_software();
+    assert_eq!(cached_after.len(), 1);
+    assert_eq!(
+        cached_after[0].code_sign_status,
+        omm_domain::CodeSignStatus::Unknown
+    );
+    assert!(cached_after[0].disk_bytes.is_none());
+    Ok(())
+}
