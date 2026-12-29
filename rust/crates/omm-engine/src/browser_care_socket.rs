@@ -380,7 +380,20 @@ fn is_valid_instance_id(raw: &str) -> bool {
 mod tests {
     use super::*;
     use crate::browser_care_store::ensure_secure_bridge_dir;
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
+
+    /// 等待同进程并行测试的 fork+exec 子进程释放临时继承的 FD_CLOEXEC 监听句柄后再断言死套接字状态。
+    fn wait_for_socket_dead(path: &Path, timeout: Duration) -> SocketLiveness {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let state = probe_unix_socket_liveness(path);
+            if state == SocketLiveness::Dead || Instant::now() >= deadline {
+                return state;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     /// 验证多配置文件并发声明套接字时绝不覆盖活跃主槽位，而死套接字会被自动探测并安全替换。
     #[test]
@@ -424,7 +437,7 @@ mod tests {
         drop(first);
         assert!(first_path.exists());
         assert_eq!(
-            probe_unix_socket_liveness(&first_path),
+            wait_for_socket_dead(&first_path, Duration::from_secs(1)),
             SocketLiveness::Dead
         );
 
