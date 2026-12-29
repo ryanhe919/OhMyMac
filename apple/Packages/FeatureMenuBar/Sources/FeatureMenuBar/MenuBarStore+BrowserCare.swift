@@ -6,7 +6,7 @@ import OhMyMacCore
 extension MenuBarStore {
   /// 首次打开 Memory 详情页或收到离线变更脏标记时懒加载浏览器管家实时标签负载摘要。
   public func loadBrowserCareIfNeeded() async {
-    guard (!hasLoadedBrowserCare || browserCareNeedsRefresh), !isLoadingBrowserCare else { return }
+    guard !hasLoadedBrowserCare || browserCareNeedsRefresh, !isLoadingBrowserCare else { return }
     await loadBrowserCareNow()
   }
 

@@ -97,7 +97,7 @@ struct CloudEmailWave2RegressionTests {
   }
 
   /// 验证本地云盘驱逐先等待 reconcileEvictedCloudPaths 完成再发布 cloudFilesEvicted 与 activityRecorded 事件。
-  @Test("Eviction awaits Rust reconcileEvictedCloudPaths before publishing cloudFilesEvicted and activityRecorded")
+  @Test("Eviction awaits Rust reconcile before publishing cloudFilesEvicted and activityRecorded")
   func evictionReconcilesBeforePublishingBusEvent() async throws {
     let sandbox = try Self.makeIsolatedSandbox()
     defer { try? FileManager.default.removeItem(at: sandbox.root) }
@@ -163,7 +163,7 @@ struct CloudEmailWave2RegressionTests {
   }
 
   /// 验证零成功驱逐混含已消失与受阻条目时从确认弹窗剪枝已消失行、展示受阻原因并发布活动记录事件。
-  @Test("Zero-evicted mixed missing and blocked result prunes missing rows from open confirmation sheet")
+  @Test("Mixed missing and blocked eviction prunes missing rows from confirmation sheet")
   func evictionMixedMissingAndBlockedPrunesConfirmationSheet() async throws {
     let blockedItem = CloudStorageItem(
       id: "ev-blocked",
@@ -215,7 +215,9 @@ struct CloudEmailWave2RegressionTests {
     let mixedReport = CloudEvictReport(
       outcomes: [
         CloudEvictItemOutcome(path: goneItem.path, succeeded: false, blockedReason: .missingFile),
-        CloudEvictItemOutcome(path: blockedItem.path, succeeded: false, blockedReason: .notUploaded),
+        CloudEvictItemOutcome(
+          path: blockedItem.path, succeeded: false, blockedReason: .notUploaded
+        ),
       ],
       evictedCount: 0,
       blockedCount: 1,
@@ -232,7 +234,7 @@ struct CloudEmailWave2RegressionTests {
   }
 
   /// 验证本地云盘更新支持 `/private/var` 路径标准化、扫描期排队外部删除并响应远端云盘同步事件。
-  @Test("Local cloud normalizes /private/var paths, queues filesRemoved during scan, and handles remoteCloudChanged")
+  @Test("Local cloud normalizes paths, queues filesRemoved in scan, and handles remote sync")
   func pathNormalizationScanQueueAndRemoteCloudSync() async {
     let mount = "/private/var/tmp/CloudStorage/GoogleDrive-work/"
     let filePath = "/private/var/tmp/CloudStorage/GoogleDrive-work/My Drive/Deck.zip"
@@ -314,7 +316,7 @@ struct CloudEmailWave2RegressionTests {
   }
 
   /// 验证 RemoteCloudStore 与 MailCleanupStore 接入共享总线并广播活动/云端变更，且账号解绑清空关联 AI 复核结论。
-  @Test("RemoteCloudStore and MailCleanupStore broadcast bus events and clear AI verdicts on disconnect")
+  @Test("RemoteCloud and MailCleanup broadcast bus events and clear AI verdicts on disconnect")
   func remoteAndMailBusWiringAndDisconnectAICleanup() async throws {
     let baseEngine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let bus = WorkspaceMutationBus()

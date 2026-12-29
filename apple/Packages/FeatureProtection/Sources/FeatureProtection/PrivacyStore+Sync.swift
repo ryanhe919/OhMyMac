@@ -4,7 +4,7 @@ import Foundation
 import OhMyMacCore
 
 extension PrivacyStore {
-  private static let physicallyRemovedCategories: Set<PrivacyCategory> = [  // 清理后会在磁盘物理移除或清空目录的隐私类别集合
+  private static let physicallyRemovedCategories: Set<PrivacyCategory> = [  // 物理删除的隐私类别集合
     .browserCache,
     .browserSession,
     .systemRecentItems,
@@ -187,9 +187,9 @@ extension PrivacyStore {
 
   /// 判断被终止进程的 Bundle ID 或进程名是否对应隐私清理监控的主流浏览器。
   static func matchesSupportedBrowser(bundleID: String?, processName: String) -> Bool {
-    if let normalizedBundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-      !normalizedBundle.isEmpty,
-      browserBundleIdentifiers.contains(normalizedBundle)
+    if let trimmedBundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !trimmedBundle.isEmpty,
+      browserBundleIdentifiers.contains(trimmedBundle.lowercased())
     {
       return true
     }

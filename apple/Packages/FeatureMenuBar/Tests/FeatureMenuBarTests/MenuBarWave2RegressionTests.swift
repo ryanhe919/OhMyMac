@@ -34,7 +34,7 @@ struct MenuBarWave2RegressionTests {
   }
 
   /// 验证移入废纸篓事件立即清除 16 秒归零覆盖，且部分清空废纸篓仅广播成功卷路径并先完成对账。
-  @Test("movedToTrash clears empty override and partial trash empty broadcasts only succeeded volumes")
+  @Test("movedToTrash clears override and partial empty broadcasts only succeeded volumes")
   func trashOverrideResetAndPartialSucceededVolumeBroadcast() async {
     let engine = MenuBarWave2Engine()
     let staleSnapshot = MockOhMyMacEngine.makeSampleSystemMetricsSnapshot(mode: .activePopover)
@@ -326,7 +326,7 @@ struct MenuBarWave2RegressionTests {
   }
 
   /// 验证 BrowserCare 部分成功广播双事件并刷新指标与进程、面板关闭期脏刷新、trashEmptied 去重采样及真实威胁库状态。
-  @Test("BrowserCare partial broadcasts & dirty refresh, trashEmptied metrics dedup, and real malware status")
+  @Test("BrowserCare partial broadcasts, trashEmptied metrics dedup, and real malware status")
   func browserCareTrashDedupAndRealMalwareStatus() async {
     let engine = MenuBarWave2Engine()
     let bus = WorkspaceMutationBus()
@@ -398,7 +398,7 @@ struct MenuBarWave2RegressionTests {
   }
 
   /// 验证残留 AI 支持排除 appBinary 并通过 menuBar.leftovers 子作用域与软件工作区隔离。
-  @Test("Leftover AI support excludes appBinary and isolates verdicts under menuBar.leftovers scopeKey")
+  @Test("Leftover AI excludes appBinary and isolates verdicts under menuBar.leftovers scope")
   func leftoverAppBinaryGuardAndScopeKeyIsolation() async {
     let appBinary = AssociatedArtifact(
       id: "art-binary",

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use omm_domain::{
@@ -10,39 +10,15 @@ use omm_domain::{
     PrivacyCleanOutcome, PrivacyCleanReport, PrivacyFinding, PrivacyScanReport,
 };
 use omm_protection::PrivacyScanConfig;
-use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
+use crate::cancellation::CancellationGuard;
 use crate::smart_care_prune::now_epoch_secs;
 
 static PRIVACY_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 隐私扫描与清理操作编号单调递增计数器
 type PrivacyGenEntry = (Weak<tokio::sync::Mutex<()>>, Arc<AtomicU64>);
 static PRIVACY_CACHE_GENERATIONS: OnceLock<Mutex<HashMap<usize, PrivacyGenEntry>>> =
     OnceLock::new(); // 按引擎实例隔离的隐私扫描缓存代际计数器映射表
-
-/// 在作用域退出或异步任务被取消丢弃时自动置位取消标志并清理登记表的 RAII 守卫。
-struct PrivacyCancellationGuard<'a> {
-    engine: &'a OhMyMacEngine,
-    operation_id: String,
-    cancel_flag: Arc<AtomicBool>,
-    bridge_task: JoinHandle<()>,
-}
-
-impl Drop for PrivacyCancellationGuard<'_> {
-    /// 立即通知阻塞工作线程退出、中止桥接任务并移除取消表记录。
-    fn drop(&mut self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-        self.bridge_task.abort();
-        self.engine.cleanup_cancellation(&self.operation_id);
-    }
-}
-
-/// 封装隐私任务取消令牌与自动回收 RAII 守卫的生命周期绑定。
-struct PrivacyCancelBinding<'a> {
-    cancel_flag: Arc<AtomicBool>,
-    cancel_signal: Arc<crate::cancellation::CancellationSignal>,
-    _guard: PrivacyCancellationGuard<'a>,
-}
 
 impl OhMyMacEngine {
     /// 异步扫描浏览器隐私痕迹、系统最近记录与 Wi-Fi 历史，并缓存本次发现快照。
@@ -66,9 +42,9 @@ impl OhMyMacEngine {
         let gen_counter = self.privacy_scan_generation_counter();
         let scan_gen = gen_counter.load(Ordering::SeqCst);
         let whitelist = self.persistent_store.list_cookie_whitelist()?;
-        let binding = self.bind_privacy_cancellation(op_id);
-        let flag = Arc::clone(&binding.cancel_flag);
-        let cancel_signal = Arc::clone(&binding.cancel_signal);
+        let cancel_guard = CancellationGuard::register_with_flag(self, op_id);
+        let flag = cancel_guard.flag();
+        let cancel_signal = cancel_guard.signal();
 
         let mut handle = tokio::task::spawn_blocking(move || match config_override {
             Some(cfg) => omm_protection::scan_privacy_traces(&cfg, &whitelist, &flag),
@@ -77,7 +53,7 @@ impl OhMyMacEngine {
         let report = tokio::select! {
             result = &mut handle => flatten_privacy_join(result)?,
             _ = cancel_signal.cancelled() => {
-                binding.cancel_flag.store(true, Ordering::SeqCst);
+                cancel_guard.mark_cancelled();
                 let _ = handle.await;
                 self.invalidate_privacy_scan_cache();
                 return Err(DomainError::ProviderFailure {
@@ -130,9 +106,9 @@ impl OhMyMacEngine {
             .ok()
             .and_then(|guard| guard.as_ref().map(|r| r.findings.clone()));
 
-        let binding = self.bind_privacy_cancellation(op_id);
-        let flag = Arc::clone(&binding.cancel_flag);
-        let cancel_signal = Arc::clone(&binding.cancel_signal);
+        let cancel_guard = CancellationGuard::register_with_flag(self, op_id);
+        let flag = cancel_guard.flag();
+        let cancel_signal = cancel_guard.signal();
 
         let mut handle = tokio::task::spawn_blocking(move || {
             let findings = match cached_findings {
@@ -174,7 +150,7 @@ impl OhMyMacEngine {
         let outcome = tokio::select! {
             result = &mut handle => flatten_privacy_join(result),
             _ = cancel_signal.cancelled() => {
-                binding.cancel_flag.store(true, Ordering::SeqCst);
+                cancel_guard.mark_cancelled();
                 match handle.await {
                     Ok(Ok(completed)) => Ok(completed),
                     Ok(Err(err)) => Err(err),
@@ -253,29 +229,6 @@ impl OhMyMacEngine {
         let counter = Arc::new(AtomicU64::new(0));
         guard.insert(key, (weak_self, Arc::clone(&counter)));
         counter
-    }
-
-    /// 为单次隐私任务注册取消信号、启动桥接任务并返回自动清理 RAII 绑定。
-    fn bind_privacy_cancellation(&self, operation_id: String) -> PrivacyCancelBinding<'_> {
-        let cancel_signal = self.register_cancellation(&operation_id);
-        let cancel_flag = Arc::new(AtomicBool::new(cancel_signal.is_cancelled()));
-        let watcher_signal = Arc::clone(&cancel_signal);
-        let watcher_flag = Arc::clone(&cancel_flag);
-        let bridge_task = tokio::spawn(async move {
-            watcher_signal.cancelled().await;
-            watcher_flag.store(true, Ordering::SeqCst);
-        });
-        let guard = PrivacyCancellationGuard {
-            engine: self,
-            operation_id,
-            cancel_flag: Arc::clone(&cancel_flag),
-            bridge_task,
-        };
-        PrivacyCancelBinding {
-            cancel_flag,
-            cancel_signal,
-            _guard: guard,
-        }
     }
 
     /// 将真实隐私痕迹清理结果以准确终态持久化写入 SQLite 活动历史表。

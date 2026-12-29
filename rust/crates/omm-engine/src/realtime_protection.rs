@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use omm_domain::{
     ActivityStatus, DomainError, HealthAlertKind, IncrementalScanReport, IncrementalScanRequest,
@@ -16,9 +16,9 @@ use omm_protection::{
 };
 use omm_storage::MAX_REALTIME_ALERTS;
 use serde::{Deserialize, Serialize};
-use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
+use crate::cancellation::CancellationGuard;
 use crate::malware::{QuarantineFileRequest, flatten_malware_join};
 use crate::smart_care_protect::count_unified_malware_threats;
 use crate::smart_care_prune::now_epoch_secs;
@@ -49,23 +49,6 @@ impl RealtimeMonitorSession {
     pub(crate) fn clear_emitted_alert_for_target(&self, file_path: &str, sha256_hex: &str) {
         self.handle
             .clear_emitted_alert_for_target(file_path, sha256_hex);
-    }
-}
-
-/// 在增量扫描退出或被提前丢弃时自动置位取消标志并清理登记表的 RAII 守卫。
-struct IncrementalCancellationGuard<'a> {
-    engine: &'a OhMyMacEngine,
-    operation_id: String,
-    cancel_flag: Arc<AtomicBool>,
-    bridge_task: JoinHandle<()>,
-}
-
-impl Drop for IncrementalCancellationGuard<'_> {
-    /// 通知阻塞增量扫描线程退出、中止取消桥接协程并注销操作编号。
-    fn drop(&mut self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-        self.bridge_task.abort();
-        self.engine.cleanup_cancellation(&self.operation_id);
     }
 }
 
@@ -401,22 +384,9 @@ impl OhMyMacEngine {
         let whitelist = self.persistent_store.list_malware_whitelist()?;
         let existing_cache = self.persistent_store.load_incremental_cache()?;
 
-        let cancel_signal = self.register_cancellation(&op_id);
-        let cancel_flag = Arc::new(AtomicBool::new(cancel_signal.is_cancelled()));
-        let watcher_signal = Arc::clone(&cancel_signal);
-        let watcher_flag = Arc::clone(&cancel_flag);
-        let bridge_task = tokio::spawn(async move {
-            watcher_signal.cancelled().await;
-            watcher_flag.store(true, Ordering::SeqCst);
-        });
-        let _guard = IncrementalCancellationGuard {
-            engine: self,
-            operation_id: op_id,
-            cancel_flag: Arc::clone(&cancel_flag),
-            bridge_task,
-        };
-
-        let flag = Arc::clone(&cancel_flag);
+        let cancel_guard = CancellationGuard::register_with_flag(self, op_id);
+        let cancel_signal = cancel_guard.signal();
+        let flag = cancel_guard.flag();
         let input = IncrementalScanInput {
             config,
             request,
@@ -430,7 +400,7 @@ impl OhMyMacEngine {
         let mut output = tokio::select! {
             res = &mut handle => flatten_malware_join(res)?,
             _ = cancel_signal.cancelled() => {
-                cancel_flag.store(true, Ordering::SeqCst);
+                cancel_guard.mark_cancelled();
                 let _ = handle.await;
                 return Err(DomainError::ProviderFailure {
                     provider: "protection".to_string(),

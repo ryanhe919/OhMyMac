@@ -131,7 +131,9 @@ final class MalwareRegressionEngine: OhMyMacEngineProtocol, @unchecked Sendable 
     onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
   ) async throws -> Bool { true }
   /// 委托基础引擎取消操作。
-  func cancelOperation(operationID: String) -> Bool { base.cancelOperation(operationID: operationID) }
+  func cancelOperation(operationID: String) -> Bool {
+    base.cancelOperation(operationID: operationID)
+  }
   /// 委托基础引擎查询恶意软件状态总览。
   func malwareStatus() throws -> MalwareStatusOverview { try base.malwareStatus() }
   /// 委托基础引擎读取最近扫描报告。

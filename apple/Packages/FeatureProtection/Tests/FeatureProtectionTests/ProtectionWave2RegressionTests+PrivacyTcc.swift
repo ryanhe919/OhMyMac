@@ -92,7 +92,9 @@ private final class PrivacyTccRegressionEngine: OhMyMacEngineProtocol, @unchecke
     onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
   ) async throws -> Bool { true }
   /// 委托基础引擎取消操作。
-  func cancelOperation(operationID: String) -> Bool { base.cancelOperation(operationID: operationID) }
+  func cancelOperation(operationID: String) -> Bool {
+    base.cancelOperation(operationID: operationID)
+  }
   /// 委托基础引擎记录活动历史。
   func recordActivity(_ event: NewActivityEvent) throws -> ActivityEvent {
     try base.recordActivity(event)
@@ -240,7 +242,8 @@ struct PrivacyAndTccWave2RegressionTests {
 
     let expectedRemoved = WorkspacePathMatcher.normalize(removedCachePath)
     #expect(engine.recordedReconciledPaths.count == 1)
-    #expect(WorkspacePathMatcher.normalizeSet(engine.recordedReconciledPaths[0]) == [expectedRemoved])
+    let reconciledPaths = WorkspacePathMatcher.normalizeSet(engine.recordedReconciledPaths[0])
+    #expect(reconciledPaths == [expectedRemoved])
     #expect(
       recorder.snapshot.contains(
         .filesRemoved(
@@ -381,7 +384,7 @@ struct PrivacyAndTccWave2RegressionTests {
   }
 
   /// 验证 ProtectionStore 刷新重置脏标记、响应 `.app` 文件删除并在单条 TCC 撤销失败或抛错时广播 activityRecorded。
-  @Test("ProtectionStore handles .app filesRemoved, resets needsTccRefresh, and emits failed activity")
+  @Test("ProtectionStore handles .app removal, resets needsTccRefresh, emits failed activity")
   func protectionStoreTccSyncAndFailedRevocationActivity() async throws {
     let engine = PrivacyTccRegressionEngine()
     let bus = WorkspaceMutationBus()

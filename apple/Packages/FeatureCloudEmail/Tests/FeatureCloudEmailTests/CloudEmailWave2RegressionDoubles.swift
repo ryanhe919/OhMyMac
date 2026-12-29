@@ -163,7 +163,9 @@ final class CloudRegressionEngine: OhMyMacEngineProtocol, @unchecked Sendable {
     onSudoPrompt: (@Sendable (SudoPromptRequest) -> String?)?
   ) async throws -> Bool { true }
   /// 委托基础引擎取消操作。
-  func cancelOperation(operationID: String) -> Bool { base.cancelOperation(operationID: operationID) }
+  func cancelOperation(operationID: String) -> Bool {
+    base.cancelOperation(operationID: operationID)
+  }
   /// 委托基础引擎记录操作历史。
   func recordActivity(_ event: NewActivityEvent) throws -> ActivityEvent {
     try base.recordActivity(event)
@@ -253,7 +255,10 @@ struct AlwaysSafeCloudAIService: AIReviewServicing, Sendable {
   }
 
   /// 返回默认预置模型列表。
-  func fetchModels(for provider: AIProviderKind, config: AIProviderConfig) async throws -> [String] {
+  func fetchModels(
+    for provider: AIProviderKind,
+    config: AIProviderConfig
+  ) async throws -> [String] {
     [provider.defaultModelID]
   }
 
