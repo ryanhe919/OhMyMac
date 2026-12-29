@@ -1,9 +1,9 @@
-// 提供主线程可观测的全局 AI 复核状态协调器，统一管理凭证状态、模型发现、批次结论与会话历史。
+// 提供主线程可观测的全局 AI 复核状态协调器，统一管理凭证状态、模型发现、作用域隔离结论与会话历史。
 
 import Foundation
 import Observation
 
-/// 跨全应用共享的主线程可观测 AI 复核协调器，协调配置、认证状态、结果缓存与历史会话。
+/// 跨全应用共享的主线程可观测 AI 复核协调器，协调配置、认证状态、作用域隔离结果缓存与历史会话。
 @Observable
 @MainActor
 public final class AIReviewCoordinator {
@@ -22,10 +22,18 @@ public final class AIReviewCoordinator {
   public private(set) var isSigningInCodex = false
   public private(set) var authErrorMessage: String?
   public private(set) var activeReviewDomains: Set<AIReviewDomain> = []
-  public private(set) var verdictsByKey: [String: AIReviewVerdict] = [:]
-  public private(set) var domainBatchSummaries: [AIReviewDomain: String] = [:]
-  public private(set) var domainErrors: [AIReviewDomain: String] = [:]
-  public private(set) var recentSessions: [AIReviewSessionRecord] = []
+  public private(set) var activeReviewCountsByScope: [String: Int] = [:]
+  public internal(set) var verdictsByKey: [String: AIReviewVerdict] = [:]
+  public internal(set) var domainBatchSummaries: [AIReviewDomain: String] = [:]
+  public internal(set) var scopedBatchSummaries: [String: String] = [:]
+  public internal(set) var domainErrors: [AIReviewDomain: String] = [:]
+  public internal(set) var scopedErrors: [String: String] = [:]
+  public internal(set) var recentSessions: [AIReviewSessionRecord] = []
+
+  let mutationBus: WorkspaceMutationBus
+  var verdictPathsByKey: [String: String] = [:]
+  var invalidationGenerationByScope: [String: UInt64] = [:]
+  var globalInvalidationGeneration: UInt64 = 0
 
   private let configStore: any AIProviderConfigStoring
   private let credentialStore: any AICredentialStoring
@@ -33,19 +41,21 @@ public final class AIReviewCoordinator {
   private let service: any AIReviewServicing
   private let nowProvider: @Sendable () -> Int64
 
-  /// 使用可注入的配置存储、凭证存储、Codex OAuth 客户端与复核服务初始化协调器。
+  /// 使用可注入的配置存储、凭证存储、Codex OAuth 客户端、复核服务与跨模块变更总线初始化协调器。
   public init(
     configStore: any AIProviderConfigStoring,
     credentialStore: any AICredentialStoring,
     codexOAuthClient: OpenAICodexOAuthClient,
     service: any AIReviewServicing,
-    nowProvider: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
+    nowProvider: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
+    mutationBus: WorkspaceMutationBus = .shared
   ) {
     self.configStore = configStore
     self.credentialStore = credentialStore
     self.codexOAuthClient = codexOAuthClient
     self.service = service
     self.nowProvider = nowProvider
+    self.mutationBus = mutationBus
     self.config = configStore.load().normalized()
     var defaultsByProvider: [AIProviderKind: [String]] = [:]
     for provider in AIProviderKind.allCases {
@@ -53,10 +63,13 @@ public final class AIReviewCoordinator {
     }
     self.availableModels = defaultsByProvider
     refreshAuthStatuses()
+    subscribeToWorkspaceMutations()
   }
 
   /// 创建连接真实 Keychain、安全 HTTPS 传输与三家官方提供商的生产级协调器实例。
-  public static func makeLive() -> AIReviewCoordinator {
+  public static func makeLive(
+    mutationBus: WorkspaceMutationBus = .shared
+  ) -> AIReviewCoordinator {
     let configStore = UserDefaultsAIProviderConfigStore()
     let credentialStore = KeychainAICredentialStore()
     let transport = RedirectBlockingAIHTTPTransport()
@@ -85,12 +98,16 @@ public final class AIReviewCoordinator {
       configStore: configStore,
       credentialStore: credentialStore,
       codexOAuthClient: codexOAuth,
-      service: liveService
+      service: liveService,
+      mutationBus: mutationBus
     )
   }
 
   /// 创建零网络、零 Keychain 的离线演示与测试用协调器实例。
-  public static func makeMock(configured: Bool = true) -> AIReviewCoordinator {
+  public static func makeMock(
+    configured: Bool = true,
+    mutationBus: WorkspaceMutationBus = .shared
+  ) -> AIReviewCoordinator {
     let configStore = InMemoryAIProviderConfigStore()
     let now = Int64(Date().timeIntervalSince1970)
     let initialKeys: [AIProviderKind: AIAPIKeyCredential] =
@@ -104,18 +121,45 @@ public final class AIReviewCoordinator {
       configStore: configStore,
       credentialStore: credentialStore,
       codexOAuthClient: codexOAuth,
-      service: mockService
+      service: mockService,
+      mutationBus: mutationBus
     )
   }
 
-  /// 构造业务域与条目 ID 的唯一缓存复合键。
-  public static func verdictKey(domain: AIReviewDomain, itemID: String) -> String {
-    "\(domain.rawValue)::\(itemID)"
+  /// 规范化业务域与可选子作用域组合键（未提供子作用域时默认回落为域原始标识）。
+  public static func resolvedScopeKey(
+    domain: AIReviewDomain,
+    scopeKey: String? = nil
+  ) -> String {
+    guard let raw = scopeKey?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return domain.rawValue
+    }
+    if raw == domain.rawValue || raw.hasPrefix("\(domain.rawValue)#") {
+      return raw
+    }
+    return "\(domain.rawValue)#\(raw)"
+  }
+
+  /// 构造业务域、可选子作用域与条目 ID 的唯一缓存复合键。
+  public static func verdictKey(
+    domain: AIReviewDomain,
+    itemID: String,
+    scopeKey: String? = nil
+  ) -> String {
+    "\(resolvedScopeKey(domain: domain, scopeKey: scopeKey))::\(itemID)"
   }
 
   /// 判断当前激活提供商是否已完成认证配置且处于可用状态。
   public var isActiveProviderConfigured: Bool {
     status(for: config.activeProvider).isReady
+  }
+
+  /// 指示当前是否存在任何可清空的复核结论、批次摘要、域错误或最近历史会话。
+  public var hasClearableReviewState: Bool {
+    !verdictsByKey.isEmpty
+      || !scopedBatchSummaries.isEmpty
+      || !scopedErrors.isEmpty
+      || !recentSessions.isEmpty
   }
 
   /// 查询指定提供商当前的认证状态（未配置/已配置/已连接/已过期）。
@@ -135,13 +179,38 @@ public final class AIReviewCoordinator {
     config.selectedModel(for: config.activeProvider)
   }
 
-  /// 以闭包形式更新非敏感配置、执行规整并持久化至配置存储。
+  /// 清除顶部认证或请求相关的内联错误提示文案。
+  public func clearAuthError() {
+    authErrorMessage = nil
+  }
+
+  /// 仅清空最近 AI 复核历史会话列表。
+  public func clearRecentSessions() {
+    recentSessions.removeAll()
+  }
+
+  /// 清空全应用所有缓存复核结论、批次摘要、域错误与最近会话历史。
+  public func clearAllReviewHistory() {
+    invalidateAllCachedVerdicts()
+    recentSessions.removeAll()
+  }
+
+  /// 以闭包形式更新非敏感配置、持久化保存，并在语言、提供商或激活模型变化时失效旧复核缓存。
   public func updateConfig(_ mutate: (inout AIProviderConfig) -> Void) {
+    let previous = config
     var draft = config
     mutate(&draft)
     let normalized = draft.normalized()
     config = normalized
     configStore.save(normalized)
+    let languageChanged = previous.responseLanguageMode != normalized.responseLanguageMode
+    let providerChanged = previous.activeProvider != normalized.activeProvider
+    let activeModelChanged =
+      previous.selectedModel(for: previous.activeProvider)
+      != normalized.selectedModel(for: normalized.activeProvider)
+    if languageChanged || providerChanged || activeModelChanged {
+      invalidateAllCachedVerdicts()
+    }
   }
 
   /// 校验并安全保存 OpenAI API 或 Google AI Studio 的 API Key 至加密凭证存储。
@@ -246,22 +315,30 @@ public final class AIReviewCoordinator {
     return result
   }
 
-  /// 对指定业务域的一批元数据条目发起 AI 复核，更新结论缓存与最近会话历史。
+  /// 对指定业务域与可选子作用域的一批元数据条目发起 AI 复核，以引用计数追踪并发加载态并缓存结论。
   @discardableResult
   public func review(
     domain: AIReviewDomain,
     items: [AIReviewItemInput],
-    contextHint: String? = nil
+    contextHint: String? = nil,
+    scopeKey: String? = nil
   ) async -> AIReviewBatchResult? {
     guard !items.isEmpty else { return nil }
+    let resolvedScope = Self.resolvedScopeKey(domain: domain, scopeKey: scopeKey)
     let activeStatus = status(for: config.activeProvider)
     if case .unconfigured = activeStatus {
-      domainErrors[domain] = AIReviewError.notConfigured(config.activeProvider).localizedDescription
+      setScopedError(
+        AIReviewError.notConfigured(config.activeProvider).localizedDescription,
+        for: domain,
+        resolvedScope: resolvedScope
+      )
       return nil
     }
-    activeReviewDomains.insert(domain)
-    domainErrors[domain] = nil
-    defer { activeReviewDomains.remove(domain) }
+    let startGlobalGen = globalInvalidationGeneration
+    let startScopeGen = invalidationGenerationByScope[resolvedScope, default: 0]
+    beginReview(resolvedScope: resolvedScope)
+    setScopedError(nil, for: domain, resolvedScope: resolvedScope)
+    defer { endReview(resolvedScope: resolvedScope) }
     do {
       let result = try await service.review(
         domain: domain,
@@ -270,23 +347,39 @@ public final class AIReviewCoordinator {
         contextHint: contextHint
       )
       refreshAuthStatuses()
-      applyBatchResult(result)
+      let stillFresh =
+        globalInvalidationGeneration == startGlobalGen
+        && invalidationGenerationByScope[resolvedScope, default: 0] == startScopeGen
+      if stillFresh {
+        applyBatchResult(result, items: items, resolvedScope: resolvedScope)
+      }
       return result
     } catch {
       refreshAuthStatuses()
-      domainErrors[domain] = AITokenRedactor.redactedError(error)
+      setScopedError(
+        AITokenRedactor.redactedError(error),
+        for: domain,
+        resolvedScope: resolvedScope
+      )
       return nil
     }
   }
 
-  /// 查询指定业务域中某一条目已缓存的 AI 复核结论。
-  public func verdict(for itemID: String, in domain: AIReviewDomain) -> AIReviewVerdict? {
-    verdictsByKey[Self.verdictKey(domain: domain, itemID: itemID)]
+  /// 查询指定业务域及可选子作用域中某一条目已缓存的 AI 复核结论。
+  public func verdict(
+    for itemID: String,
+    in domain: AIReviewDomain,
+    scopeKey: String? = nil
+  ) -> AIReviewVerdict? {
+    verdictsByKey[Self.verdictKey(domain: domain, itemID: itemID, scopeKey: scopeKey)]
   }
 
-  /// 返回指定业务域下全部已缓存的条目结论映射（键为条目原始 itemID）。
-  public func verdicts(in domain: AIReviewDomain) -> [String: AIReviewVerdict] {
-    let prefix = "\(domain.rawValue)::"
+  /// 返回指定业务域及可选子作用域下全部已缓存的条目结论映射（键为条目原始 itemID）。
+  public func verdicts(
+    in domain: AIReviewDomain,
+    scopeKey: String? = nil
+  ) -> [String: AIReviewVerdict] {
+    let prefix = "\(Self.resolvedScopeKey(domain: domain, scopeKey: scopeKey))::"
     var result: [String: AIReviewVerdict] = [:]
     for (key, value) in verdictsByKey where key.hasPrefix(prefix) {
       result[value.itemID] = value
@@ -295,10 +388,14 @@ public final class AIReviewCoordinator {
   }
 
   /// 从给定条目 ID 列表中严格筛选被 AI 以高置信度判定为 `safeToProceed` 的可勾选安全项集合。
-  public func safeItemIDs(among itemIDs: [String], in domain: AIReviewDomain) -> Set<String> {
+  public func safeItemIDs(
+    among itemIDs: [String],
+    in domain: AIReviewDomain,
+    scopeKey: String? = nil
+  ) -> Set<String> {
     var safe: Set<String> = []
     for itemID in itemIDs {
-      if let verdict = verdict(for: itemID, in: domain),
+      if let verdict = verdict(for: itemID, in: domain, scopeKey: scopeKey),
         verdict.verdict.isSafeForAutoSelection,
         verdict.confidence >= Self.minimumSafeAutoSelectionConfidence
       {
@@ -308,23 +405,37 @@ public final class AIReviewCoordinator {
     return safe
   }
 
-  /// 判断指定业务域当前是否正在执行异步 AI 复核。
-  public func isReviewing(domain: AIReviewDomain) -> Bool {
-    activeReviewDomains.contains(domain)
+  /// 判断指定业务域（或指定子作用域）当前是否正在执行异步 AI 复核。
+  public func isReviewing(domain: AIReviewDomain, scopeKey: String? = nil) -> Bool {
+    if let scopeKey, !scopeKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      let resolved = Self.resolvedScopeKey(domain: domain, scopeKey: scopeKey)
+      return activeReviewCountsByScope[resolved, default: 0] > 0
+    }
+    return activeReviewDomains.contains(domain)
   }
 
-  /// 清空指定业务域或全应用已缓存的 AI 复核结论、摘要与错误提示。
-  public func clearVerdicts(in domain: AIReviewDomain? = nil) {
+  /// 读取指定业务域及可选子作用域最近一次批次复核摘要。
+  public func batchSummary(for domain: AIReviewDomain, scopeKey: String? = nil) -> String? {
+    scopedBatchSummaries[Self.resolvedScopeKey(domain: domain, scopeKey: scopeKey)]
+  }
+
+  /// 读取指定业务域及可选子作用域最近一次脱敏复核错误文案。
+  public func domainError(for domain: AIReviewDomain, scopeKey: String? = nil) -> String? {
+    scopedErrors[Self.resolvedScopeKey(domain: domain, scopeKey: scopeKey)]
+  }
+
+  /// 清空指定业务域/子作用域或全应用已缓存的 AI 复核结论、摘要、错误与全局历史会话。
+  public func clearVerdicts(in domain: AIReviewDomain? = nil, scopeKey: String? = nil) {
     guard let domain else {
-      verdictsByKey.removeAll()
-      domainBatchSummaries.removeAll()
-      domainErrors.removeAll()
+      clearAllReviewHistory()
       return
     }
-    let prefix = "\(domain.rawValue)::"
-    verdictsByKey = verdictsByKey.filter { !$0.key.hasPrefix(prefix) }
-    domainBatchSummaries.removeValue(forKey: domain)
-    domainErrors.removeValue(forKey: domain)
+    if let scopeKey, !scopeKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      let resolved = Self.resolvedScopeKey(domain: domain, scopeKey: scopeKey)
+      invalidateScope(resolved)
+      return
+    }
+    invalidateDomain(domain)
   }
 
   /// 重新读取凭证存储并同步更新三类提供商的脱敏认证状态。
@@ -334,14 +445,33 @@ public final class AIReviewCoordinator {
     openAICodexStatus = computeCodexOAuthStatus()
   }
 
-  /// 将单次批量复核结果写入条目缓存、域摘要及有界历史会话队列。
-  private func applyBatchResult(_ result: AIReviewBatchResult) {
+  /// 将单次批量复核结果写入作用域隔离缓存、条目路径索引、域摘要及有界历史会话队列。
+  private func applyBatchResult(
+    _ result: AIReviewBatchResult,
+    items: [AIReviewItemInput],
+    resolvedScope: String
+  ) {
+    var pathByItemID: [String: String] = [:]
+    for input in items {
+      if let rawPath = input.path {
+        let normalized = WorkspacePathMatcher.normalize(rawPath)
+        if !normalized.isEmpty {
+          pathByItemID[input.id] = normalized
+        }
+      }
+    }
     var safeCount = 0
     var cautionCount = 0
     var keepCount = 0
     var suspiciousCount = 0
     for item in result.verdicts {
-      verdictsByKey[Self.verdictKey(domain: result.domain, itemID: item.itemID)] = item
+      let key = "\(resolvedScope)::\(item.itemID)"
+      verdictsByKey[key] = item
+      if let normalizedPath = pathByItemID[item.itemID] {
+        verdictPathsByKey[key] = normalizedPath
+      } else {
+        verdictPathsByKey.removeValue(forKey: key)
+      }
       switch item.verdict {
       case .safeToProceed:
         safeCount += 1
@@ -356,7 +486,7 @@ public final class AIReviewCoordinator {
       }
     }
     if let summary = result.batchSummary, !summary.isEmpty {
-      domainBatchSummaries[result.domain] = summary
+      setScopedBatchSummary(summary, for: result.domain, resolvedScope: resolvedScope)
     }
     let session = AIReviewSessionRecord(
       domain: result.domain,
@@ -374,6 +504,34 @@ public final class AIReviewCoordinator {
     if recentSessions.count > Self.maxRecentSessions {
       recentSessions = Array(recentSessions.prefix(Self.maxRecentSessions))
     }
+  }
+
+  /// 递增指定作用域的并发复核引用计数并同步派生活跃复核域集合。
+  private func beginReview(resolvedScope: String) {
+    activeReviewCountsByScope[resolvedScope, default: 0] += 1
+    syncActiveReviewDomains()
+  }
+
+  /// 递减指定作用域的并发复核引用计数并在归零时释放活跃复核域状态。
+  private func endReview(resolvedScope: String) {
+    let next = (activeReviewCountsByScope[resolvedScope] ?? 0) - 1
+    if next > 0 {
+      activeReviewCountsByScope[resolvedScope] = next
+    } else {
+      activeReviewCountsByScope.removeValue(forKey: resolvedScope)
+    }
+    syncActiveReviewDomains()
+  }
+
+  /// 根据当前非零作用域引用计数重建公开的活跃复核业务域集合。
+  private func syncActiveReviewDomains() {
+    var domains = Set<AIReviewDomain>()
+    for (scopeKey, count) in activeReviewCountsByScope where count > 0 {
+      if let domain = Self.domain(fromResolvedScope: scopeKey) {
+        domains.insert(domain)
+      }
+    }
+    activeReviewDomains = domains
   }
 
   /// 计算指定 API Key 提供商的当前认证状态（仅暴露脱敏掩码提示）。

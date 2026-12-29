@@ -261,7 +261,8 @@ extension BackgroundDaemonUnitTests {
       notificationPoster: InMemoryUserNotificationPoster(),
       hungAppDetector: detector,
       clock: { 1_798_243_000 },
-      notificationCenter: isolatedCenter
+      notificationCenter: isolatedCenter,
+      mutationBus: WorkspaceMutationBus()
     )
     await coordinator.start()
 

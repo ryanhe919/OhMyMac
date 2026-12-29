@@ -88,4 +88,79 @@ struct WorkspaceMutationSyncTests {
     bus.publish(.backgroundSmartCareScanCompleted)
     #expect(received.count == 1)
   }
+
+  /// 验证新增跨模块变更事件枚举值以及云盘安全驱逐与残留移除单一真源模型谓词。
+  @Test("New WorkspaceMutationEvent cases and canonical model eligibility predicates work cleanly")
+  @MainActor
+  func foundationContractsAndModelPredicates() {
+    let bus = WorkspaceMutationBus()
+    var events: [WorkspaceMutationEvent] = []
+    let owner = NSObject()
+    bus.subscribe(owner: owner) { events.append($0) }
+
+    let expected: [WorkspaceMutationEvent] = [
+      .ignoreRulesUpdated(
+        source: .settings,
+        scope: .cleanup,
+        addedTargets: ["/tmp/a"],
+        removedTargets: ["/tmp/b"]
+      ),
+      .volumeEjected(source: .menuBar, mountPaths: ["/Volumes/StudioSSD"]),
+      .processTerminated(
+        source: .performance,
+        pid: 4242,
+        bundleID: "com.example.demo",
+        processName: "Demo"
+      ),
+      .remoteCloudChanged(source: .cloud, provider: .googleDrive, trashedCount: 3),
+    ]
+    for event in expected {
+      bus.publish(event)
+    }
+    #expect(events == expected)
+
+    let evictableCloud = CloudStorageItem(
+      id: "c1", provider: .iCloudDrive, displayName: "a.mov", path: "/tmp/a.mov",
+      relativePath: "a.mov", logicalBytes: 100, physicalBytes: 100, isDataless: false,
+      supportsSafeEviction: true
+    )
+    let datalessCloud = CloudStorageItem(
+      id: "c2", provider: .iCloudDrive, displayName: "b.mov", path: "/tmp/b.mov",
+      relativePath: "b.mov", logicalBytes: 100, physicalBytes: 0, isDataless: true,
+      supportsSafeEviction: true
+    )
+    let nonEvictableCloud = CloudStorageItem(
+      id: "c3", provider: .googleDrive, displayName: "c.mov", path: "/tmp/c.mov",
+      relativePath: "c.mov", logicalBytes: 100, physicalBytes: 100, isDataless: false,
+      supportsSafeEviction: false
+    )
+    #expect(evictableCloud.canSafelyEvict)
+    #expect(!datalessCloud.canSafelyEvict)
+    #expect(!nonEvictableCloud.canSafelyEvict)
+
+    let normalLeftover = AssociatedArtifact(
+      id: "a1", path: "/tmp/cache", displayName: "cache", sizeBytes: 10,
+      confidence: .exact, category: .cache, reason: "exact",
+      isProtected: false, requiresAdmin: false
+    )
+    let appBinary = AssociatedArtifact(
+      id: "a2", path: "/Applications/Demo.app", displayName: "Demo.app", sizeBytes: 10,
+      confidence: .exact, category: .appBinary, reason: "binary",
+      isProtected: false, requiresAdmin: false
+    )
+    let protectedLeftover = AssociatedArtifact(
+      id: "a3", path: "/tmp/protected", displayName: "prot", sizeBytes: 10,
+      confidence: .exact, category: .preferences, reason: "prot",
+      isProtected: true, requiresAdmin: false
+    )
+    let adminLeftover = AssociatedArtifact(
+      id: "a4", path: "/Library/LaunchDaemons/x.plist", displayName: "x.plist", sizeBytes: 10,
+      confidence: .exact, category: .launchAgent, reason: "admin",
+      isProtected: false, requiresAdmin: true
+    )
+    #expect(normalLeftover.isSelectableForLeftoverRemoval)
+    #expect(!appBinary.isSelectableForLeftoverRemoval)
+    #expect(!protectedLeftover.isSelectableForLeftoverRemoval)
+    #expect(!adminLeftover.isSelectableForLeftoverRemoval)
+  }
 }

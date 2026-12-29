@@ -41,13 +41,13 @@ extension AIModelsDashboardView {
 
   var recentSessionsSection: some View {
     let visibleSessions = Array(coordinator.recentSessions.prefix(Self.maxVisibleSessions))
-    let canClear = !coordinator.verdictsByKey.isEmpty || !coordinator.recentSessions.isEmpty
+    let canClear = coordinator.hasClearableReviewState
     return VStack(alignment: .leading, spacing: 8) {
       HStack {
         MacSectionTitle(AIReviewLabels.recentSessionsTitle)
         Spacer()
         Button(AIReviewLabels.clearVerdictsButton) {
-          coordinator.clearVerdicts()
+          coordinator.clearAllReviewHistory()
         }
         .buttonStyle(MacButtonStyle(.secondary))
         .disabled(!canClear)

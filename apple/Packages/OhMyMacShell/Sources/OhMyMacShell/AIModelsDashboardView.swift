@@ -18,6 +18,7 @@ public struct AIModelsDashboardView: View {
   @State var customModelDraft = ""
   @State var inlineFeedbackMessage: String?
   @State var inlineFeedbackIsError = false
+  @FocusState var isBaseURLFieldFocused: Bool
 
   @Environment(\.macLayout) var layout
   @Environment(\.colorScheme) var colorScheme
@@ -57,15 +58,21 @@ public struct AIModelsDashboardView: View {
         .frame(maxWidth: .infinity)
       }
     }
-    .onChange(of: selectedProviderTab) { _, _ in
+    .onChange(of: selectedProviderTab) { previous, _ in
+      if previous == .openAIAPI {
+        commitBaseURLIfChanged()
+      }
       apiKeyInput = ""
       customModelDraft = ""
       inlineFeedbackMessage = nil
     }
     .onChange(of: coordinator.config.openAIAPIBaseURL) { _, latest in
-      if baseURLDraft != latest {
+      if !isBaseURLFieldFocused && baseURLDraft != latest {
         baseURLDraft = latest
       }
+    }
+    .onDisappear {
+      commitBaseURLIfChanged()
     }
   }
 
@@ -263,7 +270,7 @@ public struct AIModelsDashboardView: View {
         .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 8)
       Button(L10n.tr("ai.shell.dismissNotice")) {
-        inlineFeedbackMessage = nil
+        dismissNoticeBanner()
       }
       .buttonStyle(MacButtonStyle(.quiet))
       .font(.system(size: 11.5, weight: .medium))
@@ -291,8 +298,17 @@ public struct AIModelsDashboardView: View {
     }
   }
 
+  /// 同时清空本地内联反馈与协调器认证错误状态，确保错误横幅点击关闭后立即消失。
+  func dismissNoticeBanner() {
+    inlineFeedbackMessage = nil
+    coordinator.clearAuthError()
+  }
+
   /// 对指定提供商发起异步连通性测试并同步刷新界面提示状态。
   func runConnectionTest(for provider: AIProviderKind) {
+    if provider == .openAIAPI {
+      commitBaseURLIfChanged()
+    }
     inlineFeedbackMessage = nil
     Task {
       _ = await coordinator.testConnection(for: provider)

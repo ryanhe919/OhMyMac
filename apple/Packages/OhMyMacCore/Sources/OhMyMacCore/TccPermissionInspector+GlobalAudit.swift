@@ -80,7 +80,7 @@ extension TccPermissionInspector {
         return makeAuditEntry(from: row, metadata: metadata)
       }
 
-      return buildReport(
+      return buildReportFromDeduplicatedEntries(
         entries: entries,
         userDBRestricted: userResult.restricted,
         systemDBRestricted: sysResult.restricted,

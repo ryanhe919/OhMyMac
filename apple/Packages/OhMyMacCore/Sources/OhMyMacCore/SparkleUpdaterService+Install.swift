@@ -6,12 +6,7 @@ import Foundation
 extension SparkleUpdaterService {
   private static let developerTeamIDLength = 10  // 苹果开发者团队标识的标准字符长度
 
-  /// 记录应用包当前的代码签名状态、Apple 信任链锚定状态与开发者团队标识。
-  struct CodeSignatureInfo: Sendable {
-    let isSigned: Bool
-    let hasAppleGenericAnchor: Bool
-    let teamID: String?
-  }
+  typealias CodeSignatureInfo = CodeSignatureSummary
 
   /// 记录系统安装包文件的信任链校验状态与证书摘要。
   struct PkgSignatureInfo: Sendable {
@@ -143,32 +138,9 @@ extension SparkleUpdaterService {
     }
   }
 
-  /// 检查应用包的代码签名有效性、Apple 信任链锚定状态并提取开发者团队标识。
+  /// 复用共享代码签名校验器检查应用包签名有效性、Apple 信任链锚定、Developer ID 锚定及开发者 Team ID。
   static func inspectCodeSignature(at appURL: URL) -> CodeSignatureInfo {
-    let res = runBoundedProcess("/usr/bin/codesign", arguments: ["-dvv", appURL.path])
-    let combined = res.stderr + "\n" + res.stdout
-    guard res.exitCode == 0 else {
-      return CodeSignatureInfo(isSigned: false, hasAppleGenericAnchor: false, teamID: nil)
-    }
-    let anchorCheck = runBoundedProcess(
-      "/usr/bin/codesign",
-      arguments: ["--verify", "--strict", "-R", "anchor apple generic", appURL.path]
-    )
-    let hasAnchor = anchorCheck.exitCode == 0
-    var teamID: String?
-    for line in combined.split(whereSeparator: \.isNewline) {
-      let trimmed = line.trimmingCharacters(in: .whitespaces)
-      if trimmed.hasPrefix("TeamIdentifier=") {
-        let value = String(trimmed.dropFirst("TeamIdentifier=".count)).trimmingCharacters(
-          in: .whitespaces
-        )
-        if !value.isEmpty && value.lowercased() != "not set" {
-          teamID = value
-        }
-        break
-      }
-    }
-    return CodeSignatureInfo(isSigned: true, hasAppleGenericAnchor: hasAnchor, teamID: teamID)
+    CodeSignatureValidator.inspectCodeSignature(at: appURL)
   }
 
   /// 在固定英文区域与超时限制下校验系统安装包的受信任签名链并提取开发者团队标识。
@@ -415,21 +387,19 @@ extension SparkleUpdaterService {
     return nil
   }
 
-  /// 对照旧版本签名状态严格校验新版应用的代码签名完整性、Apple 信任链锚定与团队归属。
+  /// 对照旧版本签名状态严格校验新版应用的代码签名完整性、Apple/Developer ID 信任链锚定与团队归属。
   private func verifyAppCodeSignature(
     stagedAppURL: URL,
     context: PayloadInstallContext
   ) -> String? {
     if context.oldCodesign.isSigned {
-      if context.oldCodesign.hasAppleGenericAnchor,
-        let oldTeam = context.oldCodesign.teamID,
-        PrivilegedHelperAuditValidator.isValidTeamIdentifier(oldTeam)
-      {
-        let requirement =
-          "anchor apple generic and certificate leaf[subject.OU] = \"\(oldTeam)\""
-        let verify = Self.runBoundedProcess(
-          "/usr/bin/codesign",
-          arguments: ["--verify", "--strict", "-R", requirement, stagedAppURL.path]
+      if let requirement = CodeSignatureValidator.buildUpdateVerificationRequirement(
+        for: context.oldCodesign
+      ) {
+        let oldTeam = context.oldCodesign.teamID ?? ""
+        let verify = CodeSignatureValidator.verifyTarget(
+          at: stagedAppURL,
+          requirement: requirement
         )
         guard verify.exitCode == 0 else {
           return
@@ -439,10 +409,7 @@ extension SparkleUpdaterService {
         return nil
       }
 
-      let verify = Self.runBoundedProcess(
-        "/usr/bin/codesign",
-        arguments: ["--verify", "--strict", stagedAppURL.path]
-      )
+      let verify = CodeSignatureValidator.verifyTarget(at: stagedAppURL)
       if verify.exitCode != 0 {
         return
           "新版应用 macOS 代码签名验证失败：\(verify.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
