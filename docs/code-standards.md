@@ -65,7 +65,50 @@
 
 ---
 
-## 5. 五大类企业级测试体系
+## 5. 数据流优先与逻辑判断单一真源规范
+
+编写任何业务逻辑、条件分支、过滤守卫或校验函数之前，必须先自上而下或自下而上梳理**完整数据流**（`omm-domain` → 领域 crate → `omm-engine` → `omm-ffi` → `OhMyMacCore` → `Feature*Store` → SwiftUI View / `AIReviewSupport` / `extensions`），明确每一条判断的唯一归属层，杜绝同一判断沿链路反复编写与逐步漂移。
+
+### 5.1 逻辑判断落位原则（Single Source of Truth）
+1. **写判断前先查上下游**：新增 `if` / `guard` / `.filter` / 校验逻辑前，先核对上游模型、Core 协议与下游执行器是否已表达相同语义；能复用既有单一属性或函数的，必须直接复用。
+2. **业务资格与状态派生收敛至领域模型**：
+   - 例如可移除判定（`AssociatedArtifact.isSelectableForRemoval`）、可安全驱逐判定（`CloudFileItem.canSafelyEvict`）、可重置/可卸载/受保护进程判定、分组主副本保护（`isGroupPrimary`）等，统一收敛到领域模型计算属性或共享领域函数。
+   - 调用方直接读取单一派生属性，禁止把属性内部子条件重新展开拼写（如禁止已判 `isSelectableForRemoval` 后再叠加 `!isProtected && !requiresAdmin`，防止各处局部修改引发漂移）。
+3. **仅在真实信任边界保留双层防线（Defense-in-Depth）**：
+   - 仅高危安全边界（路径删除/粉碎、提权执行、SSRF 网络访问、代码签名验证、TCC 撤销）允许在「UI 交互前置态」与「不可绕过的底层执行入口」两处把关；两处必须共享同一份规则定义或由底层单一校验器派生，禁止各自手写副本。
+   - 中间编排层、Store 派生属性、AI 复核适配层与视图层**禁止重复执行**上下游已完成的安全/资格校验。
+4. **渲染路径与同链路零冗余**：
+   - **SwiftUI `body` 与视图渲染期保持纯计算**：禁止在会被每次重绘求值的计算属性中执行同步 UniFFI 调用、磁盘 `stat`/扫描或全量重复过滤；昂贵或跨语言判定在扫描/变更完成时物化缓存。
+   - **单次动作零重复执行**：同一用户操作或事件回调链路内，禁止重复执行相同键的去重、重复调用 `reconcileRemovedPaths` / `reloadCachedReport` / `metricsCoordinator.refreshNow()` / `probeCurrentApp()`，并在 `WorkspaceMutationBus` 订阅器中通过 `source` 防止自我重入。
+5. **共享基础能力全仓唯一实现**：
+   - **路径标准化**：Swift 侧统一使用 `WorkspacePathMatcher.normalize`（处理 `/private/var`、`/private/tmp`、尾部斜杠与标准化），Rust 侧统一复用共享规范化函数；禁止各模块私自编写仅去尾斜杠的局部 `normalizePath`。
+   - **安全与格式校验**：SSRF/私网地址校验、Bundle ID 校验、`codesign` 校验、忽略目标匹配与字节/日期格式化均保持单一共享实现，禁止跨文件拷贝后分叉演进。
+   - **生命周期守卫与样板代码**：`omm-engine` 共享统一的取消守卫，各 Swift Feature 复用共享 AI 复核统计/横幅/触发组件与 Sudo Askpass 桥接工具。
+
+---
+
+## 6. 跨模块状态关联与数据新鲜度规范
+
+凡涉及文件删除、驱逐、隔离、应用装卸/升级、权限/启动项/扩展变更、配置与忽略规则修改、账号解绑或后台巡检的代码，必须在编码阶段同步完成跨模块影响面核对，防止任一模块缓存、SQLite 快照或 UI 状态过时。
+
+### 6.1 变更闭环的标准执行顺序
+所有产生持久化或文件系统副作用的变更统一遵循以下顺序：
+1. **仅收集真实生效结果**：逐项记录实际成功与已不存在（`alreadyGone`）的目标集合；严禁把失败、被跳过或仅原地修改内容（如 SQLite 裁剪行）的路径混入已删除集合广播。
+2. **先写活动审计，再做跨模块对账**：需要记录操作历史（`recordActivity`）的动作，须先落盘活动记录，再执行 `await engine.reconcileRemovedPaths(...)` / `syncSmartCareLiveDimensions(...)`，确保健康评分中的清理间隔等指标读取到最新记录。
+3. **先完成底层对账，再广播总线事件**：必须 `await` Rust 缓存与 SQLite 快照对账完成后，再通过 `WorkspaceMutationBus` 发布事件（含 `.activityRecorded`），严禁使用未等待的 `Task.detached` 导致订阅方读到未裁剪的旧快照。
+4. **语义严格隔离**：物理删除（`.filesRemoved`）、iCloud 本地副本驱逐（`.cloudFilesEvicted`）、按卷清空废纸篓（`.trashEmptied`）、忽略规则增删（`.ignoreRulesChanged`）必须使用独立语义路径；新增忽略规则不得借道文件物理删除去扣减 Space Lens 或消解恶意软件告警。
+
+### 6.2 跨模块关联与失效核对清单
+新增或修改任一 Store、Coordinator、Rust 缓存或 SQLite 表时，逐项确认以下关联面：
+- **总线与引擎对账**：是否同时覆盖内存缓存与 SQLite 持久化快照（含冷启动内存为空与 `omm-cli` 路径）？
+- **并发与脏标记**：订阅事件到达时若当前 Store 正处于扫描/执行态，必须置位脏标记（如 `needsRefresh`）并在空闲或切回子标签页时补刷，不得静默丢弃；手动刷新完成后及时复位脏标记。
+- **关联消费者检查**：逐一核对是否影响 `SmartCare`（五维卡片、健康评分、`MyActivity`）、`DeepCleanup`、`Clutter`（含主副本重选与缩略图）、`SpaceLens`（树节点、`cleanQueue` 与 `summary`）、`Shredder`、`Software`（列表、更新、扩展、启动项、TCC）、`Performance`（维护、启动项、进程、Browser Care）、`Protection`（TCC、隐私、恶意软件、隔离区、实时告警）、`Cloud & Email`、`MenuBar`、`BackgroundDaemon` 及 `AIReviewCoordinator`（含账号解绑清空与语言/模型切换）。
+- **全局环境与开关联动**：验证停用菜单栏伴侣、授予完全磁盘访问权限（FDA）、弹出外置卷、退出运行中浏览器及关闭主窗口等边界场景下，数据与窗口恢复是否仍保持实时准确。
+- **UI 确认与并发状态安全**：SwiftUI `.alert` / `.sheet` 确认动作必须通过参数显式捕获目标快照（不依赖异步回调中可能已被 dismiss 置空的 Store 属性）；支持并发写回的协调器使用引用计数（如 `activeMutationCount`）管理忙碌状态，避免单布尔值在并发刷新时永久锁死界面。
+
+---
+
+## 7. 五大类企业级测试体系
 
 仓库将测试按质量维度清晰分层，均支持在 CI 中并行执行并在本地通过 `just` 独立触发：
 
@@ -77,7 +120,7 @@
 
 ---
 
-## 6. 本地开发与 Pre-commit 门禁
+## 8. 本地开发与 Pre-commit 门禁
 
 ```bash
 # 安装本地 Git pre-commit 企业级质量门禁钩子
