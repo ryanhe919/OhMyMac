@@ -70,6 +70,7 @@ public struct ProtectionDashboardView: View {
         await store.malwareStore.loadIfNeeded()
       case .permissions:
         await store.loadIfNeeded()
+        await store.refreshTccIfStale()
       case .privacy:
         await store.privacyStore.loadIfNeeded()
       }
@@ -418,7 +419,7 @@ public struct ProtectionDashboardView: View {
       return .error(message: error)
     }
     if malware.threatCount > 0 {
-      let version = malware.report?.ruleDb.version ?? malware.statusOverview.ruleDb.version
+      let version = malware.effectiveRuleDb.version
       return .idle(
         text: L10n.tr(
           "malware.status.threatsFound",

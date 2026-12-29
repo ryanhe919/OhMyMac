@@ -241,6 +241,7 @@ public final class ProtectionStore {
       await MainActor.run {
         guard self.scanGeneration == generation else { return }
         self.report = latest
+        self.needsTccRefresh = false
         self.isScanning = false
       }
     }

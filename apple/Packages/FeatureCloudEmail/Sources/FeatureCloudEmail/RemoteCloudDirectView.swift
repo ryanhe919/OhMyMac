@@ -128,6 +128,9 @@ public struct RemoteCloudDirectView: View {
       .padding(.bottom, 16)
     }
     .onAppear {
+      if store.onAccountWiped == nil, let aiCoordinator {
+        store.onAccountWiped = { aiCoordinator.clearVerdicts(in: .cloudAndEmail) }
+      }
       store.loadIfNeeded()
     }
     .sheet(item: $store.setupSheetProvider) { provider in
@@ -171,7 +174,10 @@ public struct RemoteCloudDirectView: View {
         provider: provider,
         isMutating: store.isMutating,
         onConfirm: {
-          Task { await store.confirmDisconnectAndRevoke() }
+          Task {
+            await store.confirmDisconnectAndRevoke()
+            aiCoordinator?.clearVerdicts(in: .cloudAndEmail)
+          }
         },
         onCancel: {
           store.cancelDisconnect()

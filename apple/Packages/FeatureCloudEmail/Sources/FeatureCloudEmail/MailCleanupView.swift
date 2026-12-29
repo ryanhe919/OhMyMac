@@ -47,6 +47,7 @@ struct MailCleanupToolbarTrailing: View {
 public struct MailCleanupView: View {
   @Bindable var store: MailCleanupStore
   @Environment(\.macLayout) private var layout
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
   @State private var hasTriggeredAIReview = false
 
   /// 初始化邮箱智能清理主工作区视图。
@@ -126,6 +127,9 @@ public struct MailCleanupView: View {
       .padding(.bottom, 16)
     }
     .onAppear {
+      if store.onAccountWiped == nil, let aiCoordinator {
+        store.onAccountWiped = { aiCoordinator.clearVerdicts(in: .cloudAndEmail) }
+      }
       store.loadIfNeeded()
     }
     .sheet(isPresented: $store.isSetupSheetPresented) {
@@ -182,7 +186,10 @@ public struct MailCleanupView: View {
         account: account,
         isMutating: store.isMutating,
         onConfirm: {
-          Task { await store.confirmDisconnectAndWipe() }
+          Task {
+            await store.confirmDisconnectAndWipe()
+            aiCoordinator?.clearVerdicts(in: .cloudAndEmail)
+          }
         },
         onCancel: {
           store.cancelDisconnect()

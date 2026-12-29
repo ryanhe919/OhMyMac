@@ -19,7 +19,7 @@ public enum MenuBarThermalLevel: String, Sendable, Equatable, CaseIterable {
   }
 }
 
-/// 聚合安全与隐私权限审计及隐私痕迹扫描结果的只读摘要（如实披露威胁库规划态，绝不编造虚假数据）。
+/// 聚合安全与隐私权限审计、隐私痕迹扫描及恶意软件规则库状态的只读摘要。
 public struct MenuBarProtectionSummary: Sendable, Equatable {
   public let totalAllowedGrants: Int
   public let highRiskAppCount: Int
@@ -28,6 +28,8 @@ public struct MenuBarProtectionSummary: Sendable, Equatable {
   public let privacyTraceCount: UInt64
   public let privacyTraceBytes: UInt64
   public let isThreatDatabaseConfigured: Bool
+  public let malwareThreatCount: Int
+  public let malwareRuleDbVersion: UInt32
   public let isLoaded: Bool
 
   /// 初始化菜单栏安全与隐私保护卡片摘要模型。
@@ -39,6 +41,8 @@ public struct MenuBarProtectionSummary: Sendable, Equatable {
     privacyTraceCount: UInt64 = 0,
     privacyTraceBytes: UInt64 = 0,
     isThreatDatabaseConfigured: Bool = false,
+    malwareThreatCount: Int = 0,
+    malwareRuleDbVersion: UInt32 = 0,
     isLoaded: Bool = false
   ) {
     self.totalAllowedGrants = totalAllowedGrants
@@ -48,12 +52,14 @@ public struct MenuBarProtectionSummary: Sendable, Equatable {
     self.privacyTraceCount = privacyTraceCount
     self.privacyTraceBytes = privacyTraceBytes
     self.isThreatDatabaseConfigured = isThreatDatabaseConfigured
+    self.malwareThreatCount = malwareThreatCount
+    self.malwareRuleDbVersion = malwareRuleDbVersion
     self.isLoaded = isLoaded
   }
 
-  /// 判断是否存在高危授权应用需要用户优先关注。
+  /// 判断是否存在高危授权应用、孤立授权或恶意软件威胁需要用户优先关注。
   public var hasAttentionItems: Bool {
-    highRiskAppCount > 0 || orphanGrantCount > 0
+    highRiskAppCount > 0 || orphanGrantCount > 0 || malwareThreatCount > 0
   }
 }
 

@@ -40,14 +40,14 @@ public struct TrashAppLeftoversConfirmSheet: View {
       initialSelectedIDs
       ?? Set(
         offer.leftoverPaths
-          .filter { !$0.isProtected && !$0.requiresAdmin && $0.confidence == .exact }
+          .filter { $0.isSelectableForLeftoverRemoval && $0.confidence == .exact }
           .map(\.id)
       )
     _selectedIDs = State(initialValue: defaultSelected)
   }
 
   private var selectableArtifacts: [AssociatedArtifact] {
-    offer.leftoverPaths.filter { !$0.isProtected && !$0.requiresAdmin }
+    offer.leftoverPaths.filter(\.isSelectableForLeftoverRemoval)
   }
 
   private var selectedBytes: UInt64 {
@@ -97,6 +97,9 @@ public struct TrashAppLeftoversConfirmSheet: View {
     .frame(width: Self.sheetWidth, height: Self.sheetHeight)
     .background(Theme.panel)
     .interactiveDismissDisabled(isCleaning)
+    .onChange(of: offer.leftoverPaths) { _, _ in
+      selectedIDs.formIntersection(Set(selectableArtifacts.map(\.id)))
+    }
   }
 
   private var headerSection: some View {
@@ -147,7 +150,10 @@ public struct TrashAppLeftoversConfirmSheet: View {
           AIReviewLabels.reviewButton,
           loadingTitle: AIReviewLabels.reviewingButton,
           tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
-          isLoading: aiCoordinator.isReviewing(domain: .softwareLeftovers),
+          isLoading: aiCoordinator.isReviewing(
+            domain: .softwareLeftovers,
+            scopeKey: MenuBarAIReviewSupport.leftoversScopeKey
+          ),
           isCompact: true,
           isDisabled: selectableArtifacts.isEmpty || isCleaning
         ) {
@@ -210,7 +216,11 @@ public struct TrashAppLeftoversConfirmSheet: View {
               : L10n.tr("menubar.daemon.trashSheet.heuristicBadge"),
             tint: isExact ? Theme.safeEmerald : Theme.brewAmber
           )
-          if let verdict = aiCoordinator?.verdict(for: artifact.id, in: .softwareLeftovers) {
+          if let verdict = aiCoordinator?.verdict(
+            for: artifact.id,
+            in: .softwareLeftovers,
+            scopeKey: MenuBarAIReviewSupport.leftoversScopeKey
+          ) {
             MenuBarVerdictPopoverBadgeView(verdict: verdict)
           }
         }
@@ -362,7 +372,8 @@ public struct TrashAppLeftoversConfirmSheet: View {
       await coordinator.review(
         domain: .softwareLeftovers,
         items: inputs,
-        contextHint: offer.appName
+        contextHint: offer.appName,
+        scopeKey: MenuBarAIReviewSupport.leftoversScopeKey
       )
       pendingAIReviewCount = 0
     }

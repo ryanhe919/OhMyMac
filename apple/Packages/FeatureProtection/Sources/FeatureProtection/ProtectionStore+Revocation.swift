@@ -53,6 +53,7 @@ extension ProtectionStore {
           count: 1,
           status: .failed
         )
+        mutationBus.publish(.activityRecorded(source: .protection))
         return false
       }
       recordRevocationActivity(
@@ -86,6 +87,7 @@ extension ProtectionStore {
         count: 1,
         status: .failed
       )
+      mutationBus.publish(.activityRecorded(source: .protection))
       return false
     }
   }
@@ -251,6 +253,7 @@ extension ProtectionStore {
     let latest = await auditProvider()
     if scanGeneration == generation {
       report = latest
+      needsTccRefresh = false
     }
   }
 
