@@ -58,4 +58,7 @@ extension OhMyMacEngineProtocol {
   ) throws -> SpaceLensSessionSummary {
     try pruneSpaceLensPaths(sessionID: sessionID, removedPaths: removedPaths, failedCount: 0)
   }
+
+  /// 默认返回空的空间透镜当前活跃会话摘要。
+  public func spaceLensSessionSummary() -> SpaceLensSessionSummary? { nil }
 }

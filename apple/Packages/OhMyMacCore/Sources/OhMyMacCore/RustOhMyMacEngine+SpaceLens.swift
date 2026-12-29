@@ -59,6 +59,11 @@ extension RustOhMyMacEngine {
     }
   }
 
+  /// 返回当前活跃空间透镜会话的最新统计摘要，无活跃会话时返回空值。
+  public func spaceLensSessionSummary() -> SpaceLensSessionSummary? {
+    handle.spaceLensSessionSummary().map(Self.mapSpaceLensSessionSummary)
+  }
+
   /// 将 FFI 空间节点分类枚举转换为 Swift 领域枚举。
   static func mapSpaceNodeKind(_ raw: FfiSpaceNodeKind) -> SpaceNodeKind {
     switch raw {

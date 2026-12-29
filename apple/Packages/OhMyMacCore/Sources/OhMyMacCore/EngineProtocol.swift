@@ -152,6 +152,8 @@ public protocol OhMyMacEngineProtocol: Sendable {
     removedPaths: [String],
     trashEmptied: Bool
   ) throws -> SmartCareReport?
+  /// 针对 iCloud 本地副本驱逐同步裁剪深度清理、智能养护与空间透镜缓存
+  func reconcileEvictedCloudPaths(evictedPaths: [String]) throws -> SmartCareReport?
   /// 结合最新恶意软件状态、系统维护记录与软件更新变更原地同步刷新智能养护实时维度与评分
   func syncSmartCareLiveDimensions(
     invalidateOutdatedCache: Bool,
@@ -211,6 +213,8 @@ public protocol OhMyMacEngineProtocol: Sendable {
     removedPaths: [String],
     failedCount: UInt32
   ) throws -> SpaceLensSessionSummary
+  /// 返回当前活跃空间透镜会话的最新统计摘要，无活跃会话时返回空值
+  func spaceLensSessionSummary() -> SpaceLensSessionSummary?
   /// 异步枚举当前已挂载且可供个人杂乱整理扫描切换的外置磁盘卷列表
   func listClutterVolumes() async -> [ClutterVolumeOption]
   /// 异步执行个人杂乱文件四维扫描并通过进度回调推送阶段进度

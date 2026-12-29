@@ -60,6 +60,17 @@ extension RustOhMyMacEngine {
     }
   }
 
+  /// 针对 iCloud 本地副本驱逐裁剪深度清理、智能养护与空间透镜缓存。
+  public func reconcileEvictedCloudPaths(evictedPaths: [String]) throws -> SmartCareReport? {
+    do {
+      return try handle.reconcileEvictedCloudPaths(
+        evictedPaths: evictedPaths
+      ).map(Self.mapSmartCareReport)
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
   /// 同步刷新智能养护中的安全、性能维护与更新维度卡片及最新健康评分。
   public func syncSmartCareLiveDimensions(
     invalidateOutdatedCache: Bool,

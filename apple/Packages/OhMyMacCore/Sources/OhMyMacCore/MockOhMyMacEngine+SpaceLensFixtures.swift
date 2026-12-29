@@ -367,6 +367,55 @@ extension MockOhMyMacEngine {
     return updatedSummary
   }
 
+  /// 返回模拟空间透镜当前活跃会话的最新统计摘要。
+  public func spaceLensSessionSummary() -> SpaceLensSessionSummary? {
+    spaceLensMock.lock.withLock { spaceLensMock.summary }
+  }
+
+  /// 在跨模块文件移除或云盘驱逐时静默裁剪模拟空间透镜目录树与会话摘要而不写活动日志。
+  func pruneMockSpaceLensSilently(removedPaths: [String]) {
+    spaceLensMock.lock.withLock {
+      guard let active = spaceLensMock.summary else { return }
+      let dedupedTargets = deduplicateMockPrunePaths(removedPaths)
+      var freed: UInt64 = 0
+      var count: UInt32 = 0
+      for target in dedupedTargets {
+        guard !isAlreadyPrunedOrUnderPruned(target) else { continue }
+        if let matched = findMockNode(path: target, in: spaceLensMock.levelsByPath) {
+          spaceLensMock.prunedPaths.insert(target)
+          freed = freed &+ matched.sizeBytes
+          count &+= 1
+          subtractMockAncestors(from: target, delta: matched.sizeBytes)
+        }
+      }
+      guard count > 0 else { return }
+      let vb = active.volumeBreakdown
+      let reclaimed = min(freed, vb.usedBytes)
+      let updatedBreakdown = SpaceVolumeBreakdown(
+        volumePath: vb.volumePath,
+        totalBytes: vb.totalBytes,
+        usedBytes: vb.usedBytes &- reclaimed,
+        availableBytes: min(vb.totalBytes, vb.availableBytes &+ reclaimed),
+        purgeableBytes: vb.purgeableBytes,
+        userBytes: vb.userBytes &- min(reclaimed, vb.userBytes),
+        appsBytes: vb.appsBytes,
+        systemBytes: vb.systemBytes
+      )
+      spaceLensMock.summary = SpaceLensSessionSummary(
+        sessionID: active.sessionID,
+        rootPath: active.rootPath,
+        totalScannedBytes: active.totalScannedBytes &- min(freed, active.totalScannedBytes),
+        totalFiles: active.totalFiles &- min(UInt64(count), active.totalFiles),
+        totalDirectories: active.totalDirectories,
+        restrictedDirCount: active.restrictedDirCount,
+        hardlinkDedupCount: active.hardlinkDedupCount,
+        durationMs: active.durationMs,
+        volumeBreakdown: updatedBreakdown,
+        scannedAtEpochSecs: active.scannedAtEpochSecs
+      )
+    }
+  }
+
   /// 折叠路径尾部的全部多余斜杠以便于模拟层级表查找。
   private func normalizeSpacePath(_ raw: String) -> String {
     var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

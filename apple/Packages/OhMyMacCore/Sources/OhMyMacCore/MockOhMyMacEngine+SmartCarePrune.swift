@@ -16,6 +16,7 @@ extension MockOhMyMacEngine {
   ) throws -> SmartCareReport? {
     let normalizedPaths = WorkspacePathMatcher.normalizeSet(removedPaths)
     if !normalizedPaths.isEmpty {
+      pruneMockSpaceLensSilently(removedPaths: removedPaths)
       malwareMock.lock.withLock {
         guard let malware = malwareMock.lastReport else { return }
         let keptThreats = malware.threats.filter {
@@ -91,6 +92,52 @@ extension MockOhMyMacEngine {
         from: current,
         prunedCleanup: prunedCleanup,
         removedSet: removedSet.union(removedFromSmartCare)
+      )
+      mockSmartCareReport = rebuilt
+      mockHealthScore = rebuilt.healthScore
+      return rebuilt
+    }
+  }
+
+  /// 针对模拟 iCloud 本地副本驱逐裁剪深度清理、智能养护与空间透镜缓存而不影响安全告警。
+  public func reconcileEvictedCloudPaths(evictedPaths: [String]) throws -> SmartCareReport? {
+    let normalizedPaths = WorkspacePathMatcher.normalizeSet(evictedPaths)
+    guard !normalizedPaths.isEmpty else { return try lastSmartCareReport() }
+    pruneMockSpaceLensSilently(removedPaths: evictedPaths)
+    return stateLock.withLock {
+      if let cached = mockCleanupReport {
+        let kept = Self.pruneMockCleanupItems(
+          cached.items,
+          removedIDs: [],
+          removedPaths: normalizedPaths
+        )
+        mockCleanupReport = Self.makeReport(
+          items: kept,
+          dockerRuntime: cached.dockerRuntime,
+          dockerAvailable: cached.dockerAvailable
+        )
+      }
+      guard let current = mockSmartCareReport else { return nil }
+      let prunedCleanup = current.cleanupReport.map { cleanup -> CleanupScanReport in
+        let kept = Self.pruneMockCleanupItems(
+          cleanup.items,
+          removedIDs: [],
+          removedPaths: normalizedPaths
+        )
+        return Self.makeReport(
+          items: kept,
+          dockerRuntime: cleanup.dockerRuntime,
+          dockerAvailable: cleanup.dockerAvailable
+        )
+      }
+      let remainingIDs = Set((prunedCleanup?.items ?? []).map(\.id))
+      let removedFromSmartCare = Set(
+        (current.cleanupReport?.items ?? []).map(\.id)
+      ).subtracting(remainingIDs)
+      let rebuilt = Self.rebuildPrunedMockSmartCareReport(
+        from: current,
+        prunedCleanup: prunedCleanup,
+        removedSet: removedFromSmartCare
       )
       mockSmartCareReport = rebuilt
       mockHealthScore = rebuilt.healthScore
@@ -297,7 +344,7 @@ extension MockOhMyMacEngine {
       safeReclaimableBytes: safeBytes,
       issueCount: UInt32(items.count),
       safeItemCount: UInt32(safeItems.count),
-      targetSection: SmartCareDimension.declutter.targetSection
+      targetSection: SmartCareDimension.clean.targetSection
     )
   }
 
