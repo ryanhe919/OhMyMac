@@ -428,11 +428,36 @@ fn unit_trash_leftover_offers_reconcile_when_leftovers_removed_externally() -> T
         .ok_or("expected initial trash leftover offer")?;
     assert_eq!(offer.leftover_paths.len(), 2);
     assert_eq!(engine.list_trash_app_leftover_offers(true)?.len(), 1);
+    let initial_alert = engine
+        .list_health_alerts(20, true)?
+        .into_iter()
+        .find(|a| a.kind == HealthAlertKind::TrashAppLeftovers)
+        .ok_or("expected paired trash leftover alert")?;
+    assert!(
+        initial_alert
+            .detail
+            .contains("2 removable leftover item(s)")
+    );
+    assert_eq!(initial_alert.reclaimable_bytes, offer.total_leftover_bytes);
 
     fs::remove_dir_all(&caches)?;
     let partial_offers = engine.list_trash_app_leftover_offers(true)?;
     assert_eq!(partial_offers.len(), 1);
     assert_eq!(partial_offers[0].leftover_paths.len(), 1);
+    let updated_alert = engine
+        .list_health_alerts(20, true)?
+        .into_iter()
+        .find(|a| a.kind == HealthAlertKind::TrashAppLeftovers)
+        .ok_or("expected updated trash leftover alert")?;
+    assert!(
+        updated_alert
+            .detail
+            .contains("1 removable leftover item(s)")
+    );
+    assert_eq!(
+        updated_alert.reclaimable_bytes,
+        partial_offers[0].total_leftover_bytes
+    );
 
     fs::remove_dir_all(&logs)?;
     assert!(engine.list_trash_app_leftover_offers(true)?.is_empty());
@@ -442,5 +467,81 @@ fn unit_trash_leftover_offers_reconcile_when_leftovers_removed_externally() -> T
         .filter(|a| a.kind == HealthAlertKind::TrashAppLeftovers)
         .count();
     assert_eq!(remaining_alerts, 0);
+    Ok(())
+}
+
+/// 验证禁用全局或废纸篓残留告警开关时会立即确认活跃废纸篓残留及对应关闭通道的告警，且冷却过期重触发不堆积重复废纸篓告警。
+#[test]
+fn unit_disabling_alert_channels_clears_trash_alerts_and_retrigger_deduplicates() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let trash = home.join(".Trash");
+    let caches = home.join("Library/Caches/com.channel.demo");
+    fs::create_dir_all(&trash)?;
+    fs::create_dir_all(&caches)?;
+    fs::write(caches.join("a.bin"), vec![0x41u8; 1024])?;
+    let app = trash.join("ChannelDemo.app");
+    fs::create_dir_all(app.join("Contents"))?;
+    fs::write(
+        app.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.channel.demo</string>
+<key>CFBundleName</key><string>ChannelDemo</string>
+</dict></plist>"#,
+    )?;
+
+    let store = Arc::new(SqliteStorage::open_in_memory()?);
+    let engine = OhMyMacEngine::with_storage(Vec::new(), Arc::clone(&store));
+    let offer = engine
+        .inspect_trashed_app_in_trash_now(&app, &trash, &home)?
+        .ok_or("expected initial offer")?;
+    let subject = format!("trash_app:{}", offer.trashed_app_path);
+    store.set_alert_cooldown(HealthAlertKind::TrashAppLeftovers, &subject, 1)?;
+    let _ = engine.inspect_trashed_app_in_trash_now(&app, &trash, &home)?;
+    let trash_alert_count = engine
+        .list_health_alerts(50, true)?
+        .into_iter()
+        .filter(|a| a.kind == HealthAlertKind::TrashAppLeftovers)
+        .count();
+    assert_eq!(trash_alert_count, 1);
+
+    let mut strained = healthy_input(1_780_000_000);
+    strained.startup_disk_free_bytes = 8 * BYTES_PER_DECIMAL_GB;
+    strained.hung_apps = vec![HungAppCandidate {
+        pid: 9876,
+        name: "HungChannel".to_string(),
+        bundle_id: None,
+    }];
+    let _ = engine.evaluate_health_alerts(strained)?;
+    assert_eq!(engine.list_health_alerts(50, true)?.len(), 3);
+
+    let mut disable_trash = engine.health_alert_config()?;
+    disable_trash.trash_app_watcher_enabled = false;
+    let _ = engine.save_health_alert_config(disable_trash)?;
+    let after_disable_trash = engine.list_health_alerts(50, true)?;
+    assert!(
+        after_disable_trash
+            .iter()
+            .all(|a| a.kind != HealthAlertKind::TrashAppLeftovers)
+    );
+    assert_eq!(after_disable_trash.len(), 2);
+
+    let mut reenable_trash = engine.health_alert_config()?;
+    reenable_trash.trash_app_watcher_enabled = true;
+    let _ = engine.save_health_alert_config(reenable_trash)?;
+    store.set_alert_cooldown(HealthAlertKind::TrashAppLeftovers, &subject, 1)?;
+    let _ = engine.inspect_trashed_app_in_trash_now(&app, &trash, &home)?;
+    assert!(
+        engine
+            .list_health_alerts(50, true)?
+            .iter()
+            .any(|a| a.kind == HealthAlertKind::TrashAppLeftovers)
+    );
+
+    let mut disable_all = engine.health_alert_config()?;
+    disable_all.enabled = false;
+    let _ = engine.save_health_alert_config(disable_all)?;
+    assert!(engine.list_health_alerts(50, true)?.is_empty());
     Ok(())
 }

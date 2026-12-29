@@ -157,3 +157,39 @@ fn v3_file_database_migrates_idempotently_to_latest() -> Result<(), Box<dyn std:
     }
     Ok(())
 }
+
+/// 验证实时告警按目标路径消解与写入去重均正确归一化 `/private/var`、`/private/tmp` 与尾部斜杠。
+#[test]
+fn realtime_alert_resolution_and_dedup_normalize_private_prefix_and_trailing_slash()
+-> Result<(), DomainError> {
+    let storage = SqliteStorage::open_in_memory()?;
+
+    let tmp_alert = sample_alert("rta-tmp", "/private/tmp/drop.com", 'c', 500);
+    let var_alert = sample_alert("rta-var", "/private/var/folders/x/evil.sh", 'd', 510);
+    let saved_tmp = storage.upsert_realtime_alert(&tmp_alert)?;
+    let _ = storage.upsert_realtime_alert(&var_alert)?;
+    assert_eq!(storage.count_active_realtime_alerts()?, 2);
+
+    let dup_alias = sample_alert("rta-tmp-dup", "/tmp/drop.com/", 'c', 520);
+    let merged = storage.upsert_realtime_alert(&dup_alias)?;
+    assert_eq!(merged.id, saved_tmp.id);
+    assert_eq!(storage.count_active_realtime_alerts()?, 2);
+
+    let resolved_tmp =
+        storage.mark_realtime_alerts_resolved_for_target("/tmp/drop.com/", "", true)?;
+    assert_eq!(resolved_tmp, 1);
+    assert_eq!(storage.count_active_realtime_alerts()?, 1);
+
+    let resolved_var =
+        storage.mark_realtime_alerts_resolved_for_target("/var/folders/x/evil.sh/", "", false)?;
+    assert_eq!(resolved_var, 1);
+    assert_eq!(storage.count_active_realtime_alerts()?, 0);
+
+    let all = storage.list_realtime_alerts(10, false)?;
+    let found_tmp = all
+        .iter()
+        .find(|item| item.id == saved_tmp.id)
+        .ok_or_else(|| DomainError::InvalidArgument("missing tmp alert".to_string()))?;
+    assert!(found_tmp.acknowledged && found_tmp.quarantined);
+    Ok(())
+}

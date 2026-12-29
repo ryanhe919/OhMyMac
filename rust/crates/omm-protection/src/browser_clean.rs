@@ -51,10 +51,6 @@ pub fn clean_browser_finding(
         );
     }
 
-    if let Some(skip_outcome) = check_browser_running_guard(config, browser, finding) {
-        return skip_outcome;
-    }
-
     match execute_browser_clean(
         config,
         browser,

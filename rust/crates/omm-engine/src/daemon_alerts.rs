@@ -23,12 +23,17 @@ impl OhMyMacEngine {
         self.persistent_store.load_health_alert_config()
     }
 
-    /// 规整阈值上下界并持久化保存后台健康告警配置。
+    /// 规整阈值上下界并持久化保存后台健康告警配置，同时立即确认已关闭通道对应的活跃告警。
     pub fn save_health_alert_config(
         &self,
         config: HealthAlertConfig,
     ) -> Result<HealthAlertConfig, DomainError> {
-        self.persistent_store.save_health_alert_config(config)
+        let saved = self.persistent_store.save_health_alert_config(config)?;
+        if !saved.enabled {
+            self.set_consecutive_memory_samples(0);
+        }
+        self.acknowledge_alerts_for_disabled_channels(&saved)?;
+        Ok(saved)
     }
 
     /// 按时间倒序查询持久化保存的后台健康告警事件列表。
@@ -60,7 +65,7 @@ impl OhMyMacEngine {
         let config = self.persistent_store.load_health_alert_config()?;
         if !config.enabled {
             self.set_consecutive_memory_samples(0);
-            self.acknowledge_disabled_evaluated_alerts()?;
+            self.acknowledge_alerts_for_disabled_channels(&config)?;
             return Ok(HealthAlertEvaluationOutcome::default());
         }
 
@@ -116,17 +121,35 @@ impl OhMyMacEngine {
         })
     }
 
-    /// 在全局健康告警关闭时自动确认全部非废纸篓残留类的活跃健康告警。
-    fn acknowledge_disabled_evaluated_alerts(&self) -> Result<(), DomainError> {
+    /// 自动确认当前配置下已被全局或分通道禁用的全部活跃后台健康告警（含废纸篓残留告警）。
+    fn acknowledge_alerts_for_disabled_channels(
+        &self,
+        config: &HealthAlertConfig,
+    ) -> Result<(), DomainError> {
         let active = self
             .persistent_store
             .list_health_alerts(MAX_HEALTH_ALERTS as u32, true)?;
         for alert in active {
-            if alert.kind != HealthAlertKind::TrashAppLeftovers {
+            if !is_alert_channel_enabled(alert.kind, config) {
                 let _ = self.persistent_store.acknowledge_health_alert(&alert.id)?;
             }
         }
         Ok(())
+    }
+
+    /// 批量确认指定类别的全部活跃后台健康告警。
+    pub(crate) fn acknowledge_active_health_alerts_of_kind(&self, kind: HealthAlertKind) {
+        let Ok(active) = self
+            .persistent_store
+            .list_health_alerts(MAX_HEALTH_ALERTS as u32, true)
+        else {
+            return;
+        };
+        for alert in active {
+            if alert.kind == kind {
+                let _ = self.persistent_store.acknowledge_health_alert(&alert.id);
+            }
+        }
     }
 
     /// 对账当前全部活跃健康告警：自动清除已恢复或已关闭通道的告警，合并重复主题并刷新最新指标文案。
@@ -245,6 +268,21 @@ impl OhMyMacEngine {
     }
 }
 
+/// 判断指定健康告警类别在当前持久化配置下是否处于启用状态。
+fn is_alert_channel_enabled(kind: HealthAlertKind, config: &HealthAlertConfig) -> bool {
+    if !config.enabled {
+        return false;
+    }
+    match kind {
+        HealthAlertKind::LowDiskSpace
+        | HealthAlertKind::TrashOverflow
+        | HealthAlertKind::SustainedMemoryPressure => true,
+        HealthAlertKind::HungApplication => config.hung_app_alerts_enabled,
+        HealthAlertKind::RealtimeMalwareThreat => config.malware_alerts_enabled,
+        HealthAlertKind::TrashAppLeftovers => config.trash_app_watcher_enabled,
+    }
+}
+
 /// 判断既有活跃健康告警在本轮实时采样下是否仍处于未恢复状态。
 fn is_existing_alert_still_active(
     existing: &HealthAlertEvent,
@@ -254,6 +292,9 @@ fn is_existing_alert_still_active(
     has_system_metrics: bool,
     has_memory_sample: bool,
 ) -> bool {
+    if !is_alert_channel_enabled(existing.kind, config) {
+        return false;
+    }
     let key = (existing.kind, existing.subject_key.clone());
     match existing.kind {
         HealthAlertKind::LowDiskSpace | HealthAlertKind::TrashOverflow => {
@@ -263,11 +304,8 @@ fn is_existing_alert_still_active(
             !has_memory_sample
                 || input.memory_used_percent >= config.memory_pressure_percent_threshold
         }
-        HealthAlertKind::HungApplication => {
-            config.hung_app_alerts_enabled && candidate_by_key.contains_key(&key)
-        }
-        HealthAlertKind::RealtimeMalwareThreat => {
-            config.malware_alerts_enabled && candidate_by_key.contains_key(&key)
+        HealthAlertKind::HungApplication | HealthAlertKind::RealtimeMalwareThreat => {
+            candidate_by_key.contains_key(&key)
         }
         HealthAlertKind::TrashAppLeftovers => true,
     }

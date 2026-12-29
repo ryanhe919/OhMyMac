@@ -349,13 +349,27 @@ fn select_top_consumers_trash_size_and_external_disks_in_sandbox() -> TestResult
     let root = fs::canonicalize(tmp.path())?;
     let trash = root.join("Trash");
     fs::create_dir_all(trash.join("nested"))?;
-    fs::write(trash.join("a.bin"), vec![1u8; 4096])?;
-    fs::write(trash.join("nested/b.bin"), vec![2u8; 1024])?;
-    assert_eq!(calculate_trash_size_in(&trash), 5120);
+    let file_a = trash.join("a.bin");
+    let file_b = trash.join("nested/b.bin");
+    let ds_store = trash.join(".DS_Store");
+    fs::write(&file_a, vec![1u8; 4096])?;
+    fs::write(&file_b, vec![2u8; 1024])?;
+    fs::write(&ds_store, vec![9u8; 6148])?;
+    let expected_trash_bytes = omm_scanner::file_disk_bytes(&fs::symlink_metadata(&file_a)?)
+        .saturating_add(omm_scanner::file_disk_bytes(&fs::symlink_metadata(
+            &file_b,
+        )?));
+    assert_eq!(calculate_trash_size_in(&trash), expected_trash_bytes);
 
     let volumes = root.join("Volumes");
     fs::create_dir_all(volumes.join("MySSD/.Trashes/501"))?;
-    fs::write(volumes.join("MySSD/.Trashes/501/ext.bin"), vec![3u8; 2048])?;
+    let ext_file = volumes.join("MySSD/.Trashes/501/ext.bin");
+    fs::write(&ext_file, vec![3u8; 2048])?;
+    fs::write(
+        volumes.join("MySSD/.Trashes/501/.DS_Store"),
+        vec![8u8; 4096],
+    )?;
+    let expected_ext_bytes = omm_scanner::file_disk_bytes(&fs::symlink_metadata(&ext_file)?);
     fs::create_dir_all(volumes.join(".HiddenVol"))?;
     fs::create_dir_all(volumes.join("Preboot"))?;
     let found = discover_external_disk_metrics_in(&volumes, false);
@@ -367,7 +381,10 @@ fn select_top_consumers_trash_size_and_external_disks_in_sandbox() -> TestResult
     let ext_trashes = collect_external_trash_dirs_in(&volumes, 501);
     assert_eq!(ext_trashes.len(), 1);
     let combined_trash = calculate_multi_volume_trash_bytes(Some(&trash), &ext_trashes);
-    assert_eq!(combined_trash, 5120 + 2048);
+    assert_eq!(
+        combined_trash,
+        expected_trash_bytes.saturating_add(expected_ext_bytes)
+    );
     Ok(())
 }
 

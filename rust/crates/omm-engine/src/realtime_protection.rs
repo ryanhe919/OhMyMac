@@ -1,23 +1,27 @@
 //! 编排实时恶意软件监控会话、持久化告警处置、后台增量扫描缓存更新与安全隔离联动。
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use omm_domain::{
-    ActivityStatus, DomainError, IncrementalScanReport, IncrementalScanRequest, QuarantineEntry,
-    RealtimeMalwareAlert, RealtimeProtectionConfig, RealtimeProtectionStatus,
+    ActivityStatus, DomainError, HealthAlertKind, IncrementalScanReport, IncrementalScanRequest,
+    MalwareScanReport, QuarantineEntry, RealtimeMalwareAlert, RealtimeProtectionConfig,
+    RealtimeProtectionStatus,
 };
 use omm_protection::{
     IncrementalScanInput, RealtimeMonitorConfig, RealtimeMonitorHandle,
     resolve_existing_watch_roots, scan_malware_incremental,
 };
+use omm_storage::MAX_REALTIME_ALERTS;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
 use crate::malware::{QuarantineFileRequest, flatten_malware_join};
+use crate::reconcile::normalize_reconcile_path;
 use crate::smart_care_prune::now_epoch_secs;
 
 static REALTIME_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 增量扫描任务操作编号单调递增计数器
@@ -77,20 +81,12 @@ impl OhMyMacEngine {
         &self,
         config: RealtimeProtectionConfig,
     ) -> Result<RealtimeProtectionConfig, DomainError> {
-        let _lifecycle = self
-            .realtime_lifecycle_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _lifecycle = self.lock_realtime_lifecycle();
         let previous = self.persistent_store.load_realtime_protection_config()?;
         let saved = self
             .persistent_store
             .save_realtime_protection_config(config)?;
-        let was_running = self
-            .realtime_monitor
-            .lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(false);
-        if was_running {
+        if self.is_realtime_monitor_running() {
             if !saved.enabled {
                 self.stop_realtime_protection_locked();
             } else if watcher_config_changed(&previous, &saved) {
@@ -104,10 +100,7 @@ impl OhMyMacEngine {
     /// 启动实时恶意软件监控会话（若已运行则幂等返回当前实时状态），沙盒引擎自动隔离宿主机主目录。
     pub fn start_realtime_protection(&self) -> Result<RealtimeProtectionStatus, DomainError> {
         {
-            let _lifecycle = self
-                .realtime_lifecycle_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _lifecycle = self.lock_realtime_lifecycle();
             self.start_realtime_protection_locked()?;
         }
         self.realtime_protection_status()
@@ -116,10 +109,7 @@ impl OhMyMacEngine {
     /// 优雅停止当前活跃的实时恶意软件监控会话并返回最新状态快照。
     pub fn stop_realtime_protection(&self) -> Result<RealtimeProtectionStatus, DomainError> {
         {
-            let _lifecycle = self
-                .realtime_lifecycle_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _lifecycle = self.lock_realtime_lifecycle();
             self.stop_realtime_protection_locked();
         }
         self.realtime_protection_status()
@@ -127,22 +117,29 @@ impl OhMyMacEngine {
 
     /// 在规则热更新或误报白名单变更后平滑重载正在运行的实时监控会话。
     pub(crate) fn reload_realtime_monitor_if_running(&self) {
-        let _lifecycle = self
-            .realtime_lifecycle_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let is_running = self
-            .realtime_monitor
-            .lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(false);
-        if !is_running {
+        let _lifecycle = self.lock_realtime_lifecycle();
+        if !self.is_realtime_monitor_running() {
             return;
         }
         self.stop_realtime_protection_locked();
         if let Err(err) = self.start_realtime_protection_locked() {
             tracing::warn!(error = %err, "failed to reload realtime malware monitor");
         }
+    }
+
+    /// 获取实时监控生命周期互斥锁并在中毒时安全恢复。
+    fn lock_realtime_lifecycle(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.realtime_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 判断当前是否已有运行中的实时恶意软件监控会话。
+    fn is_realtime_monitor_running(&self) -> bool {
+        self.realtime_monitor
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
     }
 
     /// 清除当前活跃监控管线中指定目标的告警去重冷却状态，避免隔离后重投样本被静默抑制。
@@ -156,12 +153,7 @@ impl OhMyMacEngine {
 
     /// 在持有生命周期互斥锁前提下执行实时监控会话启动逻辑。
     fn start_realtime_protection_locked(&self) -> Result<(), DomainError> {
-        let already_running = self
-            .realtime_monitor
-            .lock()
-            .map(|guard| guard.is_some())
-            .unwrap_or(false);
-        if already_running {
+        if self.is_realtime_monitor_running() {
             return Ok(());
         }
 
@@ -263,29 +255,42 @@ impl OhMyMacEngine {
             .list_realtime_alerts(limit, active_only)
     }
 
-    /// 对账当前活跃实时恶意威胁告警，自动确认已被外部删除或移走的威胁文件告警并清理去重冷却记录。
+    /// 对账当前活跃实时恶意威胁告警，自动确认已消失威胁、剪枝扫描缓存并联动更新保护卡片与健康告警。
     fn reconcile_active_realtime_alerts(&self) -> Result<(), DomainError> {
         let active = self
             .persistent_store
             .list_realtime_alerts(ALERT_LOOKUP_LIMIT, true)?;
+        let mut resolved_any = false;
         for alert in active {
             if matches!(
                 std::fs::symlink_metadata(&alert.threat.file_path),
                 Err(err) if err.kind() == ErrorKind::NotFound
             ) {
-                let _ = self
-                    .persistent_store
-                    .acknowledge_realtime_alert(&alert.id)?;
-                self.clear_realtime_dedup_for_target(
-                    &alert.threat.file_path,
-                    &alert.threat.sha256_hex,
-                );
+                self.resolve_missing_realtime_alert(&alert)?;
+                resolved_any = true;
             }
+        }
+        if resolved_any {
+            self.acknowledge_realtime_health_alert_if_empty();
+            self.sync_smart_care_protect_card_only();
         }
         Ok(())
     }
 
-    /// 将指定实时威胁告警标记为已确认忽略，并清理对应活跃去重冷却状态。
+    /// 清除单个已从磁盘消失的实时威胁告警、剪枝扫描报告并移除活跃去重冷却状态。
+    fn resolve_missing_realtime_alert(
+        &self,
+        alert: &RealtimeMalwareAlert,
+    ) -> Result<(), DomainError> {
+        let _ = self
+            .persistent_store
+            .acknowledge_realtime_alert(&alert.id)?;
+        self.prune_cached_malware_threat(&alert.threat.file_path, &alert.threat.sha256_hex);
+        self.clear_realtime_dedup_for_target(&alert.threat.file_path, &alert.threat.sha256_hex);
+        Ok(())
+    }
+
+    /// 将指定实时威胁告警标记为已确认忽略，清理活跃去重冷却并同步保护卡片与健康告警状态。
     pub fn acknowledge_realtime_alert(&self, alert_id: &str) -> Result<bool, DomainError> {
         let target = self
             .persistent_store
@@ -293,8 +298,15 @@ impl OhMyMacEngine {
             .into_iter()
             .find(|item| item.id == alert_id.trim());
         let updated = self.persistent_store.acknowledge_realtime_alert(alert_id)?;
-        if updated && let Some(alert) = target {
-            self.clear_realtime_dedup_for_target(&alert.threat.file_path, &alert.threat.sha256_hex);
+        if updated {
+            if let Some(alert) = target {
+                self.clear_realtime_dedup_for_target(
+                    &alert.threat.file_path,
+                    &alert.threat.sha256_hex,
+                );
+            }
+            self.acknowledge_realtime_health_alert_if_empty();
+            self.sync_smart_care_protect_card_only();
         }
         Ok(updated)
     }
@@ -323,8 +335,9 @@ impl OhMyMacEngine {
             std::fs::symlink_metadata(&alert.threat.file_path),
             Err(err) if err.kind() == ErrorKind::NotFound
         ) {
-            let _ = self.persistent_store.acknowledge_realtime_alert(trimmed)?;
-            self.clear_realtime_dedup_for_target(&alert.threat.file_path, &alert.threat.sha256_hex);
+            self.resolve_missing_realtime_alert(&alert)?;
+            self.acknowledge_realtime_health_alert_if_empty();
+            self.sync_smart_care_protect_card_only();
             return Err(DomainError::InvalidArgument(format!(
                 "威胁文件已不存在或已被移除，已自动清除告警：{}",
                 alert.threat.file_path
@@ -343,6 +356,8 @@ impl OhMyMacEngine {
         let _ = self
             .persistent_store
             .mark_realtime_alert_quarantined(trimmed)?;
+        self.acknowledge_realtime_health_alert_if_empty();
+        self.sync_smart_care_protect_card_only();
         Ok(entry)
     }
 
@@ -437,7 +452,9 @@ impl OhMyMacEngine {
 
         let mut persisted_alerts = Vec::with_capacity(output.report.new_alerts.len());
         for alert in &output.report.new_alerts {
-            if let Ok(saved) = self.persistent_store.upsert_realtime_alert(alert) {
+            if let Ok(saved) = self.persistent_store.upsert_realtime_alert(alert)
+                && !saved.acknowledged
+            {
                 persisted_alerts.push(saved);
             }
         }
@@ -450,24 +467,70 @@ impl OhMyMacEngine {
                 skipped_unmodified_count: output.report.skipped_unmodified_count,
             },
         );
-        if !output.report.scan_report.threats.is_empty() {
+        if !output.report.new_alerts.is_empty() {
             self.record_malware_activity(
                 "incremental_scan_threats",
-                format!(
-                    "后台增量查杀发现 {} 项威胁",
-                    output.report.scan_report.threats.len()
-                ),
+                format!("后台增量查杀发现 {} 项威胁", output.report.new_alerts.len()),
                 format!(
                     "扫描 {} 个新增/变更文件，跳过 {} 个未改文件",
                     output.report.scan_report.scanned_file_count,
                     output.report.skipped_unmodified_count
                 ),
-                output.report.scan_report.threats.len() as u32,
+                output.report.new_alerts.len() as u32,
                 ActivityStatus::Succeeded,
             );
+            self.sync_smart_care_protect_card_only();
         }
 
         Ok(output.report)
+    }
+
+    /// 汇总最近一次恶意软件扫描结果与活跃实时威胁告警并按规范路径与摘要去重计数。
+    pub(crate) fn count_combined_active_malware_threats(
+        &self,
+        last_scan: Option<&MalwareScanReport>,
+    ) -> u32 {
+        let mut seen_paths = HashSet::new();
+        let mut seen_hashes = HashSet::new();
+        let mut total = last_scan.map_or(0, |r| r.threats.len() as u32);
+        for threat in last_scan.into_iter().flat_map(|r| r.threats.iter()) {
+            let norm_path = normalize_threat_identity_path(&threat.file_path);
+            if !norm_path.is_empty() {
+                seen_paths.insert(norm_path);
+            }
+            let norm_sha = threat.sha256_hex.trim().to_ascii_lowercase();
+            if !norm_sha.is_empty() {
+                seen_hashes.insert(norm_sha);
+            }
+        }
+        let active_alerts = self
+            .persistent_store
+            .list_realtime_alerts(MAX_REALTIME_ALERTS as u32, true)
+            .unwrap_or_default();
+        for alert in active_alerts {
+            let norm_path = normalize_threat_identity_path(&alert.threat.file_path);
+            let norm_sha = alert.threat.sha256_hex.trim().to_ascii_lowercase();
+            let duplicated = if !norm_path.is_empty() {
+                !seen_paths.insert(norm_path)
+            } else {
+                !norm_sha.is_empty() && !seen_hashes.insert(norm_sha)
+            };
+            if !duplicated {
+                total = total.saturating_add(1);
+            }
+        }
+        total
+    }
+
+    /// 当全部活跃实时恶意软件告警归零时自动确认后台健康告警表中的实时威胁事件。
+    pub(crate) fn acknowledge_realtime_health_alert_if_empty(&self) {
+        if self
+            .persistent_store
+            .count_active_realtime_alerts()
+            .is_ok_and(|count| count == 0)
+        {
+            self.acknowledge_active_health_alerts_of_kind(HealthAlertKind::RealtimeMalwareThreat);
+        }
     }
 
     /// 清空持久化增量扫描洁净文件缓存并返回移除条目总数。
@@ -516,6 +579,15 @@ fn default_platform_backend_name() -> &'static str {
     {
         "Sandbox Feeder"
     }
+}
+
+/// 标准化威胁文件路径用于跨扫描报告与实时告警去重比对。
+fn normalize_threat_identity_path(raw: &str) -> String {
+    let normalized = normalize_reconcile_path(raw);
+    if !normalized.is_empty() {
+        return normalized;
+    }
+    raw.trim().trim_end_matches('/').to_string()
 }
 
 /// 生成进程内单调递增的实时与增量查杀操作唯一编号。
