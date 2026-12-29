@@ -29,13 +29,14 @@ public struct SmartCareDashboardView: View {
   }
 
   public var body: some View {
+    let reviewTargets =
+      aiCoordinator != nil ? SmartCareAIReviewSupport.reviewTargets(from: store.report) : []
     VStack(spacing: 0) {
       toolbar
       OhMyMacScrollView {
         VStack(alignment: .leading, spacing: 18) {
-          heroCard
+          heroCard(reviewTargets: reviewTargets)
           if let aiCoordinator {
-            let reviewTargets = SmartCareAIReviewSupport.reviewTargets(from: store.report)
             SmartCareAIBatchBannerView(
               targets: reviewTargets,
               coordinator: aiCoordinator,
@@ -100,7 +101,8 @@ public struct SmartCareDashboardView: View {
     }
   }
 
-  private var heroCard: some View {
+  /// 渲染智能养护顶部健康总览卡片与核心操作入口。
+  private func heroCard(reviewTargets: [SmartCareAIReviewTarget]) -> some View {
     GlassSurfaceCard(
       padding: layout.narrow ? 16 : 20,
       cornerRadius: 20,
@@ -132,7 +134,7 @@ public struct SmartCareDashboardView: View {
 
             heroMetricsRow
 
-            heroActionsRow
+            heroActionsRow(reviewTargets: reviewTargets)
           }
           Spacer(minLength: 0)
         }
@@ -182,7 +184,8 @@ public struct SmartCareDashboardView: View {
     }
   }
 
-  private var heroActionsRow: some View {
+  /// 渲染顶部卡片内的安全清理、AI 复核与智能助手操作按钮行。
+  private func heroActionsRow(reviewTargets: [SmartCareAIReviewTarget]) -> some View {
     let safeCount = store.safeExecutableItems.count
     return HStack(spacing: 10) {
       if safeCount > 0 {
@@ -220,19 +223,16 @@ public struct SmartCareDashboardView: View {
         .disabled(store.isScanning || store.isExecutingSafeCleanup)
       }
 
-      if let aiCoordinator {
-        let targets = SmartCareAIReviewSupport.reviewTargets(from: store.report)
-        if !targets.isEmpty {
-          AIReviewActionButton(
-            L10n.tr("ai.w2b.smartCare.reviewSkippedButton"),
-            loadingTitle: AIReviewLabels.reviewingButton,
-            tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
-            isLoading: aiCoordinator.isReviewing(domain: .smartCareSummary),
-            isCompact: false,
-            isDisabled: store.isScanning || store.isExecutingSafeCleanup
-          ) {
-            triggerSkippedItemsAIReview(targets: targets, coordinator: aiCoordinator)
-          }
+      if let aiCoordinator, !reviewTargets.isEmpty {
+        AIReviewActionButton(
+          L10n.tr("ai.w2b.smartCare.reviewSkippedButton"),
+          loadingTitle: AIReviewLabels.reviewingButton,
+          tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
+          isLoading: aiCoordinator.isReviewing(domain: .smartCareSummary),
+          isCompact: false,
+          isDisabled: store.isScanning || store.isExecutingSafeCleanup
+        ) {
+          triggerSkippedItemsAIReview(targets: reviewTargets, coordinator: aiCoordinator)
         }
       }
 

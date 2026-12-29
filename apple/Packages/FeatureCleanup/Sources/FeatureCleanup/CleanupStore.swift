@@ -8,9 +8,9 @@ import OhMyMacCore
 @MainActor
 @Observable
 public final class CleanupStore {
-  public private(set) var config: CleanupConfig
-  public private(set) var report: CleanupScanReport?
-  public private(set) var selectedIDs: Set<String> = []
+  public internal(set) var config: CleanupConfig
+  public internal(set) var report: CleanupScanReport?
+  public internal(set) var selectedIDs: Set<String> = []
   public private(set) var isScanning = false
   public private(set) var progress: ScanProgressEvent?
   public private(set) var lastError: String?
@@ -19,7 +19,7 @@ public final class CleanupStore {
   public internal(set) var lastExecutionSummary: CleanupExecutionSummary?
   public internal(set) var selectionGuardNotice: String?
   public private(set) var warningsDismissed = false
-  public private(set) var hasPendingBackgroundScan = false
+  public internal(set) var hasPendingBackgroundScan = false
 
   public var selectedFilter: CleanupFilter = .all
   public var sortOrder: CleanupSortOrder = .sizeDescending
@@ -29,7 +29,13 @@ public final class CleanupStore {
 
   let engine: any OhMyMacEngineProtocol
   let mutationBus: WorkspaceMutationBus
-  private var hasCustomSelection = false
+  var hasCustomSelection = false
+  var pendingRemovedItemIDs: Set<String> = []
+  var pendingRemovedPaths: Set<String> = []
+  var pendingIgnoredTargets: Set<String> = []
+  var pendingEmptiedTrashVolumes: Set<String> = []
+  var pendingTrashEmptiedAllVolumes = false
+  var pendingBackgroundScanReload = false
 
   /// 使用引擎实例与可选初始状态构建深度清理状态管理器。
   public init(
@@ -194,13 +200,17 @@ public final class CleanupStore {
     return allItems.filter { $0.groupID == groupID }
   }
 
-  /// 校验条目是否允许勾选并保障重复文件组至少保留一份未选副本。
+  /// 校验条目是否允许勾选并保障重复文件与旧安装包分组至少保留一份未选副本。
   public func canSelect(_ item: CleanupItem) -> Bool {
     guard item.isSelectable else { return false }
     if selectedIDs.contains(item.id) { return true }
 
-    if item.category == .duplicateFiles, let groupID = item.groupID {
-      let groupMembers = allItems.filter { $0.groupID == groupID }
+    if item.category == .duplicateFiles || item.category == .oldInstallers,
+      let groupID = item.groupID, !groupID.isEmpty
+    {
+      let groupMembers = allItems.filter {
+        $0.category == item.category && $0.groupID == groupID
+      }
       if groupMembers.count >= 2 {
         let remainingUnselectedAfterSelect = groupMembers.filter {
           $0.id != item.id && !selectedIDs.contains($0.id)
@@ -232,15 +242,14 @@ public final class CleanupStore {
   /// 勾选当前筛选结果中所有可安全清理且非主保留项的条目。
   public func selectAllSafeInCurrentFilter() {
     selectionGuardNotice = nil
+    hasCustomSelection = true
     for item in filteredItems
     where item.risk == .safe
       && !item.isGroupPrimary
-      && item.isSelectable
       && !item.action.isDestructiveSystemAction
+      && canSelect(item)
     {
-      if canSelect(item) {
-        selectedIDs.insert(item.id)
-      }
+      selectedIDs.insert(item.id)
     }
   }
 
@@ -248,18 +257,17 @@ public final class CleanupStore {
   @discardableResult
   public func applyAISafeSelection(safeIDs: Set<String>) -> Int {
     selectionGuardNotice = nil
+    hasCustomSelection = true
     var addedCount = 0
     for item in filteredItems
     where safeIDs.contains(item.id)
-      && item.risk != .protected
       && !item.isGroupPrimary
-      && item.isSelectable
       && !item.action.isIrreversibleCLI
+      && !selectedIDs.contains(item.id)
+      && canSelect(item)
     {
-      if !selectedIDs.contains(item.id) && canSelect(item) {
-        selectedIDs.insert(item.id)
-        addedCount += 1
-      }
+      selectedIDs.insert(item.id)
+      addedCount += 1
     }
     return addedCount
   }
@@ -267,6 +275,7 @@ public final class CleanupStore {
   /// 取消当前筛选结果中全部条目的勾选状态。
   public func clearSelectionInCurrentFilter() {
     selectionGuardNotice = nil
+    hasCustomSelection = true
     let visibleIDs = Set(filteredItems.map(\.id))
     selectedIDs.subtract(visibleIDs)
   }
@@ -294,20 +303,34 @@ public final class CleanupStore {
   }
 
   /// 从引擎缓存或传入的智能养护清理报告同步本地深度清理展示数据。
-  public func reloadCachedReport(fallbackReport: CleanupScanReport? = nil) {
+  public func reloadCachedReport(
+    fallbackReport: CleanupScanReport? = nil,
+    respectCustomSelection: Bool = false
+  ) {
     guard !isScanning, !isExecutingCleanup else { return }
     guard let latest = engine.cachedCleanupReport() ?? fallbackReport else { return }
     hasPendingBackgroundScan = false
     guard latest != report else { return }
     report = latest
     warningsDismissed = false
-    hasCustomSelection = false
-    selectedIDs = Self.defaultSelection(for: latest.items)
+    if respectCustomSelection && hasCustomSelection {
+      let selectableIDs = Set(latest.items.filter(\.isSelectable).map(\.id))
+      selectedIDs.formIntersection(selectableIDs)
+      enforceGroupKeepOneInvariant(for: latest.items)
+    } else {
+      hasCustomSelection = false
+      selectedIDs = Self.defaultSelection(for: latest.items)
+    }
     if let currentID = selectedItemID,
       !latest.items.contains(where: { $0.id == currentID })
     {
       selectedItemID = nil
     }
+  }
+
+  /// 同步最新缓存扫描报告并在存在用户自定义勾选时保留有效勾选集合。
+  public func reloadCachedReportRespectingSelection(fallbackReport: CleanupScanReport? = nil) {
+    reloadCachedReport(fallbackReport: fallbackReport, respectCustomSelection: true)
   }
 
   /// 应用挂起的后台定时体检最新扫描结果并清除提示横幅。
@@ -326,6 +349,9 @@ public final class CleanupStore {
     isScanning = true
     lastError = nil
     selectionGuardNotice = nil
+    hasCustomSelection = false
+    hasPendingBackgroundScan = false
+    pendingBackgroundScanReload = false
     progress = ScanProgressEvent(
       stage: "init",
       message: L10n.tr("cleanup.progress.init"),
@@ -342,6 +368,9 @@ public final class CleanupStore {
       }
       self.report = nextReport
       self.warningsDismissed = false
+      self.hasCustomSelection = false
+      self.hasPendingBackgroundScan = false
+      self.pendingBackgroundScanReload = false
       self.selectedIDs = Self.defaultSelection(for: nextReport.items)
       if let currentID = selectedItemID,
         !nextReport.items.contains(where: { $0.id == currentID })
@@ -353,14 +382,30 @@ public final class CleanupStore {
     }
 
     isScanning = false
+    flushPendingExternalMutations()
   }
 
-  /// 持久化更新后的清理规则配置。
+  /// 持久化更新后的清理规则配置，并在忽略路径发生增删时裁剪本地报告与广播总线事件。
   public func saveConfig(_ next: CleanupConfig) {
+    let previousIgnored = config.ignoredPaths
     do {
       let saved = try engine.saveCleanupConfig(next)
       self.config = saved
       self.lastError = nil
+      let diff = Self.diffIgnoredTargets(previous: previousIgnored, updated: saved.ignoredPaths)
+      if !diff.added.isEmpty {
+        pruneItemsMatchingIgnoredTargets(diff.added)
+      }
+      if !diff.added.isEmpty || !diff.removed.isEmpty {
+        mutationBus.publish(
+          .ignoreRulesUpdated(
+            source: .deepCleanup,
+            scope: .cleanup,
+            addedTargets: diff.added,
+            removedTargets: diff.removed
+          )
+        )
+      }
     } catch {
       self.lastError = L10n.tr("cleanup.error.saveConfig", error.localizedDescription)
     }
@@ -371,7 +416,7 @@ public final class CleanupStore {
     saveConfig(CleanupConfig())
   }
 
-  /// 将指定条目加入永久忽略名单并从当前报告中移除。
+  /// 将指定条目加入永久忽略名单、从当前报告中移除并广播带来源与作用域的忽略规则事件。
   public func ignoreItem(_ item: CleanupItem) {
     let key: String =
       if item.id.hasPrefix("slimming:") || item.action.isBinarySlimmingAction {
@@ -384,195 +429,23 @@ public final class CleanupStore {
     do {
       let updated = try engine.addCleanupIgnoredPath(key)
       self.config = updated
-      removeItemsFromLocalReport(ids: [item.id])
-      mutationBus.publish(.ignoreRulesChanged(addedTargets: [key]))
+      var matchedIDs = matchingItemIDs(forIgnoredTargets: [key])
+      matchedIDs.insert(item.id)
+      removeItemsFromLocalReport(ids: matchedIDs)
+      mutationBus.publish(
+        .ignoreRulesUpdated(
+          source: .deepCleanup,
+          scope: .cleanup,
+          addedTargets: [key],
+          removedTargets: []
+        )
+      )
       if selectedItemID == item.id {
         selectedItemID = nil
       }
     } catch {
       self.lastError = L10n.tr("cleanup.error.ignore", error.localizedDescription)
     }
-  }
-
-  /// 从本地报告中剔除已处理条目或已移除规范路径并重新聚合分类统计。
-  func removeItemsFromLocalReport(ids: Set<String>, paths: Set<String> = []) {
-    guard let current = report else { return }
-    let normalizedPaths = WorkspacePathMatcher.normalizeSet(paths)
-    var removedIDs = ids
-    if !normalizedPaths.isEmpty {
-      for item in current.items
-      where WorkspacePathMatcher.matches(item.targetPath, against: normalizedPaths) {
-        removedIDs.insert(item.id)
-      }
-    }
-    guard !removedIDs.isEmpty else { return }
-    selectedIDs.subtract(removedIDs)
-    if let currentID = selectedItemID, removedIDs.contains(currentID) {
-      selectedItemID = nil
-    }
-
-    let filtered = current.items.filter { !removedIDs.contains($0.id) }
-    let remaining = reconcileDuplicateGroupPrimaries(from: filtered)
-    let validIDs = Set(remaining.map(\.id))
-    selectedIDs.formIntersection(validIDs)
-    let aggregated = rebuildCategorySummaries(
-      from: remaining,
-      previousSummaries: current.categorySummaries
-    )
-
-    self.report = CleanupScanReport(
-      items: remaining,
-      categorySummaries: aggregated.summaries,
-      totalReclaimableBytes: aggregated.totalReclaimable,
-      safeReclaimableBytes: aggregated.safeReclaimable,
-      scannedProjectRoots: current.scannedProjectRoots,
-      scannedDirectories: current.scannedDirectories,
-      dockerRuntime: current.dockerRuntime,
-      dockerAvailable: current.dockerAvailable,
-      warnings: current.warnings,
-      durationMs: current.durationMs
-    )
-  }
-
-  /// 订阅跨模块变更总线以原地同步外部删除、废纸篓清倒、忽略规则与后台静默扫描结果。
-  private func subscribeToWorkspaceMutations() {
-    mutationBus.subscribe(owner: self) { [weak self] event in
-      guard let self, !self.isScanning, !self.isExecutingCleanup else { return }
-      switch event {
-      case .filesRemoved(let source, let itemIDs, let paths, _):
-        guard source != .deepCleanup else { return }
-        self.removeItemsFromLocalReport(ids: itemIDs, paths: paths)
-      case .trashEmptied(let source, _):
-        guard source != .deepCleanup else { return }
-        let trashIDs = Set(
-          self.allItems.filter { $0.action == .emptyTrashVolume }.map(\.id)
-        )
-        self.removeItemsFromLocalReport(ids: trashIDs)
-      case .ignoreRulesChanged(let addedTargets):
-        self.config = self.engine.cleanupConfig()
-        let matched = Set(
-          self.allItems.filter {
-            WorkspacePathMatcher.matchesIgnored(
-              path: $0.targetPath,
-              itemID: $0.id,
-              resourceID: $0.resourceID,
-              targets: addedTargets
-            )
-          }.map(\.id)
-        )
-        self.removeItemsFromLocalReport(ids: matched)
-      case .backgroundSmartCareScanCompleted:
-        if !self.hasCustomSelection {
-          self.reloadCachedReport()
-        } else {
-          self.hasPendingBackgroundScan = true
-        }
-      default:
-        break
-      }
-    }
-  }
-
-  /// 裁剪仅剩单份的重复文件或旧安装包分组，并在主副本被删时自动提升首个剩余项为主副本。
-  private func reconcileDuplicateGroupPrimaries(from items: [CleanupItem]) -> [CleanupItem] {
-    var groupCounts: [String: Int] = [:]
-    var hasPrimary = Set<String>()
-    for item in items {
-      guard item.category == .duplicateFiles || item.category == .oldInstallers,
-        let gid = item.groupID, !gid.isEmpty
-      else {
-        continue
-      }
-      let key = "\(item.category.rawValue)::\(gid)"
-      groupCounts[key, default: 0] += 1
-      if item.isGroupPrimary {
-        hasPrimary.insert(key)
-      }
-    }
-    var promoted = Set<String>()
-    var result: [CleanupItem] = []
-    for item in items {
-      guard item.category == .duplicateFiles || item.category == .oldInstallers,
-        let gid = item.groupID, !gid.isEmpty
-      else {
-        result.append(item)
-        continue
-      }
-      let key = "\(item.category.rawValue)::\(gid)"
-      guard (groupCounts[key] ?? 0) >= 2 else { continue }
-      if !hasPrimary.contains(key), promoted.insert(key).inserted {
-        selectedIDs.remove(item.id)
-        result.append(
-          CleanupItem(
-            id: item.id,
-            category: item.category,
-            subcategory: item.subcategory,
-            title: item.title,
-            targetPath: item.targetPath,
-            resourceID: item.resourceID,
-            sizeBytes: item.sizeBytes,
-            lastModifiedEpochSecs: item.lastModifiedEpochSecs,
-            inactiveDays: item.inactiveDays,
-            risk: item.risk,
-            action: item.action,
-            recommendedSelected: false,
-            reason: item.reason,
-            rebuildHint: item.rebuildHint,
-            groupID: item.groupID,
-            groupTitle: item.groupTitle,
-            isGroupPrimary: true,
-            projectRoot: item.projectRoot,
-            protectionReason: item.protectionReason,
-            metadataNotes: item.metadataNotes
-          )
-        )
-      } else {
-        result.append(item)
-      }
-    }
-    return result
-  }
-
-  /// 根据剩余条目重新汇总各分类统计及全局可释放空间。
-  private func rebuildCategorySummaries(
-    from remaining: [CleanupItem],
-    previousSummaries: [CategorySummary]
-  ) -> (summaries: [CategorySummary], totalReclaimable: UInt64, safeReclaimable: UInt64) {
-    var totalReclaimable: UInt64 = 0
-    var safeReclaimable: UInt64 = 0
-    var summaries: [CategorySummary] = []
-
-    for cat in CleanupCategory.allCases {
-      let oldNote = previousSummaries.first(where: { $0.category == cat })?.statusNote
-      var count: UInt32 = 0
-      var bytes: UInt64 = 0
-      var protectedCount: UInt32 = 0
-
-      for item in remaining where item.category == cat {
-        count += 1
-        if !item.isSelectable {
-          protectedCount += 1
-          continue
-        }
-        if item.isGroupPrimary { continue }
-        bytes += item.sizeBytes
-        if item.recommendedSelected {
-          safeReclaimable += item.sizeBytes
-        }
-      }
-      totalReclaimable += bytes
-      summaries.append(
-        CategorySummary(
-          category: cat,
-          itemCount: count,
-          reclaimableBytes: bytes,
-          protectedCount: protectedCount,
-          statusNote: oldNote
-        )
-      )
-    }
-
-    return (summaries, totalReclaimable, safeReclaimable)
   }
 
   /// 提取扫描结果中推荐默认勾选的安全清理条目集合。

@@ -85,20 +85,14 @@ public enum SmartCareAIReviewSupport {
     "\(coordinator.config.activeProvider.displayName) · \(coordinator.activeModelID())"
   }
 
-  /// 从智能养护扫描报告中提取全部被一键安全清理跳过的非安全、待复核及不可逆条目。
+  /// 从智能养护扫描报告中提取全部被一键安全清理跳过的可勾选非主副本待复核与不可逆条目。
   @MainActor
   public static func skippedReviewItems(from report: SmartCareReport?) -> [CleanupItem] {
     guard let report, let cleanup = report.cleanupReport else { return [] }
     let safeAllowed = Set(report.safeActionableItemIDs)
     return cleanup.items.filter { item in
-      guard !item.isGroupPrimary else { return false }
-      if item.risk == .reviewRequired || item.action.isIrreversibleCLI
-        || item.action.isDestructiveSystemAction
-      {
-        return true
-      }
-      return item.isSelectable
-        && (!safeAllowed.contains(item.id) || !SmartCareStore.isSafeForOneClickExecution(item))
+      guard item.isSelectable, !item.isGroupPrimary else { return false }
+      return !safeAllowed.contains(item.id) || !SmartCareStore.isSafeForOneClickExecution(item)
     }
   }
 

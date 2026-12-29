@@ -100,7 +100,7 @@ public struct AssistantDrawerView: View {
           await store.runScan()
         }
       }
-      .disabled(store.isScanning)
+      .disabled(store.isScanning || store.isExecutingSafeCleanup)
       MacIconButton(L10n.tr("common.close"), symbol: "xmark", style: .close) {
         onClose()
       }
