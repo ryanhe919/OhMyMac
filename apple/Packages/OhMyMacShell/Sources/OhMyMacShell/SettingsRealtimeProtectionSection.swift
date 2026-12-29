@@ -9,10 +9,15 @@ private typealias Theme = OhMyMacTheme
 /// 偏好设置中的轻量级实时恶意软件监控开关、后台定期增量扫描频率与手动增量查杀分区视图。
 public struct SettingsRealtimeProtectionSection: View {
   @Bindable private var coordinator: RealtimeProtectionCoordinator
+  private let timeZone: TimeZone
 
-  /// 使用共享实时防护生命周期协调器初始化设置分区视图。
-  public init(coordinator: RealtimeProtectionCoordinator) {
+  /// 使用共享实时防护生命周期协调器与可选展示时区初始化设置分区视图。
+  public init(
+    coordinator: RealtimeProtectionCoordinator,
+    timeZone: TimeZone = .current
+  ) {
     self.coordinator = coordinator
+    self.timeZone = timeZone
   }
 
   private var isActive: Bool {
@@ -193,23 +198,14 @@ public struct SettingsRealtimeProtectionSection: View {
     .padding(.vertical, 10)
   }
 
-  private var lastIncrementalSummary: String {
+  var lastIncrementalSummary: String {
     guard let epoch = coordinator.status.lastIncrementalScanEpochSecs, epoch > 0 else {
       return L10n.tr("settings.realtime.neverIncremental")
     }
-    let formatted = Self.formatEpochUTC(epoch)
+    let formatted = ShellDateFormatting.formatLocalTimestamp(epoch, timeZone: timeZone)
     let skipped =
       coordinator.lastIncrementalReport?.skippedUnmodifiedCount
       ?? coordinator.status.lastIncrementalSkippedUnmodified
     return L10n.tr("settings.realtime.lastIncremental", formatted, Int64(skipped))
-  }
-
-  /// 将 Unix 秒级时间戳格式化为跨时区确定性的紧凑日期时间文本。
-  private static func formatEpochUTC(_ epochSecs: Int64) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSecs)))
   }
 }

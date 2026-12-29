@@ -1,6 +1,5 @@
 // 为自更新客户端、Sparkle 更新器与更新目录拉取提供统一的 SSRF、HTTPS 重定向防降级与流式字节上限守卫。
 
-import Darwin
 import Foundation
 
 /// 提供更新链路专用的主机合法性校验、私有/环回 IP 拦截与受限响应读取能力。
@@ -30,7 +29,7 @@ public enum UpdaterNetworkGuard {
     guard let rawHost = url.host, !rawHost.isEmpty else {
       throw AppUpdateError.networkFailure("Missing URL host")
     }
-    let host = normalizeHost(rawHost)
+    let host = PublicEndpointNetworkGuard.normalizeHost(rawHost)
     guard isPublicHost(host) else {
       throw AppUpdateError.networkFailure("Blocked non-public or loopback host: \(host)")
     }
@@ -49,53 +48,18 @@ public enum UpdaterNetworkGuard {
     for url: URL,
     resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6)
   ) async throws {
-    guard let rawHost = url.host, !rawHost.isEmpty else {
-      throw AppUpdateError.networkFailure("Missing URL host")
-    }
-    let host = normalizeHost(rawHost)
-    guard isPublicHost(host) else {
-      throw AppUpdateError.networkFailure("Blocked non-public host: \(host)")
-    }
-    if isIPLiteral(host) {
-      return
-    }
-    let ips = try await resolver.resolveIPAddresses(for: host)
-    guard !ips.isEmpty else {
-      throw AppUpdateError.networkFailure("DNS resolved no addresses for host: \(host)")
-    }
-    for ip in ips {
-      guard isPublicIPAddress(ip) else {
-        throw AppUpdateError.networkFailure(
-          "Blocked host resolving to private/loopback IP: \(host)")
-      }
+    do {
+      try await PublicEndpointNetworkGuard.verifyResolvedIPsArePublic(for: url, resolver: resolver)
+    } catch let violation as PublicEndpointViolation {
+      throw AppUpdateError.networkFailure(violation.localizedDescription)
+    } catch {
+      throw AppUpdateError.networkFailure(error.localizedDescription)
     }
   }
 
-  /// 判断标准化主机名或 IP 字面量是否排除环回、链路本地、内网地址及过渡前缀。
+  /// 判断标准化主机名或 IP 字面量是否排除环回、链路本地、内网地址、过渡前缀与混淆数字主机。
   static func isPublicHost(_ rawHost: String) -> Bool {
-    let host = normalizeHost(rawHost)
-    guard !host.isEmpty, !host.contains("%"), !host.contains("..") else { return false }
-    let blockedHostnames: Set<String> = [
-      "localhost",
-      "localhost.localdomain",
-      "ip6-localhost",
-      "ip6-loopback",
-      "broadcasthost",
-      "metadata.google.internal",
-      "metadata",
-    ]
-    if blockedHostnames.contains(host) {
-      return false
-    }
-    for suffix in [".localhost", ".local", ".internal", ".home.arpa", ".localdomain"] {
-      if host.hasSuffix(suffix) {
-        return false
-      }
-    }
-    if isIPLiteral(host) {
-      return isPublicIPAddress(host)
-    }
-    return true
+    PublicEndpointNetworkGuard.isPublicHost(rawHost)
   }
 
   /// 通过流式分块读取 HTTP 响应体并在超过指定字节上限时立即中止连接。
@@ -128,75 +92,9 @@ public enum UpdaterNetworkGuard {
     return (data, http)
   }
 
-  /// 标准化主机名文本并去除首尾方括号及末尾点号。
-  private static func normalizeHost(_ rawHost: String) -> String {
-    var trimmed = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
-      trimmed = String(trimmed.dropFirst().dropLast())
-    }
-    while trimmed.hasSuffix(".") {
-      trimmed.removeLast()
-    }
-    return trimmed
-  }
-
-  /// 判断给定主机名文本是否为 IPv4 或 IPv6 字面量。
-  private static func isIPLiteral(_ host: String) -> Bool {
-    var v4 = in_addr()
-    if inet_pton(AF_INET, host, &v4) == 1 { return true }
-    var v6 = in6_addr()
-    if inet_pton(AF_INET6, host, &v6) == 1 { return true }
-    return false
-  }
-
   /// 校验单个 IPv4 或 IPv6 地址字符串属于可路由公网单播空间。
   static func isPublicIPAddress(_ rawIP: String) -> Bool {
-    let ip = normalizeHost(rawIP)
-    guard !ip.contains("%") else { return false }
-    var v4 = in_addr()
-    if inet_pton(AF_INET, ip, &v4) == 1 {
-      return isPublicIPv4(UInt32(bigEndian: v4.s_addr))
-    }
-    var v6 = in6_addr()
-    if inet_pton(AF_INET6, ip, &v6) == 1 {
-      return isPublicIPv6(v6)
-    }
-    return false
-  }
-
-  /// 判断网络字节序转换后的 32 位 IPv4 数值是否属于公网单播段。
-  private static func isPublicIPv4(_ addr: UInt32) -> Bool {
-    let a = (addr >> 24) & 0xFF
-    let b = (addr >> 16) & 0xFF
-    let c = (addr >> 8) & 0xFF
-    if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
-    if a == 100 && (b & 0xC0) == 64 { return false }
-    if a == 169 && b == 254 { return false }
-    if a == 172 && (b & 0xF0) == 16 { return false }
-    if a == 192 && b == 168 { return false }
-    if a == 192 && b == 0 && (c == 0 || c == 2) { return false }
-    if a == 198 && (b == 18 || b == 19) { return false }
-    if a == 198 && b == 51 && c == 100 { return false }
-    if a == 203 && b == 0 && c == 113 { return false }
-    return true
-  }
-
-  /// 判断 128 位 IPv6 地址是否属于公网全局单播空间并排除过渡与文档前缀。
-  private static func isPublicIPv6(_ addr: in6_addr) -> Bool {
-    let bytes = withUnsafeBytes(of: addr) { Array($0) }
-    guard bytes.count == 16 else { return false }
-    if bytes.prefix(12) == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF][...] {
-      let v4 =
-        (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16) | (UInt32(bytes[14]) << 8)
-        | UInt32(bytes[15])
-      return isPublicIPv4(v4)
-    }
-    let first16 = (UInt16(bytes[0]) << 8) | UInt16(bytes[1])
-    let second16 = (UInt16(bytes[2]) << 8) | UInt16(bytes[3])
-    guard (bytes[0] & 0xE0) == 0x20 else { return false }
-    if first16 == 0x2002 { return false }
-    if first16 == 0x2001 && (second16 == 0x0000 || second16 == 0x0DB8) { return false }
-    return true
+    PublicEndpointNetworkGuard.isPublicIPAddress(rawIP)
   }
 }
 

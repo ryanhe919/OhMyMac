@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use omm_domain::{
     ArtifactCategory, AssociatedArtifact, ConfidenceLevel, OrphanLeftoverGroup, SafetyGuard,
-    SoftwareItem,
+    SoftwareItem, is_protected_orphan_identifier,
 };
 use rayon::prelude::*;
 
@@ -24,78 +24,6 @@ const ORPHAN_SCAN_ROOTS: &[(&str, ArtifactCategory, bool)] = &[
     ),
     ("Library/Caches", ArtifactCategory::Cache, false),
     ("Library/Containers", ArtifactCategory::Container, true),
-];
-const ORPHAN_SAFE_EXACT_OR_PREFIX: &[&str] = &[
-    // 孤立残留检测中受保护的系统服务与常用开发工具白名单
-    "addressbook",
-    "animoji",
-    "anthropic",
-    "appstore",
-    "audiomidisetup",
-    "avfoundation",
-    "bird",
-    "black",
-    "callhistorydb",
-    "callhistorytransactions",
-    "cargo",
-    "cef",
-    "claude",
-    "cloudkit",
-    "clouddocs",
-    "codesigning",
-    "coredata",
-    "coreduet",
-    "crashreporter",
-    "dtrace",
-    "differentialprivacy",
-    "dock",
-    "docker",
-    "electron-builder",
-    "familycircle",
-    "fileprovider",
-    "fontconfig",
-    "geoservices",
-    "go-build",
-    "google",
-    "googleupdater",
-    "homebrew",
-    "huggingface",
-    "icloud",
-    "jetbrains",
-    "knowledge",
-    "larkshell",
-    "mediaremote",
-    "metal",
-    "microsoft",
-    "mobilesync",
-    "mozilla",
-    "ms-playwright",
-    "node-gyp",
-    "npm",
-    "ohmymac",
-    "ollama",
-    "openai",
-    "orca",
-    "passkit",
-    "pip",
-    "playwright",
-    "pnpm",
-    "pylint",
-    "python",
-    "rustup",
-    "sentrycrash",
-    "sharedfilelist",
-    "siri",
-    "sirientitycache",
-    "spotlight",
-    "steam",
-    "swiftpm",
-    "syncservices",
-    "trivy",
-    "typescript",
-    "unity",
-    "uv",
-    "yarn",
 ];
 const BUNDLE_ID_TLDS: &[&str] = &[
     // 反向域名应用标识支持的顶级域前缀集合
@@ -392,20 +320,9 @@ fn build_orphan_groups(
     (groups, restricted)
 }
 
-/// 判断目录名称是否属于孤立残留扫描豁免的系统或工具白名单。
+/// 判断目录名称是否属于全仓统一的孤立残留扫描豁免白名单。
 fn is_orphan_safelisted(lower: &str) -> bool {
-    if lower.starts_with("com.apple.")
-        || lower.starts_with("group.com.apple.")
-        || lower.starts_with("org.swift.")
-        || lower.starts_with("com.google.googleupdater")
-        || lower.starts_with("apple")
-    {
-        return true;
-    }
-    let norm = normalize_name(lower);
-    ORPHAN_SAFE_EXACT_OR_PREFIX
-        .iter()
-        .any(|s| lower == *s || lower.starts_with(&format!("{s}.")) || norm == *s)
+    is_protected_orphan_identifier(lower)
 }
 
 /// 判断目录名称是否符合标准反向域名风格的 Bundle ID 形态。

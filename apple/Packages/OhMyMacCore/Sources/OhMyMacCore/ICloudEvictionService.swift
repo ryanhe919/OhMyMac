@@ -453,7 +453,9 @@ public struct ICloudEvictionService: Sendable {
 
   /// 将 iCloud 本地驱逐执行结果以准确释放字节数与终态写入操作历史。
   private func recordEvictActivity(report: CloudEvictReport) {
-    guard !report.outcomes.isEmpty else { return }
+    guard report.evictedCount > 0 || report.blockedCount > 0 || report.failedCount > 0 else {
+      return
+    }
     let status: ActivityStatus
     if report.evictedCount == 0 && (report.failedCount > 0 || report.blockedCount > 0) {
       status = .failed

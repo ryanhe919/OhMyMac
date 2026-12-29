@@ -7,38 +7,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use omm_cleanup::ai_agent_caches::{filter_safe_ai_items, is_protected_ai_user_data_path};
-use omm_cleanup::{ai_caches, downloads_clutter, duplicates, external_volumes, large_old_files};
+use omm_cleanup::{
+    ai_caches, downloads_clutter, duplicates, external_volumes, large_old_files,
+    reconcile_grouped_items,
+};
 use omm_domain::{
     CleanupActionKind, CleanupConfig, CleanupItem, CleanupRiskLevel, ClutterScanReport,
     ClutterScanRequest, ClutterVolumeOption, DomainError, DownloadClutterItem, IgnoreRule,
     IgnoreScope, MacOsSafetyGuard, SafetyGuard, ScanProgressEvent,
 };
 use omm_scanner::now_epoch_secs;
-use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
+use crate::cancellation::CancellationGuard;
 
 const CLUTTER_TOTAL_STEPS: u32 = 5; // 个人杂乱整理五阶段统一进度总步数
 
 static CLUTTER_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 杂乱整理扫描任务编号单调递增计数器
-
-/// 在作用域退出或异步任务被提前丢弃时自动注销取消令牌并中止取消桥接协程的守卫。
-struct ClutterCancellationGuard<'a> {
-    engine: &'a OhMyMacEngine,
-    operation_id: String,
-    cancel_flag: Arc<AtomicBool>,
-    bridge_task: JoinHandle<()>,
-}
-
-impl Drop for ClutterCancellationGuard<'_> {
-    /// 触发底层扫描中断标记、中止监听协程并清理引擎取消表登记。
-    fn drop(&mut self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
-        self.bridge_task.abort();
-        self.engine.cleanup_cancellation(&self.operation_id);
-    }
-}
 
 /// 封装杂乱整理阻塞扫描阶段所需的全部不可变上下文参数。
 struct ClutterBlockingContext {
@@ -70,20 +55,9 @@ impl OhMyMacEngine {
             .clone()
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(next_clutter_operation_id);
-        let cancel_signal = self.register_cancellation(&op_id);
-        let cancel_flag = Arc::new(AtomicBool::new(cancel_signal.is_cancelled()));
-        let watcher_signal = Arc::clone(&cancel_signal);
-        let watcher_flag = Arc::clone(&cancel_flag);
-        let bridge_task = tokio::spawn(async move {
-            watcher_signal.cancelled().await;
-            watcher_flag.store(true, Ordering::SeqCst);
-        });
-        let _guard = ClutterCancellationGuard {
-            engine: self,
-            operation_id: op_id,
-            cancel_flag: Arc::clone(&cancel_flag),
-            bridge_task,
-        };
+        let guard = CancellationGuard::register_with_flag(self, op_id);
+        let cancel_flag = guard.flag();
+        let cancel_signal = Arc::clone(guard.signal());
 
         ensure_clutter_not_cancelled(&cancel_flag)?;
         let (effective_config, ignore_rules) = self.build_clutter_cleanup_config_and_rules();
@@ -91,7 +65,7 @@ impl OhMyMacEngine {
             request,
             config: effective_config,
             ignore_rules,
-            cancel_flag: Arc::clone(&cancel_flag),
+            cancel_flag,
         };
         let progress_cb: Arc<dyn Fn(ScanProgressEvent) + Send + Sync> = Arc::new(on_progress);
         let mut blocking_task =
@@ -99,7 +73,7 @@ impl OhMyMacEngine {
 
         tokio::select! {
             _ = cancel_signal.cancelled() => {
-                cancel_flag.store(true, Ordering::SeqCst);
+                guard.mark_cancelled();
                 Err(DomainError::ProviderFailure {
                     provider: "clutter".to_string(),
                     message: "clutter scan cancelled".to_string(),
@@ -332,8 +306,7 @@ fn scan_duplicates_stage(
         Some(&ctx.cancel_flag),
     );
     retain_guard_verified_items(&mut items, guard);
-    prune_singleton_duplicate_groups(&mut items);
-    Ok(items)
+    Ok(reconcile_grouped_items(items))
 }
 
 /// 执行大旧文件多维阈值扫描阶段并响应取消标记。
@@ -387,16 +360,12 @@ fn scan_ai_clutter_stage(
         return Ok(Vec::new());
     }
 
-    let env_home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut items = filter_safe_ai_items(
-        ai_caches::scan_ai_models_and_caches(&ctx.config),
-        env_home.as_deref(),
-    );
+    let mut items = ai_caches::scan_ai_models_and_caches(&ctx.config);
     retain_guard_verified_items(&mut items, guard);
     Ok(items)
 }
 
-/// 统一应用 Global 与 Clutter 作用域下的路径前缀与精确 ID 忽略规则。
+/// 统一应用 Global 与 Clutter 作用域下的路径前缀与精确 ID 忽略规则，并维护重复分组主副本不变量。
 fn apply_ignore_rules_all(
     rules: &[IgnoreRule],
     downloads: &mut Vec<DownloadClutterItem>,
@@ -409,7 +378,7 @@ fn apply_ignore_rules_all(
     }
     downloads.retain(|item| !matches_any_clutter_ignore(rules, &item.id, &item.path));
     duplicates.retain(|item| !matches_any_clutter_ignore(rules, &item.id, &item.target_path));
-    prune_singleton_duplicate_groups(duplicates);
+    *duplicates = reconcile_grouped_items(std::mem::take(duplicates));
     large_old_files.retain(|item| !matches_any_clutter_ignore(rules, &item.id, &item.target_path));
     ai_clutter.retain(|item| {
         !matches_any_clutter_ignore(rules, &item.id, &item.target_path)
@@ -460,25 +429,13 @@ fn enforce_cross_tab_primary_protection(
     }
 }
 
-/// 移除过滤后仅剩单份文件的伪重复分组。
-fn prune_singleton_duplicate_groups(duplicates: &mut Vec<CleanupItem>) {
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for item in duplicates.iter() {
-        let key = item.group_id.clone().unwrap_or_else(|| item.id.clone());
-        *counts.entry(key).or_default() += 1;
-    }
-    duplicates.retain(|item| {
-        let key = item.group_id.as_deref().unwrap_or(item.id.as_str());
-        counts.get(key).copied().unwrap_or(0) >= 2
-    });
-}
-
-/// 过滤待移除文件系统条目，确保全部移入废纸篓候选项均通过安全守卫且不触碰受保护 AI 数据。
+/// 过滤待移除文件系统条目，确保全部移入废纸篓候选项均通过核心安全守卫校验。
 fn retain_guard_verified_items(items: &mut Vec<CleanupItem>, guard: &dyn SafetyGuard) {
     items.retain(|item| {
         if item.action == CleanupActionKind::MoveToTrash {
-            let target = Path::new(&item.target_path);
-            guard.validate_removable(target).is_ok() && !is_protected_ai_user_data_path(target)
+            guard
+                .validate_removable(Path::new(&item.target_path))
+                .is_ok()
         } else {
             true
         }

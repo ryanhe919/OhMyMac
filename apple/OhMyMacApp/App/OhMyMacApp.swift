@@ -18,6 +18,7 @@ struct OhMyMacApp: App {
   @NSApplicationDelegateAdaptor(OhMyMacAppDelegate.self) private var appDelegate
 
   private let engine: any OhMyMacEngineProtocol
+  private let mainWindowCoordinator: MainWindowCoordinator
   @State private var updateManager: AppUpdateManager
   @State private var screenCleaningOverlayController: ScreenCleaningOverlayController
   @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
@@ -34,6 +35,7 @@ struct OhMyMacApp: App {
   /// 初始化应用主入口，无条件绑定代理后台常驻策略与菜单栏开关同步回调，确保主窗口关闭时同样可靠生效。
   init() {
     let resolvedEngine: any OhMyMacEngineProtocol = RustOhMyMacEngine()
+    let windowCoordinator = MainWindowCoordinator(mainWindowID: Self.mainWindowID)
     let updater = AppUpdateManager.makeDefault()
     let overlayController = ScreenCleaningOverlayController()
     let cleaningCoordinator = ScreenCleaningCoordinator(overlayPresenter: overlayController)
@@ -54,45 +56,48 @@ struct OhMyMacApp: App {
       privilegedHelperManager: helperManager
     )
 
-    preferences.onCompanionEnabledChanged = { [weak metrics, weak store] enabled in
+    preferences.onCompanionEnabledChanged = {
+      [weak metrics, weak store, weak windowCoordinator] enabled in
       if enabled {
         metrics?.start()
       } else {
         store?.handlePopoverClose()
         metrics?.stop()
+        windowCoordinator?.unregisterOpener(source: .menuBar)
       }
     }
     OhMyMacAppDelegate.activeKeepRunningPolicy = {
       preferences.shouldKeepRunningInBackground
     }
-    daemon.onOpenWorkspaceTarget = { [weak preferences] target in
+    daemon.onOpenWorkspaceTarget = { [weak preferences, weak windowCoordinator] target in
       if let target {
         preferences?.postNavigationRequest(target: target)
       }
-      Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+      _ = windowCoordinator?.activateOrRequestMainWindow()
     }
-    daemon.onOpenLeftoverOffer = { [weak store] offer in
+    daemon.onOpenLeftoverOffer = { [weak store, weak windowCoordinator] offer in
       store?.openLeftoverConfirmSheet(for: offer)
-      Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+      _ = windowCoordinator?.activateOrRequestMainWindow()
     }
 
     let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     let resolvedAICoordinator =
       isRunningTests ? AIReviewCoordinator.makeMock() : AIReviewCoordinator.makeLive()
     OhMyMacAppDelegate.onDidFinishLaunching = {
-      [weak metrics, weak realtime, weak daemon, weak updater] in
+      [weak metrics, weak realtime, weak daemon, weak updater, weak windowCoordinator] in
       if preferences.isMenuBarCompanionEnabled {
         metrics?.start()
       }
       if !isRunningTests {
         BrandIconStore.shared.applyCurrentDockIcon()
         OhMyMacAppDelegate.notificationDelegate = DaemonNotificationCenterDelegate.installIfAllowed(
-          responseHandler: { [weak daemon, weak updater] actionID, userInfo in
+          responseHandler: {
+            [weak daemon, weak updater, weak windowCoordinator] actionID, userInfo in
             if Self.handleAppUpdateNotification(
               actionID: actionID,
               userInfo: userInfo,
               updateManager: updater,
-              mainWindowID: Self.mainWindowID
+              mainWindowCoordinator: windowCoordinator
             ) {
               return
             }
@@ -115,6 +120,7 @@ struct OhMyMacApp: App {
     }
 
     self.engine = resolvedEngine
+    self.mainWindowCoordinator = windowCoordinator
     _updateManager = State(initialValue: updater)
     _screenCleaningOverlayController = State(initialValue: overlayController)
     _screenCleaningCoordinator = State(initialValue: cleaningCoordinator)
@@ -132,15 +138,11 @@ struct OhMyMacApp: App {
       openModelConfig: {
         menuBarStore.closeLeftoverConfirmSheet()
         menuBarPreferences.postNavigationRequest(target: .aiAssistant)
-        Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+        _ = mainWindowCoordinator.activateOrRequestMainWindow()
       },
       openQuickSetup: {
         menuBarStore.closeLeftoverConfirmSheet()
-        Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
-        NotificationCenter.default.post(
-          name: RootSplitView.openAIQuickSetupNotification,
-          object: nil
-        )
+        mainWindowCoordinator.openAIQuickSetup(pendingActions: PendingMainWindowActions.shared)
       }
     )
   }
@@ -155,6 +157,7 @@ struct OhMyMacApp: App {
         aiReviewCoordinator: aiReviewCoordinator,
         menuBarPreferences: menuBarPreferences,
         privilegedHelperManager: privilegedHelperManager,
+        pendingActions: PendingMainWindowActions.shared,
         hasExternalActiveOperations: { menuBarStore.hasActiveMutation },
         onActiveOperationsChange: { active in
           let wasActive = hasActiveWindowOperations
@@ -167,6 +170,7 @@ struct OhMyMacApp: App {
           }
         }
       )
+      .registerMainWindowOpener(coordinator: mainWindowCoordinator, source: .main)
       .environment(\.locale, localization.effectiveLocale)
       .sheet(
         item: Binding(
@@ -215,14 +219,19 @@ struct OhMyMacApp: App {
     .windowBackgroundDragBehavior(.enabled)
     .defaultSize(width: 1140, height: 720)
     .commands {
-      AppUpdateCommands()
+      AppUpdateCommands(
+        updateManager: updateManager,
+        menuBarPreferences: menuBarPreferences,
+        mainWindowCoordinator: mainWindowCoordinator,
+        pendingActions: PendingMainWindowActions.shared
+      )
     }
 
     MenuBarExtra(isInserted: $menuBarPreferences.isMenuBarCompanionEnabled) {
       MenuBarPopoverHostView(
         store: menuBarStore,
         preferences: menuBarPreferences,
-        mainWindowID: Self.mainWindowID
+        mainWindowCoordinator: mainWindowCoordinator
       )
       .environment(\.aiReviewCoordinator, aiReviewCoordinator)
       .environment(\.aiConfigActions, appAIConfigActions)
@@ -245,15 +254,13 @@ struct OhMyMacApp: App {
         aiReviewCoordinator: aiReviewCoordinator,
         onOpenAIConfig: {
           menuBarPreferences.postNavigationRequest(target: .aiAssistant)
-          Self.activateOrRequestMainWindow(mainWindowID: Self.mainWindowID)
+          _ = mainWindowCoordinator.activateOrRequestMainWindow()
         },
         onOpenUpdateSheet: {
-          NotificationCenter.default.post(
-            name: RootSplitView.openUpdateSheetNotification,
-            object: nil
-          )
+          mainWindowCoordinator.openUpdateSheet(updateManager: updateManager)
         }
       )
+      .registerMainWindowOpener(coordinator: mainWindowCoordinator, source: .settings)
       .environment(\.locale, localization.effectiveLocale)
       .background(SettingsWindowChrome())
     }
@@ -265,7 +272,7 @@ struct OhMyMacApp: App {
     actionID: String,
     userInfo: [String: String],
     updateManager: AppUpdateManager?,
-    mainWindowID: String
+    mainWindowCoordinator: MainWindowCoordinator?
   ) -> Bool {
     let isUpdateEvent =
       userInfo[AppUpdateNotificationConstants.eventUserInfoKey] != nil
@@ -276,58 +283,32 @@ struct OhMyMacApp: App {
       return true
     }
     if actionID == AppUpdateNotificationConstants.installActionID {
-      updateManager?.enqueuePendingSheetAction(.installAndRestart)
-      activateOrRequestMainWindow(mainWindowID: mainWindowID)
-      NotificationCenter.default.post(
-        name: RootSplitView.installReadyUpdateNotification,
-        object: nil
-      )
+      mainWindowCoordinator?.installReadyUpdate(updateManager: updateManager)
       return true
     }
-    updateManager?.enqueuePendingSheetAction(.openSheet)
-    activateOrRequestMainWindow(mainWindowID: mainWindowID)
-    NotificationCenter.default.post(
-      name: RootSplitView.openUpdateSheetNotification,
-      object: nil
-    )
+    mainWindowCoordinator?.openUpdateSheet(updateManager: updateManager)
     return true
-  }
-
-  /// 激活应用并将现有主工作区窗口置于最前，若主窗口已关闭则发出重开主窗口内部通知。
-  @MainActor
-  private static func activateOrRequestMainWindow(mainWindowID: String) {
-    NSApp.activate(ignoringOtherApps: true)
-    if let existing = NSApp.windows.first(where: { window in
-      guard window.canBecomeMain, !(window is NSPanel) else { return false }
-      guard window.isVisible || window.isMiniaturized else { return false }
-      return (window.identifier?.rawValue ?? "").contains(mainWindowID)
-    }) {
-      if existing.isMiniaturized {
-        existing.deminiaturize(nil)
-      }
-      existing.makeKeyAndOrderFront(nil)
-    } else {
-      NotificationCenter.default.post(name: openMainWindowNotification, object: nil)
-    }
   }
 }
 
-/// 应用菜单栏中的检查更新与屏幕清洁模式命令组。
+/// 应用菜单栏中的检查更新与屏幕清洁模式命令组，支持无主窗口时自动排队并重建主窗口。
 private struct AppUpdateCommands: Commands {
+  let updateManager: AppUpdateManager
+  let menuBarPreferences: MenuBarPreferences
+  let mainWindowCoordinator: MainWindowCoordinator
+  let pendingActions: PendingMainWindowActions
+
   var body: some Commands {
     CommandGroup(after: .appInfo) {
       Button(L10n.tr("menu.checkForUpdates")) {
-        NotificationCenter.default.post(
-          name: RootSplitView.checkForUpdatesNotification,
-          object: nil
+        mainWindowCoordinator.checkForUpdates(
+          updateManager: updateManager,
+          pendingActions: pendingActions
         )
       }
       Divider()
       Button(L10n.tr("menu.screenCleaning")) {
-        NotificationCenter.default.post(
-          name: RootSplitView.openScreenCleaningNotification,
-          object: nil
-        )
+        mainWindowCoordinator.openScreenCleaning(preferences: menuBarPreferences)
       }
     }
   }

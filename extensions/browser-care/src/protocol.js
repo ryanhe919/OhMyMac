@@ -11,6 +11,7 @@ import {
 
 export const NATIVE_HOST_NAME = "com.ohmymac.browser_care";
 export const MAX_NATIVE_PAYLOAD_BYTES = 262144;
+export const MAX_TELEMETRY_TABS = 2000;
 export const MAX_TELEMETRY_DOMAINS = 500;
 export const INITIAL_RECONNECT_DELAY_MS = 1_000;
 export const MAX_RECONNECT_DELAY_MS = 30_000;
@@ -122,6 +123,19 @@ export function createNativeReconnectState(options = {}) {
 }
 
 /**
+ * Clamp a numeric tab counter into a safe non-negative integer bounded by `maxBound`.
+ *
+ * @param {unknown} rawValue
+ * @param {number} [maxBound]
+ * @returns {number}
+ */
+function clampTabCount(rawValue, maxBound = MAX_TELEMETRY_TABS) {
+  const numeric = Number(rawValue ?? 0);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  return Math.min(Math.floor(numeric), Math.max(0, maxBound));
+}
+
+/**
  * Build a strictly privacy-scrubbed, size-bounded `telemetry_snapshot` payload.
  * Never includes raw URLs, query parameters, fragments, cookies, or page titles.
  *
@@ -137,18 +151,20 @@ export function buildTelemetryMessage(
   const safeBrowser = ALLOWED_BROWSERS.has(browser) ? browser : "chrome";
   const summary = analysis?.summary ?? {};
   const rawDomains = Array.isArray(analysis?.domains) ? analysis.domains : [];
+  const totalTabs = clampTabCount(summary.totalTabs, MAX_TELEMETRY_TABS);
 
   const sanitizedDomains = [];
   for (const item of rawDomains) {
     if (sanitizedDomains.length >= MAX_TELEMETRY_DOMAINS) break;
     const safeDomain = validateSafeDomain(item?.domain);
     if (!safeDomain) continue;
+    const tabCount = clampTabCount(item.tabCount, totalTabs);
     sanitizedDomains.push({
       domain: safeDomain,
-      tab_count: Math.max(0, Math.floor(Number(item.tabCount ?? 0))),
-      duplicate_count: Math.max(0, Math.floor(Number(item.duplicateCount ?? 0))),
-      inactive_count: Math.max(0, Math.floor(Number(item.inactiveCount ?? 0))),
-      closable_count: Math.max(0, Math.floor(Number(item.closableCount ?? 0))),
+      tab_count: tabCount,
+      duplicate_count: clampTabCount(item.duplicateCount, tabCount),
+      inactive_count: clampTabCount(item.inactiveCount, tabCount),
+      closable_count: clampTabCount(item.closableCount, tabCount),
     });
   }
 
@@ -156,13 +172,13 @@ export function buildTelemetryMessage(
     type: "telemetry_snapshot",
     browser: safeBrowser,
     updated_epoch_secs: Math.floor(Number(updatedEpochSecs)),
-    total_tabs: Math.max(0, Math.floor(Number(summary.totalTabs ?? 0))),
-    active_tabs: Math.max(0, Math.floor(Number(summary.activeTabs ?? 0))),
-    pinned_tabs: Math.max(0, Math.floor(Number(summary.pinnedTabs ?? 0))),
-    audible_tabs: Math.max(0, Math.floor(Number(summary.audibleTabs ?? 0))),
-    discarded_tabs: Math.max(0, Math.floor(Number(summary.discardedTabs ?? 0))),
-    duplicate_tabs: Math.max(0, Math.floor(Number(summary.duplicateTabCount ?? 0))),
-    inactive_tabs: Math.max(0, Math.floor(Number(summary.inactiveTabCount ?? 0))),
+    total_tabs: totalTabs,
+    active_tabs: clampTabCount(summary.activeTabs, totalTabs),
+    pinned_tabs: clampTabCount(summary.pinnedTabs, totalTabs),
+    audible_tabs: clampTabCount(summary.audibleTabs, totalTabs),
+    discarded_tabs: clampTabCount(summary.discardedTabs, totalTabs),
+    duplicate_tabs: clampTabCount(summary.duplicateTabCount, totalTabs),
+    inactive_tabs: clampTabCount(summary.inactiveTabCount, totalTabs),
     domains: sanitizedDomains,
   };
 

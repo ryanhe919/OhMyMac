@@ -207,12 +207,13 @@ extension SoftwareStore {
 
     repeat {
       needsFollowUpUpdateCheck = false
-      let statuses = await updateChecker.checkUpdates(
+      let rawStatuses = await updateChecker.checkUpdates(
         for: items,
         engine: engine,
         greedyBrew: greedyBrewCheck,
         rulesStore: updateRulesStore
       )
+      let statuses = applySQLiteApplicationIgnoreRules(to: rawStatuses)
       self.updateStatuses = statuses
       self.lastUpdateCheckDate = Date()
 
@@ -229,7 +230,10 @@ extension SoftwareStore {
         }
       }
       self.selectedUpdateAppIDs = Set(defaultSafeUpgradable.map(\.id))
-      if focusedUpdateAppID == nil {
+      let installedIDs = Set(items.map(\.id))
+      if let focused = focusedUpdateAppID, !installedIDs.contains(focused) {
+        self.focusedUpdateAppID = outdatedItems.first?.id
+      } else if focusedUpdateAppID == nil {
         self.focusedUpdateAppID = outdatedItems.first?.id
       }
     } while needsFollowUpUpdateCheck
@@ -240,11 +244,20 @@ extension SoftwareStore {
     guard let token = item.brewToken, !token.isEmpty else { return }
     let isCask = item.source == .homebrewCask
     let targetPin = !item.isPinned
+    let wasOutdated = updateStatus(for: item).isUpdateAvailable
     do {
       let ok = try await engine.runBrewPin(token: token, isCask: isCask, pin: targetPin)
       if ok {
         await refresh(triggerBackgroundEnrichment: false)
         await checkUpdates()
+        let resolvedCount = (targetPin && wasOutdated) ? 1 : 0
+        mutationBus.publish(
+          .softwareChanged(
+            uninstalledBundleIDs: [],
+            removedPaths: [],
+            resolvedUpdateCount: resolvedCount
+          )
+        )
       } else {
         let actionWord =
           targetPin ? L10n.tr("updates.menu.pin") : L10n.tr("updates.action.unpin")
@@ -258,27 +271,69 @@ extension SoftwareStore {
   /// 忽略指定软件当前检测到的最新版本号更新提醒。
   public func ignoreCurrentUpdateVersion(for item: SoftwareItem) async {
     guard let latest = updateStatus(for: item).latestVersion, !latest.isEmpty else { return }
+    let resolvedCount = updateStatus(for: item).isUpdateAvailable ? 1 : 0
     updateRulesStore.setRule(
       UserUpdateRule(
         targetKey: item.stableRuleKey, appName: item.name, kind: .ignoreVersion(latest))
     )
     selectedUpdateAppIDs.remove(item.id)
     await checkUpdates()
+    mutationBus.publish(
+      .softwareChanged(
+        uninstalledBundleIDs: [],
+        removedPaths: [],
+        resolvedUpdateCount: resolvedCount
+      )
+    )
   }
 
-  /// 忽略指定软件的所有后续更新提醒。
+  /// 忽略指定软件的所有后续更新提醒并镜像同步至持久化 SQLite 应用忽略清单。
   public func ignoreAllUpdates(for item: SoftwareItem) async {
+    let resolvedCount = updateStatus(for: item).isUpdateAvailable ? 1 : 0
     updateRulesStore.setRule(
       UserUpdateRule(targetKey: item.stableRuleKey, appName: item.name, kind: .ignoreAll)
     )
+    let canonicalTarget = mirrorIgnoreAllRuleToSQLite(for: item)
     selectedUpdateAppIDs.remove(item.id)
     await checkUpdates()
+    mutationBus.publish(
+      .softwareChanged(
+        uninstalledBundleIDs: [],
+        removedPaths: [],
+        resolvedUpdateCount: resolvedCount
+      )
+    )
+    mutationBus.publish(
+      .ignoreRulesUpdated(
+        source: .software,
+        scope: .applications,
+        addedTargets: [canonicalTarget],
+        removedTargets: []
+      )
+    )
   }
 
-  /// 移除指定软件的更新忽略规则并恢复检测。
+  /// 移除指定软件的更新忽略规则及 SQLite 镜像规则并恢复检测。
   public func restoreIgnoredRule(for item: SoftwareItem) async {
     updateRulesStore.removeRule(for: item.stableRuleKey)
+    let removedTargets = removeMirroredIgnoreRulesFromSQLite(for: item)
+    let fallbackTarget = Self.canonicalApplicationIgnoreTarget(for: item)
     await checkUpdates()
+    mutationBus.publish(
+      .softwareChanged(
+        uninstalledBundleIDs: [],
+        removedPaths: [],
+        resolvedUpdateCount: 0
+      )
+    )
+    mutationBus.publish(
+      .ignoreRulesUpdated(
+        source: .software,
+        scope: .applications,
+        addedTargets: [],
+        removedTargets: removedTargets.isEmpty ? [fallbackTarget] : removedTargets
+      )
+    )
   }
 
   /// 打开软件环境快照清单弹窗并定位到指定标签页。

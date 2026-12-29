@@ -3,6 +3,23 @@
 import Foundation
 import OhMyMacCore
 
+/// 汇总单批深度清理执行过程中的逐项结果、未对账废纸篓子集与已清空卷路径。
+private struct CleanupBatchResult {
+  var outcomes: [CleanupActionOutcome] = []
+  var succeededIDs: Set<String> = []
+  var alreadyGoneIDs: Set<String> = []
+  var nonTrashEmptyPrunedIDs: Set<String> = []
+  var moveToTrashPrunedIDs: Set<String> = []
+  var movedToTrashCount = 0
+  var removedPaths: [String] = []
+  var emptiedTrashVolumes: Set<String> = []
+  var freedBytes: UInt64 = 0
+
+  var allPrunedIDs: Set<String> {
+    succeededIDs.union(alreadyGoneIDs)
+  }
+}
+
 extension CleanupStore {
   /// 校验给定待清理条目在当前二次确认状态下是否允许进入执行流程。
   public func canExecute(items: [CleanupItem], confirmedIrreversible: Bool) -> Bool {
@@ -11,7 +28,7 @@ extension CleanupStore {
     return !needsConfirm || confirmedIrreversible
   }
 
-  /// 依次执行全部已勾选条目的清理操作并返回执行汇总结果。
+  /// 依次执行全部已勾选条目的清理操作，按先落盘活动、再完成底层对账、最后广播事件的顺序同步状态。
   public func executeSelectedCleanup(
     confirmedIrreversible: Bool = false
   ) async -> CleanupExecutionSummary {
@@ -26,85 +43,130 @@ extension CleanupStore {
 
     isExecutingCleanup = true
     executionStatusText = L10n.tr("cleanup.exec.preparing", targets.count)
-    var outcomes: [CleanupActionOutcome] = []
-    var succeededIDs: Set<String> = []
-    var alreadyGoneIDs: Set<String> = []
-    var removedPaths: [String] = []
-    var emptiedTrashVolumes: Set<String> = []
-    var freedBytes: UInt64 = 0
-
-    for (idx, item) in targets.enumerated() {
-      executionStatusText = L10n.tr("cleanup.exec.item", idx + 1, targets.count, item.title)
-
-      if item.action == .moveToTrash {
-        let (outcome, alreadyGone) = executeTrashItem(item)
-        if alreadyGone {
-          alreadyGoneIDs.insert(item.id)
-          removedPaths.append(item.targetPath)
-        } else if outcome.succeeded {
-          succeededIDs.insert(item.id)
-          removedPaths.append(item.targetPath)
-          freedBytes += item.sizeBytes
-        }
-        outcomes.append(outcome)
-      } else if item.action.isIrreversibleCLI {
-        let outcome = await executeCLIItem(item)
-        if outcome.succeeded {
-          succeededIDs.insert(item.id)
-          freedBytes += outcome.reclaimedBytes
-          if item.action == .emptyTrashVolume {
-            emptiedTrashVolumes.insert(item.targetPath)
-          }
-        } else if outcome.reclaimedBytes > 0 {
-          freedBytes += outcome.reclaimedBytes
-        }
-        outcomes.append(outcome)
-      }
-    }
-
-    let allPrunedIDs = succeededIDs.union(alreadyGoneIDs)
-    if !allPrunedIDs.isEmpty {
-      removeItemsFromLocalReport(ids: allPrunedIDs, paths: Set(removedPaths))
-      let coreEngine = engine
-      let prunedIDList = Array(allPrunedIDs)
-      let didEmptyTrash = !emptiedTrashVolumes.isEmpty
-      await Task.detached(priority: .userInitiated) {
-        _ = try? coreEngine.reconcileRemovedPaths(
-          removedIDs: prunedIDList,
-          removedPaths: removedPaths,
-          trashEmptied: didEmptyTrash
-        )
-      }.value
-      mutationBus.publish(
-        .filesRemoved(
-          source: .deepCleanup,
-          itemIDs: allPrunedIDs,
-          paths: WorkspacePathMatcher.normalizeSet(removedPaths),
-          movedToTrash: !succeededIDs.isEmpty && emptiedTrashVolumes.isEmpty
-        )
-      )
-      if !emptiedTrashVolumes.isEmpty {
-        mutationBus.publish(
-          .trashEmptied(source: .deepCleanup, volumePaths: emptiedTrashVolumes)
-        )
-      }
-    }
-
-    let failedCount = max(0, outcomes.count - succeededIDs.count - alreadyGoneIDs.count)
-    let summary = CleanupExecutionSummary(
-      succeededCount: succeededIDs.count,
-      failedCount: failedCount,
-      alreadyGoneCount: alreadyGoneIDs.count,
-      freedBytes: freedBytes,
-      outcomes: outcomes
-    )
-    recordCleanupActivity(targets: targets, summary: summary)
-    if summary.succeededCount > 0 || summary.failedCount > 0 {
-      mutationBus.publish(.activityRecorded(source: .deepCleanup))
-    }
+    let batch = await executeTargetBatch(targets)
+    let summary = await finalizeExecution(targets: targets, batch: batch)
     self.lastExecutionSummary = summary
     self.executionStatusText = nil
     self.isExecutingCleanup = false
+    flushPendingExternalMutations()
+    return summary
+  }
+
+  /// 依次执行待清理条目队列并分类收集实际成功、已不存在与卷清倒结果。
+  private func executeTargetBatch(_ targets: [CleanupItem]) async -> CleanupBatchResult {
+    var batch = CleanupBatchResult()
+    for (idx, item) in targets.enumerated() {
+      executionStatusText = L10n.tr("cleanup.exec.item", idx + 1, targets.count, item.title)
+      if item.action == .moveToTrash {
+        recordTrashExecutionResult(for: item, into: &batch)
+      } else if item.action.isIrreversibleCLI {
+        let outcome = await executeCLIItem(item)
+        recordCLIExecutionResult(for: item, outcome: outcome, into: &batch)
+      }
+    }
+    return batch
+  }
+
+  /// 执行单项移入废纸篓操作并将实际移入或已不存在结果归并至批次统计。
+  private func recordTrashExecutionResult(
+    for item: CleanupItem,
+    into batch: inout CleanupBatchResult
+  ) {
+    let (outcome, alreadyGone) = executeTrashItem(item)
+    if alreadyGone {
+      batch.alreadyGoneIDs.insert(item.id)
+      batch.nonTrashEmptyPrunedIDs.insert(item.id)
+      batch.moveToTrashPrunedIDs.insert(item.id)
+      batch.removedPaths.append(item.targetPath)
+    } else if outcome.succeeded {
+      batch.succeededIDs.insert(item.id)
+      batch.nonTrashEmptyPrunedIDs.insert(item.id)
+      batch.moveToTrashPrunedIDs.insert(item.id)
+      batch.movedToTrashCount += 1
+      batch.removedPaths.append(item.targetPath)
+      batch.freedBytes += item.sizeBytes
+    }
+    batch.outcomes.append(outcome)
+  }
+
+  /// 将单项命令行清理结果归并至批次统计，仅记录实际成功的废纸篓卷路径。
+  private func recordCLIExecutionResult(
+    for item: CleanupItem,
+    outcome: CleanupActionOutcome,
+    into batch: inout CleanupBatchResult
+  ) {
+    if outcome.succeeded {
+      batch.succeededIDs.insert(item.id)
+      batch.freedBytes += outcome.reclaimedBytes
+      if item.action == .emptyTrashVolume {
+        batch.emptiedTrashVolumes.insert(item.targetPath)
+      } else {
+        batch.nonTrashEmptyPrunedIDs.insert(item.id)
+      }
+    } else if outcome.reclaimedBytes > 0 {
+      batch.freedBytes += outcome.reclaimedBytes
+    }
+    batch.outcomes.append(outcome)
+  }
+
+  /// 完成活动记录落盘、未对账移入废纸篓子集的引擎对账以及跨模块事件广播。
+  private func finalizeExecution(
+    targets: [CleanupItem],
+    batch: CleanupBatchResult
+  ) async -> CleanupExecutionSummary {
+    let failedCount = max(
+      0,
+      batch.outcomes.count - batch.succeededIDs.count - batch.alreadyGoneIDs.count
+    )
+    let summary = CleanupExecutionSummary(
+      succeededCount: batch.succeededIDs.count,
+      failedCount: failedCount,
+      alreadyGoneCount: batch.alreadyGoneIDs.count,
+      freedBytes: batch.freedBytes,
+      outcomes: batch.outcomes
+    )
+
+    recordCleanupActivity(targets: targets, summary: summary)
+
+    let allPrunedIDs = batch.allPrunedIDs
+    if !allPrunedIDs.isEmpty {
+      removeItemsFromLocalReport(ids: allPrunedIDs, paths: Set(batch.removedPaths))
+    }
+
+    if !batch.moveToTrashPrunedIDs.isEmpty || !batch.removedPaths.isEmpty {
+      let coreEngine = engine
+      let reconcileIDs = Array(batch.moveToTrashPrunedIDs)
+      let reconcilePaths = batch.removedPaths
+      await Task.detached(priority: .userInitiated) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: reconcileIDs,
+          removedPaths: reconcilePaths,
+          trashEmptied: false
+        )
+      }.value
+    }
+
+    if !batch.nonTrashEmptyPrunedIDs.isEmpty || !batch.removedPaths.isEmpty {
+      mutationBus.publish(
+        .filesRemoved(
+          source: .deepCleanup,
+          itemIDs: batch.nonTrashEmptyPrunedIDs,
+          paths: WorkspacePathMatcher.normalizeSet(batch.removedPaths),
+          movedToTrash: batch.movedToTrashCount > 0
+        )
+      )
+    }
+    if !batch.emptiedTrashVolumes.isEmpty {
+      mutationBus.publish(
+        .trashEmptied(
+          source: .deepCleanup,
+          volumePaths: WorkspacePathMatcher.normalizeSet(batch.emptiedTrashVolumes)
+        )
+      )
+    }
+    if summary.succeededCount > 0 || summary.failedCount > 0 {
+      mutationBus.publish(.activityRecorded(source: .deepCleanup))
+    }
     return summary
   }
 

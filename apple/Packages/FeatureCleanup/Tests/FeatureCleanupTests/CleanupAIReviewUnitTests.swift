@@ -87,7 +87,8 @@ struct CleanupAIReviewUnitTests {
       configStore: configStore,
       credentialStore: credStore,
       codexOAuthClient: oauth,
-      service: service
+      service: service,
+      mutationBus: WorkspaceMutationBus()
     )
   }
 
@@ -308,7 +309,10 @@ struct CleanupAIReviewUnitTests {
       dockerRuntime: nil,
       dockerAvailable: false
     )
-    let store = CleanupStore(engine: StubCleanupEngine(cachedReport: report))
+    let store = CleanupStore(
+      engine: StubCleanupEngine(cachedReport: report),
+      mutationBus: WorkspaceMutationBus()
+    )
     store.clearSelectionInCurrentFilter()
 
     let coordinator = makeCoordinator(
@@ -350,7 +354,10 @@ struct CleanupAIReviewUnitTests {
   /// 验证模拟协调器在离线环境下完成深度清理批次复核并正确统计结论分布与色调映射。
   @Test("Offline mock coordinator reviews deep cleanup items and tallies verdicts accurately")
   func mockCoordinatorBatchReviewAndTally() async {
-    let coordinator = AIReviewCoordinator.makeMock(configured: true)
+    let coordinator = AIReviewCoordinator.makeMock(
+      configured: true,
+      mutationBus: WorkspaceMutationBus()
+    )
     let cacheItem = CleanupItem(
       id: "mock-cache",
       category: .devToolCaches,

@@ -104,6 +104,7 @@ extension AIModelsDashboardView {
         Spacer()
         if baseURLDraft != AIProviderConfig.defaultOpenAIAPIBaseURL {
           Button(L10n.tr("ai.shell.resetDefaultURL")) {
+            isBaseURLFieldFocused = false
             baseURLDraft = AIProviderConfig.defaultOpenAIAPIBaseURL
             coordinator.updateConfig {
               $0.openAIAPIBaseURL = AIProviderConfig.defaultOpenAIAPIBaseURL
@@ -127,11 +128,14 @@ extension AIModelsDashboardView {
           RoundedRectangle(cornerRadius: 9, style: .continuous)
             .strokeBorder(Theme.edge, lineWidth: 0.75)
         }
+        .focused($isBaseURLFieldFocused)
         .onSubmit {
           commitBaseURL()
         }
-        .onChange(of: baseURLDraft) { _, latest in
-          coordinator.updateConfig { $0.openAIAPIBaseURL = latest }
+        .onChange(of: isBaseURLFieldFocused) { wasFocused, isFocused in
+          if wasFocused && !isFocused {
+            commitBaseURLIfChanged()
+          }
         }
       }
 
@@ -471,10 +475,17 @@ extension AIModelsDashboardView {
     return [current] + models
   }
 
-  /// 提交自定义 OpenAI Base URL 配置更新。
-  private func commitBaseURL() {
+  /// 提交并规范化自定义 OpenAI Base URL 配置更新，同步回填规整结果。
+  func commitBaseURL() {
     coordinator.updateConfig { $0.openAIAPIBaseURL = baseURLDraft }
     baseURLDraft = coordinator.config.openAIAPIBaseURL
+  }
+
+  /// 仅当自定义 Base URL 输入草稿与已保存配置不一致时执行提交与规范化。
+  func commitBaseURLIfChanged() {
+    if baseURLDraft != coordinator.config.openAIAPIBaseURL {
+      commitBaseURL()
+    }
   }
 
   /// 保存用户输入的 API Key 至 macOS 钥匙串并清空明文输入框。

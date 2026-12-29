@@ -30,7 +30,7 @@ struct ClutterAiView: View {
         HStack(spacing: 8) {
           ClutterSelectionBar(
             countText: L10n.tr("clutter.metric.itemsUnit", items.count),
-            isDisabled: store.isTrashing,
+            isDisabled: store.isAnyTrashing,
             onSelectSafe: { store.selectSafeInCurrentTab() },
             onClearSelection: { store.clearSelectionInCurrentTab() }
           )
@@ -39,9 +39,12 @@ struct ClutterAiView: View {
               AIReviewLabels.reviewButton,
               loadingTitle: AIReviewLabels.reviewingButton,
               tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
-              isLoading: aiCoordinator.isReviewing(domain: .clutterFiles),
+              isLoading: aiCoordinator.isReviewing(
+                domain: .clutterFiles,
+                scopeKey: ClutterAIReviewSupport.aiClutterScopeKey
+              ),
               isCompact: true,
-              isDisabled: items.isEmpty || store.isTrashing
+              isDisabled: items.isEmpty || store.isAnyTrashing
             ) {
               triggerAIReview(items: items, coordinator: aiCoordinator)
             }
@@ -51,6 +54,7 @@ struct ClutterAiView: View {
         if let aiCoordinator {
           ClutterAIBatchBannerView(
             domain: .clutterFiles,
+            scopeKey: ClutterAIReviewSupport.aiClutterScopeKey,
             itemIDs: items.map(\.id),
             coordinator: aiCoordinator,
             configActions: aiConfigActions,
@@ -107,7 +111,7 @@ struct ClutterAiView: View {
       ) {
         store.toggleCleanupItemSelection(item)
       }
-      .disabled(store.isTrashing)
+      .disabled(store.isAnyTrashing)
 
       Image(systemName: isSafe ? "bolt.shield.fill" : "cpu.fill")
         .font(.system(size: 15, weight: .semibold))
@@ -134,7 +138,11 @@ struct ClutterAiView: View {
               tint: isSafe ? Theme.safeEmerald : Theme.brewAmber
             )
           }
-          if let verdict = aiCoordinator?.verdict(for: item.id, in: .clutterFiles) {
+          if let verdict = aiCoordinator?.verdict(
+            for: item.id,
+            in: .clutterFiles,
+            scopeKey: ClutterAIReviewSupport.aiClutterScopeKey
+          ) {
             ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
           }
         }
@@ -175,7 +183,11 @@ struct ClutterAiView: View {
     pendingAIReviewCount = items.count
     let inputs = items.map(ClutterAIReviewSupport.makeCleanupItemInput(from:))
     Task {
-      await coordinator.review(domain: .clutterFiles, items: inputs)
+      await coordinator.review(
+        domain: .clutterFiles,
+        items: inputs,
+        scopeKey: ClutterAIReviewSupport.aiClutterScopeKey
+      )
       pendingAIReviewCount = 0
     }
   }

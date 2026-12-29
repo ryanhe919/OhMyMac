@@ -66,8 +66,18 @@ extension SoftwareStore {
     if ok {
       upgradeCompletedCount = 1
       upgradeItemStates.removeValue(forKey: item.id)
+      breakdowns.removeValue(forKey: item.id)
+      launchItemsByAppID.removeValue(forKey: item.id)
+      tccResultsByAppID.removeValue(forKey: item.id)
       await refresh(triggerBackgroundEnrichment: false)
       await checkUpdates()
+      mutationBus.publish(
+        .softwareChanged(
+          uninstalledBundleIDs: [],
+          removedPaths: [],
+          resolvedUpdateCount: 0
+        )
+      )
     } else {
       upgradeItemStates[item.id] = .failed(message: L10n.tr("store.status.adoptFailed"))
     }
@@ -110,6 +120,13 @@ extension SoftwareStore {
       operationProgress = 1.0
       await refresh(triggerBackgroundEnrichment: false)
       await checkUpdates()
+      mutationBus.publish(
+        .softwareChanged(
+          uninstalledBundleIDs: [],
+          removedPaths: [],
+          resolvedUpdateCount: 0
+        )
+      )
     } else {
       lastError = L10n.tr("store.error.masInstallFailed")
     }
@@ -144,6 +161,15 @@ extension SoftwareStore {
 
     await refresh(triggerBackgroundEnrichment: false)
     await checkUpdates()
+    if upgradeCompletedCount > 0 {
+      mutationBus.publish(
+        .softwareChanged(
+          uninstalledBundleIDs: [],
+          removedPaths: [],
+          resolvedUpdateCount: 0
+        )
+      )
+    }
     if let manifest = importedManifestPlan?.manifest {
       importedManifestPlan = ManifestService.planRestore(
         manifest: manifest,
@@ -253,6 +279,7 @@ extension SoftwareStore {
           )
         )
       }
+      mutationBus.publish(.activityRecorded(source: .software))
     } catch {
       if MacOSHostServices.isFileNotFoundError(error) {
         mutationBus.publish(
@@ -268,7 +295,7 @@ extension SoftwareStore {
     await loadGovernance(for: app, force: true)
   }
 
-  /// 执行指定应用隐私授权记录重置并刷新治理信息。
+  /// 执行指定应用隐私授权记录重置、记录持久化活动历史并刷新治理信息。
   func executeResetTccPermission(app: SoftwareItem, permission: TccPermissionRecord) async {
     guard !isExecutingGovernanceAction,
       let bid = app.bundleID, !bid.isEmpty,
@@ -277,16 +304,55 @@ extension SoftwareStore {
     isExecutingGovernanceAction = true
     defer { isExecutingGovernanceAction = false }
 
+    let activityTitle = L10n.tr("protection.activity.revokeSingleTitle", app.name)
     do {
       let ok = try await engine.resetAppTccPermission(service: tccName, bundleID: bid)
       if !ok {
-        lastError = L10n.tr("store.error.tccResetFailed", app.name, permission.displayName)
+        let reason = L10n.tr("store.error.tccResetFailed", app.name, permission.displayName)
+        lastError = reason
+        recordTccResetActivity(
+          title: activityTitle,
+          detail: "\(permission.displayName) (\(bid)) · \(reason)",
+          status: .failed
+        )
+        mutationBus.publish(.activityRecorded(source: .software))
       } else {
+        recordTccResetActivity(
+          title: activityTitle,
+          detail: "\(permission.displayName) (\(bid))",
+          status: .succeeded
+        )
         mutationBus.publish(.tccPermissionsChanged(source: .software, bundleID: bid))
+        mutationBus.publish(.activityRecorded(source: .software))
       }
     } catch {
       lastError = error.localizedDescription
+      recordTccResetActivity(
+        title: activityTitle,
+        detail: "\(permission.displayName) (\(bid)) · \(error.localizedDescription)",
+        status: .failed
+      )
+      mutationBus.publish(.activityRecorded(source: .software))
     }
     await loadGovernance(for: app, force: true)
+  }
+
+  /// 将单次应用隐私权限重置结果写入持久化活动历史（与防护模块保持一致口径）。
+  private func recordTccResetActivity(
+    title: String,
+    detail: String,
+    status: ActivityStatus
+  ) {
+    _ = try? engine.recordActivity(
+      NewActivityEvent(
+        module: .protection,
+        action: "revoke_tcc_permission",
+        title: title,
+        detail: detail,
+        reclaimedBytes: 0,
+        itemCount: 1,
+        status: status
+      )
+    )
   }
 }

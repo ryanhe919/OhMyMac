@@ -208,17 +208,13 @@ fn v5_file_database_migrates_idempotently_to_v6() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// 验证已忽略废纸篓提议不会被重复写入复活、需管理员权限项会被过滤并重算字节总量以及按主题批量确认告警。
-#[test]
-fn daemon_store_dismissed_offer_never_resurrects_and_filters_admin_paths() -> Result<(), DomainError>
-{
-    let storage = SqliteStorage::open_in_memory()?;
-    let trashed_path = "/Users/demo/.Trash/StickyApp.app".to_string();
-    let offer = TrashAppLeftoverOffer {
+/// 构造同时包含普通用户残留与需管理员权限残留的废纸篓提议夹具。
+fn sample_sticky_trash_offer(trashed_path: &str) -> TrashAppLeftoverOffer {
+    TrashAppLeftoverOffer {
         id: "offer:sticky".to_string(),
         app_name: "StickyApp".to_string(),
         bundle_id: Some("com.example.sticky".to_string()),
-        trashed_app_path: trashed_path.clone(),
+        trashed_app_path: trashed_path.to_string(),
         leftover_paths: vec![
             AssociatedArtifact {
                 id: "art:user".to_string(),
@@ -248,7 +244,16 @@ fn daemon_store_dismissed_offer_never_resurrects_and_filters_admin_paths() -> Re
         total_leftover_bytes: 5120,
         detected_at_epoch_secs: 1_700_010_000,
         dismissed: false,
-    };
+    }
+}
+
+/// 验证废纸篓提议同次忽略幂等保活、新删应用事件重置为活跃、过滤需管理员路径及按主题批量确认告警。
+#[test]
+fn daemon_store_dismissed_offer_preserves_same_event_and_resets_on_fresh_trash_event()
+-> Result<(), DomainError> {
+    let storage = SqliteStorage::open_in_memory()?;
+    let trashed_path = "/Users/demo/.Trash/StickyApp.app".to_string();
+    let offer = sample_sticky_trash_offer(&trashed_path);
 
     let saved = storage.upsert_trash_app_leftover_offer(&offer)?;
     assert_eq!(saved.leftover_paths.len(), 1);
@@ -261,16 +266,38 @@ fn daemon_store_dismissed_offer_never_resurrects_and_filters_admin_paths() -> Re
     assert!(storage.dismiss_trash_app_leftover_offer(&saved.id)?);
     assert!(storage.list_trash_app_leftover_offers(true)?.is_empty());
 
-    let resurrected_attempt = TrashAppLeftoverOffer {
-        id: "offer:sticky:rescan".to_string(),
+    let same_event_replay = TrashAppLeftoverOffer {
+        dismissed: false,
+        ..offer.clone()
+    };
+    let after_replay = storage.upsert_trash_app_leftover_offer(&same_event_replay)?;
+    assert!(after_replay.dismissed);
+    assert_eq!(after_replay.id, saved.id);
+    assert!(storage.list_trash_app_leftover_offers(true)?.is_empty());
+
+    let fresh_newer_ts = TrashAppLeftoverOffer {
+        detected_at_epoch_secs: 1_700_010_100,
+        dismissed: false,
+        ..offer.clone()
+    };
+    let after_newer = storage.upsert_trash_app_leftover_offer(&fresh_newer_ts)?;
+    assert!(!after_newer.dismissed);
+    assert_eq!(after_newer.detected_at_epoch_secs, 1_700_010_100);
+    assert_eq!(storage.list_trash_app_leftover_offers(true)?.len(), 1);
+
+    assert!(storage.dismiss_trash_app_leftover_offer(&after_newer.id)?);
+    assert!(storage.list_trash_app_leftover_offers(true)?.is_empty());
+
+    let fresh_new_id = TrashAppLeftoverOffer {
+        id: "offer:sticky:reinstalled".to_string(),
         detected_at_epoch_secs: 1_700_010_100,
         dismissed: false,
         ..offer
     };
-    let after_rescan = storage.upsert_trash_app_leftover_offer(&resurrected_attempt)?;
-    assert!(after_rescan.dismissed);
-    assert_eq!(after_rescan.id, saved.id);
-    assert!(storage.list_trash_app_leftover_offers(true)?.is_empty());
+    let after_new_id = storage.upsert_trash_app_leftover_offer(&fresh_new_id)?;
+    assert!(!after_new_id.dismissed);
+    assert_eq!(after_new_id.id, "offer:sticky:reinstalled");
+    assert_eq!(storage.list_trash_app_leftover_offers(true)?.len(), 1);
 
     let subject = format!("trash_app:{trashed_path}");
     let _ = storage.upsert_health_alert(&HealthAlertEvent {

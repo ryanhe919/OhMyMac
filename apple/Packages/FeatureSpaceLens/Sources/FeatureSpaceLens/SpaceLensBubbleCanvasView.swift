@@ -343,12 +343,18 @@ struct SpaceLensNodeContextMenuItems: View {
               configActions: aiConfigActions,
               items: [SpaceLensAIReviewSupport.makeNodeInput(node)],
               contextHint:
-                "Identify unknown macOS folder/file in Space Lens and advise trash safety"
+                "Identify unknown macOS folder/file in Space Lens and advise trash safety",
+              scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
             )
           } label: {
             Label(L10n.tr("ai.w2c.action.identifyItem"), systemImage: "sparkles")
           }
-          .disabled(aiCoordinator.isReviewing(domain: .spaceLens))
+          .disabled(
+            aiCoordinator.isReviewing(
+              domain: .spaceLens,
+              scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
+            )
+          )
         }
       }
       if node.canQueueForTrash {
@@ -417,13 +423,17 @@ struct SpaceLensNodeInspectorStrip: View {
             node.kind != .otherAggregated,
             let verdict = aiCoordinator.verdict(
               for: SpaceLensAIReviewSupport.nodeItemID(for: node),
-              in: .spaceLens
+              in: .spaceLens,
+              scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
             )
           {
             SpaceLensAIVerdictBadge(
               verdict: verdict,
               compact: true,
-              isRefreshing: aiCoordinator.isReviewing(domain: .spaceLens)
+              isRefreshing: aiCoordinator.isReviewing(
+                domain: .spaceLens,
+                scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
+              )
             ) {
               triggerNodeReview(node, coordinator: aiCoordinator)
             }
@@ -479,7 +489,10 @@ struct SpaceLensNodeInspectorStrip: View {
             L10n.tr("ai.w2c.action.reviewShort"),
             loadingTitle: AIReviewLabels.reviewingButton,
             tooltip: L10n.tr("ai.w2c.action.identifyItem"),
-            isLoading: aiCoordinator.isReviewing(domain: .spaceLens),
+            isLoading: aiCoordinator.isReviewing(
+              domain: .spaceLens,
+              scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
+            ),
             isCompact: true
           ) {
             triggerNodeReview(node, coordinator: aiCoordinator)
@@ -541,7 +554,8 @@ struct SpaceLensNodeInspectorStrip: View {
       coordinator: coordinator,
       configActions: aiConfigActions,
       items: [SpaceLensAIReviewSupport.makeNodeInput(node)],
-      contextHint: "Identify macOS folder/file purpose in ~/Library or home and trash safety"
+      contextHint: "Identify macOS folder/file purpose in ~/Library or home and trash safety",
+      scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
     )
   }
 }

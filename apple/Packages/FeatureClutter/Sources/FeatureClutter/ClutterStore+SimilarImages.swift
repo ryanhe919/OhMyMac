@@ -44,7 +44,10 @@ public final class SimilarImagesState {
     var paths = Set<String>()
     for group in report.groups {
       for photo in group.photos where photo.isGroupPrimary {
-        paths.insert(ClutterStore.canonicalPath(photo.path))
+        let norm = WorkspacePathMatcher.normalize(photo.path)
+        if !norm.isEmpty {
+          paths.insert(norm)
+        }
       }
     }
     return paths
@@ -102,8 +105,10 @@ extension ClutterStore {
     for group in report.groups {
       var groupCandidates: [ClutterTrashTarget] = []
       for photo in group.photos where similarState.selectedPhotoIDs.contains(photo.id) {
-        let canon = Self.canonicalPath(photo.path)
-        guard !photo.isGroupPrimary, !photo.isProtected, !lockedDuplicates.contains(canon) else {
+        let canon = WorkspacePathMatcher.normalize(photo.path)
+        guard !canon.isEmpty, !photo.isGroupPrimary, !photo.isProtected,
+          !lockedDuplicates.contains(canon)
+        else {
           continue
         }
         groupCandidates.append(
@@ -273,6 +278,7 @@ extension ClutterStore {
     similarState.isScanning = true
     similarState.lastError = nil
     guardNotice = nil
+    thumbnailCache.clearAll()
     similarState.scanProgress = ScanProgressEvent(
       stage: "init",
       message: L10n.tr("clutter.similar.status.scanning"),
@@ -343,115 +349,43 @@ extension ClutterStore {
     }
   }
 
-  /// 脱离主线程执行已选冗余相似照片的可逆移入废纸篓操作，立即剪枝分组并持久化记录活动历史。
+  /// 脱离主线程执行已选冗余相似照片的可逆移入废纸篓操作，先写活动再对账并立即剪枝分组。
   public func trashSelectedSimilarPhotos() async -> ClutterTrashSummary {
     let targets = selectedSimilarTrashTargets
     guard !targets.isEmpty, !isAnyTrashing, !similarState.isScanning else {
       return ClutterTrashSummary(movedCount: 0, failedCount: 0, freedBytes: 0)
     }
-
-    similarState.isTrashing = true
-    guardNotice = nil
-    let engineRef = engine
-    let customExecutor = trashExecutor
-
-    let outcome:
-      (
-        trashedPaths: Set<String>,
-        alreadyGonePaths: Set<String>,
-        freedBytes: UInt64,
-        failures: [TrashFailure]
-      ) =
-        await Task.detached(priority: .userInitiated) {
-          var trashed = Set<String>()
-          var alreadyGone = Set<String>()
-          var freed: UInt64 = 0
-          var failures: [TrashFailure] = []
-          for target in targets {
-            do {
-              if let customExecutor {
-                try customExecutor(target.path)
-                trashed.insert(target.path)
-                freed = freed &+ target.sizeBytes
-              } else {
-                switch try MacOSHostServices.moveToTrashReconcilingMissing(
-                  path: target.path,
-                  validatedBy: engineRef
-                ) {
-                case .moved:
-                  trashed.insert(target.path)
-                  freed = freed &+ target.sizeBytes
-                case .alreadyGone:
-                  alreadyGone.insert(target.path)
-                }
-              }
-            } catch {
-              if MacOSHostServices.isFileNotFoundError(error) {
-                alreadyGone.insert(target.path)
-              } else {
-                failures.append(TrashFailure(path: target.path, reason: error.localizedDescription))
-              }
-            }
-          }
-          return (trashed, alreadyGone, freed, failures)
-        }.value
-
-    let allRemovedPaths = outcome.trashedPaths.union(outcome.alreadyGonePaths)
-    if !allRemovedPaths.isEmpty {
-      pruneTrashedSimilarPhotos(allRemovedPaths)
-      pruneTrashedPaths(allRemovedPaths)
-      let removedList = Array(allRemovedPaths)
-      await Task.detached(priority: .utility) {
-        _ = try? engineRef.reconcileRemovedPaths(
-          removedIDs: [],
-          removedPaths: removedList,
-          trashEmptied: false
-        )
-      }.value
-      mutationBus.publish(
-        .filesRemoved(
-          source: .clutter,
-          itemIDs: [],
-          paths: WorkspacePathMatcher.normalizeSet(allRemovedPaths),
-          movedToTrash: !outcome.trashedPaths.isEmpty
-        )
-      )
-    }
-
-    let summary = ClutterTrashSummary(
-      movedCount: outcome.trashedPaths.count,
-      failedCount: outcome.failures.count,
-      alreadyGoneCount: outcome.alreadyGonePaths.count,
-      freedBytes: outcome.freedBytes,
-      failures: outcome.failures
+    return await executeSharedTrashPipeline(
+      targets: targets,
+      activityAction: "clean_similar_images",
+      activityTitle: L10n.tr("clutter.similar.activity.title"),
+      setTrashing: { self.similarState.isTrashing = $0 }
     )
-    recordSimilarImagesTrashActivity(summary: summary)
-    if summary.movedCount > 0 || summary.failedCount > 0 {
-      mutationBus.publish(.activityRecorded(source: .clutter))
-    }
-    lastTrashSummary = summary
-    similarState.isTrashing = false
-    return summary
   }
 
-  /// 从相似图片报告中按精确路径及祖先目录前缀剪枝已移入废纸篓照片，维持唯一主图不变量并刷新焦点。
-  func pruneTrashedSimilarPhotos(_ trashedPaths: Set<String>) {
+  /// 从相似图片报告中按规范路径与精确标识剪枝照片，维持唯一主图不变量、剔除晋升主图选区并刷新焦点。
+  func pruneTrashedSimilarPhotos(_ trashedPaths: Set<String>, exactIDs: Set<String> = []) {
     guard let current = similarState.report else { return }
     let normalizedRemoved = WorkspacePathMatcher.normalizeSet(trashedPaths)
-    guard !normalizedRemoved.isEmpty else { return }
-    let isTrashed: (String) -> Bool = { rawPath in
-      WorkspacePathMatcher.matches(rawPath, against: normalizedRemoved)
-    }
+    guard !normalizedRemoved.isEmpty || !exactIDs.isEmpty else { return }
     var remainingGroups: [SimilarPhotoGroup] = []
     var validIDs = Set<String>()
 
     for group in current.groups {
-      var remaining = group.photos.filter { !isTrashed($0.path) }
+      var remaining = group.photos.filter {
+        !Self.matchesRemoval(
+          path: $0.path,
+          itemID: $0.id,
+          resourceID: $0.path,
+          normalizedPaths: normalizedRemoved,
+          exactIDs: exactIDs
+        )
+      }
       guard remaining.count >= 2 else { continue }
       if !remaining.contains(where: \.isGroupPrimary) {
         remaining[0] = Self.promoteAsPrimary(remaining[0])
       }
-      for photo in remaining {
+      for photo in remaining where !photo.isGroupPrimary {
         validIDs.insert(photo.id)
       }
       let reclaimable =
@@ -471,7 +405,12 @@ extension ClutterStore {
     }
 
     similarState.selectedPhotoIDs.formIntersection(validIDs)
-    if let focused = similarState.focusedPhotoPath, isTrashed(focused) {
+    if let focused = similarState.focusedPhotoPath,
+      WorkspacePathMatcher.matches(focused, against: normalizedRemoved)
+        || !remainingGroups.contains(where: { group in
+          group.photos.contains { $0.path == focused }
+        })
+    {
       similarState.focusedPhotoPath = remainingGroups.first?.primaryPhoto?.path
     }
     let totalBytes = remainingGroups.reduce(UInt64(0)) { $0 &+ $1.reclaimableBytes }
@@ -519,31 +458,6 @@ extension ClutterStore {
     {
       similarState.activeComparisonCandidateID = activeGroup.redundantPhotos.first?.id
     }
-  }
-
-  /// 将相似图片废纸篓清理结果持久化写入核心引擎 SQLite 操作历史记录；全项已不存在时不写入空流水。
-  private func recordSimilarImagesTrashActivity(summary: ClutterTrashSummary) {
-    guard summary.movedCount > 0 || summary.failedCount > 0 else { return }
-    let status: ActivityStatus
-    if summary.failedCount == 0 {
-      status = .succeeded
-    } else if summary.movedCount > 0 {
-      status = .partial
-    } else {
-      status = .failed
-    }
-    let detail = L10n.tr("clutter.activity.detail", summary.movedCount, summary.failedCount)
-    _ = try? engine.recordActivity(
-      NewActivityEvent(
-        module: .clutter,
-        action: "clean_similar_images",
-        title: L10n.tr("clutter.similar.activity.title"),
-        detail: detail,
-        reclaimedBytes: summary.freedBytes,
-        itemCount: UInt32(summary.movedCount),
-        status: status
-      )
-    )
   }
 
   /// 在检测到取消中止时按代际安全复位相似图片扫描状态。

@@ -115,6 +115,11 @@ public struct AssociatedArtifact: Identifiable, Hashable, Sendable {
     !isProtected && !requiresAdmin
   }
 
+  /// 指示该关联产物是否可作为应用卸载残留被勾选并安全移除（排除受保护项、需提权项及应用本体）。
+  public var isSelectableForLeftoverRemoval: Bool {
+    isSelectableForRemoval && category != .appBinary
+  }
+
   public var shortDisplayPath: String {
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     if path.hasPrefix(home) {

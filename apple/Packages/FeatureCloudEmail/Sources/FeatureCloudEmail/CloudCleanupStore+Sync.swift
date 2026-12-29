@@ -4,17 +4,67 @@ import Foundation
 import OhMyMacCore
 
 extension CloudCleanupStore {
-  /// 订阅全局跨模块状态变更总线以自动移除已被其他模块清理掉的云盘文件条目。
+  /// 订阅全局跨模块状态变更总线以自动剪枝外部删除文件并在云端直连变更后刷新本地同步视图。
   func subscribeToWorkspaceMutations() {
     mutationBus.subscribe(owner: self) { [weak self] event in
-      guard let self, !self.isScanning, !self.isMutating else { return }
+      guard let self else { return }
       switch event {
       case .filesRemoved(let source, _, let paths, _):
         guard source != .cloud, !paths.isEmpty else { return }
-        self.applyExternalRemovedPaths(paths)
+        let normalized = WorkspacePathMatcher.normalizeSet(paths)
+        guard !normalized.isEmpty else { return }
+        if self.isScanning || self.isMutating || self.isProbingEviction {
+          self.pendingExternalRemovedPaths.formUnion(normalized)
+          return
+        }
+        self.applyExternalRemovedPaths(normalized)
+      case .remoteCloudChanged(_, let provider, _):
+        guard let current = self.report,
+          current.providers.contains(where: {
+            $0.provider == Self.localProviderKind(for: provider)
+          })
+        else {
+          return
+        }
+        self.needsLocalSyncRefresh = true
+        if self.workspaceMode == .localDrives, !self.isScanning, !self.isMutationLocked {
+          self.needsLocalSyncRefresh = false
+          self.startScan()
+        }
       default:
         break
       }
+    }
+  }
+
+  /// 将第三方云盘直连枚举映射为本地 FileProvider 云盘提供方枚举。
+  private static func localProviderKind(for provider: RemoteCloudProvider) -> CloudProviderKind {
+    switch provider {
+    case .googleDrive: .googleDrive
+    case .oneDrive: .oneDrive
+    case .dropbox: .dropbox
+    }
+  }
+
+  /// 在切回本地云盘视图且存在待同步脏标记时触发一轮只读元数据刷新。
+  public func refreshIfStale() {
+    guard needsLocalSyncRefresh, !isScanning, !isMutationLocked else { return }
+    needsLocalSyncRefresh = false
+    startScan()
+  }
+
+  /// 在扫描或变更任务完成后补刷期间暂存的外部删除路径与远端云盘同步刷新标记。
+  func applyPendingExternalMutationsIfNeeded() {
+    guard !isScanning, !isMutating, !isProbingEviction else { return }
+    let queuedPaths = pendingExternalRemovedPaths
+    pendingExternalRemovedPaths.removeAll()
+    pendingExternalRefresh = false
+    if !queuedPaths.isEmpty {
+      applyExternalRemovedPaths(queuedPaths)
+    }
+    if needsLocalSyncRefresh, workspaceMode == .localDrives, !isMutationLocked {
+      needsLocalSyncRefresh = false
+      startScan()
     }
   }
 
@@ -51,6 +101,9 @@ extension CloudCleanupStore {
         movedToTrash: false
       )
     }
+    if result.evictedCount > 0 || result.blockedCount > 0 || result.failedCount > 0 {
+      mutationBus.publish(.activityRecorded(source: .cloud))
+    }
     for outcome in result.outcomes {
       if let blocked = outcome.blockedReason, blocked != .missingFile {
         updateSafetyCheck(
@@ -75,9 +128,20 @@ extension CloudCleanupStore {
       return
     }
     if result.evictedCount == 0 {
+      if !missingPaths.isEmpty, let existing = pendingEvictConfirmation {
+        let normalizedMissing = WorkspacePathMatcher.normalizeSet(missingPaths)
+        let remainingRows = existing.rows.filter { row in
+          !WorkspacePathMatcher.matches(row.item.path, against: normalizedMissing)
+        }
+        pendingEvictConfirmation =
+          remainingRows.isEmpty ? nil : CloudEvictConfirmation(id: existing.id, rows: remainingRows)
+      }
+      let primaryFailure =
+        result.outcomes.first(where: { !$0.succeeded && $0.blockedReason != .missingFile })
+        ?? result.outcomes.first
       let firstReason =
-        result.outcomes.first?.blockedReason?.localizedDescription
-        ?? result.outcomes.first?.error
+        primaryFailure?.blockedReason?.localizedDescription
+        ?? primaryFailure?.error
         ?? L10n.tr("cloud.evict.sheet.failedFallback")
       setSheetError(firstReason)
       return
@@ -133,8 +197,20 @@ extension CloudCleanupStore {
       return
     }
     if result.trashedCount == 0 {
+      if !missingPaths.isEmpty, let existing = pendingDeleteConfirmation {
+        let normalizedMissing = WorkspacePathMatcher.normalizeSet(missingPaths)
+        let remainingItems = existing.items.filter { item in
+          !WorkspacePathMatcher.matches(item.path, against: normalizedMissing)
+        }
+        pendingDeleteConfirmation =
+          remainingItems.isEmpty
+          ? nil : CloudDeleteConfirmation(id: existing.id, items: remainingItems)
+      }
+      let primaryFailure =
+        result.outcomes.first(where: { !$0.succeeded && !$0.alreadyGone })
+        ?? result.outcomes.first
       setSheetError(
-        result.outcomes.first?.error ?? L10n.tr("cloud.delete.sheet.failedFallback")
+        primaryFailure?.error ?? L10n.tr("cloud.delete.sheet.failedFallback")
       )
       return
     }
@@ -163,15 +239,21 @@ extension CloudCleanupStore {
     }
   }
 
-  /// 同步将已驱逐或已删除路径通知引擎缓存及跨模块变更总线。
+  /// 同步将已驱逐或已删除路径先对账底层引擎缓存，再向跨模块变更总线发布语义事件。
   func publishCloudMutation(
     evictedPaths: Set<String>,
     removedPaths: Set<String>,
     movedToTrash: Bool
   ) async {
     if !evictedPaths.isEmpty {
+      let coreEngine = engine
+      let normalizedEvicted = WorkspacePathMatcher.normalizeSet(evictedPaths)
+      let pathList = Array(evictedPaths)
+      await Task.detached(priority: .utility) {
+        _ = try? coreEngine.reconcileEvictedCloudPaths(evictedPaths: pathList)
+      }.value
       mutationBus.publish(
-        .cloudFilesEvicted(paths: WorkspacePathMatcher.normalizeSet(evictedPaths))
+        .cloudFilesEvicted(paths: normalizedEvicted)
       )
     }
     if !removedPaths.isEmpty {

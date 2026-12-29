@@ -444,7 +444,7 @@ public struct ScheduledTaskRunResult: Identifiable, Equatable, Hashable, Sendabl
   }
 }
 
-/// 描述一键清理废纸篓应用关联残留后的实际移除计数、已不存在计数、回收字节与跳过/失败明细。
+/// 描述一键清理废纸篓应用关联残留后的实际移除计数、已不存在计数、精准路径集合、回收字节与跳过/失败明细。
 public struct TrashLeftoverCleanupResult: Equatable, Sendable {
   public let offerID: String
   public let appName: String
@@ -453,6 +453,8 @@ public struct TrashLeftoverCleanupResult: Equatable, Sendable {
   public let skippedOrFailedCount: Int
   public let alreadyMissingCount: Int
   public let failureMessages: [String]
+  public let removedPaths: [String]
+  public let alreadyMissingPaths: [String]
 
   /// 初始化废纸篓应用卸载残留一键清理结果模型。
   public init(
@@ -462,7 +464,9 @@ public struct TrashLeftoverCleanupResult: Equatable, Sendable {
     reclaimedBytes: UInt64,
     skippedOrFailedCount: Int,
     alreadyMissingCount: Int = 0,
-    failureMessages: [String] = []
+    failureMessages: [String] = [],
+    removedPaths: [String] = [],
+    alreadyMissingPaths: [String] = []
   ) {
     self.offerID = offerID
     self.appName = appName
@@ -471,5 +475,7 @@ public struct TrashLeftoverCleanupResult: Equatable, Sendable {
     self.skippedOrFailedCount = skippedOrFailedCount
     self.alreadyMissingCount = alreadyMissingCount
     self.failureMessages = failureMessages
+    self.removedPaths = removedPaths
+    self.alreadyMissingPaths = alreadyMissingPaths
   }
 }

@@ -13,6 +13,12 @@ extension OhMyMacEngineProtocol {
     return try pruneSmartCareReport(removedItemIDs: removedIDs)
   }
 
+  /// 默认在驱逐本地云盘副本后返回最新已缓存智能养护报告作为兜底。
+  public func reconcileEvictedCloudPaths(evictedPaths: [String]) throws -> SmartCareReport? {
+    let _ = evictedPaths
+    return try lastSmartCareReport()
+  }
+
   /// 默认返回最新已缓存的智能养护报告而不触发额外刷新。
   public func syncSmartCareLiveDimensions(
     invalidateOutdatedCache: Bool,

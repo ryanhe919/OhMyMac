@@ -15,7 +15,7 @@ use omm_domain::{
     MetricsSamplingMode, NetworkMetricsSnapshot, NetworkSpeedTestResult, SmartHealthStatus,
     SystemMetricsSnapshot,
 };
-use omm_scanner::now_epoch_secs;
+use omm_scanner::{file_disk_bytes, now_epoch_secs};
 use tokio::sync::Notify;
 
 use crate::memory_disk::{probe_apfs_purgeable_bytes, read_unix_statvfs};
@@ -37,8 +37,9 @@ const VOLUMES_ROOT: &str = "/Volumes"; // macOS 外置挂载卷默认根目录
 const SMART_CACHE_TTL: Duration = Duration::from_secs(300); // 启动盘 SMART 健康状态缓存有效时长
 const PURGEABLE_CACHE_TTL_BG: Duration = Duration::from_secs(30); // 后台模式 APFS 可清除空间 XPC 查询缓存有效时长
 const PURGEABLE_CACHE_TTL_ACTIVE: Duration = Duration::from_secs(5); // 面板活跃模式 APFS 可清除空间缓存有效时长
-const TRASH_CACHE_TTL: Duration = Duration::from_secs(15); // 废纸篓空间聚合结果的缓存有效时长
-const MAX_TRASH_WALK_ENTRIES: usize = 8_192; // 单次废纸篓统计遍历允许访问的最大条目数上限
+const TRASH_CACHE_TTL: Duration = Duration::from_secs(15); // 面板活跃模式废纸篓空间聚合结果的缓存有效时长
+const TRASH_BG_CACHE_TTL: Duration = Duration::from_secs(60); // 后台模式废纸篓空间聚合结果的缓存有效时长
+const MAX_TRASH_WALK_ENTRIES: usize = 100_000; // 单次废纸篓统计遍历允许访问的最大条目数上限
 const MAX_EXTERNAL_DEVICES: usize = 24; // 单次外置挂载卷枚举返回的最大设备数量
 const TOP_PROCESS_LIMIT: usize = 5; // 实时面板模式下展示的 Top CPU 与内存进程数量上限
 #[cfg(target_os = "macos")]
@@ -92,6 +93,11 @@ impl SystemMetricsSampler {
     /// 主动清空废纸篓空间短期缓存，确保废纸篓清倒或文件移入后下次采样立即读取最新大小。
     pub fn invalidate_trash_cache(&mut self) {
         self.cached_trash_bytes = None;
+    }
+
+    /// 主动清空 APFS 可清除空间短期缓存，确保快照瘦身或空间维护后下次采样立即读取最新值。
+    pub fn invalidate_purgeable_cache(&mut self) {
+        self.cached_purgeable = None;
     }
 
     /// 按指定采样模式执行一次低开销硬件指标采集并更新差分计数器基线。
@@ -248,28 +254,34 @@ impl SystemMetricsSampler {
         fresh
     }
 
-    /// 在面板活跃模式且缓存过期时聚合 ~/.Trash 与外置卷 .Trashes/<uid> 总占用，后台模式直接复用缓存。
+    /// 按模式 TTL 聚合 ~/.Trash 与外置卷 .Trashes/<uid> 总占用，冷启动及缓存失效后立即采样。
     fn sample_trash_bytes(
         &mut self,
         now: Instant,
         active: bool,
         external_devices: &[ExternalDeviceMetric],
     ) -> u64 {
+        let ttl = if active {
+            TRASH_CACHE_TTL
+        } else {
+            TRASH_BG_CACHE_TTL
+        };
         if let Some((bytes, cached_at)) = self.cached_trash_bytes
-            && (!active || now.saturating_duration_since(cached_at) < TRASH_CACHE_TTL)
+            && now.saturating_duration_since(cached_at) < ttl
         {
             return bytes;
         }
-        if !active {
-            return 0;
-        }
         let home_trash = resolve_user_trash_dir();
         let uid = current_effective_uid();
-        let external_trashes: Vec<PathBuf> = external_devices
-            .iter()
-            .filter_map(|dev| dev.mount_path.as_deref())
-            .map(|mount| Path::new(mount).join(".Trashes").join(uid.to_string()))
-            .collect();
+        let external_trashes: Vec<PathBuf> = if active {
+            external_devices
+                .iter()
+                .filter_map(|dev| dev.mount_path.as_deref())
+                .map(|mount| Path::new(mount).join(".Trashes").join(uid.to_string()))
+                .collect()
+        } else {
+            collect_external_trash_dirs_in(Path::new(VOLUMES_ROOT), uid)
+        };
         let fresh = calculate_multi_volume_trash_bytes(home_trash.as_deref(), &external_trashes);
         self.cached_trash_bytes = Some((fresh, now));
         fresh
@@ -367,12 +379,13 @@ pub fn collect_external_trash_dirs_in(volumes_root: &Path, uid: u32) -> Vec<Path
     trash_dirs
 }
 
-/// 遍历单个废纸篓目录并累加普通文件字节数（跳过符号链接与无权访问条目）。
+/// 遍历单个废纸篓目录并按 APFS 物理块占用累加常规文件字节数，跳过顶层 `.DS_Store` 与符号链接。
 fn accumulate_trash_dir_bytes(trash_dir: &Path, visited: &mut usize) -> u64 {
     let mut stack = vec![trash_dir.to_path_buf()];
     let mut total_bytes: u64 = 0;
 
     while let Some(dir) = stack.pop() {
+        let is_root = dir == trash_dir;
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -381,16 +394,25 @@ fn accumulate_trash_dir_bytes(trash_dir: &Path, visited: &mut usize) -> u64 {
                 return total_bytes;
             }
             *visited += 1;
-            let Ok(meta) = entry.metadata() else {
+            let child = entry.path();
+            if is_root
+                && child
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == ".DS_Store")
+            {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&child) else {
                 continue;
             };
             if meta.file_type().is_symlink() {
                 continue;
             }
             if meta.is_dir() {
-                stack.push(entry.path());
+                stack.push(child);
             } else if meta.is_file() {
-                total_bytes = total_bytes.saturating_add(meta.len());
+                total_bytes = total_bytes.saturating_add(file_disk_bytes(&meta));
             }
         }
     }
@@ -515,3 +537,7 @@ fn current_effective_uid() -> u32 {
 fn current_effective_uid() -> u32 {
     0
 }
+
+#[cfg(test)]
+#[path = "metrics_tests.rs"]
+mod tests;

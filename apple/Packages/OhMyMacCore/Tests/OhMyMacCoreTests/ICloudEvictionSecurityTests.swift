@@ -391,4 +391,28 @@ struct ICloudEvictionSecurityTests {
     #expect(activities[0].action == "evict_icloud_local")
     #expect(activities[0].status == .succeeded)
   }
+
+  /// 验证当全部候选 iCloud 文件均已不存在（alreadyGone）时不写入 0 项成功的虚假活动审计记录。
+  @Test("Does not record a 0-item succeeded activity when all eviction targets are alreadyGone")
+  func skipsZeroItemActivityWhenAllEvictionTargetsAlreadyGone() async throws {
+    let sandbox = try makeSandbox()
+    defer { try? FileManager.default.removeItem(at: sandbox.root) }
+
+    let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
+    let controller = StubUbiquitousController()
+    let service = ICloudEvictionService(
+      engine: engine,
+      controller: controller,
+      iCloudRootURL: sandbox.iCloudRoot,
+      cloudStorageRootURL: sandbox.cloudStorageRoot
+    )
+
+    let missingPath = sandbox.cloudDocs.appendingPathComponent("AlreadyRemoved/ghost.mov").path
+    let report = try await service.evictLocalCopies(paths: [missingPath])
+    #expect(report.evictedCount == 0)
+    #expect(report.blockedCount == 0)
+    #expect(report.failedCount == 0)
+    #expect(report.alreadyGoneCount == 1)
+    #expect(try engine.listActivities(limit: 10, module: .cloud).isEmpty)
+  }
 }

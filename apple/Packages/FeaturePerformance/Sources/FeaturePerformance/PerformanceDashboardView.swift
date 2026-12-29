@@ -37,6 +37,7 @@ public struct PerformanceDashboardView: View {
     }
     .task {
       await store.loadOverviewIfNeeded()
+      await store.refreshOverviewIfStale()
     }
     .onChange(of: store.mode) { _, newMode in
       if newMode != .processes {
@@ -73,9 +74,9 @@ public struct PerformanceDashboardView: View {
         }
       ),
       presenting: store.pendingTrashStartupItem
-    ) { _ in
+    ) { item in
       Button(L10n.tr("perf.startup.trash.confirm"), role: .destructive) {
-        Task { await store.confirmTrashStartupItem() }
+        Task { await store.confirmTrashStartupItem(item) }
       }
       Button(L10n.tr("common.cancel"), role: .cancel) {
         store.cancelTrashStartupItem()

@@ -1,6 +1,5 @@
 // 提供防 SSRF 的 AI 端点强校验与无缓存、无 Cookie、阻断重定向、限流 16 MiB 的安全 HTTP 传输层。
 
-import Darwin
 import Foundation
 
 /// 校验大模型 API 与 OAuth 端点 URL 的传输安全与防 SSRF 约束。
@@ -12,12 +11,6 @@ public enum AIEndpointValidator {
   public static let defaultOpenAIAPIHost = "api.openai.com"  // OpenAI API 默认官方主机
 
   private static let allowedHTTPSPort = 443  // 允许的唯一显式 HTTPS 标准端口
-  private static let forbiddenHostSuffixes = [  // 禁止访问的本机与内网域名后缀列表
-    ".localhost",
-    ".local",
-    ".internal",
-    ".home.arpa",
-  ]
 
   /// 校验目标 URL 必须为合法 HTTPS、无凭据段、无片段、非内网/回环且命中可选主机白名单。
   public static func validateHTTPSURL(
@@ -93,104 +86,39 @@ public enum AIEndpointValidator {
     return try validateHTTPSURL(combined)
   }
 
-  /// 拦截 localhost、内网后缀、私有 RFC1918/回环/链路本地 IPv4 与 IPv6 字面量。
+  /// 通过异步 DNS 预解析确认远端 AI 端点解析出的全部 IP 均为公网单播地址。
+  public static func verifyResolvedIPsArePublic(
+    for url: URL,
+    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6)
+  ) async throws {
+    do {
+      try await PublicEndpointNetworkGuard.verifyResolvedIPsArePublic(for: url, resolver: resolver)
+    } catch let violation as PublicEndpointViolation {
+      throw AIReviewError.invalidEndpoint(violation.localizedDescription)
+    } catch {
+      throw AIReviewError.invalidEndpoint(AITokenRedactor.redactedError(error))
+    }
+  }
+
+  /// 对自定义 OpenAI Base URL 同时执行静态安全约束与异步 DNS 公网 IP 核验。
+  public static func validateAndVerifyCustomOpenAIBaseURL(
+    _ rawBaseURL: String,
+    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6)
+  ) async throws -> URL {
+    let validated = try validateCustomOpenAIBaseURL(rawBaseURL)
+    try await verifyResolvedIPsArePublic(for: validated, resolver: resolver)
+    return validated
+  }
+
+  /// 复用共享公网端点守卫拦截回环、云元数据、特殊 IPv4/IPv6 网段与混淆数字主机。
   private static func rejectUnsafeHost(_ host: String) throws {
-    let bare = stripIPv6Brackets(host)
-    if bare == "localhost" || bare.hasSuffix(".") {
-      throw AIReviewError.invalidEndpoint("Localhost endpoints are blocked")
+    if host.hasSuffix(".") {
+      throw AIReviewError.invalidEndpoint("Host with trailing dot is blocked")
     }
-    for suffix in forbiddenHostSuffixes where bare.hasSuffix(suffix) {
-      throw AIReviewError.invalidEndpoint("Local network host '\(bare)' is blocked")
-    }
-    if let ipv4 = parseIPv4(bare) {
-      guard !isForbiddenIPv4(ipv4) else {
-        throw AIReviewError.invalidEndpoint("Private or loopback IPv4 address is blocked")
-      }
-      return
-    }
-    if let ipv6Bytes = parseIPv6(bare) {
-      guard !isForbiddenIPv6(ipv6Bytes) else {
-        throw AIReviewError.invalidEndpoint("Private or loopback IPv6 address is blocked")
-      }
-      return
-    }
-    if isObfuscatedNumericHost(bare) {
-      throw AIReviewError.invalidEndpoint("Obfuscated numeric IP host is blocked")
-    }
-  }
-
-  /// 剥离 IPv6 字面量外层的方括号以供 POSIX 地址解析函数检查。
-  private static func stripIPv6Brackets(_ host: String) -> String {
-    if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 2 {
-      return String(host.dropFirst().dropLast())
-    }
-    return host
-  }
-
-  /// 使用 inet_pton 解析标准点分十进制 IPv4 地址并返回主机字节序 32 位整数。
-  private static func parseIPv4(_ host: String) -> UInt32? {
-    var addr = in_addr()
-    let result = host.withCString { cStr in
-      Darwin.inet_pton(AF_INET, cStr, &addr)
-    }
-    guard result == 1 else { return nil }
-    return UInt32(bigEndian: addr.s_addr)
-  }
-
-  /// 使用 inet_pton 解析 IPv6 地址并返回 16 字节网络序数组。
-  private static func parseIPv6(_ host: String) -> [UInt8]? {
-    var addr = in6_addr()
-    let result = host.withCString { cStr in
-      Darwin.inet_pton(AF_INET6, cStr, &addr)
-    }
-    guard result == 1 else { return nil }
-    return withUnsafeBytes(of: &addr) { Array($0) }
-  }
-
-  /// 判定 IPv4 地址是否落入回环、RFC1918 私网、元数据链路本地、CGNAT 或保留段。
-  private static func isForbiddenIPv4(_ ip: UInt32) -> Bool {
-    let a = (ip >> 24) & 0xFF
-    let b = (ip >> 16) & 0xFF
-    if a == 0 || a == 10 || a == 127 { return true }
-    if a == 100 && (b >= 64 && b <= 127) { return true }
-    if a == 169 && b == 254 { return true }
-    if a == 172 && (b >= 16 && b <= 31) { return true }
-    if a == 192 && b == 168 { return true }
-    if a >= 224 { return true }
-    return false
-  }
-
-  /// 判定 IPv6 地址是否属于未指定、回环、链路本地、唯一本地、组播或映射私网 IPv4。
-  private static func isForbiddenIPv6(_ bytes: [UInt8]) -> Bool {
-    guard bytes.count == 16 else { return true }
-    let allZeroPrefix = bytes[0..<15].allSatisfy { $0 == 0 }
-    if allZeroPrefix && (bytes[15] == 0 || bytes[15] == 1) { return true }
-    if (bytes[0] & 0xFE) == 0xFC { return true }
-    if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return true }
-    if bytes[0] == 0xFF { return true }
-    let isIPv4Mapped =
-      bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
-    if isIPv4Mapped {
-      let mapped =
-        (UInt32(bytes[12]) << 24)
-        | (UInt32(bytes[13]) << 16)
-        | (UInt32(bytes[14]) << 8)
-        | UInt32(bytes[15])
-      return isForbiddenIPv4(mapped)
-    }
-    return false
-  }
-
-  /// 拦截纯数字、十六进制或八进制等可能绕过字面量校验的混淆 IP 主机名。
-  private static func isObfuscatedNumericHost(_ host: String) -> Bool {
-    let labels = host.split(separator: ".")
-    guard !labels.isEmpty else { return true }
-    return labels.allSatisfy { label in
-      let str = String(label)
-      if str.hasPrefix("0x") {
-        return UInt64(str.dropFirst(2), radix: 16) != nil
-      }
-      return UInt64(str, radix: 10) != nil
+    guard PublicEndpointNetworkGuard.isPublicHost(host) else {
+      throw AIReviewError.invalidEndpoint(
+        "Non-public, metadata, loopback, or obfuscated host '\(host)' is blocked"
+      )
     }
   }
 }
@@ -382,13 +310,15 @@ public final class RedirectBlockingAIHTTPTransport: AIHTTPTransporting, Sendable
 
   private let session: URLSession
   private let delegate: AIRedirectBlockingSessionDelegate
+  private let dnsResolver: (any MailDNSResolving)?
 
-  /// 创建启用零缓存、零 Cookie、阻断 3xx 重定向与 16 MiB 上限的 AI 安全传输实例。
+  /// 创建启用零缓存、零 Cookie、阻断 3xx 重定向、异步 DNS 公网校验与 16 MiB 上限的 AI 安全传输实例。
   public init(
     timeoutInterval: TimeInterval = defaultRequestTimeoutSeconds,
     resourceTimeoutInterval: TimeInterval = defaultResourceTimeoutSeconds,
     maxResponseBytes: Int = maxResponseBytes,
-    protocolClasses: [AnyClass]? = nil
+    protocolClasses: [AnyClass]? = nil,
+    dnsResolver: (any MailDNSResolving)? = nil
   ) {
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
@@ -401,6 +331,9 @@ public final class RedirectBlockingAIHTTPTransport: AIHTTPTransporting, Sendable
     if let protocolClasses {
       config.protocolClasses = protocolClasses
     }
+    let hasCustomProtocol = !(protocolClasses ?? []).isEmpty
+    self.dnsResolver =
+      dnsResolver ?? (hasCustomProtocol ? nil : POSIXMailDNSResolver(timeoutSeconds: 6))
     let blockingDelegate = AIRedirectBlockingSessionDelegate(maxResponseBytes: maxResponseBytes)
     self.delegate = blockingDelegate
     self.session = URLSession(configuration: config, delegate: blockingDelegate, delegateQueue: nil)
@@ -411,8 +344,14 @@ public final class RedirectBlockingAIHTTPTransport: AIHTTPTransporting, Sendable
     session.finishTasksAndInvalidate()
   }
 
-  /// 发送有界流式 HTTPS 请求，自动阻断 3xx 重定向、响应体超限与取消任务。
+  /// 在发包前执行异步 DNS 公网 IP 校验并发送有界流式 HTTPS 请求，自动阻断重定向、超限与取消任务。
   public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    if let dnsResolver {
+      guard let url = request.url else {
+        throw AIReviewError.invalidEndpoint("Missing request URL")
+      }
+      try await AIEndpointValidator.verifyResolvedIPsArePublic(for: url, resolver: dnsResolver)
+    }
     let task = session.dataTask(with: request)
     let taskID = task.taskIdentifier
     return try await withTaskCancellationHandler {

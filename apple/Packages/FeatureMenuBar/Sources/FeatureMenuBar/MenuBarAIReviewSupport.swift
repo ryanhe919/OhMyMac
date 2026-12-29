@@ -34,6 +34,8 @@ public struct MenuBarAIVerdictCounts: Equatable, Sendable {
 
 /// 封装废纸篓应用残留提议到软件残留域 AI 审核输入的转换与安全勾选护栏。
 public enum MenuBarAIReviewSupport {
+  public static let leftoversScopeKey = "menuBar.leftovers"  // 菜单栏废纸篓残留弹窗专属 AI 复核子作用域键
+
   /// 将核心层 AI 结论枚举映射为纯展示层语义色调。
   public static func tone(for kind: AIReviewVerdictKind) -> AIVerdictTone {
     switch kind {
@@ -100,12 +102,12 @@ public enum MenuBarAIReviewSupport {
   ) -> [AIReviewItemInput] {
     let source =
       selectableOnly
-      ? offer.leftoverPaths.filter { !$0.isProtected && !$0.requiresAdmin }
+      ? offer.leftoverPaths.filter(\.isSelectableForLeftoverRemoval)
       : offer.leftoverPaths
     return source.map { makeInput(from: $0, offer: offer) }
   }
 
-  /// 仅提取 AI 判定安全且非受保护、非管理员受阻的可勾选残留条目 ID 集合。
+  /// 仅提取 AI 判定安全且符合残留安全移除条件（非受保护、非提权、非应用本体）的条目 ID 集合。
   public static func safeSelectableArtifactIDs(
     from offer: TrashAppLeftoverOffer,
     aiSafeIDs: Set<String>
@@ -113,10 +115,7 @@ public enum MenuBarAIReviewSupport {
     Set(
       offer.leftoverPaths
         .filter { artifact in
-          artifact.isSelectableForRemoval
-            && !artifact.isProtected
-            && !artifact.requiresAdmin
-            && aiSafeIDs.contains(artifact.id)
+          artifact.isSelectableForLeftoverRemoval && aiSafeIDs.contains(artifact.id)
         }
         .map(\.id)
     )
@@ -191,20 +190,25 @@ struct MenuBarLeftoversAIBannerView: View {
   let onApplySafeSelection: (Set<String>) -> Void
 
   var body: some View {
+    let scopeKey = MenuBarAIReviewSupport.leftoversScopeKey
     let itemIDs = selectableArtifacts.map(\.id)
-    let isReviewing = coordinator.isReviewing(domain: .softwareLeftovers)
+    let isReviewing = coordinator.isReviewing(domain: .softwareLeftovers, scopeKey: scopeKey)
     let visibleVerdicts = itemIDs.compactMap {
-      coordinator.verdict(for: $0, in: .softwareLeftovers)
+      coordinator.verdict(for: $0, in: .softwareLeftovers, scopeKey: scopeKey)
     }
     let counts = MenuBarAIReviewSupport.tally(visibleVerdicts)
-    let errorMessage = coordinator.domainErrors[.softwareLeftovers]
+    let errorMessage = coordinator.domainError(for: .softwareLeftovers, scopeKey: scopeKey)
     let resolvedError =
       errorMessage
       ?? (showUnconfiguredNotice && !coordinator.isActiveProviderConfigured
         ? AIReviewLabels.unconfiguredBannerMessage : nil)
 
     if isReviewing || counts.total > 0 || resolvedError != nil {
-      let aiSafeIDs = coordinator.safeItemIDs(among: itemIDs, in: .softwareLeftovers)
+      let aiSafeIDs = coordinator.safeItemIDs(
+        among: itemIDs,
+        in: .softwareLeftovers,
+        scopeKey: scopeKey
+      )
       let safeSelectable = MenuBarAIReviewSupport.safeSelectableArtifactIDs(
         from: offer,
         aiSafeIDs: aiSafeIDs
@@ -223,7 +227,7 @@ struct MenuBarLeftoversAIBannerView: View {
         suspiciousLabel: AIReviewLabels.verdictShortBadge(.suspicious),
         uncertainLabel: AIReviewLabels.verdictShortBadge(.uncertain),
         providerCaption: MenuBarAIReviewSupport.activeProviderCaption(for: coordinator),
-        batchSummary: coordinator.domainBatchSummaries[.softwareLeftovers],
+        batchSummary: coordinator.batchSummary(for: .softwareLeftovers, scopeKey: scopeKey),
         errorMessage: resolvedError,
         isReviewing: isReviewing,
         progressText: pendingReviewCount > 0
@@ -245,7 +249,7 @@ struct MenuBarLeftoversAIBannerView: View {
         clearTitle: AIReviewLabels.clearVerdictsButton,
         onClear: {
           showUnconfiguredNotice = false
-          coordinator.clearVerdicts(in: .softwareLeftovers)
+          coordinator.clearVerdicts(in: .softwareLeftovers, scopeKey: scopeKey)
         }
       )
     }

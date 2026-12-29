@@ -104,6 +104,22 @@ extension PerformanceStore {
     BrowserCareRegisterRequest.isValidChromiumExtensionID(candidate)
   }
 
+  /// 更新浏览器管家闲置休眠分钟阈值并异步刷新实时遥测快照。
+  public func setBrowserCareIdleMinutes(_ minutes: UInt32) {
+    browserCareIdleMinutes = minutes
+    guard hasLoadedBrowserCare, !isLoadingBrowserCare, !isRunningBrowserCareAction else { return }
+    Task { @MainActor [weak self] in
+      await self?.refreshBrowserCare()
+    }
+  }
+
+  /// 更新浏览器管家闲置休眠分钟阈值并等待实时遥测快照刷新完成。
+  public func updateBrowserCareIdleMinutes(_ minutes: UInt32) async {
+    browserCareIdleMinutes = minutes
+    guard hasLoadedBrowserCare else { return }
+    await refreshBrowserCare()
+  }
+
   /// 首次进入浏览器管家标签页时异步加载最新实时总览与宿主注册状态。
   public func loadBrowserCareIfNeeded() async {
     guard !hasLoadedBrowserCare, !isLoadingBrowserCare else { return }
@@ -234,6 +250,7 @@ extension PerformanceStore {
       hasLoadedBrowserCare = true
       let count = entries.filter(\.installed).count
       browserCareNotice = L10n.tr("perf.browserCare.host.registerSuccess", Int64(count))
+      mutationBus.publish(.browserCareChanged(source: .performance))
       return true
     case .failure(let error):
       browserCareError = error.localizedDescription
@@ -262,6 +279,7 @@ extension PerformanceStore {
       browserCareOverview = browserCareOverview.replacingHostInstallations(entries)
       hasLoadedBrowserCare = true
       browserCareNotice = L10n.tr("perf.browserCare.host.unregisterSuccess")
+      mutationBus.publish(.browserCareChanged(source: .performance))
       return true
     case .failure(let error):
       browserCareError = error.localizedDescription
@@ -290,10 +308,16 @@ extension PerformanceStore {
     do {
       let result = try await engine.executeBrowserCareAction(request)
       if result.succeeded {
+        if request.action == .discardInactive {
+          browserCareSnapshotIdleMinutes = request.minIdleMinutes
+        }
         browserCareNotice = result.summary
         mutationBus.publish(.browserCareChanged(source: .performance))
       } else {
         browserCareError = result.error ?? result.summary
+      }
+      if result.affectedTabs > 0 {
+        mutationBus.publish(.activityRecorded(source: .performance))
       }
       let coreEngine = engine
       let refreshed = await Task.detached(priority: .userInitiated) {

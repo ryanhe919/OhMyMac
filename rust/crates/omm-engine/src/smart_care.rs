@@ -1,16 +1,19 @@
 //! 实现智能养护五合一编排引擎，统一调度清理、更新、整理与未来扩展槽位扫描。
 
+use std::collections::HashSet;
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use omm_cleanup::prune_report_by_ids_and_paths;
 use omm_domain::{
-    CleanupConfig, CleanupScanReport, DomainError, IgnoreScope, ScanProgressEvent,
-    SmartCarePreferences, SmartCareReport, SoftwareItem,
+    CleanupConfig, CleanupScanReport, DomainError, IgnoreRule, IgnoreScope, ScanProgressEvent,
+    SmartCarePreferences, SmartCareReport, SoftwareItem, is_declutter_category,
 };
 use serde_json::Value;
 
 use crate::OhMyMacEngine;
-use crate::cancellation::CancellationSignal;
+use crate::cancellation::{CancellationGuard, CancellationSignal};
 use crate::smart_care_cards::{
     UpdateCheckOutcome, build_all_dimension_cards, build_smart_care_cleanup_config,
     collect_brew_outdated_result, collect_mas_outdated_result, partition_cleanup_report,
@@ -26,19 +29,6 @@ const SMART_CARE_MAS_TIMEOUT_SECS: u64 = 5; // 智能养护阶段检查 App Stor
 const SMART_CARE_TOTAL_STEPS: u32 = 5; // 智能养护五维编排统一进度总步数
 
 static SMART_CARE_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 智能养护操作编号单调递增计数器
-
-/// 在作用域退出或异步任务被提前丢弃时自动注销取消令牌的守卫。
-struct CancellationGuard<'a> {
-    engine: &'a OhMyMacEngine,
-    operation_id: String,
-}
-
-impl Drop for CancellationGuard<'_> {
-    /// 释放引擎取消表中的当前任务登记记录以防止取消条目泄漏。
-    fn drop(&mut self) {
-        self.engine.cleanup_cancellation(&self.operation_id);
-    }
-}
 
 /// 协调智能养护五维分段扫描、健康评分与报告落盘的核心编排器。
 pub struct SmartCareOrchestrator<'a> {
@@ -68,17 +58,13 @@ impl<'a> SmartCareOrchestrator<'a> {
             None => self.engine.smart_care_preferences().unwrap_or_default(),
         };
         let op_id = operation_id.unwrap_or_else(next_smart_care_operation_id);
-        let cancel_signal = self.engine.register_cancellation(&op_id);
-        let _cancel_guard = CancellationGuard {
-            engine: self.engine,
-            operation_id: op_id,
-        };
+        let cancel_guard = CancellationGuard::register(self.engine, op_id);
 
         let mut report = self
             .execute_staged_scan(
                 &prefs,
                 cleanup_config_override,
-                &cancel_signal,
+                cancel_guard.signal(),
                 &on_progress,
             )
             .await?;
@@ -249,11 +235,15 @@ impl<'a> SmartCareOrchestrator<'a> {
             return Ok(None);
         }
 
-        let effective = build_smart_care_cleanup_config(
+        let mut effective = build_smart_care_cleanup_config(
             cleanup_config_override.unwrap_or_else(|| self.engine.cleanup_config()),
             prefs,
         );
         let persist_deep_cleanup_cache = prefs.include_cleanup && prefs.include_clutter;
+        if !prefs.include_cleanup && prefs.include_clutter {
+            self.engine
+                .merge_scopes_into_cleanup_config(&mut effective, true);
+        }
 
         emit_stage(
             on_progress,
@@ -291,7 +281,38 @@ impl<'a> SmartCareOrchestrator<'a> {
             }
         };
 
-        result.map(Some)
+        let mut report = result?;
+        if prefs.include_clutter {
+            self.apply_clutter_ignores_to_declutter_items(&mut report);
+        }
+        Ok(Some(report))
+    }
+
+    /// 对智能养护报告中归属杂乱维度的条目应用 Clutter 作用域忽略规则，并维护分组主副本不变量。
+    fn apply_clutter_ignores_to_declutter_items(&self, report: &mut CleanupScanReport) {
+        let Ok(rules) = self
+            .engine
+            .persistent_store
+            .list_ignore_rules(Some(IgnoreScope::Clutter))
+        else {
+            return;
+        };
+        if rules.is_empty() {
+            return;
+        }
+        let matched_ids: HashSet<String> = report
+            .items
+            .iter()
+            .filter(|item| is_declutter_category(item.category))
+            .filter(|item| item_matches_clutter_rules(item, &rules))
+            .map(|item| item.id.clone())
+            .collect();
+        if !matched_ids.is_empty()
+            && let Some(pruned) =
+                prune_report_by_ids_and_paths(report, &matched_ids, &HashSet::new())
+        {
+            *report = pruned;
+        }
     }
 
     /// 轻量执行软件清单盘点与待更新计数，并应用应用作用域全局忽略规则。
@@ -340,20 +361,30 @@ impl<'a> SmartCareOrchestrator<'a> {
         })
     }
 
-    /// 确保已安装软件清单已回填至引擎内存仓库，防止离线或冷启动时误判传递依赖。
+    /// 确保已安装软件清单已回填至引擎内存仓库，持写锁并递增代际以防与并发扫描或安全采集竞争。
     async fn ensure_software_inventory(
         &self,
         cancel_signal: &CancellationSignal,
     ) -> Result<Vec<SoftwareItem>, DomainError> {
-        let cached = self.engine.cached_software();
-        if !cached.is_empty() {
-            return Ok(cached);
-        }
-        if let Ok(Some(persisted)) = self.engine.load_persisted_software_snapshot()
-            && !persisted.is_empty()
         {
-            self.engine.storage.replace_all(persisted.clone());
-            return Ok(persisted);
+            let _guard = self
+                .engine
+                .inventory_write_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let cached = self.engine.storage.list_all();
+            if !cached.is_empty() {
+                return Ok(cached);
+            }
+            if let Ok(Some(persisted)) = self.engine.load_persisted_software_snapshot()
+                && !persisted.is_empty()
+            {
+                self.engine
+                    .inventory_generation
+                    .fetch_add(1, Ordering::SeqCst);
+                self.engine.storage.replace_all(persisted.clone());
+                return Ok(persisted);
+            }
         }
         if self.engine.providers.is_empty() {
             return Ok(Vec::new());
@@ -489,7 +520,7 @@ impl OhMyMacEngine {
     }
 
     /// 执行隔离只读深度清理扫描且不覆盖深度清理页已缓存的扫描快照。
-    pub(crate) async fn scan_deep_cleanup_isolated<F>(
+    pub async fn scan_deep_cleanup_isolated<F>(
         &self,
         override_config: Option<CleanupConfig>,
         on_progress: F,
@@ -503,6 +534,20 @@ impl OhMyMacEngine {
             .scan_isolated(Some(effective), on_progress)
             .await
     }
+}
+
+/// 判断单条杂乱清理项是否命中任意 Clutter 作用域忽略规则。
+fn item_matches_clutter_rules(item: &omm_domain::CleanupItem, rules: &[IgnoreRule]) -> bool {
+    let canonical = fs::canonicalize(&item.target_path)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| item.target_path.clone());
+    rules.iter().any(|rule| {
+        rule.matches(IgnoreScope::Clutter, &item.id)
+            || (!item.resource_id.is_empty()
+                && rule.matches(IgnoreScope::Clutter, &item.resource_id))
+            || rule.matches(IgnoreScope::Clutter, &item.target_path)
+            || rule.matches(IgnoreScope::Clutter, &canonical)
+    })
 }
 
 /// 生成进程内唯一且不会同秒碰撞的智能养护任务标识。

@@ -150,6 +150,15 @@ public struct MacSettingsView: View {
       fdaStatus = MacOSHostServices.fullDiskAccessStatus()
     }
     .onReceive(
+      NotificationCenter.default.publisher(
+        for: FullDiskAccessCoachController.statusDidChangeNotification
+      )
+    ) { notification in
+      fdaStatus =
+        (notification.userInfo?[FullDiskAccessCoachController.statusUserInfoKey]
+          as? FullDiskAccessStatus) ?? MacOSHostServices.fullDiskAccessStatus()
+    }
+    .onReceive(
       NotificationCenter.default.publisher(for: AppUpdateManager.willTerminateForUpdateNotification)
     ) { _ in
       isShowingFDAGuide = false
@@ -231,8 +240,7 @@ public struct MacSettingsView: View {
             if !granted {
               Button(L10n.tr("fda.coachButton")) {
                 FullDiskAccessCoachController.shared.start(
-                  canRelaunch: { !hasActiveOperations() },
-                  onStatusChanged: { fdaStatus = $0 }
+                  canRelaunch: { !hasActiveOperations() }
                 )
               }
               .buttonStyle(MacButtonStyle(.primary))
@@ -465,8 +473,9 @@ public struct MacSettingsView: View {
     guard let lastCheckedAt = updateManager.lastCheckedAt else {
       return L10n.tr("settings.neverChecked")
     }
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return L10n.tr("settings.lastChecked", formatter.string(from: lastCheckedAt))
+    return L10n.tr(
+      "settings.lastChecked",
+      ShellDateFormatting.formatLocalTimestamp(lastCheckedAt)
+    )
   }
 }

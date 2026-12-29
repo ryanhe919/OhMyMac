@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
+    is_protected_orphan_identifier,
 };
 use omm_scanner::{
     calculate_path_size_bytes, days_since, discover_app_bundles, list_child_directories,
@@ -17,109 +18,6 @@ use crate::active_guard::ActiveUsageSnapshot;
 
 const MIN_ORPHAN_BYTES: u64 = 5 * 1_048_576; // 疑似残留目录纳入扫描的最小体积阈值
 const MAX_ORPHAN_RESULTS: usize = 80; // 疑似残留目录扫描返回的最大条目数
-
-const ALLOWLIST_EXACT_LOWER: &[&str] = &[
-    // 系统与常用工具链精确名称白名单
-    "apple",
-    "clouddocs",
-    "addressbook",
-    "mail",
-    "safari",
-    "calendars",
-    "messages",
-    "dock",
-    "mobilesync",
-    "knowledge",
-    "fileprovider",
-    "crashreporter",
-    "callhistorydb",
-    "callhistorytransactions",
-    "caches",
-    "ohmymac",
-    "homebrew",
-    "pip",
-    "uv",
-    "pypoetry",
-    "yarn",
-    "pnpm",
-    "cocoapods",
-    "ms-playwright",
-    "google",
-    "mozilla",
-    "firefox",
-    "microsoft",
-    "adobe",
-    "jetbrains",
-    "docker",
-    "orbstack",
-    "colima",
-    "rancher-desktop",
-    "code",
-    "cursor",
-    "windsurf",
-    "orca",
-    "claude",
-    "codex",
-    "chatgpt",
-    "openai",
-    "anthropic",
-    "surge",
-    "tailscale",
-    "raycast",
-    "1password",
-    "icloud",
-    "syncservices",
-    "accounts",
-    "assistant",
-    "biome",
-    "coredata",
-    "differentialprivacy",
-    "faces",
-    "familycircle",
-    "group containers",
-    "homed",
-    "identityservices",
-    "imessage",
-    "itunes",
-    "metadata",
-    "network",
-    "passkit",
-    "photolibrary",
-    "preferences",
-    "proactive",
-    "quick look",
-    "reminders",
-    "sharing",
-    "siri",
-    "spotlight",
-    "suggestions",
-    "systempreferences",
-    "translation",
-    "trial",
-    "voice",
-    "webkit",
-    "xctest",
-    "xcode",
-    "developer",
-];
-
-const ALLOWLIST_PREFIX_LOWER: &[&str] = &[
-    // 系统与常见厂商命名空间前缀白名单
-    "com.apple.",
-    "group.com.apple.",
-    "org.swift.",
-    "dev.ohmymac",
-    "com.google.",
-    "com.microsoft.",
-    "com.jetbrains.",
-    "com.adobe.",
-    "com.docker.",
-    "dev.kdrag0n.macvirt",
-    "com.nssurge.",
-    "io.tailscale.",
-    "com.anthropic.",
-    "com.openai.",
-];
 
 /// 存储本机已安装应用程序的标识与名称签名集合。
 #[derive(Debug, Default)]
@@ -368,16 +266,9 @@ fn build_orphan_item(
     })
 }
 
-/// 判断目录名称是否属于受保护的系统或已知生态白名单。
+/// 判断目录名称是否属于全仓统一的受保护系统或已知生态白名单。
 fn is_allowlisted(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    if ALLOWLIST_EXACT_LOWER.contains(&lower.as_str()) {
-        return true;
-    }
-    if ALLOWLIST_PREFIX_LOWER.iter().any(|p| lower.starts_with(p)) {
-        return true;
-    }
-    lower.starts_with("apple ") || lower.contains("apple.")
+    is_protected_orphan_identifier(name)
 }
 
 /// 将名称文本归一化为仅含小写字母和数字的比对标识。

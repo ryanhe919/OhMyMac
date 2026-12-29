@@ -4,6 +4,16 @@ import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
+/// 封装深度清理确认弹窗完成态的标题副文案、摘要卡片文案与语义视觉样式。
+struct CleanupConfirmResultPresentation: Equatable {
+  let headerSubtitle: String
+  let cardTint: Color
+  let cardSymbol: String
+  let cardHeadline: String
+  let cardDetail: String?
+  let isOnlyAlreadyGone: Bool
+}
+
 /// 展示待清理清单复核、不可逆风险确认以及执行完成后结果的弹窗视图。
 public struct CleanupConfirmSheet: View {
   @Bindable private var store: CleanupStore
@@ -61,15 +71,54 @@ public struct CleanupConfirmSheet: View {
 
   private var headerSubtitle: String {
     if let summary = executionSummary {
-      return L10n.tr(
+      return Self.resultPresentation(for: summary).headerSubtitle
+    }
+    return L10n.tr(
+      "cleanup.confirm.subtitleReview", store.selectedCount, formatBytes(store.selectedBytes))
+  }
+
+  /// 根据清理执行结果生成区分纯已同步、混合已同步与常规终态的弹窗展示模型。
+  static func resultPresentation(
+    for summary: CleanupExecutionSummary
+  ) -> CleanupConfirmResultPresentation {
+    let isOnlyAlreadyGone =
+      summary.succeededCount == 0
+      && summary.failedCount == 0
+      && summary.alreadyGoneCount > 0
+    if isOnlyAlreadyGone {
+      let syncedText = L10n.tr("sync.alreadyGone.only", Int64(summary.alreadyGoneCount))
+      return CleanupConfirmResultPresentation(
+        headerSubtitle: syncedText,
+        cardTint: OhMyMacTheme.accentBlue,
+        cardSymbol: "info.circle.fill",
+        cardHeadline: syncedText,
+        cardDetail: nil,
+        isOnlyAlreadyGone: true
+      )
+    }
+    let goneSuffix =
+      summary.alreadyGoneCount > 0
+      ? L10n.tr("sync.alreadyGone.suffix", Int64(summary.alreadyGoneCount))
+      : ""
+    let subtitle =
+      L10n.tr(
         "cleanup.confirm.subtitleDone",
         summary.succeededCount,
         summary.failedCount,
         formatBytes(summary.freedBytes)
-      )
-    }
-    return L10n.tr(
-      "cleanup.confirm.subtitleReview", store.selectedCount, formatBytes(store.selectedBytes))
+      ) + goneSuffix
+    let detail =
+      L10n.tr("cleanup.confirm.resultCounts", summary.succeededCount, summary.failedCount)
+      + goneSuffix
+    let succeededAll = summary.failedCount == 0
+    return CleanupConfirmResultPresentation(
+      headerSubtitle: subtitle,
+      cardTint: succeededAll ? OhMyMacTheme.safeEmerald : OhMyMacTheme.brewAmber,
+      cardSymbol: succeededAll ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
+      cardHeadline: L10n.tr("cleanup.confirm.resultFreed", formatBytes(summary.freedBytes)),
+      cardDetail: detail,
+      isOnlyAlreadyGone: false
+    )
   }
 
   private var reviewContent: some View {
@@ -189,29 +238,26 @@ public struct CleanupConfirmSheet: View {
 
   /// 渲染清理执行完成后的总释放空间与逐项结果明细。
   private func resultContent(_ summary: CleanupExecutionSummary) -> some View {
-    OhMyMacScrollView {
+    let presentation = Self.resultPresentation(for: summary)
+    return OhMyMacScrollView {
       VStack(alignment: .leading, spacing: 12) {
         GlassSurfaceCard(
           padding: 14,
           cornerRadius: 15,
-          tint: summary.failedCount == 0 ? OhMyMacTheme.safeEmerald : OhMyMacTheme.brewAmber
+          tint: presentation.cardTint
         ) {
           HStack(spacing: 12) {
-            Image(
-              systemName: summary.failedCount == 0
-                ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
-            )
-            .font(.system(size: 26))
-            .foregroundStyle(
-              summary.failedCount == 0 ? OhMyMacTheme.safeEmerald : OhMyMacTheme.brewAmber)
+            Image(systemName: presentation.cardSymbol)
+              .font(.system(size: 26))
+              .foregroundStyle(presentation.cardTint)
             VStack(alignment: .leading, spacing: 3) {
-              Text(L10n.tr("cleanup.confirm.resultFreed", formatBytes(summary.freedBytes)))
+              Text(presentation.cardHeadline)
                 .font(.system(size: 16, weight: .semibold, design: .rounded))
-              Text(
-                L10n.tr("cleanup.confirm.resultCounts", summary.succeededCount, summary.failedCount)
-              )
-              .font(.system(size: 12))
-              .foregroundStyle(.secondary)
+              if let detail = presentation.cardDetail {
+                Text(detail)
+                  .font(.system(size: 12))
+                  .foregroundStyle(.secondary)
+              }
             }
             Spacer()
           }

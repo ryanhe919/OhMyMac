@@ -11,6 +11,8 @@ public struct SpaceLensDashboardView: View {
   @Bindable private var store: SpaceLensStore
   @Environment(\.macLayout) private var layout
   @Environment(\.fullDiskAccessActions) private var fdaActions
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
 
   /// 使用空间透镜状态容器初始化主仪表盘视图。
   public init(store: SpaceLensStore) {
@@ -286,6 +288,15 @@ public struct SpaceLensDashboardView: View {
 
   @ViewBuilder
   private var feedbackBanner: some View {
+    if let aiCoordinator,
+      let aiError = aiCoordinator.domainError(
+        for: .spaceLens,
+        scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
+      ),
+      !aiError.isEmpty
+    {
+      explorerAIErrorBanner(message: aiError, coordinator: aiCoordinator)
+    }
     if let notice = store.noticeMessage {
       HStack(spacing: 8) {
         Image(systemName: "info.circle.fill")
@@ -335,6 +346,48 @@ public struct SpaceLensDashboardView: View {
       .padding(.vertical, 6)
       .background(Theme.brewAmber.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
     }
+  }
+
+  /// 渲染空间透镜单节点与当前层级 AI 识别失败时的可关闭错误提示条。
+  private func explorerAIErrorBanner(
+    message: String,
+    coordinator: AIReviewCoordinator
+  ) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.system(size: 12))
+        .foregroundStyle(Theme.dangerCoral)
+      TruncatedTooltipText(
+        message,
+        font: .system(size: 11.5, weight: .medium),
+        color: Theme.ink
+      )
+      Spacer(minLength: 4)
+      if !coordinator.isActiveProviderConfigured, let aiConfigActions {
+        Button {
+          aiConfigActions.openQuickSetup()
+        } label: {
+          Text(AIReviewLabels.quickSetupButton)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(Theme.accentBlue)
+        }
+        .buttonStyle(.plain)
+      }
+      Button {
+        coordinator.clearVerdicts(
+          in: .spaceLens,
+          scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
+        )
+      } label: {
+        Image(systemName: "xmark")
+          .font(.system(size: 10, weight: .bold))
+          .foregroundStyle(Theme.detail)
+      }
+      .buttonStyle(.plain)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 6)
+    .background(Theme.dangerCoral.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
   }
 
   private var mainWorkspaceSplit: some View {

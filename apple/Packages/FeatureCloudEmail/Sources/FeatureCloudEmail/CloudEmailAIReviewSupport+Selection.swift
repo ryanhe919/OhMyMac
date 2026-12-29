@@ -147,7 +147,7 @@ extension CloudEmailAIReviewSupport {
     }
   }
 
-  /// 严格筛选本地云盘文件中允许按 AI 建议勾选的已下载且未受阻断保护的条目 ID 集合。
+  /// 严格筛选本地云盘文件中允许按 AI 建议勾选的可安全驱逐 iCloud 条目 ID 集合（绝不选中非 iCloud 项）。
   @MainActor
   public static func safeSelectableLocalCloudItemIDs(
     from items: [CloudStorageItem],
@@ -155,11 +155,8 @@ extension CloudEmailAIReviewSupport {
     coordinator: AIReviewCoordinator
   ) -> Set<String> {
     let eligible = items.filter { item in
-      guard !item.isDataless else { return false }
-      if let check = safetyChecksByPath[item.path], !check.canEvict {
-        return false
-      }
-      return true
+      guard item.canSafelyEvict else { return false }
+      return safetyChecksByPath[item.path]?.canEvict != false
     }
     let itemIDs = eligible.map(localCloudItemID(for:))
     let safeKeys = coordinator.safeItemIDs(among: itemIDs, in: .cloudAndEmail)

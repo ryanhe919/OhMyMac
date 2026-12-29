@@ -22,6 +22,10 @@ public struct SettingsScheduledTasksSection: View {
     self.timeZone = timeZone
   }
 
+  var displayedErrorMessage: String? {
+    coordinator.scheduledTasksError
+  }
+
   public var body: some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack(spacing: 8) {
@@ -47,7 +51,7 @@ public struct SettingsScheduledTasksSection: View {
             MacRule()
             ruleRow(rule)
           }
-          if let error = coordinator.lastError {
+          if let error = displayedErrorMessage {
             MacRule()
             Text(error)
               .font(.system(size: 11.5))
@@ -179,7 +183,10 @@ public struct SettingsScheduledTasksSection: View {
           .lineLimit(1)
         if let nextEpoch = rule.nextRunEpochSecs, rule.enabled, rule.frequency != .off {
           Text(
-            L10n.tr("settings.scheduledTasks.nextRun", Self.formatEpoch(nextEpoch, in: timeZone))
+            L10n.tr(
+              "settings.scheduledTasks.nextRun",
+              ShellDateFormatting.formatLocalTimestamp(nextEpoch, timeZone: timeZone)
+            )
           )
           .font(.system(size: 10.5, design: .monospaced))
           .foregroundStyle(Theme.detail)
@@ -223,15 +230,9 @@ public struct SettingsScheduledTasksSection: View {
     guard let epoch = rule.lastRunEpochSecs, epoch > 0 else {
       return L10n.tr("settings.scheduledTasks.neverRun")
     }
-    return L10n.tr("settings.scheduledTasks.lastRun", Self.formatEpoch(epoch, in: timeZone))
-  }
-
-  /// 将 Unix 秒级时间戳按指定时区格式化为紧凑的日期时间文本。
-  private static func formatEpoch(_ epochSecs: Int64, in timeZone: TimeZone) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = timeZone
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSecs)))
+    return L10n.tr(
+      "settings.scheduledTasks.lastRun",
+      ShellDateFormatting.formatLocalTimestamp(epoch, timeZone: timeZone)
+    )
   }
 }

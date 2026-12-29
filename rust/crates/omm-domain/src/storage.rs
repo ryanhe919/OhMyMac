@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
+use crate::safety_home::{expand_leading_tilde, normalize_reconcile_path};
 
 const MAX_IGNORE_TARGET_LEN: usize = 4096; // 忽略规则目标字符串的最大允许长度
 const MAX_ACTIVITY_TEXT_LEN: usize = 512; // 活动记录标题与动作名称的最大允许长度
@@ -279,7 +280,7 @@ pub struct IgnoreRule {
 }
 
 impl IgnoreRule {
-    /// 判断指定作用域下的候选路径或标识是否命中当前忽略规则。
+    /// 判断指定作用域下的候选路径或标识是否命中当前忽略规则（自动展开 `~/` 并统一 `/private` 前缀）。
     pub fn matches(&self, scope: IgnoreScope, candidate: &str) -> bool {
         if self.scope != IgnoreScope::Global && self.scope != scope {
             return false;
@@ -291,14 +292,27 @@ impl IgnoreRule {
         match self.match_kind {
             IgnoreMatchKind::ExactId => trimmed == self.target,
             IgnoreMatchKind::PathPrefix => {
-                let norm_candidate = trimmed.trim_end_matches('/');
-                let norm_target = self.target.trim_end_matches('/');
+                let norm_target = normalize_prefix_for_match(&self.target);
+                let norm_candidate = normalize_prefix_for_match(trimmed);
                 !norm_target.is_empty()
                     && (norm_candidate == norm_target
                         || norm_candidate.starts_with(&format!("{norm_target}/")))
             }
         }
     }
+}
+
+/// 展开前导波浪号并对绝对路径执行跨模块统一规范化，供前缀忽略匹配复用。
+fn normalize_prefix_for_match(raw: &str) -> String {
+    let expanded = expand_leading_tilde(raw.trim());
+    if expanded.starts_with('/') {
+        let normalized = normalize_reconcile_path(&expanded);
+        if normalized == "/" {
+            return String::new();
+        }
+        return normalized;
+    }
+    expanded.trim_end_matches('/').to_string()
 }
 
 /// 描述新增忽略规则时的输入参数。
@@ -380,7 +394,8 @@ pub fn normalize_ignore_target(
     match match_kind {
         IgnoreMatchKind::ExactId => Ok(trimmed.to_string()),
         IgnoreMatchKind::PathPrefix => {
-            let normalized = trimmed.trim_end_matches('/');
+            let expanded = expand_leading_tilde(trimmed);
+            let normalized = expanded.trim_end_matches('/');
             if normalized.is_empty() {
                 return Err(DomainError::InvalidArgument(
                     "root directory '/' cannot be added as a prefix ignore rule".to_string(),
@@ -416,7 +431,7 @@ pub fn validate_new_activity(event: &NewActivityEvent) -> Result<(), DomainError
 /// 根据原始目标字符串推断旧版清理忽略项对应的匹配方式。
 pub fn infer_ignore_match_kind(raw: &str) -> IgnoreMatchKind {
     let trimmed = raw.trim();
-    if trimmed.starts_with('/') || trimmed.starts_with("~/") {
+    if trimmed.starts_with('/') || trimmed == "~" || trimmed.starts_with("~/") {
         IgnoreMatchKind::PathPrefix
     } else {
         IgnoreMatchKind::ExactId

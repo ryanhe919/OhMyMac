@@ -207,6 +207,10 @@ final class MenuBarRecordingEngine: OhMyMacEngineProtocol, @unchecked Sendable {
     }
     return await base.sampleSystemMetrics(mode: mode)
   }
+  /// 返回恶意软件状态总览以驱动菜单栏安全卡片的真实威胁库配置展示。
+  func malwareStatus() throws -> MalwareStatusOverview {
+    try base.malwareStatus()
+  }
   /// 委托基础引擎执行按需网络测速。
   func runNetworkSpeedTest(operationID: String?) async throws -> NetworkSpeedTestResult {
     try await base.runNetworkSpeedTest(operationID: operationID)
@@ -461,7 +465,8 @@ struct MenuBarStoreUnitTests {
 
     await store.loadProtectionSummaryNow()
     #expect(store.protectionSummary.isLoaded)
-    #expect(!store.protectionSummary.isThreatDatabaseConfigured)
+    #expect(store.protectionSummary.isThreatDatabaseConfigured)
+    #expect(store.protectionSummary.malwareRuleDbVersion > 0)
 
     await store.loadTopProcessesNow()
     #expect(!store.topMemoryProcesses.isEmpty)

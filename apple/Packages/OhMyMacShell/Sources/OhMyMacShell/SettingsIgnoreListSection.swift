@@ -1,6 +1,7 @@
-// 偏好设置页跨模块全局忽略清单管理分区，支持按作用域筛选、搜索、新增与移除规则。
+// 偏好设置页跨模块全局忽略清单管理分区，支持按作用域筛选、搜索、新增、移除及跨模块双向同步。
 
 import AppKit
+import Observation
 import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
@@ -31,28 +32,135 @@ private enum IgnoreScopeFilter: Hashable, Identifiable, CaseIterable {
   }
 }
 
+/// 驱动偏好设置忽略清单双向跨模块同步、规则增删与错误反馈的可观测视图模型。
+@Observable
+@MainActor
+final class SettingsIgnoreListModel {
+  private let engine: any OhMyMacEngineProtocol
+  private let mutationBus: WorkspaceMutationBus
+  var rules: [IgnoreRule]
+  var errorMessage: String?
+
+  /// 使用核心引擎与变更总线初始化忽略清单状态模型并自动订阅外部规则变更。
+  init(
+    engine: any OhMyMacEngineProtocol,
+    mutationBus: WorkspaceMutationBus = .shared
+  ) {
+    self.engine = engine
+    self.mutationBus = mutationBus
+    self.rules = (try? engine.listIgnoreRules(scope: nil)) ?? []
+    subscribeToWorkspaceMutations()
+  }
+
+  /// 从底层持久化引擎重新加载全部忽略规则。
+  func reloadRules() {
+    do {
+      rules = try engine.listIgnoreRules(scope: nil)
+      errorMessage = nil
+    } catch {
+      errorMessage = L10n.tr("settings.ignoreLoadFailed", error.localizedDescription)
+    }
+  }
+
+  /// 提交新规则写入持久化存储、刷新列表并广播带作用域与来源的忽略规则更新事件。
+  @discardableResult
+  func addRule(
+    scope: IgnoreScope,
+    matchKind: IgnoreMatchKind,
+    target: String,
+    note: String
+  ) -> Bool {
+    let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedTarget.isEmpty else { return false }
+    do {
+      _ = try engine.addIgnoreRule(
+        NewIgnoreRule(
+          scope: scope,
+          matchKind: matchKind,
+          target: trimmedTarget,
+          note: trimmedNote.isEmpty ? nil : trimmedNote
+        )
+      )
+      reloadRules()
+      mutationBus.publish(
+        .ignoreRulesUpdated(
+          source: .settings,
+          scope: scope,
+          addedTargets: [trimmedTarget],
+          removedTargets: []
+        )
+      )
+      return true
+    } catch {
+      errorMessage = L10n.tr("settings.ignoreAddFailed", error.localizedDescription)
+      return false
+    }
+  }
+
+  /// 按唯一标识移除指定忽略规则、刷新列表并广播移除事件以防其他模块复活已删规则。
+  @discardableResult
+  func removeRule(_ rule: IgnoreRule) -> Bool {
+    do {
+      _ = try engine.removeIgnoreRule(id: rule.id)
+      reloadRules()
+      mutationBus.publish(
+        .ignoreRulesUpdated(
+          source: .settings,
+          scope: rule.scope,
+          addedTargets: [],
+          removedTargets: [rule.target]
+        )
+      )
+      return true
+    } catch {
+      errorMessage = L10n.tr("settings.ignoreRemoveFailed", error.localizedDescription)
+      return false
+    }
+  }
+
+  /// 订阅跨模块状态变更总线以实时同步来自深度清理与软件管理等模块的忽略规则增删。
+  private func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      self?.handleWorkspaceMutation(event)
+    }
+  }
+
+  /// 过滤自身来源后响应外部忽略规则变更事件并立即重载列表。
+  private func handleWorkspaceMutation(_ event: WorkspaceMutationEvent) {
+    switch event {
+    case .ignoreRulesChanged:
+      reloadRules()
+    case .ignoreRulesUpdated(let source, _, _, _):
+      guard source != .settings else { return }
+      reloadRules()
+    default:
+      break
+    }
+  }
+}
+
 /// 偏好设置中的全局忽略清单管理视图组件。
 struct SettingsIgnoreListSection: View {
-  private let engine: any OhMyMacEngineProtocol
-  @State private var rules: [IgnoreRule] = []
+  @State private var model: SettingsIgnoreListModel
   @State private var scopeFilter: IgnoreScopeFilter = .all
   @State private var searchText = ""
   @State private var newScope: IgnoreScope = .global
   @State private var newMatchKind: IgnoreMatchKind = .pathPrefix
   @State private var newTarget = ""
   @State private var newNote = ""
-  @State private var errorMessage: String?
 
-  /// 使用指定核心引擎初始化忽略清单管理分区。
-  init(engine: any OhMyMacEngineProtocol) {
-    self.engine = engine
-    let initial = (try? engine.listIgnoreRules(scope: nil)) ?? []
-    _rules = State(initialValue: initial)
+  /// 使用指定核心引擎与可选跨模块变更总线初始化忽略清单管理分区。
+  init(
+    engine: any OhMyMacEngineProtocol,
+    mutationBus: WorkspaceMutationBus = .shared
+  ) {
+    _model = State(initialValue: SettingsIgnoreListModel(engine: engine, mutationBus: mutationBus))
   }
 
   private var filteredRules: [IgnoreRule] {
     let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    return rules.filter { rule in
+    return model.rules.filter { rule in
       if case .scope(let required) = scopeFilter, rule.scope != required {
         return false
       }
@@ -68,7 +176,7 @@ struct SettingsIgnoreListSection: View {
       HStack {
         MacSectionTitle(L10n.tr("settings.ignoreSection"))
         Spacer()
-        Text(L10n.tr("settings.ignoreCount", rules.count))
+        Text(L10n.tr("settings.ignoreCount", model.rules.count))
           .font(.system(size: 11, weight: .medium).monospacedDigit())
           .foregroundStyle(Theme.detail)
       }
@@ -78,7 +186,7 @@ struct SettingsIgnoreListSection: View {
           addRuleForm
           MacRule()
           filterBar
-          if let errorMessage {
+          if let errorMessage = model.errorMessage {
             Text(errorMessage)
               .font(.system(size: 11.5))
               .foregroundStyle(Theme.dangerCoral)
@@ -89,7 +197,7 @@ struct SettingsIgnoreListSection: View {
         .padding(.vertical, 10)
       }
     }
-    .onAppear { reloadRules() }
+    .onAppear { model.reloadRules() }
   }
 
   private var addRuleForm: some View {
@@ -171,7 +279,7 @@ struct SettingsIgnoreListSection: View {
 
   @ViewBuilder
   private var rulesListView: some View {
-    if rules.isEmpty {
+    if model.rules.isEmpty {
       Text(L10n.tr("settings.ignoreEmpty"))
         .font(.system(size: 11.5))
         .foregroundStyle(Theme.detail)
@@ -243,47 +351,22 @@ struct SettingsIgnoreListSection: View {
       .background(tint.opacity(0.12), in: Capsule())
   }
 
-  /// 从底层持久化引擎重新加载全部忽略规则。
-  private func reloadRules() {
-    do {
-      rules = try engine.listIgnoreRules(scope: nil)
-      errorMessage = nil
-    } catch {
-      errorMessage = L10n.tr("settings.ignoreLoadFailed", error.localizedDescription)
-    }
-  }
-
-  /// 提交新规则写入持久化存储并刷新列表。
+  /// 提交新规则写入持久化存储并在成功后清空输入框。
   private func addRule() {
-    let trimmedTarget = newTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-    let trimmedNote = newNote.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmedTarget.isEmpty else { return }
-    do {
-      _ = try engine.addIgnoreRule(
-        NewIgnoreRule(
-          scope: newScope,
-          matchKind: newMatchKind,
-          target: trimmedTarget,
-          note: trimmedNote.isEmpty ? nil : trimmedNote
-        )
-      )
+    if model.addRule(
+      scope: newScope,
+      matchKind: newMatchKind,
+      target: newTarget,
+      note: newNote
+    ) {
       newTarget = ""
       newNote = ""
-      reloadRules()
-      WorkspaceMutationBus.shared.publish(.ignoreRulesChanged(addedTargets: [trimmedTarget]))
-    } catch {
-      errorMessage = L10n.tr("settings.ignoreAddFailed", error.localizedDescription)
     }
   }
 
-  /// 按唯一标识移除指定忽略规则并刷新列表。
+  /// 按唯一标识移除指定忽略规则并同步跨模块状态。
   private func removeRule(_ rule: IgnoreRule) {
-    do {
-      _ = try engine.removeIgnoreRule(id: rule.id)
-      reloadRules()
-    } catch {
-      errorMessage = L10n.tr("settings.ignoreRemoveFailed", error.localizedDescription)
-    }
+    model.removeRule(rule)
   }
 
   /// 打开系统文件选择面板以填入路径前缀忽略目标。

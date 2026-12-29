@@ -6,6 +6,13 @@ import Synchronization
 
 /// 面向深度清理单元测试的可控内存测试引擎桩。
 final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
+  /// 记录单次路径对账调用的参数快照。
+  struct ReconcileCall: Equatable, Sendable {
+    let removedIDs: [String]
+    let removedPaths: [String]
+    let trashEmptied: Bool
+  }
+
   /// 封装桩引擎在并发访问下的可变状态与调用记录。
   private struct State {
     var config: CleanupConfig
@@ -18,12 +25,17 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
     var failedCLIItemIDs: Set<String>
     var blockedTrashPaths: Set<String>
     var reclaimedBytesByItemID: [String: UInt64]
+    var scanDelayMs: UInt64
+    var onScanStarted: (@Sendable () -> Void)?
     var scanCallCount = 0
+    var cleanupConfigCallCount = 0
     var savedConfigs: [CleanupConfig] = []
     var ignoredKeys: [String] = []
     var executedCLIRequests: [CleanupActionRequest] = []
     var validatedPaths: [String] = []
     var recordedActivities: [NewActivityEvent] = []
+    var reconcileCalls: [ReconcileCall] = []
+    var callTimeline: [String] = []
   }
 
   private let state: Mutex<State>
@@ -39,7 +51,9 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
     ignorePathError: String? = nil,
     failedCLIItemIDs: Set<String> = [],
     blockedTrashPaths: Set<String> = [],
-    reclaimedBytesByItemID: [String: UInt64] = [:]
+    reclaimedBytesByItemID: [String: UInt64] = [:],
+    scanDelayMs: UInt64 = 0,
+    onScanStarted: (@Sendable () -> Void)? = nil
   ) {
     self.state = Mutex(
       State(
@@ -52,17 +66,46 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
         ignorePathError: ignorePathError,
         failedCLIItemIDs: failedCLIItemIDs,
         blockedTrashPaths: blockedTrashPaths,
-        reclaimedBytesByItemID: reclaimedBytesByItemID
+        reclaimedBytesByItemID: reclaimedBytesByItemID,
+        scanDelayMs: scanDelayMs,
+        onScanStarted: onScanStarted
       )
     )
   }
 
   var scanCallCount: Int { state.withLock { $0.scanCallCount } }
+  var cleanupConfigCallCount: Int { state.withLock { $0.cleanupConfigCallCount } }
   var savedConfigs: [CleanupConfig] { state.withLock { $0.savedConfigs } }
   var ignoredKeys: [String] { state.withLock { $0.ignoredKeys } }
   var executedCLIRequests: [CleanupActionRequest] { state.withLock { $0.executedCLIRequests } }
   var validatedPaths: [String] { state.withLock { $0.validatedPaths } }
   var recordedActivities: [NewActivityEvent] { state.withLock { $0.recordedActivities } }
+  var reconcileCalls: [ReconcileCall] { state.withLock { $0.reconcileCalls } }
+  var callTimeline: [String] { state.withLock { $0.callTimeline } }
+
+  /// 模拟外部模块修改引擎持久化配置而不触发深度清理保存记录。
+  func setExternalConfig(_ config: CleanupConfig) {
+    state.withLock { $0.config = config }
+  }
+
+  /// 模拟外部模块更新引擎缓存的深度清理扫描报告。
+  func setCachedReport(_ report: CleanupScanReport?) {
+    state.withLock { $0.cachedReport = report }
+  }
+
+  /// 清空调用计数与时间线记录以便精确断言后续操作。
+  func resetCallCounters() {
+    state.withLock { current in
+      current.cleanupConfigCallCount = 0
+      current.reconcileCalls.removeAll()
+      current.callTimeline.removeAll()
+    }
+  }
+
+  /// 向调用时间线追加外部事件标记以验证跨层先后顺序。
+  func appendTimelineEvent(_ marker: String) {
+    state.withLock { $0.callTimeline.append(marker) }
+  }
 
   /// 更新下一次异步扫描返回的报告或模拟错误。
   func setNextScan(report: CleanupScanReport? = nil, error: String? = nil) {
@@ -150,9 +193,12 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
   /// 模拟取消后台任务成功。
   func cancelOperation(operationID: String) -> Bool { true }
 
-  /// 返回当前内存配置。
+  /// 返回当前内存配置并统计读取次数。
   func cleanupConfig() -> CleanupConfig {
-    state.withLock { $0.config }
+    state.withLock { current in
+      current.cleanupConfigCallCount += 1
+      return current.config
+    }
   }
 
   /// 持久化配置或在配置故障注入时抛出错误。
@@ -196,9 +242,21 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
     config: CleanupConfig?,
     onProgress: (@Sendable (ScanProgressEvent) -> Void)?
   ) async throws -> CleanupScanReport {
-    let snapshot = state.withLock { current -> ([ScanProgressEvent], String?, CleanupScanReport) in
+    let snapshot = state.withLock {
+      current -> ([ScanProgressEvent], String?, CleanupScanReport, UInt64, (@Sendable () -> Void)?)
+      in
       current.scanCallCount += 1
-      return (current.scanProgressEvents, current.scanError, current.nextScanReport)
+      return (
+        current.scanProgressEvents,
+        current.scanError,
+        current.nextScanReport,
+        current.scanDelayMs,
+        current.onScanStarted
+      )
+    }
+    snapshot.4?()
+    if snapshot.3 > 0 {
+      try? await Task.sleep(for: .milliseconds(snapshot.3))
     }
     for event in snapshot.0 {
       onProgress?(event)
@@ -235,10 +293,30 @@ final class StubCleanupEngine: OhMyMacEngineProtocol, Sendable {
     )
   }
 
+  /// 记录调用方发起的跨模块路径对账请求并写入时间线。
+  func reconcileRemovedPaths(
+    removedIDs: [String],
+    removedPaths: [String],
+    trashEmptied: Bool
+  ) throws -> SmartCareReport? {
+    state.withLock { current in
+      current.reconcileCalls.append(
+        ReconcileCall(
+          removedIDs: removedIDs,
+          removedPaths: removedPaths,
+          trashEmptied: trashEmptied
+        )
+      )
+      current.callTimeline.append("reconcileRemovedPaths")
+    }
+    return nil
+  }
+
   /// 记录调用方写入的活动历史事件并返回构造的活动记录。
   func recordActivity(_ event: NewActivityEvent) throws -> ActivityEvent {
     state.withLock { current in
       current.recordedActivities.append(event)
+      current.callTimeline.append("recordActivity")
     }
     return ActivityEvent(
       id: "stub-act-\(UUID().uuidString.prefix(8))",

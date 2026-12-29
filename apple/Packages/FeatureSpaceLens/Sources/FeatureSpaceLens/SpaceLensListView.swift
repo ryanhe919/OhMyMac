@@ -45,7 +45,10 @@ struct SpaceLensListView: View {
             L10n.tr("ai.w2c.action.reviewShort"),
             loadingTitle: AIReviewLabels.reviewingButton,
             tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
-            isLoading: aiCoordinator.isReviewing(domain: .spaceLens),
+            isLoading: aiCoordinator.isReviewing(
+              domain: .spaceLens,
+              scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
+            ),
             isCompact: true
           ) {
             triggerLevelReview(coordinator: aiCoordinator)
@@ -96,19 +99,24 @@ struct SpaceLensListView: View {
             node.kind != .otherAggregated,
             let verdict = aiCoordinator.verdict(
               for: SpaceLensAIReviewSupport.nodeItemID(for: node),
-              in: .spaceLens
+              in: .spaceLens,
+              scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
             )
           {
             SpaceLensAIVerdictBadge(
               verdict: verdict,
               compact: true,
-              isRefreshing: aiCoordinator.isReviewing(domain: .spaceLens)
+              isRefreshing: aiCoordinator.isReviewing(
+                domain: .spaceLens,
+                scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
+              )
             ) {
               SpaceLensAIReviewSupport.triggerReview(
                 coordinator: aiCoordinator,
                 configActions: aiConfigActions,
                 items: [SpaceLensAIReviewSupport.makeNodeInput(node)],
-                contextHint: "Identify macOS folder/file in Space Lens list view"
+                contextHint: "Identify macOS folder/file in Space Lens list view",
+                scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
               )
             }
           }
@@ -236,7 +244,8 @@ struct SpaceLensListView: View {
       coordinator: coordinator,
       configActions: aiConfigActions,
       items: inputs,
-      contextHint: "Explain large macOS folders/files at current Space Lens level and trash safety"
+      contextHint: "Explain large macOS folders/files at current Space Lens level and trash safety",
+      scopeKey: SpaceLensAIReviewSupport.explorerScopeKey
     )
   }
 }

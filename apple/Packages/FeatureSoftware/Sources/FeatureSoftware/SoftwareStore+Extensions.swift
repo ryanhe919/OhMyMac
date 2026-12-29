@@ -71,6 +71,7 @@ extension SoftwareStore {
         identifier: identifier,
         enabled: enabled
       )
+      mutationBus.publish(.activityRecorded(source: .software))
       guard result.succeeded else {
         lastError = result.message
         return

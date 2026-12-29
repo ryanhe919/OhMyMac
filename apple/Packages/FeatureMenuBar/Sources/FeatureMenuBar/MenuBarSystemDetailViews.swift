@@ -146,8 +146,18 @@ struct MenuBarProtectionDetailView: View {
             )
             MenuBarMetricRow(
               L10n.tr("menubar.protection.threatDbLabel"),
-              value: L10n.tr("menubar.protection.threatDbPlannedBadge"),
-              valueColor: Theme.storeIndigo
+              value: summary.isThreatDatabaseConfigured
+                ? (summary.malwareThreatCount > 0
+                  ? L10n.tr(
+                    "malware.status.threatsFound",
+                    Int64(summary.malwareThreatCount),
+                    String(summary.malwareRuleDbVersion)
+                  )
+                  : "v\(summary.malwareRuleDbVersion)")
+                : L10n.tr("menubar.protection.threatDbPlannedBadge"),
+              valueColor: summary.malwareThreatCount > 0
+                ? Theme.dangerCoral
+                : (summary.isThreatDatabaseConfigured ? Theme.safeEmerald : Theme.storeIndigo)
             )
           }
         }

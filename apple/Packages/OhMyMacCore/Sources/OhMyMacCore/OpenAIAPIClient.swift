@@ -23,16 +23,19 @@ public final class OpenAIAPIClient: Sendable {
 
   private let credentialStore: any AICredentialStoring
   private let transport: any AIHTTPTransporting
+  private let dnsResolver: (any MailDNSResolving)?
   private let nowProvider: @Sendable () -> Int64
 
-  /// 初始化 OpenAI API 客户端并注入凭证存储与安全 HTTP 传输层。
+  /// 初始化 OpenAI API 客户端并注入凭证存储、安全 HTTP 传输层及可选异步 DNS 公网校验器。
   public init(
     credentialStore: any AICredentialStoring = KeychainAICredentialStore(),
     transport: any AIHTTPTransporting = RedirectBlockingAIHTTPTransport(),
+    dnsResolver: (any MailDNSResolving)? = nil,
     nowProvider: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
   ) {
     self.credentialStore = credentialStore
     self.transport = transport
+    self.dnsResolver = dnsResolver
     self.nowProvider = nowProvider
   }
 
@@ -45,7 +48,7 @@ public final class OpenAIAPIClient: Sendable {
   ) async throws -> AIReviewBatchResult {
     let normalized = config.normalized()
     let apiKey = try requireAPIKey()
-    let endpointURL = try AIEndpointValidator.buildOpenAIAPIURL(
+    let endpointURL = try await resolveEndpointURL(
       baseURL: normalized.openAIAPIBaseURL,
       endpointPath: "/v1/responses"
     )
@@ -114,7 +117,7 @@ public final class OpenAIAPIClient: Sendable {
     baseURL: String = AIProviderConfig.defaultOpenAIAPIBaseURL
   ) async throws -> [String] {
     let apiKey = try requireAPIKey()
-    let endpointURL = try AIEndpointValidator.buildOpenAIAPIURL(
+    let endpointURL = try await resolveEndpointURL(
       baseURL: baseURL,
       endpointPath: "/v1/models"
     )
@@ -143,7 +146,7 @@ public final class OpenAIAPIClient: Sendable {
     let start = ContinuousClock.now
     do {
       let apiKey = try requireAPIKey()
-      let endpointURL = try AIEndpointValidator.buildOpenAIAPIURL(
+      let endpointURL = try await resolveEndpointURL(
         baseURL: normalized.openAIAPIBaseURL,
         endpointPath: "/v1/responses"
       )
@@ -234,6 +237,21 @@ public final class OpenAIAPIClient: Sendable {
       ])
     }
     return parts
+  }
+
+  /// 静态校验并拼接目标接口 URL，并在显式注入 DNS 校验器时提前执行异步公网 IP 预解析。
+  private func resolveEndpointURL(baseURL: String, endpointPath: String) async throws -> URL {
+    let endpointURL = try AIEndpointValidator.buildOpenAIAPIURL(
+      baseURL: baseURL,
+      endpointPath: endpointPath
+    )
+    if let dnsResolver {
+      try await AIEndpointValidator.verifyResolvedIPsArePublic(
+        for: endpointURL,
+        resolver: dnsResolver
+      )
+    }
+    return endpointURL
   }
 
   /// 从凭证存储读取 OpenAI API Key 并在缺失或为空时抛出未配置错误。

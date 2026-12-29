@@ -259,9 +259,11 @@ public struct AppUpdateSheetView: View {
         VStack(alignment: .leading, spacing: 3) {
           Text(L10n.tr("updater.upToDate.title", currentVersion.description))
             .font(.system(size: 14, weight: .semibold))
-          Text(L10n.tr("settings.lastChecked", Self.formatTimestamp(checkedAt)))
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
+          Text(
+            L10n.tr("settings.lastChecked", ShellDateFormatting.formatLocalTimestamp(checkedAt))
+          )
+          .font(.system(size: 12))
+          .foregroundStyle(.secondary)
         }
         Spacer(minLength: 8)
         GlassBubbleButton(
@@ -545,7 +547,7 @@ public struct AppUpdateSheetView: View {
             .font(.system(size: 13.5, weight: .semibold))
           Spacer()
           if let publishedAt = release.publishedAt {
-            Text(Self.formatTimestamp(publishedAt))
+            Text(ShellDateFormatting.formatLocalTimestamp(publishedAt))
               .font(.system(size: 11))
               .foregroundStyle(.secondary)
           }
@@ -586,12 +588,5 @@ public struct AppUpdateSheetView: View {
     }
     .padding(.horizontal, 20)
     .padding(.vertical, 12)
-  }
-
-  /// 将时间格式化为可读的日期时间文本。
-  private static func formatTimestamp(_ date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return formatter.string(from: date)
   }
 }

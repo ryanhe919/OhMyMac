@@ -129,7 +129,7 @@ struct CloudFileListView: View {
   /// 渲染单行右侧的驱逐、防回拉快速预览、访达定位与废纸篓图标按钮组。
   private func rowActionButtons(for item: CloudStorageItem) -> some View {
     HStack(spacing: 4) {
-      if item.supportsSafeEviction && !item.isDataless {
+      if item.canSafelyEvict {
         MacIconButton(
           L10n.tr("cloud.action.evictSingleTooltip"),
           symbol: "icloud.and.arrow.up",
@@ -190,14 +190,14 @@ struct CloudFileListView: View {
         tint: Theme.brewAmber,
         maxWidth: 175
       )
-    } else if let check, check.canEvict, item.supportsSafeEviction {
+    } else if let check, check.canEvict, item.canSafelyEvict {
       StatusBadge(
         L10n.tr("cloud.badge.safeToEvict"),
         systemImage: "icloud.and.arrow.up",
         tint: Theme.safeEmerald,
         maxWidth: 150
       )
-    } else if item.supportsSafeEviction {
+    } else if item.canSafelyEvict {
       StatusBadge(
         L10n.tr("cloud.badge.iCloudLocal"),
         systemImage: "icloud.fill",

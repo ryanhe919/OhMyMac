@@ -28,11 +28,14 @@ public final class CloudCleanupStore {
   public private(set) var lastNotice: String?
   public private(set) var noticeSeverity: CloudNoticeSeverity = .info
   public private(set) var lastError: String?
+  public internal(set) var needsLocalSyncRefresh = false
 
   public let autoScanOnAppear: Bool
 
   let engine: any OhMyMacEngineProtocol
   let mutationBus: WorkspaceMutationBus
+  var pendingExternalRemovedPaths: Set<String> = []
+  var pendingExternalRefresh = false
   private let evictionService: ICloudEvictionService
   private let quickLookPreviewer: @MainActor (String) -> Bool
   private var scanGeneration: UInt64 = 0
@@ -57,8 +60,8 @@ public final class CloudCleanupStore {
     self.engine = engine
     self.mutationBus = mutationBus
     self.evictionService = evictionService ?? ICloudEvictionService(engine: engine)
-    self.remoteStore = remoteStore ?? RemoteCloudStore(engine: engine)
-    self.mailStore = mailStore ?? MailCleanupStore(engine: engine)
+    self.remoteStore = remoteStore ?? RemoteCloudStore(engine: engine, mutationBus: mutationBus)
+    self.mailStore = mailStore ?? MailCleanupStore(engine: engine, mutationBus: mutationBus)
     self.workspaceMode = initialWorkspaceMode
     self.report = initialReport
     self.safetyChecksByPath = initialSafetyChecks
@@ -112,7 +115,7 @@ public final class CloudCleanupStore {
   }
 
   public var evictableICloudItems: [CloudStorageItem] {
-    (report?.items ?? []).filter { $0.supportsSafeEviction && !$0.isDataless }
+    (report?.items ?? []).filter(\.canSafelyEvict)
   }
 
   public var evictableICloudCount: UInt64 {
@@ -171,7 +174,7 @@ public final class CloudCleanupStore {
   }
 
   public var selectedEvictableItems: [CloudStorageItem] {
-    selectedItems.filter { $0.supportsSafeEviction && !$0.isDataless }
+    selectedItems.filter(\.canSafelyEvict)
   }
 
   public var areAllFilteredSelected: Bool {
@@ -256,9 +259,7 @@ public final class CloudCleanupStore {
   /// 为指定或当前选中的 iCloud 本地文件实时探测上传与冲突状态并打开安全驱逐确认弹窗。
   public func requestEvictConfirmation(for explicitItems: [CloudStorageItem]? = nil) async {
     guard !isMutationLocked else { return }
-    let candidates = (explicitItems ?? selectedEvictableItems).filter {
-      $0.supportsSafeEviction && !$0.isDataless
-    }
+    let candidates = (explicitItems ?? selectedEvictableItems).filter(\.canSafelyEvict)
     guard !candidates.isEmpty else {
       setNotice(L10n.tr("cloud.notice.noEvictableSelection"), severity: .warning)
       return
@@ -312,6 +313,7 @@ public final class CloudCleanupStore {
     isMutating = false
 
     await applyEvictExecutionResult(result)
+    applyPendingExternalMutationsIfNeeded()
   }
 
   /// 关闭安全驱逐确认弹窗并清理内联错误提示。
@@ -319,6 +321,7 @@ public final class CloudCleanupStore {
     guard !isMutating else { return }
     pendingEvictConfirmation = nil
     sheetErrorMessage = nil
+    applyPendingExternalMutationsIfNeeded()
   }
 
   /// 冻结待彻底删除的文件选区并打开独立的云端删除二次确认弹窗。
@@ -346,6 +349,7 @@ public final class CloudCleanupStore {
       isMutating = false
 
       await applyDeleteExecutionResult(result)
+      applyPendingExternalMutationsIfNeeded()
     } catch {
       isMutating = false
       sheetErrorMessage = error.localizedDescription
@@ -357,6 +361,7 @@ public final class CloudCleanupStore {
     guard !isMutating else { return }
     pendingDeleteConfirmation = nil
     sheetErrorMessage = nil
+    applyPendingExternalMutationsIfNeeded()
   }
 
   /// 在访达中定位并高亮显示指定云盘文件或挂载卷目录。
@@ -429,8 +434,11 @@ public final class CloudCleanupStore {
       durationMs: base.durationMs
     )
     selectedItemIDs.subtract(removedSelectionIDs)
-    for path in prunedSafetyPaths {
-      safetyChecksByPath.removeValue(forKey: path)
+    let normalizedPruned = WorkspacePathMatcher.normalizeSet(prunedSafetyPaths)
+    if !normalizedPruned.isEmpty {
+      safetyChecksByPath = safetyChecksByPath.filter { key, _ in
+        !WorkspacePathMatcher.matches(key, against: normalizedPruned)
+      }
     }
     if clearRemovedFocus, let focusedID = focusedItemID, removedSelectionIDs.contains(focusedID) {
       focusedItemID = nil
@@ -473,19 +481,23 @@ public final class CloudCleanupStore {
         focusedItemID = nil
       }
       isScanning = false
+      needsLocalSyncRefresh = false
       activeScanOperationID = nil
       activeScanTask = nil
+      applyPendingExternalMutationsIfNeeded()
     } catch is CancellationError {
       guard generation == scanGeneration else { return }
       isScanning = false
       activeScanOperationID = nil
       activeScanTask = nil
+      applyPendingExternalMutationsIfNeeded()
     } catch {
       guard generation == scanGeneration, !Task.isCancelled else { return }
       isScanning = false
       activeScanOperationID = nil
       activeScanTask = nil
       lastError = L10n.tr("cloud.error.scanFailed", error.localizedDescription)
+      applyPendingExternalMutationsIfNeeded()
     }
   }
 

@@ -38,11 +38,14 @@ public struct CloudCleanupDashboardView: View {
       store.mailStore.loadIfNeeded()
       if store.workspaceMode == .localDrives {
         store.loadIfNeeded()
+        store.refreshIfStale()
       }
     }
     .onChange(of: store.workspaceMode) { _, mode in
       switch mode {
-      case .localDrives: store.loadIfNeeded()
+      case .localDrives:
+        store.loadIfNeeded()
+        store.refreshIfStale()
       case .cloudDirect: store.remoteStore.loadIfNeeded()
       case .emailCleanup: store.mailStore.loadIfNeeded()
       }

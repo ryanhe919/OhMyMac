@@ -5,14 +5,29 @@ import Foundation
 import OhMyMacCore
 
 extension MenuBarStore {
-  /// 执行一键释放内存维护例程，优先走已激活的特权 XPC 助手并立即触发实时硬件快照刷新。
+  /// 执行一键释放内存维护例程，优先走已激活的特权 XPC 助手并精准记录活动与发布总线事件。
   public func freeUpRam() async {
     guard !isFreeingRam else { return }
     setRamFreeing(true)
     defer { setRamFreeing(false) }
 
     if let xpcFeedback = await tryFreeUpRamViaXPCHelper() {
+      _ = try? engine.recordActivity(
+        NewActivityEvent(
+          module: .performance,
+          action: "free_up_ram",
+          title: L10n.tr("menubar.memory.action.freeRam"),
+          detail: xpcFeedback.message,
+          reclaimedBytes: 0,
+          itemCount: 1,
+          status: xpcFeedback.succeeded ? .succeeded : .failed
+        )
+      )
       publishFeedback(tone: xpcFeedback.tone, message: xpcFeedback.message)
+      if xpcFeedback.succeeded {
+        mutationBus.publish(.maintenanceCompleted(source: .menuBar))
+      }
+      mutationBus.publish(.activityRecorded(source: .menuBar))
       let latestSnapshot = await metricsCoordinator.refreshNow()
       await daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latestSnapshot)
       return
@@ -24,10 +39,17 @@ extension MenuBarStore {
     )
     do {
       let report = try await engine.runMaintenanceTasks(request, onLog: nil)
-      let feedback = resolveRamFeedback(result: report.results.first)
+      let firstResult = report.results.first
+      let feedback = resolveRamFeedback(result: firstResult)
       publishFeedback(tone: feedback.tone, message: feedback.message)
-      mutationBus.publish(.maintenanceCompleted(source: .menuBar))
-      mutationBus.publish(.activityRecorded(source: .menuBar))
+      if let status = firstResult?.status {
+        if status == .succeeded || status == .partial {
+          mutationBus.publish(.maintenanceCompleted(source: .menuBar))
+        }
+        if status != .blocked && status != .cancelled {
+          mutationBus.publish(.activityRecorded(source: .menuBar))
+        }
+      }
     } catch {
       publishFeedback(
         tone: .error,
@@ -39,7 +61,9 @@ extension MenuBarStore {
   }
 
   /// 在已签名特权 XPC 助手处于激活状态时直接通过白名单通道释放内存，否则返回空以回退默认链路。
-  private func tryFreeUpRamViaXPCHelper() async -> (tone: MenuBarFeedbackTone, message: String)? {
+  private func tryFreeUpRamViaXPCHelper() async -> (
+    succeeded: Bool, tone: MenuBarFeedbackTone, message: String
+  )? {
     let router: PrivilegedExecutionRouter
     if let override = privilegedRouterOverride {
       router = override
@@ -59,9 +83,9 @@ extension MenuBarStore {
       }
       guard outcome.routeUsed == .xpcHelper else { return nil }
       if outcome.output.succeeded {
-        return (.success, L10n.tr("menubar.memory.freeCompleted"))
+        return (true, .success, L10n.tr("menubar.memory.freeCompleted"))
       }
-      return (.error, L10n.tr("menubar.memory.freeFailed", outcome.output.detail))
+      return (false, .error, L10n.tr("menubar.memory.freeFailed", outcome.output.detail))
     } catch {
       return nil
     }
@@ -93,7 +117,7 @@ extension MenuBarStore {
     setTrashState(confirmation: frozen, emptying: true)
     defer { setTrashState(confirmation: nil, emptying: false) }
 
-    var succeededCount = 0
+    var succeededVolumePaths: [String] = []
     var failedMessages: [String] = []
     var totalReclaimed: UInt64 = 0
 
@@ -106,33 +130,45 @@ extension MenuBarStore {
       )
       let outcome = await engine.executeCleanupAction(request)
       if outcome.succeeded {
-        succeededCount += 1
+        succeededVolumePaths.append(target.path)
         totalReclaimed &+= outcome.reclaimedBytes
       } else {
         failedMessages.append(outcome.message)
       }
     }
 
+    let fullySucceeded = failedMessages.isEmpty
     publishTrashEmptyOutcome(
-      succeededCount: succeededCount,
+      succeededCount: succeededVolumePaths.count,
       failedMessages: failedMessages,
       totalReclaimed: totalReclaimed
     )
-    if succeededCount > 0 {
-      mutationBus.publish(
-        .trashEmptied(
-          source: .menuBar,
-          volumePaths: WorkspacePathMatcher.normalizeSet(frozen.targets.map(\.path))
+    if !succeededVolumePaths.isEmpty {
+      let coreEngine = engine
+      let pathsToReconcile = succeededVolumePaths
+      await Task.detached(priority: .utility) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: pathsToReconcile,
+          trashEmptied: fullySucceeded
         )
-      )
-      mutationBus.publish(.activityRecorded(source: .menuBar))
+      }.value
     }
     let latestSnapshot = await metricsCoordinator.refreshNow()
     await reconcileDaemonAfterTrashEmpty(
       latestSnapshot: latestSnapshot,
-      fullySucceeded: failedMessages.isEmpty
+      fullySucceeded: fullySucceeded
     )
-    return failedMessages.isEmpty
+    if !succeededVolumePaths.isEmpty {
+      mutationBus.publish(
+        .trashEmptied(
+          source: .menuBar,
+          volumePaths: WorkspacePathMatcher.normalizeSet(succeededVolumePaths)
+        )
+      )
+      mutationBus.publish(.activityRecorded(source: .menuBar))
+    }
+    return fullySucceeded
   }
 
   /// 在清倒废纸篓后立即基于归零废纸篓字节或最新系统快照对账守护告警与残留提议。
@@ -175,16 +211,26 @@ extension MenuBarStore {
     }
   }
 
-  /// 清理单个外置存储卷内的 .DS_Store 与 ._* 隐藏服务文件，部分失败时重新扫描剩余项并展示错误详情。
+  /// 清理单个外置存储卷内的 .DS_Store 与 ._* 隐藏服务文件并完整闭合活动审计、引擎对账、总线与守护同步。
   @discardableResult
   public func cleanHiddenFiles(forVolumePath volumePath: String) async -> Bool {
     guard !busyVolumePaths.contains(volumePath) else { return false }
     setVolumeBusy(volumePath, busy: true)
     defer { setVolumeBusy(volumePath, busy: false) }
 
+    let beforePreview: ExternalVolumeCleanupPreview?
+    if let cached = externalVolumePreviews[volumePath] {
+      beforePreview = cached
+    } else {
+      beforePreview = try? await externalVolumeService.previewHiddenServiceFiles(at: volumePath)
+    }
+    let beforePaths = beforePreview?.candidates.map(\.path) ?? []
+
     do {
       let result = try await externalVolumeService.cleanHiddenServiceFiles(at: volumePath)
       let bytesText = MenuBarFormatters.formatDiskBytes(result.reclaimedBytes)
+      let feedbackMessage: String
+      let removedPaths: [String]
       if result.failedCount == 0 {
         setExternalVolumePreview(
           ExternalVolumeCleanupPreview(
@@ -195,28 +241,35 @@ extension MenuBarStore {
           ),
           for: volumePath
         )
-        publishFeedback(
-          tone: .success,
-          message: L10n.tr(
-            "menubar.devices.cleanSucceeded",
-            Int64(result.removedCount),
-            bytesText
-          )
+        feedbackMessage = L10n.tr(
+          "menubar.devices.cleanSucceeded",
+          Int64(result.removedCount),
+          bytesText
         )
+        publishFeedback(tone: .success, message: feedbackMessage)
+        removedPaths = beforePaths
       } else {
         await previewHiddenFiles(forVolumePath: volumePath)
-        let firstReason = result.failureMessages.first ?? ""
-        publishFeedback(
-          tone: result.removedCount > 0 ? .warning : .error,
-          message: L10n.tr(
-            "menubar.devices.cleanPartial",
-            Int64(result.removedCount),
-            Int64(result.failedCount),
-            firstReason
-          )
+        let remainingSet = Set(
+          externalVolumePreviews[volumePath]?.candidates.map(\.path) ?? []
         )
+        let firstReason = result.failureMessages.first ?? ""
+        feedbackMessage = L10n.tr(
+          "menubar.devices.cleanPartial",
+          Int64(result.removedCount),
+          Int64(result.failedCount),
+          firstReason
+        )
+        publishFeedback(tone: result.removedCount > 0 ? .warning : .error, message: feedbackMessage)
+        removedPaths = beforePaths.filter { !remainingSet.contains($0) }
       }
-      _ = await metricsCoordinator.refreshNow()
+      await recordAndBroadcastHiddenFilesClean(
+        result: result,
+        removedPaths: removedPaths,
+        feedbackMessage: feedbackMessage
+      )
+      let latestSnapshot = await metricsCoordinator.refreshNow()
+      await daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latestSnapshot)
       return result.failedCount == 0
     } catch {
       publishFeedback(tone: .error, message: error.localizedDescription)
@@ -224,7 +277,7 @@ extension MenuBarStore {
     }
   }
 
-  /// 先中止在途隐藏文件扫描释放句柄，再安全卸载并弹出指定外置存储卷。
+  /// 先中止在途隐藏文件扫描释放句柄，再安全卸载弹出外置卷并向全应用广播卷弹出事件。
   @discardableResult
   public func safeEjectVolume(at volumePath: String, displayName: String) async -> Bool {
     guard !busyVolumePaths.contains(volumePath) else { return false }
@@ -239,12 +292,67 @@ extension MenuBarStore {
         tone: .success,
         message: L10n.tr("menubar.devices.ejectSucceeded", displayName)
       )
+      mutationBus.publish(
+        .volumeEjected(
+          source: .menuBar,
+          mountPaths: WorkspacePathMatcher.normalizeSet([volumePath])
+        )
+      )
       _ = await metricsCoordinator.refreshNow()
+      pruneStaleExternalVolumePreviews()
       return true
     } catch {
       publishFeedback(tone: .error, message: error.localizedDescription)
       return false
     }
+  }
+
+  /// 在外置卷隐藏文件移入废纸篓后按标准顺序落盘活动日志、对账底层引擎并发布跨模块事件。
+  private func recordAndBroadcastHiddenFilesClean(
+    result: ExternalVolumeCleanupResult,
+    removedPaths: [String],
+    feedbackMessage: String
+  ) async {
+    guard result.removedCount > 0 || result.failedCount > 0 else { return }
+    if result.removedCount > 0 {
+      clearPostEmptyTrashOverride()
+    }
+    let status: ActivityStatus =
+      result.failedCount == 0 ? .succeeded : (result.removedCount > 0 ? .partial : .failed)
+    _ = try? engine.recordActivity(
+      NewActivityEvent(
+        module: .cleanup,
+        action: "clean_external_volume_hidden_files",
+        title: L10n.tr("menubar.devices.action.cleanHidden"),
+        detail: feedbackMessage,
+        reclaimedBytes: result.reclaimedBytes,
+        itemCount: UInt32(result.removedCount > 0 ? result.removedCount : result.failedCount),
+        status: status
+      )
+    )
+    if result.removedCount > 0 {
+      let normalizedRemoved = WorkspacePathMatcher.normalizeSet(removedPaths)
+      if !normalizedRemoved.isEmpty {
+        let coreEngine = engine
+        let pathList = Array(normalizedRemoved)
+        await Task.detached(priority: .utility) {
+          _ = try? coreEngine.reconcileRemovedPaths(
+            removedIDs: [],
+            removedPaths: pathList,
+            trashEmptied: false
+          )
+        }.value
+        mutationBus.publish(
+          .filesRemoved(
+            source: .menuBar,
+            itemIDs: [],
+            paths: normalizedRemoved,
+            movedToTrash: true
+          )
+        )
+      }
+    }
+    mutationBus.publish(.activityRecorded(source: .menuBar))
   }
 
   /// 按真实回收字节与失败详情发布废纸篓清倒横幅并记录成功或部分成功活动审计事件（绝不编造字节数）。
@@ -331,34 +439,6 @@ extension MenuBarStore {
       let text =
         result.summary.isEmpty ? L10n.tr("menubar.memory.freeFailedGeneric") : result.summary
       return (.error, text)
-    }
-  }
-
-  /// 订阅全局跨模块状态变更总线以同步废纸篓清空状态、懒刷新保护摘要与浏览器管家视图。
-  func subscribeToWorkspaceMutations() {
-    mutationBus.subscribe(owner: self) { [weak self] event in
-      guard let self else { return }
-      switch event {
-      case .trashEmptied(let source, _):
-        guard source != .menuBar else { return }
-        self.markTrashEmptiedNow()
-        Task { @MainActor [weak self] in
-          guard let self else { return }
-          let latest = await self.metricsCoordinator.refreshNow()
-          await self.daemonCoordinator?.reconcileAlertsNow(metricsSnapshot: latest)
-        }
-      case .tccPermissionsChanged, .privacyCleaned, .malwareStateChanged, .softwareChanged:
-        self.protectionSummaryNeedsRefresh = true
-        if self.isPopoverOpen {
-          self.protectionSummaryNeedsRefresh = false
-          self.startProtectionRefresh()
-        }
-      case .browserCareChanged(let source):
-        guard source != .menuBar, self.isPopoverOpen else { return }
-        self.startBrowserCareRefresh()
-      default:
-        break
-      }
     }
   }
 }

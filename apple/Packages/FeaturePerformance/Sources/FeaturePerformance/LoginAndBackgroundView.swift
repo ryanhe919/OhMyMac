@@ -61,6 +61,7 @@ struct LoginAndBackgroundView: View {
     }
     .task {
       await store.loadStartupItemsIfNeeded()
+      await store.refreshStartupIfStale()
     }
   }
 
@@ -405,7 +406,7 @@ private struct StartupItemRowView: View {
         .fixedSize()
       }
 
-      if item.canRemoveToTrash && !item.isAppleSystem && !item.requiresAdmin {
+      if item.canTrashDirectly {
         GlassBubbleButton(
           nil,
           systemImage: "trash",

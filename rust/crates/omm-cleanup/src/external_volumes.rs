@@ -9,9 +9,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-use omm_domain::{ClutterVolumeOption, DomainError, SafetyGuard};
-
-use crate::ai_agent_caches::is_protected_ai_user_data_path;
+use omm_domain::{
+    ClutterVolumeOption, DomainError, MacOsSafetyGuard, SafetyGuard, is_reserved_macos_volume_name,
+    lexical_normalize_lower,
+};
 
 const VOLUMES_ROOT: &str = "/Volumes"; // macOS 外置与附加卷默认挂载目录
 const MAX_DISCOVERED_VOLUMES: usize = 32; // 单次扫描最多返回的可选挂载卷上限
@@ -19,92 +20,6 @@ const MAX_DISCOVERED_VOLUMES: usize = 32; // 单次扫描最多返回的可选�
 const MNT_RDONLY_FLAG: u32 = 0x0000_0001; // macOS sys/mount.h 只读挂载标志位（排除只读 DMG）
 #[cfg(target_os = "macos")]
 const MNT_REMOVABLE_FLAG: u32 = 0x0000_0200; // macOS sys/mount.h 可移除卷挂载标志位
-
-const BLOCKED_SYSTEM_PREFIXES: &[&str] = &[
-    // 禁止作为杂乱整理扫描根目录的系统与 SIP 保护前缀列表
-    "/system/",
-    "/bin/",
-    "/sbin/",
-    "/dev/",
-    "/etc/",
-    "/var/",
-    "/private/etc/",
-    "/private/var/db/",
-    "/private/var/root/",
-    "/usr/bin/",
-    "/usr/sbin/",
-    "/usr/lib/",
-    "/usr/libexec/",
-    "/library/apple/",
-    "/library/extensions/",
-    "/library/application support/com.apple.tcc/",
-    "/opt/homebrew/",
-];
-
-const BLOCKED_SYSTEM_EXACT: &[&str] = &[
-    // 禁止作为杂乱整理扫描根目录的系统与核心应用精确路径列表
-    "/",
-    "/applications",
-    "/applications/utilities",
-    "/library",
-    "/library/application support",
-    "/library/caches",
-    "/library/launchagents",
-    "/library/launchdaemons",
-    "/library/preferences",
-    "/library/privilegedhelpertools",
-    "/users",
-    "/system",
-    "/system/volumes",
-    "/volumes",
-    "/bin",
-    "/sbin",
-    "/dev",
-    "/etc",
-    "/var",
-    "/private",
-    "/private/etc",
-    "/private/var",
-    "/usr",
-    "/usr/local",
-    "/opt",
-    "/opt/homebrew",
-];
-
-const BLOCKED_VOLUME_NAMES: &[&str] = &[
-    // 禁止暴露给用户的 APFS 系统保留卷名集合
-    "vm",
-    "preboot",
-    "recovery",
-    "update",
-    "xarts",
-    "iscpreboot",
-    "hardware",
-    "basesystem",
-    "macos base system",
-];
-
-const BLOCKED_HOME_EXACT: &[&str] = &[
-    // 禁止整目录扫描的用户主目录自身及核心资源库目录
-    "",
-    "library",
-    "library/application support",
-    "library/caches",
-    "library/containers",
-    "library/group containers",
-    "library/preferences",
-    "library/launchagents",
-    "library/keychains",
-];
-
-const BLOCKED_HOME_CREDENTIAL_PREFIXES: &[&str] = &[
-    // 禁止作为杂乱整理扫描根目录的用户敏感凭据目录前缀
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".kube",
-    "library/keychains",
-];
 
 const FORBIDDEN_PATH_CHARS: &[char] = &[
     // 禁止出现在用户指定扫描根路径中的控制符
@@ -263,8 +178,8 @@ fn validate_volume_prefix_if_applicable(
     volumes_root: &Path,
     require_distinct_mount: bool,
 ) -> Result<Option<PathBuf>, DomainError> {
-    let norm_cand = normalize_lower_path(candidate);
-    let norm_root = normalize_lower_path(volumes_root);
+    let norm_cand = lexical_normalize_lower(candidate);
+    let norm_root = lexical_normalize_lower(volumes_root);
     let root_prefix = format!("{norm_root}/");
     if norm_cand == norm_root {
         return Err(DomainError::ProtectedPath {
@@ -395,7 +310,7 @@ fn sanitize_raw_scan_path(raw_path: &str) -> Result<&str, DomainError> {
 
 /// 拒绝点前缀隐藏卷、SIP 路径与 APFS 系统保留卷名称。
 fn ensure_no_hidden_or_system_volume_name(path: &Path, raw: &str) -> Result<(), DomainError> {
-    let lower = normalize_lower_path(path);
+    let lower = lexical_normalize_lower(path);
     if lower == "/system" || lower.starts_with("/system/") {
         return Err(DomainError::ProtectedPath {
             path: PathBuf::from(raw),
@@ -409,7 +324,7 @@ fn ensure_no_hidden_or_system_volume_name(path: &Path, raw: &str) -> Result<(), 
                 reason: "dot-prefixed hidden volumes are blocked".to_string(),
             });
         }
-        if BLOCKED_VOLUME_NAMES.contains(&name.to_ascii_lowercase().as_str()) {
+        if is_reserved_macos_volume_name(name) {
             return Err(DomainError::ProtectedPath {
                 path: PathBuf::from(raw),
                 reason: "macOS system reserved APFS volume is blocked".to_string(),
@@ -419,71 +334,12 @@ fn ensure_no_hidden_or_system_volume_name(path: &Path, raw: &str) -> Result<(), 
     Ok(())
 }
 
-/// 校验规范化后的扫描根目录不属于系统核心目录、主目录/Library、敏感凭据或 AI 用户数据目录。
+/// 委托全仓统一安全守卫校验规范化扫描根目录是否避开系统核心、资源库、凭据与 AI 用户数据目录。
 fn ensure_safe_scan_root_path(
     canonical: &Path,
     guard: &dyn SafetyGuard,
 ) -> Result<(), DomainError> {
-    let normalized = normalize_lower_path(canonical);
-    let with_slash = format!("{normalized}/");
-    if BLOCKED_SYSTEM_EXACT.contains(&normalized.as_str())
-        || BLOCKED_SYSTEM_PREFIXES
-            .iter()
-            .any(|prefix| normalized.starts_with(prefix) || with_slash.starts_with(prefix))
-    {
-        return Err(DomainError::ProtectedPath {
-            path: canonical.to_path_buf(),
-            reason: "system, Applications, Library, or SIP directory cannot be scanned".to_string(),
-        });
-    }
-
-    if canonical
-        .components()
-        .any(|c| matches!(c, Component::Normal(name) if name == ".git"))
-    {
-        return Err(DomainError::ProtectedPath {
-            path: canonical.to_path_buf(),
-            reason: "git metadata directory is protected".to_string(),
-        });
-    }
-
-    if is_protected_ai_user_data_path(canonical) {
-        return Err(DomainError::ProtectedPath {
-            path: canonical.to_path_buf(),
-            reason: "protected AI user configuration or conversation directory is blocked"
-                .to_string(),
-        });
-    }
-
-    if let Some(home) = std::env::var_os("HOME") {
-        let home_norm = normalize_lower_path(&PathBuf::from(home));
-        for exact in BLOCKED_HOME_EXACT {
-            let blocked = if exact.is_empty() {
-                home_norm.clone()
-            } else {
-                format!("{home_norm}/{exact}")
-            };
-            if normalized == blocked {
-                return Err(DomainError::ProtectedPath {
-                    path: canonical.to_path_buf(),
-                    reason: "top-level Home or ~/Library root cannot be scanned directly"
-                        .to_string(),
-                });
-            }
-        }
-        for cred in BLOCKED_HOME_CREDENTIAL_PREFIXES {
-            let blocked = format!("{home_norm}/{cred}");
-            if normalized == blocked || normalized.starts_with(&format!("{blocked}/")) {
-                return Err(DomainError::ProtectedPath {
-                    path: canonical.to_path_buf(),
-                    reason: format!("sensitive credential directory ({cred}) is protected"),
-                });
-            }
-        }
-    }
-
-    let probe_child = canonical.join(".ohmymac_scan_probe_file");
-    guard.validate_removable(&probe_child)
+    MacOsSafetyGuard::validate_scan_root(canonical, guard)
 }
 
 /// 使用 Unix statvfs 查询指定挂载卷的可用与总空间字节数。
@@ -578,12 +434,7 @@ fn collapse_slashes(raw: &str) -> String {
 
 /// 在忽略大小写与冗余斜杠的前提下比较两个路径是否指向同一目录。
 fn paths_equal_case_folded(lhs: &Path, rhs: &Path) -> bool {
-    normalize_lower_path(lhs) == normalize_lower_path(rhs)
-}
-
-/// 将路径规整为折叠斜杠并去除末尾斜杠的小写字符串。
-fn normalize_lower_path(path: &Path) -> String {
-    collapse_slashes(&path.to_string_lossy()).to_ascii_lowercase()
+    lexical_normalize_lower(lhs) == lexical_normalize_lower(rhs)
 }
 
 #[cfg(test)]

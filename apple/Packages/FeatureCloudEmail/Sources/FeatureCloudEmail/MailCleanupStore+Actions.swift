@@ -98,7 +98,7 @@ extension MailCleanupStore {
     sheetErrorMessage = nil
   }
 
-  /// 立即终止在途扫描、抹除 Keychain 密文凭据与全部本地内存缓存并刷新界面状态。
+  /// 立即终止在途扫描、抹除 Keychain 密文凭据与全部本地内存缓存并触发关联 AI 结论清理。
   public func confirmDisconnectAndWipe() async {
     guard !isMutating, let account = pendingDisconnectAccount else { return }
     cancelScan(accountID: account.id)
@@ -106,22 +106,24 @@ extension MailCleanupStore {
     sheetErrorMessage = nil
     let accountID = account.id
     let email = account.profile.email
-    defer {
-      reportsByAccount.removeValue(forKey: accountID)
-      unsubscribedByAccount.removeValue(forKey: accountID)
-      pruneSelections(forAccountID: accountID)
-      isMutating = false
-    }
     do {
       try await service.disconnectAndWipeAccount(accountID: accountID)
       pendingDisconnectAccount = nil
+      reportsByAccount.removeValue(forKey: accountID)
+      unsubscribedByAccount.removeValue(forKey: accountID)
+      pruneSelections(forAccountID: accountID)
       await refreshAccounts()
       setNotice(L10n.tr("mail.notice.accountDisconnected", email), severity: .info)
     } catch {
       pendingDisconnectAccount = nil
+      reportsByAccount.removeValue(forKey: accountID)
+      unsubscribedByAccount.removeValue(forKey: accountID)
+      pruneSelections(forAccountID: accountID)
       await refreshAccounts()
       lastError = engine.redactMailSecrets(error.localizedDescription, extraSecrets: [])
     }
+    isMutating = false
+    onAccountWiped?()
   }
 
   /// 启动单个邮箱账号的异步分代零正文扫描任务。
@@ -242,6 +244,7 @@ extension MailCleanupStore {
     var succeededTotal: UInt32 = 0
     var failedTotal: UInt32 = 0
     var reclaimedBytes: UInt64 = 0
+    var didRecordActivity = false
     var firstError: String?
 
     for (accountID, batch) in grouped.sorted(by: { $0.key < $1.key }) {
@@ -251,6 +254,9 @@ extension MailCleanupStore {
           messages: batch.map(\.message),
           action: confirmation.action
         )
+        if result.succeededCount > 0 || result.failedCount > 0 {
+          didRecordActivity = true
+        }
         succeededTotal = MailMath.saturatingAdd(succeededTotal, result.succeededCount)
         failedTotal = MailMath.saturatingAdd(failedTotal, result.failedCount)
         reclaimedBytes = MailMath.saturatingAdd(reclaimedBytes, result.totalReclaimedBytes)
@@ -268,6 +274,9 @@ extension MailCleanupStore {
     }
 
     isMutating = false
+    if didRecordActivity {
+      mutationBus.publish(.activityRecorded(source: .cloud))
+    }
     if succeededTotal == 0 {
       sheetErrorMessage = firstError ?? L10n.tr("mail.confirm.failedFallback")
       return
@@ -329,7 +338,7 @@ extension MailCleanupStore {
     isMutating = true
     sheetErrorMessage = nil
     do {
-      _ = try await service.unsubscribeOneClick(
+      let result = try await service.unsubscribeOneClick(
         accountID: confirmation.accountID,
         senderEmail: confirmation.senderEmail,
         target: confirmation.target
@@ -339,6 +348,9 @@ extension MailCleanupStore {
       unsubscribedByAccount[confirmation.accountID] = set
       isMutating = false
       pendingUnsubscribeConfirmation = nil
+      if result.succeeded {
+        mutationBus.publish(.activityRecorded(source: .cloud))
+      }
       await refreshAccounts()
       setNotice(
         L10n.tr("mail.notice.unsubscribeSucceeded", confirmation.senderName),

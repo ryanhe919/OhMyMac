@@ -19,6 +19,15 @@ impl OhMyMacCoreHandle {
         Ok(updated.map(Into::into))
     }
 
+    /// 针对 iCloud 本地物理副本驱逐裁剪深度清理、智能养护与空间透镜缓存而不误触发安全失效。
+    pub fn reconcile_evicted_cloud_paths(
+        &self,
+        evicted_paths: Vec<String>,
+    ) -> Result<Option<FfiSmartCareReport>, FfiError> {
+        let updated = self.engine.reconcile_evicted_cloud_paths(evicted_paths)?;
+        Ok(updated.map(Into::into))
+    }
+
     /// 同步刷新智能养护中的安全、性能维护与更新维度卡片及最新健康评分。
     pub async fn sync_smart_care_live_dimensions(
         &self,

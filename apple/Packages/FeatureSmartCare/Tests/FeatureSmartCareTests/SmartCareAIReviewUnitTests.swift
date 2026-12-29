@@ -144,7 +144,10 @@ struct SmartCareAIReviewUnitTests {
     let inputs = SmartCareAIReviewSupport.makeInputs(from: report)
     #expect(inputs.count == 3)
 
-    let coordinator = AIReviewCoordinator.makeMock(configured: true)
+    let coordinator = AIReviewCoordinator.makeMock(
+      configured: true,
+      mutationBus: WorkspaceMutationBus()
+    )
     let result = await coordinator.review(domain: .smartCareSummary, items: inputs)
     #expect(result != nil)
     #expect(result?.verdicts.count == 3)
@@ -156,7 +159,10 @@ struct SmartCareAIReviewUnitTests {
     #expect(counts.total == 3)
     #expect(coordinator.domainBatchSummaries[.smartCareSummary]?.isEmpty == false)
 
-    let unconfigured = AIReviewCoordinator.makeMock(configured: false)
+    let unconfigured = AIReviewCoordinator.makeMock(
+      configured: false,
+      mutationBus: WorkspaceMutationBus()
+    )
     #expect(!unconfigured.isActiveProviderConfigured)
     let failed = await unconfigured.review(domain: .smartCareSummary, items: inputs)
     #expect(failed == nil)

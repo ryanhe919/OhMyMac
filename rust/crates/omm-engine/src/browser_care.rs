@@ -14,16 +14,14 @@ use omm_domain::{
 use tokio::task::JoinSet;
 
 use crate::OhMyMacEngine;
-use crate::browser_care_host::{
-    BrowserCareIpcRequest, IpcDispatchError, dispatch_ipc_action, socket_path_for_browser,
-};
+use crate::browser_care_host::{BrowserCareIpcRequest, IpcDispatchError, dispatch_ipc_action};
 use crate::browser_care_manifest::{
-    default_app_support_root, inspect_host_installations_in, register_browser_care_host_in,
-    unregister_browser_care_host_in,
+    default_app_support_root, inspect_host_installations_with_warnings_in,
+    register_browser_care_host_in, unregister_browser_care_host_in,
 };
 use crate::browser_care_protocol::{validate_domain_label, validate_idle_minutes};
 use crate::browser_care_store::{
-    ensure_secure_bridge_dir, is_regular_socket, read_browser_snapshots, resolve_bridge_dir,
+    discover_browser_sockets, ensure_secure_bridge_dir, read_browser_snapshots, resolve_bridge_dir,
 };
 
 static IPC_REQUEST_SEQ: AtomicU64 = AtomicU64::new(1); // 本地动作派发的进程级递增请求序号
@@ -63,8 +61,10 @@ impl OhMyMacEngine {
     ) -> BrowserCareOverview {
         let now_secs = current_epoch_secs();
         let stale_secs = BROWSER_CARE_DEFAULT_STALE_SECS;
-        let (browsers, warnings) = read_browser_snapshots(bridge_dir, now_secs, stale_secs);
-        let host_installations = inspect_host_installations_in(app_support_root);
+        let (browsers, mut warnings) = read_browser_snapshots(bridge_dir, now_secs, stale_secs);
+        let (host_installations, host_warnings) =
+            inspect_host_installations_with_warnings_in(app_support_root);
+        warnings.extend(host_warnings);
 
         let mut overview = BrowserCareOverview {
             browsers,
@@ -129,20 +129,18 @@ impl OhMyMacEngine {
             .map_or_else(ChromiumBrowserKind::all, |specific| vec![specific]);
         let mut join_set = JoinSet::new();
         for browser in candidates {
-            let sock_path = socket_path_for_browser(bridge_dir, browser);
-            if !is_regular_socket(&sock_path) {
-                continue;
+            for sock_path in discover_browser_sockets(bridge_dir, browser) {
+                let ipc_req = BrowserCareIpcRequest {
+                    request_id: next_ipc_request_id(browser),
+                    action: request.action.opcode().to_string(),
+                    min_idle_minutes: effective_idle,
+                    domain: normalized_domain.clone(),
+                };
+                join_set.spawn(async move {
+                    let outcome = dispatch_ipc_action(&sock_path, &ipc_req).await;
+                    (browser, outcome)
+                });
             }
-            let ipc_req = BrowserCareIpcRequest {
-                request_id: next_ipc_request_id(browser),
-                action: request.action.opcode().to_string(),
-                min_idle_minutes: effective_idle,
-                domain: normalized_domain.clone(),
-            };
-            join_set.spawn(async move {
-                let outcome = dispatch_ipc_action(&sock_path, &ipc_req).await;
-                (browser, outcome)
-            });
         }
 
         let agg = collect_action_outcomes(&mut join_set).await;

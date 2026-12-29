@@ -55,10 +55,12 @@ public final class SpaceLensStore {
   ) {
     self.engine = engine
     self.mutationBus = mutationBus
-    let fallbackHome = FileManager.default.homeDirectoryForCurrentUser.path
-    self.selectedRootPath = Self.normalizePath(
-      initialRootPath ?? initialSummary?.rootPath ?? fallbackHome
+    let fallbackHome = WorkspacePathMatcher.normalize(
+      FileManager.default.homeDirectoryForCurrentUser.path
     )
+    let rawRoot = initialRootPath ?? initialSummary?.rootPath ?? fallbackHome
+    let normalizedRoot = WorkspacePathMatcher.normalize(rawRoot)
+    self.selectedRootPath = normalizedRoot.isEmpty ? fallbackHome : normalizedRoot
     self.workspaceMode = initialWorkspaceMode
     self.shredderStore = shredderStore ?? ShredderStore(engine: engine, mutationBus: mutationBus)
     self.summary = initialSummary
@@ -133,15 +135,17 @@ public final class SpaceLensStore {
 
   /// 判断指定绝对路径本身是否直接存在于待清理清单中。
   public func isDirectlyQueued(_ path: String) -> Bool {
-    let norm = Self.normalizePath(path)
-    return cleanQueue.contains { Self.normalizePath($0.path) == norm }
+    let norm = WorkspacePathMatcher.normalize(path)
+    guard !norm.isEmpty else { return false }
+    return cleanQueue.contains { WorkspacePathMatcher.normalize($0.path) == norm }
   }
 
   /// 返回覆盖指定路径的已入队严格祖先目录条目（若不存在则返回空）。
   public func coveringQueuedAncestor(of path: String) -> SpaceLensQueueItem? {
-    let norm = Self.normalizePath(path)
+    let norm = WorkspacePathMatcher.normalize(path)
+    guard !norm.isEmpty else { return nil }
     return cleanQueue.first { item in
-      Self.isAncestor(Self.normalizePath(item.path), of: norm)
+      Self.isAncestor(WorkspacePathMatcher.normalize(item.path), of: norm)
     }
   }
 
@@ -160,7 +164,8 @@ public final class SpaceLensStore {
   public func startScan(rootPath: String? = nil) {
     guard !isMovingToTrash else { return }
     if let rootPath {
-      selectedRootPath = Self.normalizePath(rootPath)
+      let norm = WorkspacePathMatcher.normalize(rootPath)
+      selectedRootPath = norm.isEmpty ? rootPath : norm
     }
     cancelScan()
     scanGeneration &+= 1
@@ -187,7 +192,9 @@ public final class SpaceLensStore {
       currentGen = scanGeneration
     }
 
-    let targetRoot = Self.normalizePath(rootPath ?? selectedRootPath)
+    let rawTargetRoot = rootPath ?? selectedRootPath
+    let normalizedTarget = WorkspacePathMatcher.normalize(rawTargetRoot)
+    let targetRoot = normalizedTarget.isEmpty ? rawTargetRoot : normalizedTarget
     selectedRootPath = targetRoot
 
     let opID = "spacelens-ui-\(currentGen)-\(UUID().uuidString.prefix(6))"
@@ -257,11 +264,13 @@ public final class SpaceLensStore {
     activeOperationID = nil
   }
 
-  /// 提交最新完成的扫描摘要、重置可能过期的待清理清单并加载首层 Top-N 视图。
+  /// 提交最新完成的扫描摘要、重置可能过期的待清理清单与确认态并加载首层 Top-N 视图。
   private func applyCompletedScan(_ scannedSummary: SpaceLensSessionSummary) {
     summary = scannedSummary
-    selectedRootPath = scannedSummary.rootPath
+    let normRoot = WorkspacePathMatcher.normalize(scannedSummary.rootPath)
+    selectedRootPath = normRoot.isEmpty ? scannedSummary.rootPath : normRoot
     cleanQueue.removeAll()
+    isConfirmingTrash = false
     hoveredNodeID = nil
     selectedNodeID = nil
     loadLevel(at: scannedSummary.rootPath)
@@ -285,18 +294,9 @@ public final class SpaceLensStore {
     }
   }
 
-  /// 折叠路径末尾全部多余斜杠以保证规范路径比较一致。
-  internal static func normalizePath(_ raw: String) -> String {
-    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    while trimmed.count > 1 && trimmed.hasSuffix("/") {
-      trimmed.removeLast()
-    }
-    return trimmed
-  }
-
   /// 判断候选路径是否为目标路径的严格祖先目录。
   internal static func isAncestor(_ ancestor: String, of candidate: String) -> Bool {
-    guard ancestor != candidate else { return false }
+    guard !ancestor.isEmpty, ancestor != candidate else { return false }
     let prefix = ancestor == "/" ? "/" : "\(ancestor)/"
     return candidate.hasPrefix(prefix)
   }

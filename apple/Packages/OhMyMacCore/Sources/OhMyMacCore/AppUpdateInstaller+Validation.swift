@@ -13,17 +13,8 @@ extension MacOSAppUpdateInstaller {
 
   static let maxStagedAppBytes: UInt64 = 2 * 1024 * 1024 * 1024  // 自更新解压应用包体积安全上限（2 GiB）
   private static let maxInfoPlistBytes = 1_048_576  // 应用包 Info.plist 最大安全读取上限（1 MiB）
-  private static let appleGenericAnchorRequirement = "anchor apple generic"  // Apple 根锚点约束表达式
-  private static let developerIDAnchorRequirement =  // Apple Developer ID 中间证书链约束表达式
-    "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */"
 
-  /// 记录应用包的代码签名存在状态、Apple 信任链锚定、Developer ID 锚定与开发者团队标识。
-  struct SignatureSummary: Sendable, Equatable {
-    let isSigned: Bool
-    let hasAppleGenericAnchor: Bool
-    let hasDeveloperIDAnchor: Bool
-    let teamID: String?
-  }
+  typealias SignatureSummary = CodeSignatureSummary
 
   /// 校验暂存新版应用包的结构完整性、包标识、防降级版本号与代码签名策略。
   func validateStagedAppBundle(
@@ -121,17 +112,7 @@ extension MacOSAppUpdateInstaller {
   static func buildUpdateVerificationRequirement(
     for currentSignature: SignatureSummary
   ) -> String? {
-    guard currentSignature.hasAppleGenericAnchor,
-      let expectedTeam = currentSignature.teamID,
-      PrivilegedHelperAuditValidator.isValidTeamIdentifier(expectedTeam)
-    else {
-      return nil
-    }
-    if currentSignature.hasDeveloperIDAnchor {
-      return
-        "anchor apple generic and certificate leaf[subject.OU] = \"\(expectedTeam)\" and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */"
-    }
-    return "anchor apple generic and certificate leaf[subject.OU] = \"\(expectedTeam)\""
+    CodeSignatureValidator.buildUpdateVerificationRequirement(for: currentSignature)
   }
 
   /// 按当前应用签名模式校验新版应用（含内嵌助手与 CLI）的 Apple 信任锚、团队一致性及摘要约束。
@@ -159,10 +140,7 @@ extension MacOSAppUpdateInstaller {
       return
     }
 
-    let verify = Self.runCommand(
-      "/usr/bin/codesign",
-      arguments: ["--verify", "--strict", stagedAppURL.path]
-    )
+    let verify = CodeSignatureValidator.verifyTarget(at: stagedAppURL)
     guard verify.exitCode == 0 else {
       throw AppUpdateError.installIntegrityFailed(
         L10n.tr(
@@ -188,10 +166,7 @@ extension MacOSAppUpdateInstaller {
 
   /// 对单个应用包或内嵌二进制执行带指定信任链约束表达式的严格代码签名验证。
   static func verifyCodesignTarget(_ targetURL: URL, requirement: String) throws {
-    let verify = runCommand(
-      "/usr/bin/codesign",
-      arguments: ["--verify", "--strict", "-R", "=\(requirement)", targetURL.path]
-    )
+    let verify = CodeSignatureValidator.verifyTarget(at: targetURL, requirement: requirement)
     guard verify.exitCode == 0 else {
       throw AppUpdateError.installIntegrityFailed(
         L10n.tr(
@@ -204,58 +179,7 @@ extension MacOSAppUpdateInstaller {
 
   /// 检查应用包是否具备有效代码签名、Apple 信任链锚定、Developer ID 锚定及开发者团队标识。
   static func inspectCodeSignature(at appURL: URL) -> SignatureSummary {
-    guard FileManager.default.fileExists(atPath: appURL.path) else {
-      return SignatureSummary(
-        isSigned: false,
-        hasAppleGenericAnchor: false,
-        hasDeveloperIDAnchor: false,
-        teamID: nil
-      )
-    }
-    let res = runCommand("/usr/bin/codesign", arguments: ["-dvv", appURL.path])
-    guard res.exitCode == 0 else {
-      return SignatureSummary(
-        isSigned: false,
-        hasAppleGenericAnchor: false,
-        hasDeveloperIDAnchor: false,
-        teamID: nil
-      )
-    }
-    let anchorCheck = runCommand(
-      "/usr/bin/codesign",
-      arguments: ["--verify", "--strict", "-R", "=\(appleGenericAnchorRequirement)", appURL.path]
-    )
-    let hasAnchor = anchorCheck.exitCode == 0
-    let devIDCheck =
-      hasAnchor
-      ? runCommand(
-        "/usr/bin/codesign",
-        arguments: ["--verify", "--strict", "-R", "=\(developerIDAnchorRequirement)", appURL.path]
-      ).exitCode == 0
-      : false
-    let combined = res.stderr + "\n" + res.stdout
-    for line in combined.split(whereSeparator: \.isNewline) {
-      let trimmed = line.trimmingCharacters(in: .whitespaces)
-      if trimmed.hasPrefix("TeamIdentifier=") {
-        let value = String(trimmed.dropFirst("TeamIdentifier=".count))
-          .trimmingCharacters(in: .whitespaces)
-        if !value.isEmpty && value.lowercased() != "not set" {
-          return SignatureSummary(
-            isSigned: true,
-            hasAppleGenericAnchor: hasAnchor,
-            hasDeveloperIDAnchor: devIDCheck,
-            teamID: value
-          )
-        }
-        break
-      }
-    }
-    return SignatureSummary(
-      isSigned: true,
-      hasAppleGenericAnchor: hasAnchor,
-      hasDeveloperIDAnchor: devIDCheck,
-      teamID: nil
-    )
+    CodeSignatureValidator.inspectCodeSignature(at: appURL)
   }
 
   /// 校验暂存应用包内部全部符号链接均指向包目录边界内，放行合法相对框架链接并拦截越界逃逸。

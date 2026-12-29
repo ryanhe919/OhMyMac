@@ -16,11 +16,13 @@ extension CloudCleanupStore {
   /// 将成功驱逐本地副本的条目即时更新为云端占位态并按挂载根精确重算提供方统计。
   func applyEvictedPathsLocally(_ evictedPaths: Set<String>) {
     guard let current = report else { return }
+    let normalizedEvicted = WorkspacePathMatcher.normalizeSet(evictedPaths)
+    guard !normalizedEvicted.isEmpty else { return }
     var deltasByMount: [String: CloudProviderDelta] = [:]
     var evictedIDs = Set<String>()
 
     let updatedItems = current.items.map { item -> CloudStorageItem in
-      guard evictedPaths.contains(item.path) else { return item }
+      guard WorkspacePathMatcher.matches(item.path, against: normalizedEvicted) else { return item }
       evictedIDs.insert(item.id)
       if let mountKey = owningMountPath(for: item, in: current.providers) {
         var delta = deltasByMount[mountKey] ?? CloudProviderDelta()
@@ -73,11 +75,13 @@ extension CloudCleanupStore {
   /// 将已移入废纸篓的条目从内存扫描报告中剪枝并按挂载根精确扣减对应提供方汇总指标。
   func applyRemovedPathsLocally(_ removedPaths: Set<String>) {
     guard let current = report else { return }
+    let normalizedRemoved = WorkspacePathMatcher.normalizeSet(removedPaths)
+    guard !normalizedRemoved.isEmpty else { return }
     var deltasByMount: [String: CloudProviderDelta] = [:]
     var removedIDs = Set<String>()
 
     let remainingItems = current.items.filter { item in
-      guard removedPaths.contains(item.path) else { return true }
+      guard WorkspacePathMatcher.matches(item.path, against: normalizedRemoved) else { return true }
       removedIDs.insert(item.id)
       if let mountKey = owningMountPath(for: item, in: current.providers) {
         var delta = deltasByMount[mountKey] ?? CloudProviderDelta()
@@ -118,19 +122,18 @@ extension CloudCleanupStore {
     )
   }
 
-  /// 按最长大小写不敏感挂载根路径前缀匹配条目的所属挂载卷，防止多账号云盘重复扣减。
+  /// 按最长规范化大小写不敏感挂载根路径前缀匹配条目的所属挂载卷，防止多账号云盘重复扣减。
   private func owningMountPath(
     for item: CloudStorageItem,
     in summaries: [CloudProviderSummary]
   ) -> String? {
-    let lowerPath = item.path.lowercased()
+    let lowerPath = WorkspacePathMatcher.normalize(item.path).lowercased()
     var bestMatch: String?
     var bestLength = -1
 
     for summary in summaries {
-      let lowerMount = summary.mountPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        .lowercased()
-      let normalizedMount = "/" + lowerMount
+      let normalizedMount = WorkspacePathMatcher.normalize(summary.mountPath).lowercased()
+      guard !normalizedMount.isEmpty else { continue }
       if lowerPath == normalizedMount || lowerPath.hasPrefix(normalizedMount + "/") {
         if normalizedMount.count > bestLength {
           bestLength = normalizedMount.count

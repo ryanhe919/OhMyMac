@@ -40,6 +40,7 @@ extension SmartCareStore {
     defer {
       executionStatusText = nil
       isExecutingSafeCleanup = false
+      flushPendingExternalMutations()
     }
 
     let batch = await executeTrashBatch(partitioned.safeTargets)
@@ -78,34 +79,31 @@ extension SmartCareStore {
     return summary
   }
 
-  /// 将扫描报告中的待执行条目按路径安全与策略门禁拆分为可执行列表与前置跳过记录。
+  /// 复用已物化缓存的安全清理集合拆分可执行目标与前置跳过记录，避免重复执行路径 FFI 校验。
   private func partitionSafeCleanupCandidates(
     from currentReport: SmartCareReport
   ) -> (
     safeTargets: [CleanupItem], skippedUnsafeCount: Int, skippedOutcomes: [CleanupActionOutcome]
   ) {
     let allowedIDs = Set(currentReport.safeActionableItemIDs)
+    let safeTargets = cachedSafeExecutableItems
+    let safeTargetIDs = Set(safeTargets.map(\.id))
     let candidates = (currentReport.cleanupReport?.items ?? []).filter {
       allowedIDs.contains($0.id)
     }
-    var safeTargets: [CleanupItem] = []
     var skippedUnsafeCount = 0
     var skippedOutcomes: [CleanupActionOutcome] = []
 
-    for item in candidates {
-      if isEligibleForOneClickCleanup(item) {
-        safeTargets.append(item)
-      } else {
-        skippedUnsafeCount += 1
-        skippedOutcomes.append(
-          CleanupActionOutcome(
-            itemID: item.id,
-            succeeded: false,
-            reclaimedBytes: 0,
-            message: L10n.tr("smartCare.exec.skippedUnsafe")
-          )
+    for item in candidates where !safeTargetIDs.contains(item.id) {
+      skippedUnsafeCount += 1
+      skippedOutcomes.append(
+        CleanupActionOutcome(
+          itemID: item.id,
+          succeeded: false,
+          reclaimedBytes: 0,
+          message: L10n.tr("smartCare.exec.skippedUnsafe")
         )
-      }
+      )
     }
     return (safeTargets, skippedUnsafeCount, skippedOutcomes)
   }
@@ -241,27 +239,25 @@ extension SmartCareStore {
     return true
   }
 
-  /// 当界面注入了独立离线测试报告时，在本地回退裁剪已移除条目并保持评分同步。
+  /// 当界面注入了独立离线测试报告时，在本地回退裁剪已移除条目、重建分类汇总与建议并保持评分同步。
   func applyLocalFallbackPrune(
     current: SmartCareReport,
     succeededIDs: Set<String>,
     updatedScore: MacHealthScore
   ) {
     let remainingCleanup: CleanupScanReport? = current.cleanupReport.map { cleanup in
-      let keptItems = cleanup.items.filter { !succeededIDs.contains($0.id) }
-      let totalBytes =
-        keptItems
-        .filter { $0.isSelectable && !$0.isGroupPrimary }
-        .reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-      let safeBytes =
-        keptItems
-        .filter { Self.isSafeForOneClickExecution($0) }
-        .reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+      let keptItems = Self.reconcileFallbackDuplicateGroupPrimaries(
+        from: cleanup.items.filter { !succeededIDs.contains($0.id) }
+      )
+      let aggregated = Self.rebuildFallbackCategorySummaries(
+        from: keptItems,
+        previousSummaries: cleanup.categorySummaries
+      )
       return CleanupScanReport(
         items: keptItems,
-        categorySummaries: cleanup.categorySummaries,
-        totalReclaimableBytes: totalBytes,
-        safeReclaimableBytes: safeBytes,
+        categorySummaries: aggregated.summaries,
+        totalReclaimableBytes: aggregated.totalReclaimable,
+        safeReclaimableBytes: aggregated.safeReclaimable,
         scannedProjectRoots: cleanup.scannedProjectRoots,
         scannedDirectories: cleanup.scannedDirectories,
         dockerRuntime: cleanup.dockerRuntime,
@@ -271,7 +267,10 @@ extension SmartCareStore {
       )
     }
 
-    let remainingSafeIDs = current.safeActionableItemIDs.filter { !succeededIDs.contains($0) }
+    let keptIDs = Set((remainingCleanup?.items ?? []).map(\.id))
+    let remainingSafeIDs = current.safeActionableItemIDs.filter {
+      !succeededIDs.contains($0) && (remainingCleanup == nil || keptIDs.contains($0))
+    }
     let removedItems = (current.cleanupReport?.items ?? []).filter { succeededIDs.contains($0.id) }
     let removedClean = removedItems.filter { !$0.category.isDeclutterCategory }
     let removedDeclutter = removedItems.filter { $0.category.isDeclutterCategory }
@@ -289,6 +288,12 @@ extension SmartCareStore {
     let totalReclaimable = updatedCards.reduce(UInt64(0)) { $0 &+ $1.reclaimableBytes }
     let safeReclaimable = updatedCards.reduce(UInt64(0)) { $0 &+ $1.safeReclaimableBytes }
     let totalIssues = updatedCards.reduce(UInt32(0)) { $0 &+ $1.issueCount }
+    let updatedRecommendations = Self.reconcileFallbackRecommendations(
+      current.recommendations,
+      cards: updatedCards,
+      totalReclaimable: totalReclaimable,
+      safeReclaimable: safeReclaimable
+    )
 
     report = SmartCareReport(
       cards: updatedCards,
@@ -298,41 +303,220 @@ extension SmartCareStore {
       totalIssueCount: totalIssues,
       safeActionableItemIDs: remainingSafeIDs,
       cleanupReport: remainingCleanup,
-      recommendations: current.recommendations,
+      recommendations: updatedRecommendations,
       scannedAtEpochSecs: current.scannedAtEpochSecs,
       durationMs: current.durationMs
     )
   }
 
-  /// 从指定维度卡片中扣除已清理成功的条目计数与字节数。
+  /// 从指定维度卡片中精确扣除已清理条目的总指标与仅限安全一键项的安全指标并刷新文案。
   private static func subtractRemovedItems(
     _ removed: [CleanupItem],
     from card: SmartCareCard
   ) -> SmartCareCard {
-    guard !removed.isEmpty else { return card }
-    let removedBytes = removed.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-    let removedCount = UInt32(removed.count)
-    let nextBytes = card.reclaimableBytes >= removedBytes ? card.reclaimableBytes - removedBytes : 0
-    let nextSafeBytes =
-      card.safeReclaimableBytes >= removedBytes ? card.safeReclaimableBytes - removedBytes : 0
+    let removedActionable = removed.filter { $0.isSelectable && !$0.isGroupPrimary }
+    guard !removedActionable.isEmpty else { return card }
+
+    let removedSafe = removedActionable.filter { isSafeForOneClickExecution($0) }
+    let removedBytes = removedActionable.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+    let removedCount = UInt32(removedActionable.count)
+    let removedSafeBytes = removedSafe.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+    let removedSafeCount = UInt32(removedSafe.count)
+
+    let nextBytes =
+      card.reclaimableBytes >= removedBytes ? card.reclaimableBytes - removedBytes : 0
+    let rawNextSafeBytes =
+      card.safeReclaimableBytes >= removedSafeBytes
+      ? card.safeReclaimableBytes - removedSafeBytes : 0
+    let nextSafeBytes = min(nextBytes, rawNextSafeBytes)
     let nextIssues = card.issueCount >= removedCount ? card.issueCount - removedCount : 0
-    let nextSafeCount = card.safeItemCount >= removedCount ? card.safeItemCount - removedCount : 0
+    let rawNextSafeCount =
+      card.safeItemCount >= removedSafeCount ? card.safeItemCount - removedSafeCount : 0
+    let nextSafeCount = min(nextIssues, rawNextSafeCount)
+
     let nextStatus: SmartCareDimensionStatus =
       nextIssues == 0 && card.status == .actionable ? .clean : card.status
     let nextHeadline =
       nextIssues == 0
       ? L10n.tr("smartCare.card.noIssues")
       : SmartCareFormatting.formatBytes(nextBytes)
+    let nextDetail: String
+    if nextIssues == 0 {
+      nextDetail = L10n.tr("smartCare.card.noIssues")
+    } else if nextSafeCount > 0 {
+      let issuesText = L10n.tr("smartCare.card.issuesCount", Int(nextIssues))
+      let safeText = L10n.tr(
+        "smartCare.card.safeHint",
+        Int(nextSafeCount),
+        SmartCareFormatting.formatBytes(nextSafeBytes)
+      )
+      nextDetail = "\(issuesText) · \(safeText)"
+    } else {
+      nextDetail = L10n.tr("smartCare.card.issuesCount", Int(nextIssues))
+    }
+
     return SmartCareCard(
       dimension: card.dimension,
       status: nextStatus,
       headline: nextHeadline,
-      detail: card.detail,
+      detail: nextDetail,
       reclaimableBytes: nextBytes,
       safeReclaimableBytes: nextSafeBytes,
       issueCount: nextIssues,
       safeItemCount: nextSafeCount,
       targetSection: card.targetSection
     )
+  }
+
+  /// 离线回退裁剪时移除仅剩单份的重复文件或旧安装包分组并在主副本消失时自动补位。
+  private static func reconcileFallbackDuplicateGroupPrimaries(
+    from items: [CleanupItem]
+  ) -> [CleanupItem] {
+    var groupCounts: [String: Int] = [:]
+    var hasPrimary = Set<String>()
+    for item in items {
+      guard item.category == .duplicateFiles || item.category == .oldInstallers,
+        let gid = item.groupID, !gid.isEmpty
+      else {
+        continue
+      }
+      let key = "\(item.category.rawValue)::\(gid)"
+      groupCounts[key, default: 0] += 1
+      if item.isGroupPrimary {
+        hasPrimary.insert(key)
+      }
+    }
+    var promoted = Set<String>()
+    var result: [CleanupItem] = []
+    for item in items {
+      guard item.category == .duplicateFiles || item.category == .oldInstallers,
+        let gid = item.groupID, !gid.isEmpty
+      else {
+        result.append(item)
+        continue
+      }
+      let key = "\(item.category.rawValue)::\(gid)"
+      guard (groupCounts[key] ?? 0) >= 2 else { continue }
+      if !hasPrimary.contains(key), promoted.insert(key).inserted {
+        result.append(
+          CleanupItem(
+            id: item.id,
+            category: item.category,
+            subcategory: item.subcategory,
+            title: item.title,
+            targetPath: item.targetPath,
+            resourceID: item.resourceID,
+            sizeBytes: item.sizeBytes,
+            lastModifiedEpochSecs: item.lastModifiedEpochSecs,
+            inactiveDays: item.inactiveDays,
+            risk: item.risk,
+            action: item.action,
+            recommendedSelected: false,
+            reason: item.reason,
+            rebuildHint: item.rebuildHint,
+            groupID: item.groupID,
+            groupTitle: item.groupTitle,
+            isGroupPrimary: true,
+            projectRoot: item.projectRoot,
+            protectionReason: item.protectionReason,
+            metadataNotes: item.metadataNotes
+          )
+        )
+      } else {
+        result.append(item)
+      }
+    }
+    return result
+  }
+
+  /// 基于裁剪后的剩余条目重新聚合各清理分类统计与总可释放及安全可释放字节数。
+  private static func rebuildFallbackCategorySummaries(
+    from remaining: [CleanupItem],
+    previousSummaries: [CategorySummary]
+  ) -> (summaries: [CategorySummary], totalReclaimable: UInt64, safeReclaimable: UInt64) {
+    var totalReclaimable: UInt64 = 0
+    var safeReclaimable: UInt64 = 0
+    var summaries: [CategorySummary] = []
+
+    for cat in CleanupCategory.allCases {
+      let oldNote = previousSummaries.first(where: { $0.category == cat })?.statusNote
+      var count: UInt32 = 0
+      var bytes: UInt64 = 0
+      var protectedCount: UInt32 = 0
+
+      for item in remaining where item.category == cat {
+        count += 1
+        if !item.isSelectable {
+          protectedCount += 1
+          continue
+        }
+        if item.isGroupPrimary { continue }
+        bytes &+= item.sizeBytes
+        if isSafeForOneClickExecution(item) {
+          safeReclaimable &+= item.sizeBytes
+        }
+      }
+      totalReclaimable &+= bytes
+      summaries.append(
+        CategorySummary(
+          category: cat,
+          itemCount: count,
+          reclaimableBytes: bytes,
+          protectedCount: protectedCount,
+          statusNote: oldNote
+        )
+      )
+    }
+
+    return (summaries, totalReclaimable, safeReclaimable)
+  }
+
+  /// 在本地回退裁剪后剔除已归零的过期清理与杂乱建议并刷新剩余建议的数值文案。
+  private static func reconcileFallbackRecommendations(
+    _ recommendations: [SmartCareRecommendation],
+    cards: [SmartCareCard],
+    totalReclaimable: UInt64,
+    safeReclaimable: UInt64
+  ) -> [SmartCareRecommendation] {
+    let declutterIssues =
+      cards.first(where: { $0.dimension == .declutter })?.issueCount ?? 0
+    return recommendations.compactMap { rec in
+      switch rec.id {
+      case "rec:safe_cleanup":
+        guard safeReclaimable > 0 else { return nil }
+        let priority: RecommendationPriority =
+          safeReclaimable >= 100_000_000 ? .high : .medium
+        return SmartCareRecommendation(
+          id: rec.id,
+          priority: priority,
+          title:
+            "\(L10n.tr("smartCare.metric.safeReclaimable")) · \(SmartCareFormatting.formatBytes(safeReclaimable))",
+          detail: rec.detail,
+          targetSection: rec.targetSection
+        )
+      case "rec:review_cleanup":
+        guard totalReclaimable >= 500_000_000 else { return nil }
+        return SmartCareRecommendation(
+          id: rec.id,
+          priority: rec.priority,
+          title:
+            "\(L10n.tr("smartCare.metric.reclaimable")) · \(SmartCareFormatting.formatBytes(totalReclaimable))",
+          detail: rec.detail,
+          targetSection: rec.targetSection
+        )
+      case "rec:declutter_files":
+        guard declutterIssues > 0 else { return nil }
+        return SmartCareRecommendation(
+          id: rec.id,
+          priority: rec.priority,
+          title:
+            "\(SmartCareDimension.declutter.displayName) · \(L10n.tr("smartCare.card.issuesCount", Int(declutterIssues)))",
+          detail: rec.detail,
+          targetSection: rec.targetSection
+        )
+      default:
+        return rec
+      }
+    }
   }
 }

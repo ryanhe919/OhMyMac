@@ -251,13 +251,22 @@ extension SoftwareStore {
     }
   }
 
-  /// 依据当前可见列表同步清理不可见的单项选中与批量勾选状态。
+  /// 依据当前软件清单与可见列表同步清理已卸载或不可见的选中、批量勾选与更新状态缓存。
   public func reconcileSelection() {
+    let allItemIDs = Set(items.map(\.id))
     let visibleIDs = Set(filteredItems.map(\.id))
     if let id = selectedItemID, !visibleIDs.contains(id) {
       selectedItemID = nil
     }
     batchSelectedAppIDs = batchSelectedAppIDs.intersection(visibleIDs)
+    selectedUpdateAppIDs = selectedUpdateAppIDs.intersection(allItemIDs)
+    updateStatuses = updateStatuses.filter { allItemIDs.contains($0.key) }
+    if let focusedUpdateID = focusedUpdateAppID, !allItemIDs.contains(focusedUpdateID) {
+      focusedUpdateAppID = outdatedItems.first?.id
+    }
+    if let inspectingID = inspectingFilesForAppID, !allItemIDs.contains(inspectingID) {
+      inspectingFilesForAppID = nil
+    }
   }
 
   /// 按指定偏移量在当前可见软件列表中移动选中焦点。

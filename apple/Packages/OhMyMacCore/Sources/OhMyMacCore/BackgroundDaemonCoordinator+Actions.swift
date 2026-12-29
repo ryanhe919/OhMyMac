@@ -4,9 +4,65 @@ import Darwin
 import Foundation
 
 extension BackgroundDaemonCoordinator {
-  /// 订阅全局跨模块状态变更总线以同步刷新废纸篓提议与废纸篓溢出告警。
+  /// 订阅实时恶意软件告警变化及宿主机处置完成广播，保障新威胁及时升级且已处置待办立即消解。
+  func subscribeToRealtimeMalwareNotifications() {
+    let detectToken = notificationCenter.addObserver(
+      forName: RealtimeProtectionCoordinator.didDetectAutoNotifyAlertsNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] notification in
+      let pushed =
+        (notification.userInfo?["alerts"] as? [RealtimeMalwareAlert])?.count
+        ?? (notification.object as? [RealtimeMalwareAlert])?.count
+        ?? 0
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let liveCount = self.realtimeCoordinator?.activeAlerts.filter(\.isActive).count ?? 0
+        let count = UInt32(max(pushed, liveCount, 1))
+        Task { @MainActor [weak self] in
+          _ = await self?.evaluateNow(activeMalwareAlertCount: count, runScheduledTasks: false)
+        }
+      }
+    }
+    let updateToken = notificationCenter.addObserver(
+      forName: RealtimeProtectionCoordinator.didUpdateActiveAlertsNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] notification in
+      let nextCount = notification.userInfo?["activeCount"] as? Int
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let resolved = UInt32(
+          max(0, nextCount ?? self.realtimeCoordinator?.activeAlerts.filter(\.isActive).count ?? 0)
+        )
+        Task { @MainActor [weak self] in
+          _ = await self?.evaluateNow(activeMalwareAlertCount: resolved, runScheduledTasks: false)
+        }
+      }
+    }
+    let remediationToken = notificationCenter.addObserver(
+      forName: Self.didCompleteHostRemediationNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        Task { @MainActor [weak self] in
+          await self?.reconcileAlertsNow()
+        }
+      }
+    }
+    malwareObserverBox.store(
+      tokens: [detectToken, updateToken, remediationToken],
+      in: notificationCenter
+    )
+    subscribeToWorkspaceMutations()
+  }
+
+  /// 订阅全局跨模块状态变更总线以同步刷新废纸篓提议、软件变更、恶意状态变更与废纸篓溢出告警。
   func subscribeToWorkspaceMutations() {
-    WorkspaceMutationBus.shared.subscribe(owner: self) { [weak self] event in
+    unsubscribeFromWorkspaceMutations()
+    workspaceMutationToken = mutationBus.subscribe(owner: self) { [weak self] event in
       guard let self else { return }
       switch event {
       case .filesRemoved(let source, _, _, _) where source != .daemon:
@@ -15,12 +71,34 @@ extension BackgroundDaemonCoordinator {
         }
       case .trashEmptied(let source, _) where source != .daemon:
         Task { @MainActor [weak self] in
-          let latest = await self?.metricsCoordinator?.refreshNow()
-          await self?.reconcileAlertsNow(metricsSnapshot: latest)
+          guard let self else { return }
+          let latest: SystemMetricsSnapshot?
+          if let metrics = self.metricsCoordinator, metrics.isRunning {
+            latest = await metrics.refreshIfStale(within: .seconds(1))
+          } else {
+            latest = nil
+          }
+          await self.reconcileAlertsNow(metricsSnapshot: latest)
+        }
+      case .malwareStateChanged(let source, _) where source != .daemon:
+        Task { @MainActor [weak self] in
+          await self?.reconcileAlertsNow()
+        }
+      case .softwareChanged:
+        Task { @MainActor [weak self] in
+          await self?.refreshState()
         }
       default:
         break
       }
+    }
+  }
+
+  /// 注销当前持有的跨模块变更总线订阅令牌以防止重复注册。
+  func unsubscribeFromWorkspaceMutations() {
+    if let token = workspaceMutationToken {
+      mutationBus.unsubscribe(token)
+      workspaceMutationToken = nil
     }
   }
 
@@ -42,9 +120,9 @@ extension BackgroundDaemonCoordinator {
           || (matched != nil && alert.kind == matched?.kind
             && alert.subjectKey == matched?.subjectKey)
       }
-      lastError = nil
+      setHealthAlertsError(nil)
     } catch {
-      lastError = error.localizedDescription
+      setHealthAlertsError(error.localizedDescription)
     }
   }
 
@@ -93,8 +171,7 @@ extension BackgroundDaemonCoordinator {
 
     let targets = offer.leftoverPaths.filter { artifact in
       let chosen = selectedArtifactIDs?.contains(artifact.id) ?? (artifact.confidence == .exact)
-      return chosen && !artifact.isProtected && !artifact.requiresAdmin
-        && artifact.category != .appBinary
+      return chosen && artifact.isSelectableForLeftoverRemoval
     }
     guard !targets.isEmpty else {
       lastFeedbackMessage = L10n.tr("daemon.trashCleanup.noneSelected")
@@ -120,40 +197,40 @@ extension BackgroundDaemonCoordinator {
 
     let feedbackText = formatLeftoverCleanupFeedback(offer: offer, outcome: outcome)
     lastFeedbackMessage = feedbackText
-    let removedPaths = targets.map(\.path)
-    if outcome.removedCount > 0 || outcome.alreadyMissingCount > 0 {
-      let coreEngine = engine
-      await Task.detached(priority: .utility) {
-        _ = try? coreEngine.reconcileRemovedPaths(
-          removedIDs: [],
-          removedPaths: removedPaths,
-          trashEmptied: false
-        )
-      }.value
-      WorkspaceMutationBus.shared.publish(
-        .filesRemoved(
-          source: .daemon,
-          itemIDs: [],
-          paths: WorkspacePathMatcher.normalizeSet(removedPaths),
-          movedToTrash: outcome.removedCount > 0
-        )
-      )
-    }
     if outcome.removedCount > 0 {
       await recordLeftoverCleanupActivity(
         offer: offer,
         outcome: outcome,
         feedbackText: feedbackText
       )
-      WorkspaceMutationBus.shared.publish(.activityRecorded(source: .daemon))
+    }
+    let reconciledPaths = outcome.removedPaths + outcome.alreadyMissingPaths
+    if !reconciledPaths.isEmpty {
+      let coreEngine = engine
+      await Task.detached(priority: .utility) {
+        _ = try? coreEngine.reconcileRemovedPaths(
+          removedIDs: [],
+          removedPaths: reconciledPaths,
+          trashEmptied: false
+        )
+      }.value
+      mutationBus.publish(
+        .filesRemoved(
+          source: .daemon,
+          itemIDs: [],
+          paths: WorkspacePathMatcher.normalizeSet(reconciledPaths),
+          movedToTrash: outcome.removedCount > 0
+        )
+      )
+    }
+    if outcome.removedCount > 0 {
+      mutationBus.publish(.activityRecorded(source: .daemon))
       await dismissTrashAppLeftoverOffer(id: offer.id)
     } else if outcome.alreadyMissingCount > 0 && outcome.skippedOrFailedCount == 0 {
       let chosenIDs = Set(targets.map(\.id))
       let hasRemainingOnDisk = offer.leftoverPaths.contains { artifact in
         !chosenIDs.contains(artifact.id)
-          && !artifact.isProtected
-          && !artifact.requiresAdmin
-          && artifact.category != .appBinary
+          && artifact.isSelectableForLeftoverRemoval
           && FileManager.default.fileExists(atPath: artifact.path)
       }
       if hasRemainingOnDisk {
@@ -180,9 +257,9 @@ extension BackgroundDaemonCoordinator {
           $0.kind == .trashAppLeftovers && $0.subjectKey == subject
         }
       }
-      lastError = nil
+      setHealthAlertsError(nil)
     } catch {
-      lastError = error.localizedDescription
+      setHealthAlertsError(error.localizedDescription)
     }
   }
 
@@ -349,9 +426,11 @@ extension BackgroundDaemonCoordinator {
     var skippedOrFailed = 0
     var alreadyMissingCount = 0
     var failures: [String] = []
+    var removedPaths: [String] = []
+    var alreadyMissingPaths: [String] = []
 
     for artifact in targets {
-      guard !artifact.isProtected, !artifact.requiresAdmin, artifact.category != .appBinary else {
+      guard artifact.isSelectableForLeftoverRemoval else {
         skippedOrFailed += 1
         failures.append("Rejected protected or app-binary artifact: \(artifact.path)")
         continue
@@ -380,6 +459,7 @@ extension BackgroundDaemonCoordinator {
       if Darwin.lstat(artifact.path, &statBuf) != 0 {
         if errno == ENOENT {
           alreadyMissingCount += 1
+          alreadyMissingPaths.append(artifact.path)
         } else {
           skippedOrFailed += 1
           failures.append("Unable to inspect artifact path: \(artifact.path)")
@@ -394,11 +474,13 @@ extension BackgroundDaemonCoordinator {
       do {
         _ = try trashHandler(URL(fileURLWithPath: artifact.path))
         removedCount += 1
+        removedPaths.append(artifact.path)
         let (nextBytes, overflow) = reclaimedBytes.addingReportingOverflow(artifact.sizeBytes ?? 0)
         reclaimedBytes = overflow ? UInt64.max : nextBytes
       } catch {
         if MacOSHostServices.isFileNotFoundError(error) {
           alreadyMissingCount += 1
+          alreadyMissingPaths.append(artifact.path)
         } else {
           skippedOrFailed += 1
           failures.append(error.localizedDescription)
@@ -413,7 +495,9 @@ extension BackgroundDaemonCoordinator {
       reclaimedBytes: reclaimedBytes,
       skippedOrFailedCount: skippedOrFailed,
       alreadyMissingCount: alreadyMissingCount,
-      failureMessages: failures
+      failureMessages: failures,
+      removedPaths: removedPaths,
+      alreadyMissingPaths: alreadyMissingPaths
     )
   }
 

@@ -23,54 +23,19 @@ struct SpaceCleanupView: View {
   }
 
   private var filteredOrphans: [OrphanLeftoverGroup] {
-    guard let report else { return [] }
-    if query.isEmpty { return report.orphanGroups }
-    return report.orphanGroups.filter {
-      $0.inferredName.localizedCaseInsensitiveContains(query)
-        || ($0.bundleID?.localizedCaseInsensitiveContains(query) ?? false)
-        || $0.artifacts.contains { $0.path.localizedCaseInsensitiveContains(query) }
-    }
+    store.filteredSpaceOrphans(query: query)
   }
 
   private var filteredQuickItems: [AssociatedArtifact] {
-    guard let report else { return [] }
-    if query.isEmpty { return report.quickCleanItems }
-    return report.quickCleanItems.filter {
-      $0.displayName.localizedCaseInsensitiveContains(query)
-        || $0.path.localizedCaseInsensitiveContains(query)
-    }
+    store.filteredSpaceQuickItems(query: query)
   }
 
   private var filteredAppCaches: [AppCacheSummary] {
-    guard let report else { return [] }
-    return report.appCacheSummaries.filter { summary in
-      if !store.includeSystemAppCaches && summary.isProtected { return false }
-      if query.isEmpty { return true }
-      return summary.appName.localizedCaseInsensitiveContains(query)
-        || summary.categoriesSummary.localizedCaseInsensitiveContains(query)
-    }
-  }
-
-  private var visibleArtifacts: [AssociatedArtifact] {
-    var map: [String: AssociatedArtifact] = [:]
-    for summary in filteredAppCaches {
-      for art in summary.artifacts { map[art.id] = art }
-    }
-    for q in filteredQuickItems { map[q.id] = q }
-    for g in filteredOrphans {
-      for art in g.artifacts { map[art.id] = art }
-    }
-    return Array(map.values)
+    store.filteredSpaceAppCaches(query: query)
   }
 
   private var selectedArtifacts: [AssociatedArtifact] {
-    let pool = query.isEmpty ? store.allSelectableSpaceArtifacts() : visibleArtifacts
-    return pool.filter { art in
-      if store.isHomebrewCacheProtected && art.category == .homebrewCache {
-        return false
-      }
-      return store.selectedSpaceArtifactIDs.contains(art.id)
-    }
+    store.selectedSpaceArtifacts(matching: query)
   }
 
   private var selectedBytes: UInt64 {

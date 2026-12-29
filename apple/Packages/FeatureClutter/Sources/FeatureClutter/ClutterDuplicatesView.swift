@@ -31,7 +31,7 @@ struct ClutterDuplicatesView: View {
         HStack(spacing: 8) {
           ClutterSelectionBar(
             countText: L10n.tr("clutter.metric.itemsUnit", store.filteredRedundantDuplicateCount),
-            isDisabled: store.isTrashing,
+            isDisabled: store.isAnyTrashing,
             onSelectSafe: { store.selectSafeInCurrentTab() },
             onClearSelection: { store.clearSelectionInCurrentTab() }
           )
@@ -40,9 +40,12 @@ struct ClutterDuplicatesView: View {
               AIReviewLabels.reviewButton,
               loadingTitle: AIReviewLabels.reviewingButton,
               tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
-              isLoading: aiCoordinator.isReviewing(domain: .clutterFiles),
+              isLoading: aiCoordinator.isReviewing(
+                domain: .clutterFiles,
+                scopeKey: ClutterAIReviewSupport.duplicatesScopeKey
+              ),
               isCompact: true,
-              isDisabled: allGroupItems.isEmpty || store.isTrashing
+              isDisabled: allGroupItems.isEmpty || store.isAnyTrashing
             ) {
               triggerAIReview(items: allGroupItems, coordinator: aiCoordinator)
             }
@@ -52,6 +55,7 @@ struct ClutterDuplicatesView: View {
         if let aiCoordinator {
           ClutterAIBatchBannerView(
             domain: .clutterFiles,
+            scopeKey: ClutterAIReviewSupport.duplicatesScopeKey,
             itemIDs: allGroupItems.map(\.id),
             coordinator: aiCoordinator,
             configActions: aiConfigActions,
@@ -92,7 +96,7 @@ struct ClutterDuplicatesView: View {
                 policy.displayName,
                 systemImage: policy.systemImage,
                 isSelected: store.duplicatePolicy == policy,
-                isDisabled: store.isTrashing,
+                isDisabled: store.isAnyTrashing,
                 tint: Theme.caskViolet
               ) {
                 store.selectDuplicatePolicy(policy)
@@ -147,7 +151,7 @@ struct ClutterDuplicatesView: View {
       ) {
         store.toggleCleanupItemSelection(item)
       }
-      .disabled(store.isTrashing)
+      .disabled(store.isAnyTrashing)
 
       Image(nsImage: AppIconCache.shared.icon(forPath: item.targetPath))
         .resizable()
@@ -168,7 +172,11 @@ struct ClutterDuplicatesView: View {
               tint: Theme.brewAmber
             )
           }
-          if let verdict = aiCoordinator?.verdict(for: item.id, in: .clutterFiles) {
+          if let verdict = aiCoordinator?.verdict(
+            for: item.id,
+            in: .clutterFiles,
+            scopeKey: ClutterAIReviewSupport.duplicatesScopeKey
+          ) {
             ClutterVerdictPopoverBadgeView(verdict: verdict, compact: true)
           }
         }
@@ -214,7 +222,11 @@ struct ClutterDuplicatesView: View {
     pendingAIReviewCount = items.count
     let inputs = items.map(ClutterAIReviewSupport.makeCleanupItemInput(from:))
     Task {
-      await coordinator.review(domain: .clutterFiles, items: inputs)
+      await coordinator.review(
+        domain: .clutterFiles,
+        items: inputs,
+        scopeKey: ClutterAIReviewSupport.duplicatesScopeKey
+      )
       pendingAIReviewCount = 0
     }
   }

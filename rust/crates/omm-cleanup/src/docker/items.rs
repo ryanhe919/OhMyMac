@@ -62,7 +62,11 @@ fn build_unused_image_item(
         .take(12)
         .collect::<String>();
     let resource_id = img.id.clone();
-    if ctx.config.is_ignored(&resource_id) || ctx.config.is_ignored(&short_id) {
+    let item_id = format!("docker:image:{short_id}");
+    if ctx.config.is_ignored(&resource_id)
+        || ctx.config.is_ignored(&short_id)
+        || ctx.config.is_ignored(&item_id)
+    {
         return None;
     }
 
@@ -100,7 +104,7 @@ fn build_unused_image_item(
     };
 
     Some(CleanupItem {
-        id: format!("docker:image:{short_id}"),
+        id: item_id,
         category: CleanupCategory::DockerSlimming,
         subcategory: if is_dangling {
             "悬空镜像 (Dangling)".to_string()
@@ -144,7 +148,11 @@ pub(super) fn collect_unused_volume_items(
 ) -> Vec<CleanupItem> {
     let mut items = Vec::new();
     for vol in volumes {
-        if usage.used_volumes.contains(&vol.name) || ctx.config.is_ignored(&vol.name) {
+        let item_id = format!("docker:volume:{}", vol.name);
+        if usage.used_volumes.contains(&vol.name)
+            || ctx.config.is_ignored(&vol.name)
+            || ctx.config.is_ignored(&item_id)
+        {
             continue;
         }
         let size_bytes = volume_sizes.get(&vol.name).copied().unwrap_or(0);
@@ -155,7 +163,7 @@ pub(super) fn collect_unused_volume_items(
         };
 
         items.push(CleanupItem {
-            id: format!("docker:volume:{}", vol.name),
+            id: item_id,
             category: CleanupCategory::DockerSlimming,
             subcategory: "孤立数据卷 (Volume)".to_string(),
             title: short_name,
@@ -199,7 +207,13 @@ pub(super) fn collect_stopped_container_items(
         if state != "exited" && state != "created" {
             continue;
         }
-        if ctx.config.is_ignored(&c.id) || ctx.config.is_ignored(&c.names) {
+        let short_id: String = c.id.chars().take(12).collect();
+        let item_id = format!("docker:container:{short_id}");
+        if ctx.config.is_ignored(&c.id)
+            || ctx.config.is_ignored(&c.names)
+            || ctx.config.is_ignored(&short_id)
+            || ctx.config.is_ignored(&item_id)
+        {
             continue;
         }
         let created_epoch = parse_docker_timestamp(&c.created_at);
@@ -207,11 +221,10 @@ pub(super) fn collect_stopped_container_items(
         if inactive.unwrap_or(0) < ctx.config.docker_unused_days {
             continue;
         }
-        let short_id: String = c.id.chars().take(12).collect();
         let writable_size = parse_container_writable_size(&c.size);
 
         items.push(CleanupItem {
-            id: format!("docker:container:{short_id}"),
+            id: item_id,
             category: CleanupCategory::DockerSlimming,
             subcategory: "长期停止容器".to_string(),
             title: format!("{} ({short_id})", c.names),

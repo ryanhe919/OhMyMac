@@ -171,9 +171,6 @@ public struct PrivilegedHelperAuditValidator: Sendable {
   private static let teamIDLength = 10  // Apple Developer Team ID 固定字符长度
   private static let adminGroupID: gid_t = 80  // macOS 系统管理员组 admin 的固定 GID
   private static let csValidFlag: UInt32 = 0x0000_0001  // macOS 内核动态代码签名 CS_VALID 有效位
-  private static let bundleIDAllowedCharacters = CharacterSet(  // Bundle Identifier 白名单字符集
-    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"
-  )
   private static let teamIDAllowedCharacters = CharacterSet(  // Developer Team ID 允许的大写字母数字字符集
     charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
   )
@@ -249,14 +246,9 @@ public struct PrivilegedHelperAuditValidator: Sendable {
     return teamID.unicodeScalars.allSatisfy { Self.teamIDAllowedCharacters.contains($0) }
   }
 
-  /// 严格校验客户端 Bundle Identifier 格式合法性以防止签名需求表达式注入。
+  /// 复用全仓统一校验器严格校验客户端反向域名 Bundle Identifier，防止签名需求表达式注入。
   public static func isValidBundleIdentifier(_ bundleID: String) -> Bool {
-    guard bundleID.count >= 3, bundleID.count <= 128, !bundleID.hasPrefix("."),
-      !bundleID.hasSuffix("."), !bundleID.contains("..")
-    else {
-      return false
-    }
-    return bundleID.unicodeScalars.allSatisfy { Self.bundleIDAllowedCharacters.contains($0) }
+    BundleIdentifierValidator.isValid(bundleID)
   }
 
   /// 构造包含 Apple Developer ID 锚定与反注入权限排除的严格 Designated Requirement 表达式。

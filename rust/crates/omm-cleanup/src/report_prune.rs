@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use omm_domain::{
     CategorySummary, CleanupActionKind, CleanupCategory, CleanupItem, CleanupRiskLevel,
-    CleanupScanReport,
+    CleanupScanReport, is_safe_one_click_item, normalize_reconcile_path,
 };
 
 /// 封装汇总生成深度清理报告所需的全部输入数据。
@@ -58,7 +58,7 @@ pub fn prune_report_by_ids_and_paths(
     }
     let normalized_removed: Vec<String> = removed_paths
         .iter()
-        .map(|raw| normalize_match_path(raw))
+        .map(|raw| normalize_reconcile_path(raw))
         .filter(|path| !path.is_empty())
         .collect();
     let filtered: Vec<CleanupItem> = current
@@ -99,19 +99,21 @@ pub fn prune_report_by_ids_and_paths(
     })
 }
 
-/// 判断单条清理项是否命中待移除标识或位于已被移除的路径及其子路径下。
+/// 判断单条清理项是否命中待移除标识（含 resource_id）或位于已被移除的路径及其子路径下。
 fn is_item_removed(
     item: &CleanupItem,
     removed_ids: &HashSet<String>,
     normalized_removed_paths: &[String],
 ) -> bool {
-    if removed_ids.contains(&item.id) {
+    if removed_ids.contains(&item.id)
+        || (!item.resource_id.is_empty() && removed_ids.contains(&item.resource_id))
+    {
         return true;
     }
     if normalized_removed_paths.is_empty() {
         return false;
     }
-    let candidate = normalize_match_path(&item.target_path);
+    let candidate = normalize_reconcile_path(&item.target_path);
     if candidate.is_empty() {
         return false;
     }
@@ -124,7 +126,7 @@ fn is_item_removed(
 }
 
 /// 裁剪仅剩单份的重复文件或旧安装包分组，并在主副本被删时自动提升首个剩余副本为主副本。
-fn reconcile_grouped_items(items: Vec<CleanupItem>) -> Vec<CleanupItem> {
+pub fn reconcile_grouped_items(items: Vec<CleanupItem>) -> Vec<CleanupItem> {
     let mut group_counts: HashMap<(CleanupCategory, String), usize> = HashMap::new();
     let mut group_has_primary: HashSet<(CleanupCategory, String)> = HashSet::new();
 
@@ -151,6 +153,14 @@ fn reconcile_grouped_items(items: Vec<CleanupItem>) -> Vec<CleanupItem> {
         if !group_has_primary.contains(&key) && promoted_groups.insert(key) {
             item.is_group_primary = true;
             item.recommended_selected = false;
+            if item.category == CleanupCategory::DuplicateFiles {
+                item.risk = CleanupRiskLevel::Protected;
+                item.action = CleanupActionKind::AdvisoryOnly;
+                if item.protection_reason.is_none() {
+                    item.protection_reason =
+                        Some("原主副本已移除或忽略，自动提升为组内保留主副本".to_string());
+                }
+            }
         }
         result.push(item);
     }
@@ -171,29 +181,6 @@ fn grouped_item_key(item: &CleanupItem) -> Option<(CleanupCategory, String)> {
         return None;
     }
     Some((item.category, gid.to_string()))
-}
-
-/// 统一标准化待比对的绝对路径字符串，去除末尾斜杠并收敛 `/private/var` 前缀差异。
-fn normalize_match_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if !trimmed.starts_with('/') {
-        return String::new();
-    }
-    let stripped = trimmed.trim_end_matches('/');
-    let base = if stripped.is_empty() { "/" } else { stripped };
-    if let Some(rest) = base.strip_prefix("/private/var/") {
-        return format!("/var/{rest}");
-    }
-    if base == "/private/var" {
-        return "/var".to_string();
-    }
-    if let Some(rest) = base.strip_prefix("/private/tmp/") {
-        return format!("/tmp/{rest}");
-    }
-    if base == "/private/tmp" {
-        return "/tmp".to_string();
-    }
-    base.to_string()
 }
 
 /// 按全部深度清理分类聚合条目数量、受保护数量及可回收与安全可回收字节数。
@@ -222,7 +209,7 @@ fn aggregate_category_summaries(
                 continue;
             }
             reclaimable = reclaimable.saturating_add(item.size_bytes);
-            if item.recommended_selected {
+            if is_safe_one_click_item(item) {
                 safe_reclaimable_bytes = safe_reclaimable_bytes.saturating_add(item.size_bytes);
             }
         }

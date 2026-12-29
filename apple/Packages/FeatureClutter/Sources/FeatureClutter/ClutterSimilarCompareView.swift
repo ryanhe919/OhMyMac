@@ -19,9 +19,9 @@ struct ClutterSimilarCompareView: View {
   let group: SimilarPhotoGroup
   let primary: SimilarPhotoItem
   let candidate: SimilarPhotoItem
+  @Binding var showAIUnconfiguredNotice: Bool
+  @Binding var pendingAIReviewCount: Int
 
-  @State private var showAIUnconfiguredNotice = false
-  @State private var pendingAIReviewCount = 0
   @Environment(\.macLayout) private var layout
   @Environment(\.aiReviewCoordinator) private var aiCoordinator
   @Environment(\.aiConfigActions) private var aiConfigActions
@@ -30,18 +30,6 @@ struct ClutterSimilarCompareView: View {
     GlassSurfaceCard(padding: 11, cornerRadius: 16, tint: Theme.accentBlue, isHighlighted: true) {
       VStack(alignment: .leading, spacing: 8) {
         headerBar
-        if let aiCoordinator {
-          ClutterAIBatchBannerView(
-            domain: .clutterSimilarImages,
-            itemIDs: group.photos.map(\.id),
-            coordinator: aiCoordinator,
-            configActions: aiConfigActions,
-            pendingReviewCount: pendingAIReviewCount,
-            showUnconfiguredNotice: $showAIUnconfiguredNotice
-          ) { safeIDs in
-            store.applyAISafeSimilarPhotoSelection(safeIDs: safeIDs, in: [group])
-          }
-        }
         if group.redundantPhotos.count > 1 {
           candidateSwitcherBar
         }

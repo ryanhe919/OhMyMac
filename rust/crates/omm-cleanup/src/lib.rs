@@ -40,7 +40,7 @@ mod trash_fd;
 pub mod xcode_apple;
 mod xcode_simctl;
 
-pub use report_prune::prune_report_by_ids_and_paths;
+pub use report_prune::{prune_report_by_ids_and_paths, reconcile_grouped_items};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -62,6 +62,7 @@ pub struct DeepCleanupService {
     guard: Arc<dyn SafetyGuard>,
     config: RwLock<CleanupConfig>,
     last_report: RwLock<Option<CleanupScanReport>>,
+    persist_config: bool,
 }
 
 /// 封装单个分类扫描执行时共享的配置、目录与环境上下文。
@@ -106,6 +107,17 @@ impl DeepCleanupService {
             guard,
             config: RwLock::new(initial_config),
             last_report: RwLock::new(None),
+            persist_config: true,
+        }
+    }
+
+    /// 构造完全隔离的内存态深度清理服务，不读写宿主机 `cleanup_config.json`。
+    pub fn new_in_memory() -> Self {
+        Self {
+            guard: Arc::new(MacOsSafetyGuard),
+            config: RwLock::new(CleanupConfig::default_macos()),
+            last_report: RwLock::new(None),
+            persist_config: false,
         }
     }
 
@@ -123,7 +135,7 @@ impl DeepCleanupService {
         next: CleanupConfig,
         persist: bool,
     ) -> Result<CleanupConfig, DomainError> {
-        if persist {
+        if persist && self.persist_config {
             save_default_config(&next)?;
         }
         if let Ok(mut guard) = self.config.write() {
@@ -342,7 +354,7 @@ impl DeepCleanupService {
         }
     }
 
-    /// 使用安全守卫过滤所有本地文件与瘦身移除类条目，阻止不安全路径暴露给上层界面。
+    /// 使用安全守卫过滤所有本地文件与瘦身移除类条目，并在过滤后维护分组主副本与非单元素不变量。
     fn filter_removable_items(&self, items: &mut Vec<CleanupItem>) {
         items.retain(|item| {
             if matches!(
@@ -358,6 +370,7 @@ impl DeepCleanupService {
                 true
             }
         });
+        *items = report_prune::reconcile_grouped_items(std::mem::take(items));
     }
 }
 
