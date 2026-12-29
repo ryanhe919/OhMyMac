@@ -3,8 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,7 +22,10 @@ use crate::browser_care_protocol::{
     validate_request_id, write_async_native_frame, write_native_message,
 };
 use crate::browser_care_store::{
-    current_effective_uid, ensure_secure_bridge_dir, resolve_bridge_dir, write_snapshot_atomic,
+    ClaimedBrowserSocket, claim_browser_socket_listener, current_effective_uid,
+    ensure_secure_bridge_dir, reap_dead_socket_and_snapshot, reap_regular_snapshot_file,
+    resolve_bridge_dir, snapshot_path_for_instance, socket_path_for_instance,
+    write_snapshot_atomic_for_instance,
 };
 
 const STDIN_CHANNEL_CAPACITY: usize = 64; // 标准输入消息队列的有界缓冲容量
@@ -31,7 +33,6 @@ const STDOUT_CHANNEL_CAPACITY: usize = 64; // 标准输出非阻塞写线程队�
 const IPC_CHANNEL_CAPACITY: usize = 64; // 本地套接字并发指令队列的有界缓冲容量
 const MAX_CONCURRENT_IPC_CONNS: usize = 16; // 本地套接字同时在途读取的最大并发连接数上限
 const MAX_PENDING_IPC_REQUESTS: usize = 64; // 等待扩展回执的未决请求映射表最大容量上限
-const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96; // macOS sun_path 安全字节长度上限（预留边界余量）
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2); // 读取本地客户端指令帧的超时上限
 const IPC_WRITE_TIMEOUT: Duration = Duration::from_secs(2); // 向本地客户端回写回执帧的超时上限
 const ACTION_REPLY_TIMEOUT: Duration = Duration::from_secs(5); // 等待扩展返回动作结果回执的超时上限
@@ -60,9 +61,9 @@ pub(crate) struct BrowserCareIpcRequest {
     pub domain: Option<String>,
 }
 
-/// 返回指定浏览器在桥接目录中的短文件名 Unix 域套接字路径。
+/// 返回指定浏览器在桥接目录中的主短文件名 Unix 域套接字路径。
 pub fn socket_path_for_browser(bridge_dir: &Path, browser: ChromiumBrowserKind) -> PathBuf {
-    bridge_dir.join(format!("bc_{}.sock", browser.id()))
+    socket_path_for_instance(bridge_dir, browser, None)
 }
 
 /// 校验 Unix Domain Socket 对端进程 UID 与当前有效 UID 完全一致（跨 macOS 与 Linux 通用）。
@@ -144,9 +145,9 @@ pub(crate) async fn dispatch_ipc_action(
     Ok(reply)
 }
 
-/// 持有已绑定本地 Unix 套接字的 (path, dev, ino) 身份，在宿主退出时仅清理属于自身的套接字文件。
+/// 持有已绑定本地 Unix 套接字的 (path, dev, ino) 与附加实例快照路径，在宿主退出时仅清理自身文件。
 struct SocketCleanupGuard {
-    entries: Vec<(PathBuf, u64, u64)>,
+    entries: Vec<(PathBuf, u64, u64, Option<PathBuf>)>,
 }
 
 impl SocketCleanupGuard {
@@ -157,17 +158,17 @@ impl SocketCleanupGuard {
         }
     }
 
-    /// 登记由本宿主新绑定套接字的绝对路径及其设备号与 inode 编号。
-    fn track(&mut self, path: PathBuf, dev: u64, ino: u64) {
-        self.entries.retain(|(existing, _, _)| existing != &path);
-        self.entries.push((path, dev, ino));
+    /// 登记由本宿主新绑定套接字的路径、设备号、inode 及可选的 PID 作用域快照路径。
+    fn track(&mut self, path: PathBuf, dev: u64, ino: u64, pid_snapshot: Option<PathBuf>) {
+        self.entries.retain(|(existing, _, _, _)| existing != &path);
+        self.entries.push((path, dev, ino, pid_snapshot));
     }
 }
 
 impl Drop for SocketCleanupGuard {
-    /// 在宿主退出时核验 dev/ino 身份一致后仅移除本进程绑定的套接字文件。
+    /// 在宿主退出时核验 dev/ino 身份一致后移除本进程绑定的套接字与 PID 作用域快照文件。
     fn drop(&mut self) {
-        for (path, expected_dev, expected_ino) in &self.entries {
+        for (path, expected_dev, expected_ino, pid_snapshot) in &self.entries {
             if let Ok(meta) = fs::symlink_metadata(path)
                 && !meta.file_type().is_symlink()
                 && meta.file_type().is_socket()
@@ -176,8 +177,17 @@ impl Drop for SocketCleanupGuard {
             {
                 let _ = fs::remove_file(path);
             }
+            if let Some(snap_path) = pid_snapshot {
+                reap_regular_snapshot_file(snap_path);
+            }
         }
     }
+}
+
+/// 持有单个浏览器监听任务句柄及其分配的多配置文件实例槽位标识。
+struct BoundBrowserListener {
+    instance_id: Option<String>,
+    handle: tokio::task::JoinHandle<()>,
 }
 
 /// 封装来自本地桌面端或 CLI 套接字连接的单次已校验待转发动作请求与回传通道。
@@ -192,7 +202,7 @@ struct NativeHostRuntime {
     authoritative_browser: Option<ChromiumBrowserKind>,
     ipc_tx: mpsc::Sender<PendingSocketCommand>,
     stdout_tx: mpsc::Sender<NativeOutboundMessage>,
-    bound_browsers: HashMap<ChromiumBrowserKind, tokio::task::JoinHandle<()>>,
+    bound_browsers: HashMap<ChromiumBrowserKind, BoundBrowserListener>,
     socket_guard: SocketCleanupGuard,
     pending_map: Arc<Mutex<HashMap<String, oneshot::Sender<NativeActionResultPayload>>>>,
 }
@@ -216,15 +226,19 @@ impl NativeHostRuntime {
         }
     }
 
-    /// 处理来自 Chromium 扩展的单条入站消息并按权威浏览器身份规范化存储归属。
+    /// 处理来自 Chromium 扩展的单条入站消息并按权威浏览器与实例槽位隔离持久化。
     fn handle_inbound(&mut self, message: NativeInboundMessage) -> Result<(), DomainError> {
         match message {
             NativeInboundMessage::TelemetrySnapshot(mut payload) => {
                 if let Some(auth) = self.authoritative_browser {
                     payload.browser = auth;
                 }
-                self.ensure_listener(payload.browser)?;
-                let _ = write_snapshot_atomic(&self.bridge_dir, &payload)?;
+                let instance_id = self.ensure_listener(payload.browser)?;
+                let _ = write_snapshot_atomic_for_instance(
+                    &self.bridge_dir,
+                    &payload,
+                    instance_id.as_deref(),
+                )?;
             }
             NativeInboundMessage::ActionResult(mut result) => {
                 if let Some(auth) = self.authoritative_browser {
@@ -234,8 +248,12 @@ impl NativeHostRuntime {
                     if let Some(auth) = self.authoritative_browser {
                         snapshot.browser = auth;
                     }
-                    self.ensure_listener(snapshot.browser)?;
-                    let _ = write_snapshot_atomic(&self.bridge_dir, snapshot)?;
+                    let instance_id = self.ensure_listener(snapshot.browser)?;
+                    let _ = write_snapshot_atomic_for_instance(
+                        &self.bridge_dir,
+                        snapshot,
+                        instance_id.as_deref(),
+                    )?;
                 }
                 if let Ok(mut guard) = self.pending_map.lock()
                     && let Some(tx) = guard.remove(&result.request_id)
@@ -254,38 +272,47 @@ impl NativeHostRuntime {
         Ok(())
     }
 
-    /// 确保目标浏览器在桥接目录中拥有已绑定且校验同 UID 的 0600 本地 Unix 套接字监听任务。
-    fn ensure_listener(&mut self, browser: ChromiumBrowserKind) -> Result<(), DomainError> {
-        if self.bound_browsers.contains_key(&browser) {
-            return Ok(());
+    /// 确保目标浏览器在桥接目录中拥有已绑定且不冲突的 0600 本地 Unix 套接字监听任务。
+    fn ensure_listener(
+        &mut self,
+        browser: ChromiumBrowserKind,
+    ) -> Result<Option<String>, DomainError> {
+        if let Some(existing) = self.bound_browsers.get(&browser) {
+            return Ok(existing.instance_id.clone());
         }
-        let sock_path = socket_path_for_browser(&self.bridge_dir, browser);
-        validate_socket_path_len(&sock_path)?;
-        prepare_socket_path(&sock_path)?;
+        let ClaimedBrowserSocket {
+            listener: std_listener,
+            sock_path,
+            instance_id,
+            dev,
+            ino,
+        } = claim_browser_socket_listener(&self.bridge_dir, browser)?;
 
-        let listener = UnixListener::bind(&sock_path).map_err(|source| DomainError::Io {
-            path: sock_path.clone(),
-            source,
-        })?;
-        if let Err(source) = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600)) {
+        let listener = UnixListener::from_std(std_listener).map_err(|source| {
             let _ = fs::remove_file(&sock_path);
-            return Err(DomainError::Io {
-                path: sock_path,
+            DomainError::Io {
+                path: sock_path.clone(),
                 source,
-            });
-        }
-        let meta = fs::symlink_metadata(&sock_path).map_err(|source| DomainError::Io {
-            path: sock_path.clone(),
-            source,
+            }
         })?;
-        self.socket_guard.track(sock_path, meta.dev(), meta.ino());
+        let cleanup_snapshot = instance_id
+            .as_deref()
+            .map(|id| snapshot_path_for_instance(&self.bridge_dir, browser, Some(id)));
+        self.socket_guard
+            .track(sock_path, dev, ino, cleanup_snapshot);
 
         let tx = self.ipc_tx.clone();
         let handle = tokio::spawn(async move {
             accept_ipc_loop(listener, tx).await;
         });
-        self.bound_browsers.insert(browser, handle);
-        Ok(())
+        self.bound_browsers.insert(
+            browser,
+            BoundBrowserListener {
+                instance_id: instance_id.clone(),
+                handle,
+            },
+        );
+        Ok(instance_id)
     }
 
     /// 将本地套接字动作请求在容量与去重保护下登记并异步转发给扩展，超时或满载时干净回绝。
@@ -346,8 +373,8 @@ impl NativeHostRuntime {
 impl Drop for NativeHostRuntime {
     /// 无论正常退出或提前错误返回均立即中止全部监听任务并释放本地套接字。
     fn drop(&mut self) {
-        for (_, handle) in self.bound_browsers.drain() {
-            handle.abort();
+        for (_, bound) in self.bound_browsers.drain() {
+            bound.handle.abort();
         }
     }
 }
@@ -421,18 +448,16 @@ async fn connect_verified_ipc_socket(sock_path: &Path) -> Result<UnixStream, Ipc
                 message: "timed out connecting to Browser Care native host socket".to_string(),
             })
         })?
-        .map_err(|source| {
-            if matches!(
-                source.kind(),
-                ErrorKind::ConnectionRefused | ErrorKind::NotFound
-            ) {
+        .map_err(|source| match source.kind() {
+            ErrorKind::ConnectionRefused => {
+                reap_dead_socket_and_snapshot(sock_path);
                 IpcDispatchError::Disconnected
-            } else {
-                IpcDispatchError::Failed(DomainError::Io {
-                    path: sock_path.to_path_buf(),
-                    source,
-                })
             }
+            ErrorKind::NotFound => IpcDispatchError::Disconnected,
+            _ => IpcDispatchError::Failed(DomainError::Io {
+                path: sock_path.to_path_buf(),
+                source,
+            }),
         })?;
     verify_unix_peer_uid(&stream).map_err(IpcDispatchError::Failed)?;
     Ok(stream)
@@ -490,35 +515,6 @@ fn validate_ipc_request(request: &mut BrowserCareIpcRequest) -> Result<(), Nativ
         request.domain = Some(validate_domain_label(raw_domain)?);
     } else {
         request.domain = None;
-    }
-    Ok(())
-}
-
-/// 校验本地 Unix 域套接字路径长度未超出 macOS/POSIX sun_path 安全字节上限。
-fn validate_socket_path_len(sock_path: &Path) -> Result<(), DomainError> {
-    let byte_len = sock_path.as_os_str().as_bytes().len();
-    if byte_len > MAX_UNIX_SOCKET_PATH_BYTES {
-        return Err(DomainError::InvalidArgument(format!(
-            "unix socket path length {byte_len} exceeds safe limit {MAX_UNIX_SOCKET_PATH_BYTES}: {}",
-            sock_path.display()
-        )));
-    }
-    Ok(())
-}
-
-/// 绑定新套接字前校验路径安全并仅清理非符号链接的旧套接字残留文件。
-fn prepare_socket_path(sock_path: &Path) -> Result<(), DomainError> {
-    if let Ok(meta) = fs::symlink_metadata(sock_path) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
-            return Err(DomainError::ProtectedPath {
-                path: sock_path.to_path_buf(),
-                reason: "refusing to overwrite non-socket or symlink socket path".to_string(),
-            });
-        }
-        fs::remove_file(sock_path).map_err(|source| DomainError::Io {
-            path: sock_path.to_path_buf(),
-            source,
-        })?;
     }
     Ok(())
 }

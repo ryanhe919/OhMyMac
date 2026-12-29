@@ -1,23 +1,54 @@
-//! 实现浏览器管家（Browser Care）0700 私有桥接目录、无 TOCTOU 0600 原子快照持久化与只读加载校验。
+//! 实现浏览器管家（Browser Care）0700 私有桥接目录、无 TOCTOU 0600 原子快照持久化与多配置文件聚合读取。
 
+#[path = "browser_care_socket.rs"]
+mod socket;
+
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use omm_domain::{BrowserCareBrowserSnapshot, ChromiumBrowserKind, DomainError};
+use omm_domain::{
+    BrowserCareBrowserSnapshot, BrowserCareDomainSummary, ChromiumBrowserKind, DomainError,
+};
 
-use crate::browser_care_host::socket_path_for_browser;
 use crate::browser_care_manifest::{default_app_support_root, ensure_no_symlink_components};
 use crate::browser_care_protocol::{
-    MAX_NATIVE_MESSAGE_BYTES, NativeTelemetryPayload, validate_telemetry_payload,
+    MAX_NATIVE_DOMAINS_PER_SNAPSHOT, MAX_NATIVE_MESSAGE_BYTES, NativeTelemetryDomain,
+    NativeTelemetryPayload, validate_telemetry_payload,
+};
+
+pub(crate) use socket::{
+    ClaimedBrowserSocket, SocketLiveness, claim_browser_socket_listener, current_effective_uid,
+    discover_browser_sockets, parse_instance_filename, probe_unix_socket_liveness,
+    reap_dead_socket_and_snapshot, reap_regular_snapshot_file, reap_regular_socket_file,
+    snapshot_path_for_instance, socket_path_for_instance,
 };
 
 pub const BROWSER_CARE_DIR_ENV: &str = "OHMYMAC_BROWSER_CARE_DIR"; // 覆盖浏览器管家私有桥接目录的环境变量名
 const MAX_SNAPSHOT_FILE_BYTES: u64 = MAX_NATIVE_MESSAGE_BYTES as u64; // 单个浏览器快照 JSON 文件的最大合法字节数
 
 static SNAPSHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(1); // 原子快照临时文件名的递增序号
+
+/// 封装单次快照扫描读取所需的目录、时间戳阈值与属主身份上下文。
+struct SnapshotReadContext<'a> {
+    bridge_dir: &'a Path,
+    now_epoch_secs: i64,
+    stale_threshold_secs: u64,
+    expected_uid: u32,
+}
+
+/// 描述单次扫描中某一浏览器配置文件实例的离线快照元数据。
+struct OfflineInstanceSnapshot {
+    instance_id: Option<String>,
+    snapshot_path: PathBuf,
+    socket_live: bool,
+    socket_dead: bool,
+    is_fresh: bool,
+    payload: NativeTelemetryPayload,
+}
 
 /// 解析浏览器管家本地私有桥接目录路径（优先级：显式参数 > 环境变量 > 系统应用支持目录）。
 pub fn resolve_bridge_dir(override_dir: Option<&Path>) -> Result<PathBuf, DomainError> {
@@ -79,18 +110,22 @@ pub fn ensure_secure_bridge_dir(dir: &Path) -> Result<PathBuf, DomainError> {
     }
 }
 
-/// 返回指定浏览器在桥接目录中的快照 JSON 文件路径。
-pub fn snapshot_path_for_browser(bridge_dir: &Path, browser: ChromiumBrowserKind) -> PathBuf {
-    bridge_dir.join(format!("snapshot_{}.json", browser.id()))
-}
-
-/// 使用 0600 私有权限、O_NOFOLLOW 临时文件与原子重命名安全持久化单浏览器遥测快照。
+/// 使用 0600 私有权限、O_NOFOLLOW 临时文件与原子重命名安全持久化单浏览器主快照。
 pub fn write_snapshot_atomic(
     bridge_dir: &Path,
     payload: &NativeTelemetryPayload,
 ) -> Result<PathBuf, DomainError> {
+    write_snapshot_atomic_for_instance(bridge_dir, payload, None)
+}
+
+/// 使用 0600 私有权限、O_NOFOLLOW 临时文件与原子重命名安全持久化指定配置文件实例的遥测快照。
+pub(crate) fn write_snapshot_atomic_for_instance(
+    bridge_dir: &Path,
+    payload: &NativeTelemetryPayload,
+    instance_id: Option<&str>,
+) -> Result<PathBuf, DomainError> {
     let secure_dir = ensure_secure_bridge_dir(bridge_dir)?;
-    let target = snapshot_path_for_browser(&secure_dir, payload.browser);
+    let target = snapshot_path_for_instance(&secure_dir, payload.browser, instance_id);
     if let Ok(meta) = fs::symlink_metadata(&target)
         && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
@@ -143,7 +178,7 @@ pub fn write_snapshot_atomic(
     Ok(target)
 }
 
-/// 通过 O_NOFOLLOW 无 TOCTOU 读取全部有效 0600 浏览器快照并校验浏览器身份、边界计数与套接字存活。
+/// 读取全部有效 0600 浏览器快照，按真实套接字存活探测回收死实例并合并同浏览器多配置文件遥测。
 pub fn read_browser_snapshots(
     bridge_dir: &Path,
     now_epoch_secs: i64,
@@ -151,7 +186,6 @@ pub fn read_browser_snapshots(
 ) -> (Vec<BrowserCareBrowserSnapshot>, Vec<String>) {
     let mut snapshots = Vec::new();
     let mut warnings = Vec::new();
-    let expected_uid = current_effective_uid();
 
     if fs::symlink_metadata(bridge_dir).is_err() {
         return (snapshots, warnings);
@@ -161,35 +195,204 @@ pub fn read_browser_snapshots(
         return (snapshots, warnings);
     }
 
+    let ctx = SnapshotReadContext {
+        bridge_dir,
+        now_epoch_secs,
+        stale_threshold_secs,
+        expected_uid: current_effective_uid(),
+    };
+    let by_browser = collect_snapshots_and_reap_orphan_sockets(bridge_dir);
     for browser in ChromiumBrowserKind::all() {
-        let path = snapshot_path_for_browser(bridge_dir, browser);
-        match read_verified_snapshot_file(&path, browser, expected_uid) {
-            Ok(Some(payload)) => {
-                let has_socket = is_regular_socket(&socket_path_for_browser(bridge_dir, browser));
-                snapshots.push(build_browser_snapshot(
-                    payload,
-                    now_epoch_secs,
-                    stale_threshold_secs,
-                    has_socket,
-                ));
-            }
-            Ok(None) => {}
-            Err(reason) => warnings.push(reason),
+        let Some(entries) = by_browser.get(&browser) else {
+            continue;
+        };
+        if let Some(merged) = evaluate_browser_instances(&ctx, browser, entries, &mut warnings) {
+            snapshots.push(merged);
         }
     }
     (snapshots, warnings)
 }
 
-/// 判断给定路径是否为存在且非符号链接的 Unix 域套接字文件。
-pub(crate) fn is_regular_socket(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .map(|meta| !meta.file_type().is_symlink() && meta.file_type().is_socket())
-        .unwrap_or(false)
+/// 扫描桥接目录内的全部快照文件，并顺带清理无对应快照的残留死套接字。
+fn collect_snapshots_and_reap_orphan_sockets(
+    bridge_dir: &Path,
+) -> HashMap<ChromiumBrowserKind, Vec<(Option<String>, PathBuf)>> {
+    let mut by_browser: HashMap<ChromiumBrowserKind, Vec<(Option<String>, PathBuf)>> =
+        HashMap::new();
+    let mut snapshot_keys: HashSet<(ChromiumBrowserKind, Option<String>)> = HashSet::new();
+    let mut discovered_sockets: Vec<(ChromiumBrowserKind, Option<String>, PathBuf)> = Vec::new();
+    let Ok(entries) = fs::read_dir(bridge_dir) else {
+        return by_browser;
+    };
+
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if let Some((browser, instance_id)) =
+            parse_instance_filename(name_str, "snapshot_", ".json")
+        {
+            snapshot_keys.insert((browser, instance_id.clone()));
+            by_browser
+                .entry(browser)
+                .or_default()
+                .push((instance_id, entry.path()));
+        } else if let Some((browser, instance_id)) =
+            parse_instance_filename(name_str, "bc_", ".sock")
+        {
+            discovered_sockets.push((browser, instance_id, entry.path()));
+        }
+    }
+
+    for (browser, instance_id, sock_path) in discovered_sockets {
+        if !snapshot_keys.contains(&(browser, instance_id))
+            && probe_unix_socket_liveness(&sock_path) == SocketLiveness::Dead
+        {
+            reap_regular_socket_file(&sock_path);
+        }
+    }
+    for list in by_browser.values_mut() {
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    by_browser
 }
 
-/// 获取当前进程的有效 Unix 用户标识（geteuid）。
-pub(crate) fn current_effective_uid() -> u32 {
-    unsafe { libc::geteuid() }
+/// 评估单个浏览器的全部配置文件实例快照，回收死实例并聚合在线实例或返回最新离线快照。
+fn evaluate_browser_instances(
+    ctx: &SnapshotReadContext<'_>,
+    browser: ChromiumBrowserKind,
+    entries: &[(Option<String>, PathBuf)],
+    warnings: &mut Vec<String>,
+) -> Option<BrowserCareBrowserSnapshot> {
+    let mut live_payloads = Vec::new();
+    let mut offline_instances = Vec::new();
+
+    for (instance_id, snap_path) in entries {
+        let sock_path = socket_path_for_instance(ctx.bridge_dir, browser, instance_id.as_deref());
+        let liveness = probe_unix_socket_liveness(&sock_path);
+        if liveness == SocketLiveness::Dead {
+            reap_regular_socket_file(&sock_path);
+            if instance_id.is_some() {
+                reap_regular_snapshot_file(snap_path);
+                continue;
+            }
+        }
+        let payload = match read_verified_snapshot_file(snap_path, browser, ctx.expected_uid) {
+            Ok(Some(payload)) => payload,
+            Ok(None) => continue,
+            Err(reason) => {
+                warnings.push(reason);
+                continue;
+            }
+        };
+        let is_fresh = is_payload_fresh(&payload, ctx.now_epoch_secs, ctx.stale_threshold_secs);
+        if liveness == SocketLiveness::Live && is_fresh {
+            live_payloads.push(payload);
+        } else {
+            offline_instances.push(OfflineInstanceSnapshot {
+                instance_id: instance_id.clone(),
+                snapshot_path: snap_path.clone(),
+                socket_live: liveness == SocketLiveness::Live,
+                socket_dead: liveness == SocketLiveness::Dead,
+                is_fresh,
+                payload,
+            });
+        }
+    }
+
+    if !live_payloads.is_empty() {
+        reap_stale_offline_instances(&offline_instances, true);
+        return Some(merge_live_browser_snapshots(browser, live_payloads));
+    }
+    reap_stale_offline_instances(&offline_instances, false);
+    select_latest_offline_snapshot(offline_instances)
+}
+
+/// 根据是否存在同浏览器活跃实例，安全清理过期或已死亡的离线快照文件。
+fn reap_stale_offline_instances(instances: &[OfflineInstanceSnapshot], has_live_sibling: bool) {
+    for item in instances {
+        let should_reap_pid =
+            item.instance_id.is_some() && !item.socket_live && (has_live_sibling || !item.is_fresh);
+        let should_reap_dead_primary =
+            item.instance_id.is_none() && has_live_sibling && item.socket_dead;
+        if should_reap_pid || should_reap_dead_primary {
+            reap_regular_snapshot_file(&item.snapshot_path);
+        }
+    }
+}
+
+/// 从未回收的离线实例中挑选最近更新的一条快照转换为离线领域模型。
+fn select_latest_offline_snapshot(
+    instances: Vec<OfflineInstanceSnapshot>,
+) -> Option<BrowserCareBrowserSnapshot> {
+    let best = instances
+        .into_iter()
+        .filter(|item| item.instance_id.is_none() || item.socket_live || item.is_fresh)
+        .max_by_key(|item| item.payload.updated_epoch_secs)?;
+    Some(build_browser_snapshot(best.payload, false))
+}
+
+/// 将同浏览器多个在线配置文件实例的遥测计数与域名聚合列表合并为单条总览快照。
+fn merge_live_browser_snapshots(
+    browser: ChromiumBrowserKind,
+    payloads: Vec<NativeTelemetryPayload>,
+) -> BrowserCareBrowserSnapshot {
+    let mut merged = BrowserCareBrowserSnapshot {
+        browser,
+        display_name: browser.display_name().to_string(),
+        connected: true,
+        updated_epoch_secs: 0,
+        total_tabs: 0,
+        duplicate_tabs: 0,
+        inactive_tabs: 0,
+        discarded_tabs: 0,
+        pinned_tabs: 0,
+        audible_tabs: 0,
+        domains: Vec::new(),
+    };
+    let mut domains_by_name: HashMap<String, BrowserCareDomainSummary> = HashMap::new();
+    for payload in payloads {
+        merged.updated_epoch_secs = merged.updated_epoch_secs.max(payload.updated_epoch_secs);
+        merged.total_tabs = merged.total_tabs.saturating_add(payload.total_tabs);
+        merged.duplicate_tabs = merged.duplicate_tabs.saturating_add(payload.duplicate_tabs);
+        merged.inactive_tabs = merged.inactive_tabs.saturating_add(payload.inactive_tabs);
+        merged.discarded_tabs = merged.discarded_tabs.saturating_add(payload.discarded_tabs);
+        merged.pinned_tabs = merged.pinned_tabs.saturating_add(payload.pinned_tabs);
+        merged.audible_tabs = merged.audible_tabs.saturating_add(payload.audible_tabs);
+        accumulate_domain_entries(&mut domains_by_name, payload.domains);
+    }
+    let mut domains: Vec<BrowserCareDomainSummary> = domains_by_name.into_values().collect();
+    domains.sort_by(|a, b| {
+        b.tab_count
+            .cmp(&a.tab_count)
+            .then_with(|| a.domain.cmp(&b.domain))
+    });
+    domains.truncate(MAX_NATIVE_DOMAINS_PER_SNAPSHOT);
+    merged.domains = domains;
+    merged
+}
+
+/// 按域名合并多配置文件的标签计数、重复计数、闲置计数与可关闭计数。
+fn accumulate_domain_entries(
+    target: &mut HashMap<String, BrowserCareDomainSummary>,
+    entries: Vec<NativeTelemetryDomain>,
+) {
+    for item in entries {
+        let slot = target
+            .entry(item.domain.clone())
+            .or_insert_with(|| BrowserCareDomainSummary {
+                domain: item.domain,
+                tab_count: 0,
+                duplicate_count: 0,
+                inactive_count: 0,
+                closable_count: 0,
+            });
+        slot.tab_count = slot.tab_count.saturating_add(item.tab_count);
+        slot.duplicate_count = slot.duplicate_count.saturating_add(item.duplicate_count);
+        slot.inactive_count = slot.inactive_count.saturating_add(item.inactive_count);
+        slot.closable_count = slot.closable_count.saturating_add(item.closable_count);
+    }
 }
 
 /// 校验已存在的桥接目录为非符号链接目录、属主匹配且严格具备 0700 权限。
@@ -276,18 +479,21 @@ fn read_verified_snapshot_file(
     Ok(Some(payload))
 }
 
-/// 将单条协议遥测快照结合超时阈值与本地套接字存活状态转换为领域快照模型。
-fn build_browser_snapshot(
-    payload: NativeTelemetryPayload,
+/// 判断遥测快照时间戳是否位于当前时刻允许的新鲜度窗口之内。
+fn is_payload_fresh(
+    payload: &NativeTelemetryPayload,
     now_epoch_secs: i64,
     stale_threshold_secs: u64,
-    has_live_socket: bool,
-) -> BrowserCareBrowserSnapshot {
+) -> bool {
     let age = now_epoch_secs.saturating_sub(payload.updated_epoch_secs);
-    let connected = has_live_socket
-        && payload.updated_epoch_secs > 0
-        && age >= 0
-        && (age as u64) <= stale_threshold_secs;
+    payload.updated_epoch_secs > 0 && age >= 0 && (age as u64) <= stale_threshold_secs
+}
+
+/// 将单条协议遥测快照结合在线标记转换为领域快照模型。
+fn build_browser_snapshot(
+    payload: NativeTelemetryPayload,
+    connected: bool,
+) -> BrowserCareBrowserSnapshot {
     BrowserCareBrowserSnapshot {
         browser: payload.browser,
         display_name: payload.browser.display_name().to_string(),

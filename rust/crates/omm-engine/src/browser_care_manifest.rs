@@ -180,10 +180,23 @@ pub fn resolve_host_executable_from(
 
 /// 只读检查全部四款 Chromium 浏览器的 Native Messaging Host 清单注册现状。
 pub fn inspect_host_installations_in(app_support_root: &Path) -> Vec<BrowserCareHostInstallEntry> {
-    ChromiumBrowserKind::all()
-        .into_iter()
-        .map(|browser| inspect_single_browser_manifest(app_support_root, browser))
-        .collect()
+    inspect_host_installations_with_warnings_in(app_support_root).0
+}
+
+/// 只读检查全部四款 Chromium 浏览器的宿主清单注册现状并返回失效宿主二进制诊断告警。
+pub(crate) fn inspect_host_installations_with_warnings_in(
+    app_support_root: &Path,
+) -> (Vec<BrowserCareHostInstallEntry>, Vec<String>) {
+    let mut entries = Vec::with_capacity(4);
+    let mut warnings = Vec::new();
+    for browser in ChromiumBrowserKind::all() {
+        let (entry, warning) = inspect_single_browser_manifest(app_support_root, browser);
+        entries.push(entry);
+        if let Some(msg) = warning {
+            warnings.push(msg);
+        }
+    }
+    (entries, warnings)
 }
 
 /// 为请求指定的 Chromium 浏览器集合原子写入严格白名单绑定的 Native Messaging Host 清单。
@@ -462,11 +475,11 @@ fn write_manifest_atomic(
     Ok(())
 }
 
-/// 通过 O_NOFOLLOW 句柄无 TOCTOU 读取单个浏览器的宿主清单并要求全部来源均通过严格扩展 ID 校验。
+/// 通过 O_NOFOLLOW 句柄无 TOCTOU 读取单个浏览器的宿主清单并核验来源白名单与宿主二进制可执行性。
 fn inspect_single_browser_manifest(
     app_support_root: &Path,
     browser: ChromiumBrowserKind,
-) -> BrowserCareHostInstallEntry {
+) -> (BrowserCareHostInstallEntry, Option<String>) {
     let manifest_path = manifest_path_for_browser(app_support_root, browser);
     let mut entry = BrowserCareHostInstallEntry {
         browser,
@@ -478,39 +491,39 @@ fn inspect_single_browser_manifest(
     };
 
     if ensure_no_symlink_components(&manifest_path).is_err() {
-        return entry;
+        return (entry, None);
     }
     let Ok(file) = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&manifest_path)
     else {
-        return entry;
+        return (entry, None);
     };
     let Ok(meta) = file.metadata() else {
-        return entry;
+        return (entry, None);
     };
     if !meta.file_type().is_file() || meta.len() > MAX_MANIFEST_FILE_BYTES {
-        return entry;
+        return (entry, None);
     }
     let mut raw = String::new();
     let Ok(read_len) = file
         .take(MAX_MANIFEST_FILE_BYTES + 1)
         .read_to_string(&mut raw)
     else {
-        return entry;
+        return (entry, None);
     };
     if read_len as u64 > MAX_MANIFEST_FILE_BYTES {
-        return entry;
+        return (entry, None);
     }
     let Ok(parsed) = serde_json::from_str::<NativeMessagingHostManifest>(&raw) else {
-        return entry;
+        return (entry, None);
     };
     if parsed.name != BROWSER_CARE_HOST_NAME
         || parsed.transport_type != "stdio"
         || parsed.allowed_origins.is_empty()
     {
-        return entry;
+        return (entry, None);
     }
 
     let mut extension_ids = Vec::with_capacity(parsed.allowed_origins.len());
@@ -519,16 +532,67 @@ fn inspect_single_browser_manifest(
             .strip_prefix("chrome-extension://")
             .and_then(|rest| rest.strip_suffix('/'))
         else {
-            return entry;
+            return (entry, None);
         };
         let Ok(valid_id) = validate_chromium_extension_id(id_part) else {
-            return entry;
+            return (entry, None);
         };
         extension_ids.push(valid_id);
     }
 
-    entry.installed = true;
-    entry.executable_path = Some(parsed.path);
+    let trimmed_path = parsed.path.trim();
+    if !trimmed_path.is_empty() {
+        entry.executable_path = Some(parsed.path.clone());
+    }
     entry.allowed_extension_ids = extension_ids;
-    entry
+    if let Err(warning) = verify_manifest_host_executable(browser, &parsed.path) {
+        return (entry, Some(warning));
+    }
+
+    entry.installed = true;
+    (entry, None)
+}
+
+/// 校验宿主清单声明的可执行文件存在、解析为常规文件且具备 Unix 可执行权限位。
+fn verify_manifest_host_executable(
+    browser: ChromiumBrowserKind,
+    raw_path: &str,
+) -> Result<(), String> {
+    let trimmed = raw_path.trim();
+    let exec_path = Path::new(trimmed);
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || !exec_path.is_absolute()
+        || exec_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "Native Messaging host manifest for {} specifies an invalid executable path '{}'",
+            browser.display_name(),
+            raw_path
+        ));
+    }
+    let exec_meta = fs::metadata(exec_path).map_err(|err| {
+        format!(
+            "Native Messaging host binary for {} is missing or inaccessible at '{}': {err}",
+            browser.display_name(),
+            trimmed
+        )
+    })?;
+    if !exec_meta.file_type().is_file() {
+        return Err(format!(
+            "Native Messaging host path for {} is not a regular file: '{}'",
+            browser.display_name(),
+            trimmed
+        ));
+    }
+    if exec_meta.permissions().mode() & 0o111 == 0 {
+        return Err(format!(
+            "Native Messaging host binary for {} is not executable: '{}'",
+            browser.display_name(),
+            trimmed
+        ));
+    }
+    Ok(())
 }

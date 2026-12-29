@@ -27,6 +27,19 @@ function showFeedback(text) {
 }
 
 /**
+ * Update only the Desktop Bridge status pill cleanly without re-rendering the entire domain list.
+ */
+function renderBridgeStatus(nativeConnected, nativeLastError) {
+  const online = Boolean(nativeConnected);
+  bridgeStatusBtn.classList.toggle("online", online);
+  bridgeStatusBtn.classList.toggle("offline", !online);
+  bridgeStatusBtn.textContent = online ? "Desktop Connected" : "Desktop Offline";
+  bridgeStatusBtn.title = online
+    ? "Connected to OhMyMac Native Messaging Host"
+    : nativeLastError || "Click to reconnect to OhMyMac Native Messaging Host";
+}
+
+/**
  * Render the popup metrics, bridge badge, and domain list safely via DOM APIs.
  */
 function renderState(state) {
@@ -39,12 +52,7 @@ function renderState(state) {
     btn.classList.toggle("active", minutes === currentIdleMinutes);
   }
 
-  bridgeStatusBtn.classList.toggle("online", Boolean(state.nativeConnected));
-  bridgeStatusBtn.classList.toggle("offline", !state.nativeConnected);
-  bridgeStatusBtn.textContent = state.nativeConnected ? "Desktop Connected" : "Desktop Offline";
-  bridgeStatusBtn.title = state.nativeConnected
-    ? "Connected to OhMyMac Native Messaging Host"
-    : state.nativeLastError || "Click to reconnect to OhMyMac Native Messaging Host";
+  renderBridgeStatus(state.nativeConnected, state.nativeLastError);
 
   const summary = state.analysis.summary;
   metricTotal.textContent = String(summary.totalTabs ?? 0);
@@ -163,12 +171,36 @@ sleepInactiveBtn.addEventListener("click", () => {
 });
 
 bridgeStatusBtn.addEventListener("click", () => {
-  void chrome.runtime.sendMessage({ type: "reconnect_native" }).then(() => {
-    showFeedback("Reconnecting to OhMyMac Desktop Bridge…");
-    setTimeout(() => {
-      void refreshState();
-    }, 350);
+  showFeedback("Reconnecting to OhMyMac Desktop Bridge…");
+  void chrome.runtime.sendMessage({ type: "reconnect_native" }).then((response) => {
+    if (response && typeof response === "object") {
+      if (lastState) {
+        lastState = {
+          ...lastState,
+          nativeConnected: Boolean(response.nativeConnected),
+          nativeLastError: response.nativeLastError ?? null,
+        };
+      }
+      renderBridgeStatus(response.nativeConnected, response.nativeLastError ?? null);
+    }
+    void refreshState();
   });
+});
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (!message || typeof message !== "object") return;
+  if (message.type === "native_status_changed") {
+    const connected = Boolean(message.nativeConnected);
+    const lastError = message.nativeLastError ?? null;
+    if (lastState) {
+      lastState = {
+        ...lastState,
+        nativeConnected: connected,
+        nativeLastError: lastError,
+      };
+    }
+    renderBridgeStatus(connected, lastError);
+  }
 });
 
 for (const btn of idleButtons) {

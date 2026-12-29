@@ -12,6 +12,8 @@ import {
 } from "../src/tab_analyzer.js";
 import {
   MAX_NATIVE_PAYLOAD_BYTES,
+  MAX_TELEMETRY_DOMAINS,
+  MAX_TELEMETRY_TABS,
   NATIVE_HOST_NAME,
   buildActionResultMessage,
   buildTelemetryMessage,
@@ -20,6 +22,7 @@ import {
   validateIncomingAction,
   validateSafeDomain,
 } from "../src/protocol.js";
+import { INITIAL_HANDSHAKE_TIMEOUT_MS, setupBackgroundWorker } from "../src/background.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_ROOT = path.resolve(__dirname, "..");
@@ -408,4 +411,247 @@ test("analyzeTabs skips negative/non-integer tab IDs, respects autoDiscardable=f
     analysis.domains.map((d) => d.domain),
     ["keep-awake.example.com", "ok.example.com"]
   );
+});
+
+test("buildTelemetryMessage clamps 2500-tab browser snapshots to MAX_TELEMETRY_TABS (2000) while preserving Rust invariants", () => {
+  assert.equal(MAX_TELEMETRY_TABS, 2000);
+  const now = 1_766_550_000_000;
+  const twoHoursAgo = now - 120 * 60_000;
+
+  const tabs = [];
+  for (let i = 1; i <= 2500; i += 1) {
+    const isHeavy = i <= 2100;
+    tabs.push({
+      id: i,
+      url: isHeavy
+        ? "https://heavy.example.com/shared-page?tab=" + i
+        : `https://site-${i % 20}.example.org/doc/${i % 5}`,
+      active: i === 1,
+      pinned: i <= 5,
+      audible: i === 2,
+      discarded: i > 2200,
+      lastAccessed: twoHoursAgo,
+    });
+  }
+
+  const analysis = analyzeTabs(tabs, { nowMs: now, minIdleMinutes: 30 });
+  assert.equal(analysis.summary.totalTabs, 2500);
+  assert.ok(analysis.duplicateTabIds.length > 2000);
+
+  const telemetry = buildTelemetryMessage("chrome", analysis, 1_766_550_000);
+  assert.equal(telemetry.total_tabs, MAX_TELEMETRY_TABS);
+  for (const counter of [
+    telemetry.active_tabs,
+    telemetry.pinned_tabs,
+    telemetry.audible_tabs,
+    telemetry.discarded_tabs,
+    telemetry.duplicate_tabs,
+    telemetry.inactive_tabs,
+  ]) {
+    assert.ok(counter >= 0 && counter <= telemetry.total_tabs, `counter ${counter} out of bounds`);
+    assert.ok(counter <= MAX_TELEMETRY_TABS);
+  }
+
+  assert.ok(telemetry.domains.length > 0 && telemetry.domains.length <= MAX_TELEMETRY_DOMAINS);
+  for (const domain of telemetry.domains) {
+    assert.ok(domain.tab_count >= 0 && domain.tab_count <= telemetry.total_tabs);
+    assert.ok(domain.duplicate_count >= 0 && domain.duplicate_count <= domain.tab_count);
+    assert.ok(domain.inactive_count >= 0 && domain.inactive_count <= domain.tab_count);
+    assert.ok(domain.closable_count >= 0 && domain.closable_count <= domain.tab_count);
+  }
+  assert.equal(telemetry.domains[0].domain, "heavy.example.com");
+  assert.equal(telemetry.domains[0].tab_count, MAX_TELEMETRY_TABS);
+  assert.ok(utf8ByteLength(JSON.stringify(telemetry)) <= MAX_NATIVE_PAYLOAD_BYTES);
+});
+
+/**
+ * Create a lightweight mock `chrome` runtime/storage/tabs/alarms environment for background worker tests.
+ */
+function createMockChromeEnv({
+  initDelayMs = 10,
+  pongDelayMs = 25,
+  disconnectDelayMs = null,
+  disconnectError = "Specified native messaging host not found.",
+} = {}) {
+  const listeners = {
+    onInstalled: [],
+    onStartup: [],
+    onMessage: [],
+    onAlarm: [],
+    onActivated: [],
+    onCreated: [],
+    onUpdated: [],
+    onRemoved: [],
+  };
+  const broadcastMessages = [];
+  let activePort = null;
+
+  const chromeApi = {
+    runtime: {
+      lastError: null,
+      onInstalled: { addListener: (fn) => listeners.onInstalled.push(fn) },
+      onStartup: { addListener: (fn) => listeners.onStartup.push(fn) },
+      onMessage: { addListener: (fn) => listeners.onMessage.push(fn) },
+      sendMessage: (msg) => {
+        broadcastMessages.push(msg);
+        return Promise.reject(new Error("Receiving end does not exist"));
+      },
+      connectNative: () => {
+        const msgListeners = [];
+        const disconnectListeners = [];
+        const port = {
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+          onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
+          postMessage: (msg) => {
+            if (msg?.type === "ping") {
+              if (disconnectDelayMs !== null) {
+                setTimeout(() => {
+                  chromeApi.runtime.lastError = { message: disconnectError };
+                  for (const fn of disconnectListeners) fn();
+                  chromeApi.runtime.lastError = null;
+                }, disconnectDelayMs);
+              } else if (pongDelayMs !== null) {
+                setTimeout(() => {
+                  for (const fn of msgListeners) {
+                    fn({ type: "pong", request_id: msg.request_id, host_version: "0.1.0" });
+                  }
+                }, pongDelayMs);
+              }
+            }
+          },
+          disconnect: () => {
+            for (const fn of disconnectListeners) fn();
+          },
+          emitDisconnect: (errorText) => {
+            chromeApi.runtime.lastError = { message: errorText };
+            for (const fn of disconnectListeners) fn();
+            chromeApi.runtime.lastError = null;
+          },
+        };
+        activePort = port;
+        return port;
+      },
+    },
+    storage: {
+      session: {
+        get: () => new Promise((resolve) => setTimeout(() => resolve({}), initDelayMs)),
+        set: () => Promise.resolve(),
+      },
+      local: {
+        get: () => Promise.resolve({}),
+        set: () => Promise.resolve(),
+      },
+    },
+    alarms: {
+      create: () => Promise.resolve(),
+      onAlarm: { addListener: (fn) => listeners.onAlarm.push(fn) },
+    },
+    tabs: {
+      query: () => Promise.resolve([]),
+      remove: () => Promise.resolve(),
+      discard: () => Promise.resolve(null),
+      onActivated: { addListener: (fn) => listeners.onActivated.push(fn) },
+      onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
+      onUpdated: { addListener: (fn) => listeners.onUpdated.push(fn) },
+      onRemoved: { addListener: (fn) => listeners.onRemoved.push(fn) },
+    },
+  };
+
+  function sendRuntimeMessage(message) {
+    return new Promise((resolve, reject) => {
+      for (const fn of listeners.onMessage) {
+        const keepOpen = fn(message, {}, resolve);
+        if (keepOpen) return;
+      }
+      reject(new Error("No listener handled message"));
+    });
+  }
+
+  return {
+    chromeApi,
+    broadcastMessages,
+    sendRuntimeMessage,
+    getActivePort: () => activePort,
+  };
+}
+
+test("MV3 cold-start get_state awaits initial handshake pong before responding", async () => {
+  assert.ok(INITIAL_HANDSHAKE_TIMEOUT_MS >= 600 && INITIAL_HANDSHAKE_TIMEOUT_MS <= 800);
+  const env = createMockChromeEnv({ initDelayMs: 15, pongDelayMs: 25 });
+  const worker = setupBackgroundWorker(env.chromeApi, {
+    handshakeTimeoutMs: 700,
+    navigator: { userAgent: "Mozilla/5.0 Chrome/131.0" },
+  });
+  try {
+    const response = await env.sendRuntimeMessage({ type: "get_state" });
+    assert.equal(response.nativeConnected, true);
+    assert.equal(response.nativeLastError, null);
+    assert.equal(response.browser, "chrome");
+  } finally {
+    worker.destroy();
+  }
+});
+
+test("MV3 cold-start get_state bounds wait on slow pong and broadcasts native_status_changed when pong completes", async () => {
+  const env = createMockChromeEnv({ initDelayMs: 5, pongDelayMs: 120 });
+  const worker = setupBackgroundWorker(env.chromeApi, {
+    handshakeTimeoutMs: 45,
+    navigator: { userAgent: "Mozilla/5.0 Chrome/131.0" },
+  });
+  try {
+    const start = Date.now();
+    const initial = await env.sendRuntimeMessage({ type: "get_state" });
+    const elapsed = Date.now() - start;
+    assert.equal(initial.nativeConnected, false);
+    assert.ok(elapsed < 110, `expected bounded handshake wait, took ${elapsed}ms`);
+
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    assert.equal(worker.getReconnectSnapshot().connected, true);
+    assert.ok(
+      env.broadcastMessages.some(
+        (msg) => msg.type === "native_status_changed" && msg.nativeConnected === true
+      ),
+      "expected native_status_changed push when pong completed"
+    );
+
+    env.getActivePort().emitDisconnect("Host exited");
+    assert.ok(
+      env.broadcastMessages.some(
+        (msg) => msg.type === "native_status_changed" && msg.nativeConnected === false
+      ),
+      "expected native_status_changed push on disconnect"
+    );
+  } finally {
+    worker.destroy();
+  }
+});
+
+test("MV3 cold-start get_state settles immediately on host disconnect without stalling full timeout", async () => {
+  const env = createMockChromeEnv({
+    initDelayMs: 5,
+    pongDelayMs: null,
+    disconnectDelayMs: 10,
+    disconnectError: "Specified native messaging host not found.",
+  });
+  const worker = setupBackgroundWorker(env.chromeApi, {
+    handshakeTimeoutMs: 700,
+    initialReconnectDelayMs: 60_000,
+    navigator: { userAgent: "Mozilla/5.0 Chrome/131.0" },
+  });
+  try {
+    const start = Date.now();
+    const response = await env.sendRuntimeMessage({ type: "get_state" });
+    const elapsed = Date.now() - start;
+    assert.equal(response.nativeConnected, false);
+    assert.equal(response.nativeLastError, "Specified native messaging host not found.");
+    assert.ok(elapsed < 300, `expected early settle on disconnect, took ${elapsed}ms`);
+  } finally {
+    worker.destroy();
+  }
+});
+
+test("popup.js subscribes to native_status_changed pushes from background worker", () => {
+  const popupSource = fs.readFileSync(path.join(EXTENSION_ROOT, "popup/popup.js"), "utf8");
+  assert.ok(popupSource.includes("chrome.runtime.onMessage.addListener"));
+  assert.ok(popupSource.includes("native_status_changed"));
 });
