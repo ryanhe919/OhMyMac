@@ -3,6 +3,13 @@
 import Foundation
 import OhMyMacCore
 
+/// 封装单次废纸篓迁移完成后用于跨模块广播与本地缓存失效的真实生效摘要。
+private struct TrashSyncSummary {
+  let removedBinaries: Bool
+  let removedNormalizedPaths: Set<String>
+  let removedLaunchPaths: Set<String>
+}
+
 extension SoftwareStore {
   private static let resettableCategories: Set<ArtifactCategory> = [  // 重置应用允许清理分类
     .preferences,
@@ -14,13 +21,18 @@ extension SoftwareStore {
     .shipItUpdater,
   ]
 
+  /// 判断指定应用是否满足一键数据重置条件（单一真源委托给 SoftwareItem.canResetAppData）。
+  public static func canResetApp(_ item: SoftwareItem) -> Bool {
+    item.canResetAppData
+  }
+
   /// 发起显式一键应用重置流程：严禁移除应用本体，仅将偏好、缓存与用户数据提交废纸篓确认。
   public func requestResetApp(_ item: SoftwareItem) async {
     guard !isUpgrading, !isMovingToTrash else {
       lastError = L10n.tr("store.error.upgradeRunningBeforeTrash")
       return
     }
-    guard !item.isProtected, item.source != .system, item.source != .homebrewFormula else {
+    guard item.canResetAppData else {
       lastError = L10n.tr("store.error.resetProtectedApp", item.name)
       return
     }
@@ -52,7 +64,7 @@ extension SoftwareStore {
     for item: SoftwareItem,
     from artifacts: [AssociatedArtifact]
   ) -> [AssociatedArtifact] {
-    guard !item.isProtected, item.source != .system, item.source != .homebrewFormula else {
+    guard item.canResetAppData else {
       return []
     }
     return artifacts.filter { artifact in
@@ -157,6 +169,7 @@ extension SoftwareStore {
       ? L10n.tr("store.status.skippedBrewCacheNote", subtitle)
       : subtitle
     let running = relatedApps.filter { isRunning($0) }
+    let orphanLookup = orphanAILookupMap(for: filteredArtifacts)
     pendingTrashRequest = TrashConfirmationRequest(
       title: title,
       subtitle: effectiveSubtitle,
@@ -164,7 +177,8 @@ extension SoftwareStore {
       isDestructiveReset: isDestructiveReset,
       artifacts: filteredArtifacts,
       relatedApps: relatedApps,
-      runningApps: running
+      runningApps: running,
+      aiLookupKeyByArtifactID: orphanLookup
     )
   }
 
@@ -247,12 +261,42 @@ extension SoftwareStore {
     self.batchSelectedAppIDs.removeAll()
     self.isBatchSelectionMode = false
 
-    let removedBinaries = allowedArtifacts.contains { $0.category == .appBinary }
+    let syncSummary = await reconcileAndPublishTrashSync(
+      report: report,
+      allowedArtifacts: allowedArtifacts,
+      relatedApps: effectiveRelatedApps,
+      isAppReset: effectiveIsAppReset,
+      wasUninstallRequest: activeRequest?.isDestructiveUninstall == true
+    )
+    await refreshAfterTrash(syncSummary: syncSummary, relatedApps: effectiveRelatedApps)
+  }
+
+  /// 严格依据实际移入废纸篓或已不存在的路径记录活动、执行引擎对账并广播跨模块变更事件。
+  private func reconcileAndPublishTrashSync(
+    report: TrashExecutionReport,
+    allowedArtifacts: [AssociatedArtifact],
+    relatedApps: [SoftwareItem],
+    isAppReset: Bool,
+    wasUninstallRequest: Bool
+  ) async -> TrashSyncSummary {
+    let allRemovedPaths = report.movedPaths + report.alreadyGonePaths
+    let normalizedRemoved = WorkspacePathMatcher.normalizeSet(allRemovedPaths)
+    let actuallyRemovedArtifacts = allowedArtifacts.filter {
+      WorkspacePathMatcher.matches($0.path, against: normalizedRemoved)
+    }
+    let removedBinaries = actuallyRemovedArtifacts.contains { $0.category == .appBinary }
+    let removedLaunchPaths = WorkspacePathMatcher.normalizeSet(
+      actuallyRemovedArtifacts
+        .filter { $0.category == .launchAgent || $0.category == .privilegedHelper }
+        .map(\.path)
+    )
     let actionKind: TrashActionKind =
       removedBinaries
       ? .appUninstall
-      : (effectiveIsAppReset ? .appReset : .spaceCleanup)
-    let allRemovedPaths = rawReport.movedPaths + rawReport.alreadyGonePaths
+      : (isAppReset ? .appReset : (wasUninstallRequest ? .appUninstall : .spaceCleanup))
+
+    recordTrashActivity(report: report, actionKind: actionKind)
+
     if !allRemovedPaths.isEmpty {
       let coreEngine = engine
       await Task.detached(priority: .utility) {
@@ -262,31 +306,63 @@ extension SoftwareStore {
           trashEmptied: false
         )
       }.value
-      let normalizedRemoved = WorkspacePathMatcher.normalizeSet(allRemovedPaths)
-      mutationBus.publish(
-        .filesRemoved(
-          source: .software,
-          itemIDs: [],
-          paths: normalizedRemoved,
-          movedToTrash: rawReport.movedCount > 0
-        )
-      )
-      if removedBinaries {
-        let uninstalledIDs = Set(effectiveRelatedApps.compactMap(\.bundleID))
+      if !normalizedRemoved.isEmpty {
         mutationBus.publish(
-          .softwareChanged(
-            uninstalledBundleIDs: uninstalledIDs,
-            removedPaths: normalizedRemoved,
-            resolvedUpdateCount: 0
+          .filesRemoved(
+            source: .software,
+            itemIDs: [],
+            paths: normalizedRemoved,
+            movedToTrash: report.movedCount > 0
           )
         )
+        if !removedLaunchPaths.isEmpty {
+          mutationBus.publish(
+            .launchItemsChanged(source: .software, plistPaths: removedLaunchPaths)
+          )
+        }
+        if removedBinaries {
+          let uninstalledIDs = collectUninstalledBundleIDs(
+            from: relatedApps,
+            matching: normalizedRemoved
+          )
+          mutationBus.publish(
+            .softwareChanged(
+              uninstalledBundleIDs: uninstalledIDs,
+              removedPaths: normalizedRemoved,
+              resolvedUpdateCount: 0
+            )
+          )
+        }
       }
     }
-    recordTrashActivity(report: report, actionKind: actionKind)
+
     if report.movedCount > 0 || !report.failures.isEmpty {
       mutationBus.publish(.activityRecorded(source: .software))
     }
-    await refreshAfterTrash(removedBinaries: removedBinaries, relatedApps: effectiveRelatedApps)
+
+    return TrashSyncSummary(
+      removedBinaries: removedBinaries,
+      removedNormalizedPaths: normalizedRemoved,
+      removedLaunchPaths: removedLaunchPaths
+    )
+  }
+
+  /// 仅提取安装路径或解析路径确实已从磁盘移除的应用包标识符集合。
+  private func collectUninstalledBundleIDs(
+    from relatedApps: [SoftwareItem],
+    matching normalizedRemoved: Set<String>
+  ) -> Set<String> {
+    Set(
+      relatedApps
+        .filter { app in
+          WorkspacePathMatcher.matches(app.installPath, against: normalizedRemoved)
+            || (app.resolvedPath.map {
+              WorkspacePathMatcher.matches($0, against: normalizedRemoved)
+            } ?? false)
+        }
+        .compactMap(\.bundleID)
+        .filter { !$0.isEmpty }
+    )
   }
 
   /// 将本次软件卸载、重置或空间清理结果写入持久化活动历史；全项已不存在时不写入空流水。
@@ -330,63 +406,6 @@ extension SoftwareStore {
   /// 清除当前展示的废纸篓执行回执横幅。
   public func dismissTrashReceipt() {
     lastTrashReceipt = nil
-  }
-
-  /// 计算全局空间报告中默认可安全勾选的清理文件标识集合。
-  public static func defaultSafeSpaceSelection(
-    from report: GlobalSpaceReport,
-    includeSystem: Bool
-  ) -> Set<String> {
-    var ids = Set<String>()
-    for summary in report.appCacheSummaries {
-      if !includeSystem && summary.isProtected { continue }
-      for art in summary.artifacts where art.safeToClean && art.isSelectableForRemoval {
-        ids.insert(art.id)
-      }
-    }
-    for quick in report.quickCleanItems where quick.safeToClean && quick.isSelectableForRemoval {
-      ids.insert(quick.id)
-    }
-    for group in report.orphanGroups where group.confidence == .exact {
-      for art in group.artifacts where art.safeToClean && art.isSelectableForRemoval {
-        ids.insert(art.id)
-      }
-    }
-    return ids
-  }
-
-  /// 一键勾选当前全局空间报告中所有安全可清理项目。
-  public func selectAllSafeSpaceItems() {
-    guard let report = spaceReport else { return }
-    selectedSpaceArtifactIDs = Self.defaultSafeSpaceSelection(
-      from: report,
-      includeSystem: includeSystemAppCaches
-    )
-  }
-
-  /// 汇总当前全局空间清理页全部可选的去重文件列表。
-  public func allSelectableSpaceArtifacts() -> [AssociatedArtifact] {
-    guard let report = spaceReport else { return [] }
-    var map: [String: AssociatedArtifact] = [:]
-    for summary in report.appCacheSummaries {
-      if !includeSystemAppCaches && summary.isProtected { continue }
-      for art in summary.artifacts { map[art.id] = art }
-    }
-    for q in report.quickCleanItems { map[q.id] = q }
-    for g in report.orphanGroups {
-      for art in g.artifacts { map[art.id] = art }
-    }
-    return Array(map.values)
-  }
-
-  /// 返回当前勾选且未被升级锁定保护的全局空间清理文件列表。
-  public func selectedSpaceArtifacts() -> [AssociatedArtifact] {
-    allSelectableSpaceArtifacts().filter { art in
-      if isHomebrewCacheProtected && art.category == .homebrewCache {
-        return false
-      }
-      return selectedSpaceArtifactIDs.contains(art.id)
-    }
   }
 
   /// 逐一请求退出指定运行中应用并记录未能退出的应用和失败信息。
@@ -501,16 +520,30 @@ extension SoftwareStore {
     }
   }
 
-  /// 在废纸篓操作结束后失效全部关联应用明细缓存并按需刷新当前选中应用与空间报告。
-  private func refreshAfterTrash(removedBinaries: Bool, relatedApps: [SoftwareItem]) async {
-    if removedBinaries {
+  /// 在废纸篓操作结束后失效关联应用明细、扩展、启动项与隐私权限缓存并按需刷新列表与空间报告。
+  private func refreshAfterTrash(syncSummary: TrashSyncSummary, relatedApps: [SoftwareItem]) async {
+    if syncSummary.removedBinaries {
       breakdowns.removeAll()
+      launchItemsByAppID.removeAll()
+      tccResultsByAppID.removeAll()
+      extensionInventoryGeneration &+= 1
+      extensionInventory = nil
       inspectingFilesForAppID = nil
       await refresh(triggerBackgroundEnrichment: true)
+      if mode == .extensions {
+        await loadExtensions(force: true)
+      }
       return
     }
     for app in relatedApps {
       breakdowns.removeValue(forKey: app.id)
+      if !syncSummary.removedLaunchPaths.isEmpty {
+        launchItemsByAppID.removeValue(forKey: app.id)
+      }
+    }
+    if !syncSummary.removedNormalizedPaths.isEmpty {
+      pruneExtensionInventory(matching: syncSummary.removedNormalizedPaths)
+      pruneLaunchItems(matching: syncSummary.removedNormalizedPaths)
     }
     if let focused = inspectingFilesItem ?? selectedItem {
       await loadBreakdown(for: focused, force: true)

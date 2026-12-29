@@ -4,6 +4,14 @@ import Foundation
 import OhMyMacCore
 import Synchronization
 
+/// 为全局启动项领域模型提供免提权直接移入废纸篓资格的单一真源判定扩展。
+extension GlobalStartupItem {
+  /// 指示该启动项是否允许在无需管理员提权的前提下直接移入废纸篓。
+  public var canTrashDirectly: Bool {
+    !isAppleSystem && canRemoveToTrash && !requiresAdmin && plistPath != nil
+  }
+}
+
 extension PerformanceStore {
   /// 返回全机已扫描的登录项与后台启动项总数量。
   public var startupTotalCount: Int {
@@ -53,10 +61,11 @@ extension PerformanceStore {
     await refreshStartupItems()
   }
 
-  /// 异步重新扫描全机登录项、后台代理、守护进程与单次实时进程关联状态并清除旧错误提示。
+  /// 异步重新扫描全机登录项、后台代理、守护进程与单次实时进程关联状态并清除旧错误与过期标记。
   public func refreshStartupItems() async {
     guard !isLoadingStartupItems else { return }
     isLoadingStartupItems = true
+    needsStartupRefresh = false
     defer { isLoadingStartupItems = false }
 
     let latest = await engine.scanGlobalStartupItems()
@@ -65,7 +74,7 @@ extension PerformanceStore {
     startupError = nil
   }
 
-  /// 串行切换可直控非 Apple 后台启动项的启用或停用状态，并安全桥接管理员密码授权。
+  /// 串行切换可直控非 Apple 后台启动项的启用或停用状态，优先路由特权 XPC 助手并安全回退密码授权。
   public func toggleStartupItem(_ item: GlobalStartupItem, enabled: Bool) async {
     guard !item.isAppleSystem,
       item.canToggleDirectly,
@@ -93,19 +102,12 @@ extension PerformanceStore {
     }
 
     do {
-      let request = LaunchItemToggleRequest(
-        operationID: opID,
-        label: item.label,
+      let ok = try await executeStartupItemToggle(
+        item: item,
         plistPath: plistPath,
         scope: scope,
-        enabled: enabled
-      )
-      let ok = try await engine.setLaunchItemEnabled(
-        request,
-        onLog: nil,
-        onSudoPrompt: { [weak self] sudoReq in
-          self?.requestSudoPasswordBlocking(sudoReq, label: item.label, enabled: enabled)
-        }
+        enabled: enabled,
+        operationID: opID
       )
       if ok {
         applyLocalStartupToggle(itemID: item.id, enabled: enabled)
@@ -115,11 +117,13 @@ extension PerformanceStore {
             plistPaths: WorkspacePathMatcher.normalizeSet([plistPath])
           )
         )
+        mutationBus.publish(.activityRecorded(source: .performance))
         startupNotice =
           enabled
           ? L10n.tr("perf.startup.notice.toggledOn", item.displayName)
           : L10n.tr("perf.startup.notice.toggledOff", item.displayName)
       } else {
+        mutationBus.publish(.activityRecorded(source: .performance))
         startupError = L10n.tr("perf.startup.error.toggleFailed", item.label)
       }
     } catch {
@@ -138,10 +142,107 @@ extension PerformanceStore {
     }
   }
 
+  /// 按启动项权限级别与特权助手可用性执行启停：系统守护进程优先走 XPC 助手并在不可用时回退 Askpass。
+  private func executeStartupItemToggle(
+    item: GlobalStartupItem,
+    plistPath: String,
+    scope: LaunchItemScope,
+    enabled: Bool,
+    operationID: String
+  ) async throws -> Bool {
+    let request = LaunchItemToggleRequest(
+      operationID: operationID,
+      label: item.label,
+      plistPath: plistPath,
+      scope: scope,
+      enabled: enabled
+    )
+    let sudoHandler: @Sendable (SudoPromptRequest) -> String? = { [weak self] sudoReq in
+      self?.requestSudoPasswordBlocking(sudoReq, label: item.label, enabled: enabled)
+    }
+
+    guard item.requiresAdmin, scope == .globalDaemon, let router = resolveActivePrivilegedRouter()
+    else {
+      return try await engine.setLaunchItemEnabled(
+        request,
+        onLog: nil,
+        onSudoPrompt: sudoHandler
+      )
+    }
+
+    let action: PrivilegedLaunchctlAction = enabled ? .enable : .disable
+    let command = PrivilegedWhitelistedCommand.launchctlDaemon(
+      action: action,
+      label: item.label,
+      plistPath: plistPath
+    )
+    let fallbackErrorBox = Mutex<Error?>(nil)
+    do {
+      let outcome = try await router.execute(command) { _ in
+        do {
+          let ok = try await self.engine.setLaunchItemEnabled(
+            request,
+            onLog: nil,
+            onSudoPrompt: sudoHandler
+          )
+          return PrivilegedHelperCommandOutput(
+            succeeded: ok, exitCode: ok ? 0 : 1, detail: item.label)
+        } catch {
+          fallbackErrorBox.withLock { $0 = error }
+          throw error
+        }
+      }
+      if outcome.routeUsed == .xpcHelper {
+        recordXPCLaunchToggleActivity(
+          label: item.label,
+          enabled: enabled,
+          succeeded: outcome.output.succeeded,
+          detail: outcome.output.detail
+        )
+      }
+      return outcome.output.succeeded
+    } catch {
+      if let originalFallbackError = fallbackErrorBox.withLock({ $0 }) {
+        throw originalFallbackError
+      }
+      if case PrivilegedRouterError.helperRejected(let detail) = error {
+        recordXPCLaunchToggleActivity(
+          label: item.label,
+          enabled: enabled,
+          succeeded: false,
+          detail: detail
+        )
+        mutationBus.publish(.activityRecorded(source: .performance))
+        throw OhMyMacEngineError.operationFailed(detail)
+      }
+      throw error
+    }
+  }
+
+  /// 将经由特权 XPC 助手完成的系统守护进程启停记录至持久化活动历史。
+  private func recordXPCLaunchToggleActivity(
+    label: String,
+    enabled: Bool,
+    succeeded: Bool,
+    detail: String
+  ) {
+    let verb = enabled ? "启用" : "禁用"
+    _ = try? engine.recordActivity(
+      NewActivityEvent(
+        module: .performance,
+        action: "toggle_launch_item",
+        title: "\(verb)后台启动项 \(label)",
+        detail: detail.isEmpty ? label : detail,
+        reclaimedBytes: 0,
+        itemCount: 1,
+        status: succeeded ? .succeeded : .failed
+      )
+    )
+  }
+
   /// 校验目标启动项是否允许移入废纸篓，通过后弹出二次确认对话框。
   public func requestTrashStartupItem(_ item: GlobalStartupItem) {
-    guard !item.isAppleSystem, item.canRemoveToTrash, !item.requiresAdmin, item.plistPath != nil
-    else {
+    guard item.canTrashDirectly else {
       startupError = L10n.tr("perf.startup.error.trashNotAllowed", item.label)
       return
     }
@@ -154,15 +255,11 @@ extension PerformanceStore {
     pendingTrashStartupItem = nil
   }
 
-  /// 在后台工作线程执行安全校验、废纸篓移动与活动落盘，避免阻塞主线程界面响应。
-  public func confirmTrashStartupItem() async {
-    guard let item = pendingTrashStartupItem else { return }
+  /// 在后台工作线程执行安全校验、废纸篓移动与活动落盘，支持显式捕获目标以免疫 SwiftUI 先 dismiss 时序。
+  public func confirmTrashStartupItem(_ explicitItem: GlobalStartupItem? = nil) async {
+    guard let item = explicitItem ?? pendingTrashStartupItem else { return }
     pendingTrashStartupItem = nil
-    guard !item.isAppleSystem,
-      item.canRemoveToTrash,
-      !item.requiresAdmin,
-      let plistPath = item.plistPath
-    else {
+    guard item.canTrashDirectly, let plistPath = item.plistPath else {
       startupError = L10n.tr("perf.startup.error.trashNotAllowed", item.label)
       return
     }
@@ -332,6 +429,43 @@ extension PerformanceStore {
       $0.id == itemID ? $0.withEnabled(enabled) : $0
     }
     rebuildStartupInventory(logins: updatedLogins, background: updatedBackground)
+  }
+
+  /// 在进程终止后标记启动项待刷新，并立即清除已加载清单中匹配该 PID 的运行态指标。
+  func markStartupItemStopped(forTerminatedPID pid: UInt32) {
+    needsStartupRefresh = true
+    guard hasLoadedStartupItems else { return }
+    let clearIfMatched: (GlobalStartupItem) -> GlobalStartupItem = { item in
+      guard item.runningPID == pid else { return item }
+      return GlobalStartupItem(
+        id: item.id,
+        label: item.label,
+        displayName: item.displayName,
+        kind: item.kind,
+        plistPath: item.plistPath,
+        programPath: item.programPath,
+        hostAppName: item.hostAppName,
+        hostBundleID: item.hostBundleID,
+        isEnabled: item.isEnabled,
+        isRunning: false,
+        runningPID: nil,
+        cpuPercentTenths: 0,
+        memoryBytes: 0,
+        isOrphaned: item.isOrphaned,
+        isAppleSystem: item.isAppleSystem,
+        requiresAdmin: item.requiresAdmin,
+        canToggleDirectly: item.canToggleDirectly,
+        canRemoveToTrash: item.canRemoveToTrash,
+        statusNote: item.statusNote
+      )
+    }
+    let updatedLogins = startupInventory.loginItems.map(clearIfMatched)
+    let updatedBackground = startupInventory.backgroundItems.map(clearIfMatched)
+    if updatedLogins != startupInventory.loginItems
+      || updatedBackground != startupInventory.backgroundItems
+    {
+      rebuildStartupInventory(logins: updatedLogins, background: updatedBackground)
+    }
   }
 
   /// 在本地内存清单中移除已移入废纸篓的启动项并重算汇总计数。

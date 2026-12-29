@@ -3,6 +3,15 @@
 import Foundation
 import OhMyMacCore
 
+/// 为实时进程采样领域模型提供可安全终止资格的单一真源判定扩展。
+extension ProcessSample {
+  /// 指示该进程是否允许由用户发起优雅退出或强制终止（排除系统保护、自身进程及核心 PID）。
+  public var canTerminate: Bool {
+    let selfPID = UInt32(ProcessInfo.processInfo.processIdentifier)
+    return !isSystemProtected && !isSelfProcess && pid > 1 && pid != selfPID
+  }
+}
+
 extension PerformanceStore {
   private static let heavyCPUTenthsThreshold: UInt32 = 250  // 高 CPU 负载进程阈值（25.0%）
   private static let heavyMemoryBytesThreshold: UInt64 = 512 * 1024 * 1024  // 高内存进程阈值（512 MiB）
@@ -34,7 +43,7 @@ extension PerformanceStore {
   public var filteredProcesses: [ProcessSample] {
     let query = processSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let filtered = processSnapshot.processes.filter { proc in
-      if !showProtectedProcesses && (proc.isSystemProtected || proc.isSelfProcess) {
+      if !showProtectedProcesses && !proc.canTerminate {
         return false
       }
       guard !query.isEmpty else { return true }
@@ -139,12 +148,7 @@ extension PerformanceStore {
 
   /// 校验目标进程不在系统与自身保护名单内后，弹出退出或强制退出二次确认对话框。
   public func requestTerminateProcess(_ process: ProcessSample, signal: ProcessSignalKind) {
-    let selfPID = UInt32(ProcessInfo.processInfo.processIdentifier)
-    guard !process.isSystemProtected,
-      !process.isSelfProcess,
-      process.pid > 1,
-      process.pid != selfPID
-    else {
+    guard process.canTerminate else {
       processError = L10n.tr(
         "perf.process.error.protectedRefused",
         process.protectionReason ?? process.name
@@ -168,12 +172,7 @@ extension PerformanceStore {
     pendingQuitRequest = nil
 
     let target = request.process
-    let selfPID = UInt32(ProcessInfo.processInfo.processIdentifier)
-    guard !target.isSystemProtected,
-      !target.isSelfProcess,
-      target.pid > 1,
-      target.pid != selfPID
-    else {
+    guard target.canTerminate else {
       processError = L10n.tr(
         "perf.process.error.protectedRefused",
         target.protectionReason ?? target.name
@@ -191,17 +190,28 @@ extension PerformanceStore {
       if result.succeeded {
         processNotice = result.message
         processError = nil
+        markStartupItemStopped(forTerminatedPID: target.pid)
         if request.signal == .forceKill {
           removeLocalProcess(pid: target.pid)
         } else {
           await finalizeGracefulTermination(for: target)
         }
+        mutationBus.publish(
+          .processTerminated(
+            source: .performance,
+            pid: target.pid,
+            bundleID: target.bundleID,
+            processName: target.name
+          )
+        )
+        mutationBus.publish(.activityRecorded(source: .performance))
         NotificationCenter.default.post(
           name: BackgroundDaemonCoordinator.didCompleteHostRemediationNotification,
           object: nil
         )
       } else {
         processError = result.message
+        mutationBus.publish(.activityRecorded(source: .performance))
       }
     } catch {
       processError = error.localizedDescription

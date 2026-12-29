@@ -234,6 +234,14 @@ public enum TrashActionKind: String, Sendable {
   case appUninstall
 }
 
+/// 为软件领域模型提供应用数据重置资格单一真源判定扩展。
+extension SoftwareItem {
+  /// 指示该应用是否支持保留本体的一键数据重置（排除受保护项、系统应用及 CLI Formula）。
+  public var canResetAppData: Bool {
+    !isProtected && source != .system && source != .homebrewFormula
+  }
+}
+
 /// 移入废纸篓前用于安全确认的文件清单与风险上下文。
 public struct TrashConfirmationRequest: Identifiable, Sendable {
   public let id = UUID()
@@ -245,6 +253,7 @@ public struct TrashConfirmationRequest: Identifiable, Sendable {
   public let artifacts: [AssociatedArtifact]
   public let relatedApps: [SoftwareItem]
   public let runningApps: [SoftwareItem]
+  public let aiLookupKeyByArtifactID: [String: String]
 
   /// 创建废纸篓移入确认请求实例。
   public init(
@@ -255,7 +264,8 @@ public struct TrashConfirmationRequest: Identifiable, Sendable {
     actionKind: TrashActionKind? = nil,
     artifacts: [AssociatedArtifact],
     relatedApps: [SoftwareItem],
-    runningApps: [SoftwareItem]
+    runningApps: [SoftwareItem],
+    aiLookupKeyByArtifactID: [String: String] = [:]
   ) {
     self.title = title
     self.subtitle = subtitle
@@ -269,6 +279,12 @@ public struct TrashConfirmationRequest: Identifiable, Sendable {
     self.artifacts = artifacts
     self.relatedApps = relatedApps
     self.runningApps = runningApps
+    self.aiLookupKeyByArtifactID = aiLookupKeyByArtifactID
+  }
+
+  /// 返回指定关联产物对应的 AI 结论备用查询键（用于孤立残留分组归属查询）。
+  public func aiLookupKey(for artifactID: String) -> String {
+    aiLookupKeyByArtifactID[artifactID] ?? artifactID
   }
 
   public var isAppReset: Bool {

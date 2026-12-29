@@ -213,7 +213,23 @@ public enum SoftwareAIReviewSupport {
     )
   }
 
-  /// 仅筛选 AI 判定安全且非受保护、非管理员受阻的启发式关联文件标识集合。
+  /// 按产物自身标识优先、孤立分组标识回退的顺序查询软件残留域 AI 审核结论。
+  @MainActor
+  public static func resolveTrashVerdict(
+    for artifactID: String,
+    request: TrashConfirmationRequest,
+    coordinator: AIReviewCoordinator?
+  ) -> AIReviewVerdict? {
+    guard let coordinator else { return nil }
+    if let direct = coordinator.verdict(for: artifactID, in: .softwareLeftovers) {
+      return direct
+    }
+    let fallbackKey = request.aiLookupKey(for: artifactID)
+    guard fallbackKey != artifactID else { return nil }
+    return coordinator.verdict(for: fallbackKey, in: .softwareLeftovers)
+  }
+
+  /// 仅筛选 AI 判定安全且可安全移除的启发式关联文件标识集合。
   public static func safeSelectableHeuristicArtifactIDs(
     from artifacts: [AssociatedArtifact],
     aiSafeIDs: Set<String>
@@ -223,23 +239,20 @@ public enum SoftwareAIReviewSupport {
         .filter { artifact in
           artifact.confidence == .heuristic
             && artifact.isSelectableForRemoval
-            && !artifact.isProtected
-            && !artifact.requiresAdmin
             && aiSafeIDs.contains(artifact.id)
         }
         .map(\.id)
     )
   }
 
-  /// 仅从 AI 判定安全的孤立残留分组中提取可移除、非受保护、非管理员受阻的子文件路径标识集合。
+  /// 仅从 AI 判定安全的孤立残留分组中提取可安全移除的子文件路径标识集合。
   public static func safeSelectableOrphanArtifactIDs(
     from groups: [OrphanLeftoverGroup],
     aiSafeGroupIDs: Set<String>
   ) -> Set<String> {
     var selected: Set<String> = []
     for group in groups where aiSafeGroupIDs.contains(group.id) {
-      for artifact in group.artifacts
-      where artifact.isSelectableForRemoval && !artifact.isProtected && !artifact.requiresAdmin {
+      for artifact in group.artifacts where artifact.isSelectableForRemoval {
         selected.insert(artifact.id)
       }
     }

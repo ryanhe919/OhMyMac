@@ -4,7 +4,7 @@ import Foundation
 import OhMyMacCore
 
 extension SoftwareStore {
-  /// 订阅全局跨模块状态变更总线以原地裁剪空间报告、扩展列表并失效过期治理缓存。
+  /// 订阅全局跨模块状态变更总线以原地裁剪软件列表、空间报告、扩展与启动项并同步忽略规则与运行态。
   func subscribeToWorkspaceMutations() {
     mutationBus.subscribe(owner: self) { [weak self] event in
       guard let self else { return }
@@ -18,20 +18,64 @@ extension SoftwareStore {
       case .launchItemsChanged(let source, _):
         guard source != .software else { return }
         self.launchItemsByAppID.removeAll()
+      case .ignoreRulesChanged:
+        self.handleExternalIgnoreRulesMutation(removedTargets: [])
+      case .ignoreRulesUpdated(let source, let scope, _, let removedTargets):
+        guard source != .software else { return }
+        guard scope == nil || scope == .global || scope == .applications else { return }
+        self.handleExternalIgnoreRulesMutation(removedTargets: removedTargets)
+      case .processTerminated:
+        self.refreshRunningApplications()
       default:
         break
       }
     }
   }
 
-  /// 按规范路径匹配规则从全局空间清理报告、扩展清单与单应用占用明细中裁剪外部已移除项。
+  /// 按规范路径匹配规则从软件清单、空间报告、扩展清单、启动项与占用明细中裁剪外部已移除项。
   private func applyExternalRemovedPaths(_ removedPaths: Set<String>) {
     let normalized = WorkspacePathMatcher.normalizeSet(removedPaths)
     guard !normalized.isEmpty else { return }
 
+    pruneRemovedSoftwareItems(matching: normalized)
     pruneGlobalSpaceReport(matching: normalized)
     pruneExtensionInventory(matching: normalized)
+    pruneLaunchItems(matching: normalized)
     invalidateAffectedBreakdowns(matching: normalized)
+  }
+
+  /// 从已安装软件列表中剔除外部已移除的应用程序并同步清理关联状态缓存。
+  private func pruneRemovedSoftwareItems(matching normalized: Set<String>) {
+    let removedIDs = Set(
+      items.compactMap { item -> SoftwareItem.ID? in
+        let hitInstall = WorkspacePathMatcher.matches(item.installPath, against: normalized)
+        let hitResolved =
+          item.resolvedPath.map { WorkspacePathMatcher.matches($0, against: normalized) } ?? false
+        return (hitInstall || hitResolved) ? item.id : nil
+      }
+    )
+    guard !removedIDs.isEmpty else { return }
+    items.removeAll { removedIDs.contains($0.id) }
+    for appID in removedIDs {
+      breakdowns.removeValue(forKey: appID)
+      launchItemsByAppID.removeValue(forKey: appID)
+      tccResultsByAppID.removeValue(forKey: appID)
+      upgradeItemStates.removeValue(forKey: appID)
+    }
+    reconcileSelection()
+  }
+
+  /// 从已缓存的单应用后台启动项列表中原地移除路径命中的 plist 条目。
+  func pruneLaunchItems(matching normalized: Set<String>) {
+    guard !launchItemsByAppID.isEmpty, !normalized.isEmpty else { return }
+    for (appID, records) in launchItemsByAppID {
+      let kept = records.filter {
+        !WorkspacePathMatcher.matches($0.plistPath, against: normalized)
+      }
+      if kept.count != records.count {
+        launchItemsByAppID[appID] = kept
+      }
+    }
   }
 
   /// 从已缓存的全局空间报告中原地移除命中的缓存与残留文件并重算统计字节数。
@@ -99,7 +143,7 @@ extension SoftwareStore {
   }
 
   /// 从内存扩展清单中剔除已被外部移除的扩展文件路径。
-  private func pruneExtensionInventory(matching normalized: Set<String>) {
+  func pruneExtensionInventory(matching normalized: Set<String>) {
     guard let inventory = extensionInventory else { return }
     let kept = inventory.items.filter {
       !WorkspacePathMatcher.matches($0.path, against: normalized)

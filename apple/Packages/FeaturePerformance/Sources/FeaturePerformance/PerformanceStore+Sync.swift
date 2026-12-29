@@ -21,6 +21,17 @@ extension PerformanceStore {
         if self.hasLoadedStartupItems {
           self.needsStartupRefresh = true
         }
+      case .maintenanceCompleted(let source):
+        guard source != .performance else { return }
+        if self.hasLoadedOverview {
+          if !self.isLoadingOverview && !self.isRunning {
+            Task { @MainActor [weak self] in
+              await self?.refreshOverview()
+            }
+          } else {
+            self.needsOverviewRefresh = true
+          }
+        }
       case .browserCareChanged(let source):
         guard source != .performance else { return }
         if self.hasLoadedBrowserCare && !self.isLoadingBrowserCare
@@ -34,6 +45,13 @@ extension PerformanceStore {
         break
       }
     }
+  }
+
+  /// 当用户切换回性能维护页且总览被标记为过期时执行按需懒刷新。
+  public func refreshOverviewIfStale() async {
+    guard needsOverviewRefresh, !isLoadingOverview, !isRunning else { return }
+    needsOverviewRefresh = false
+    await refreshOverview()
   }
 
   /// 当用户切换回性能优化页面且启动项被标记为过期时执行按需懒刷新。

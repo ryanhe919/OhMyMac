@@ -55,7 +55,7 @@ struct AssociatedFilesCleanerView: View {
   }
 
   var canResetTarget: Bool {
-    !target.isProtected && target.source != .system && target.source != .homebrewFormula
+    target.canResetAppData
   }
 
   var isDestructiveResetSelection: Bool {

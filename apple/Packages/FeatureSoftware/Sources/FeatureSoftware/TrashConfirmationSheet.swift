@@ -188,7 +188,11 @@ public struct TrashConfirmationSheet: View {
         VStack(alignment: .leading, spacing: 14) {
           let cautionVerdicts = chosenArtifacts.compactMap { artifact -> AIReviewVerdict? in
             guard
-              let verdict = aiCoordinator?.verdict(for: artifact.id, in: .softwareLeftovers),
+              let verdict = SoftwareAIReviewSupport.resolveTrashVerdict(
+                for: artifact.id,
+                request: request,
+                coordinator: aiCoordinator
+              ),
               verdict.verdict == .recommendKeep || verdict.verdict == .suspicious
             else {
               return nil
@@ -332,7 +336,11 @@ public struct TrashConfirmationSheet: View {
           Text(item.displayName)
             .font(.system(size: 12.5, weight: .medium))
             .lineLimit(1)
-          if let verdict = aiCoordinator?.verdict(for: item.id, in: .softwareLeftovers) {
+          if let verdict = SoftwareAIReviewSupport.resolveTrashVerdict(
+            for: item.id,
+            request: request,
+            coordinator: aiCoordinator
+          ) {
             SoftwareVerdictPopoverBadgeView(verdict: verdict, compact: true)
           }
         }

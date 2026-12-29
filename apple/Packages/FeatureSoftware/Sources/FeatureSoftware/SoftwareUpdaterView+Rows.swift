@@ -347,7 +347,13 @@ extension SoftwareUpdaterView {
     let canPin =
       (item.source == .homebrewFormula || item.source == .homebrewCask) && item.brewToken != nil
     let canIgnore = status.isUpdateAvailable
-    let hasIgnoreRule = store.updateRulesStore.rule(for: item.stableRuleKey) != nil
+    let isIgnoredStatus: Bool =
+      switch status {
+      case .ignored: true
+      default: false
+      }
+    let hasIgnoreRule =
+      isIgnoredStatus || store.updateRulesStore.rule(for: item.stableRuleKey) != nil
 
     if canPin || canIgnore || hasIgnoreRule {
       Menu {

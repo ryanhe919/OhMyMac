@@ -127,7 +127,15 @@ public final class SoftwareStore {
   public let autoRefreshOnAppear: Bool
 
   public var hasActiveOperations: Bool {
-    isUpgrading || isMovingToTrash || isExecutingGovernanceAction || isRemovingExtension
+    isUpgrading
+      || isMovingToTrash
+      || isExecutingGovernanceAction
+      || isRemovingExtension
+      || !togglingExtensionIDs.isEmpty
+      || isScanning
+      || isCheckingUpdates
+      || isScanningSpace
+      || isScanningExtensions
   }
 
   public var isHomebrewInstalled: Bool {

@@ -330,7 +330,7 @@ public enum PerformanceAIReviewSupport {
 
   /// 依据进程保护态、无响应标志与资源负载构造风险标签。
   private static func processRiskLabel(for process: ProcessSample) -> String {
-    if process.isSystemProtected || process.isSelfProcess || process.pid <= 1 {
+    if !process.canTerminate {
       return "system protected keep"
     }
     if process.isHung {
