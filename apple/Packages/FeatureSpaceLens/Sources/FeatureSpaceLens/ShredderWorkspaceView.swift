@@ -198,7 +198,9 @@ public struct ShredderWorkspaceView: View {
             coordinator: aiCoordinator,
             configActions: aiConfigActions,
             itemIDs: store.targets.map(SpaceLensAIReviewSupport.shredTargetItemID(for:)),
-            hasTriggeredReview: hasTriggeredAIReview
+            scopeKey: SpaceLensAIReviewSupport.shredderScopeKey,
+            hasTriggeredReview: hasTriggeredAIReview,
+            onClear: { hasTriggeredAIReview = false }
           )
         }
         MacRule()
@@ -363,20 +365,25 @@ public struct ShredderWorkspaceView: View {
     if let aiCoordinator,
       let verdict = aiCoordinator.verdict(
         for: SpaceLensAIReviewSupport.shredTargetItemID(for: target),
-        in: .spaceLens
+        in: .spaceLens,
+        scopeKey: SpaceLensAIReviewSupport.shredderScopeKey
       )
     {
       SpaceLensAIVerdictBadge(
         verdict: verdict,
         compact: true,
-        isRefreshing: aiCoordinator.isReviewing(domain: .spaceLens)
+        isRefreshing: aiCoordinator.isReviewing(
+          domain: .spaceLens,
+          scopeKey: SpaceLensAIReviewSupport.shredderScopeKey
+        )
       ) {
         hasTriggeredAIReview = true
         SpaceLensAIReviewSupport.triggerReview(
           coordinator: aiCoordinator,
           configActions: aiConfigActions,
           items: [SpaceLensAIReviewSupport.makeShredTargetInput(target)],
-          contextHint: "Single target irreversible shred pre-check"
+          contextHint: "Single target irreversible shred pre-check",
+          scopeKey: SpaceLensAIReviewSupport.shredderScopeKey
         )
       }
     }
@@ -468,14 +475,17 @@ public struct ShredderWorkspaceView: View {
           }
         } else {
           if let aiCoordinator, !store.targets.isEmpty {
+            let isReviewingShredder = aiCoordinator.isReviewing(
+              domain: .spaceLens,
+              scopeKey: SpaceLensAIReviewSupport.shredderScopeKey
+            )
             AIReviewActionButton(
               L10n.tr("ai.w2c.action.preShredCheck"),
               loadingTitle: AIReviewLabels.reviewingButton,
               tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
-              isLoading: hasTriggeredAIReview && aiCoordinator.isReviewing(domain: .spaceLens),
+              isLoading: hasTriggeredAIReview && isReviewingShredder,
               isCompact: layout.narrow,
-              isDisabled: store.isMutationLocked || store.isInspecting
-                || aiCoordinator.isReviewing(domain: .spaceLens)
+              isDisabled: store.isMutationLocked || store.isInspecting || isReviewingShredder
             ) {
               hasTriggeredAIReview = true
               triggerShredderAIReview(coordinator: aiCoordinator)
@@ -498,8 +508,8 @@ public struct ShredderWorkspaceView: View {
 
   /// 返回单行目标应显示的拦截或上次粉碎执行失败原因文本。
   private func rowFailureReason(for target: ShredTargetInspection) -> String? {
-    let norm = ShredderStore.normalizePath(target.path)
-    if let execError = store.lastItemErrorsByPath[norm] {
+    let norm = WorkspacePathMatcher.normalize(target.path)
+    if let execError = store.lastItemErrorsByPath[norm.isEmpty ? target.path : norm] {
       return execError
     }
     return target.blockReason
@@ -507,9 +517,8 @@ public struct ShredderWorkspaceView: View {
 
   /// 根据目标安全准入与锁定状态选择行首图标语义配色。
   private func rowIconTint(for target: ShredTargetInspection) -> Color {
-    if !target.isAllowed
-      || store.lastItemErrorsByPath[ShredderStore.normalizePath(target.path)] != nil
-    {
+    let norm = WorkspacePathMatcher.normalize(target.path)
+    if !target.isAllowed || store.lastItemErrorsByPath[norm.isEmpty ? target.path : norm] != nil {
       return Theme.dangerCoral
     }
     if target.isUserImmutable || target.hasOccupyingProcesses {
@@ -572,7 +581,9 @@ public struct ShredderWorkspaceView: View {
       coordinator: coordinator,
       configActions: aiConfigActions,
       items: inputs,
-      contextHint: "Pre-shred sanity check: warn if any queued path looks critical or irreplaceable"
+      contextHint:
+        "Pre-shred sanity check: warn if any queued path looks critical or irreplaceable",
+      scopeKey: SpaceLensAIReviewSupport.shredderScopeKey
     )
   }
 }

@@ -34,6 +34,7 @@ struct ClutterVerdictPopoverBadgeView: View {
 /// 渲染杂乱整理各子标签页的 AI 批量审核进度、计数分布与安全勾选横幅。
 struct ClutterAIBatchBannerView: View {
   let domain: AIReviewDomain
+  let scopeKey: String?
   let itemIDs: [String]
   let coordinator: AIReviewCoordinator
   let configActions: AIConfigActions?
@@ -42,17 +43,19 @@ struct ClutterAIBatchBannerView: View {
   let onApplySafe: (Set<String>) -> Void
 
   var body: some View {
-    let isReviewing = coordinator.isReviewing(domain: domain)
-    let visibleVerdicts = itemIDs.compactMap { coordinator.verdict(for: $0, in: domain) }
+    let isReviewing = coordinator.isReviewing(domain: domain, scopeKey: scopeKey)
+    let visibleVerdicts = itemIDs.compactMap {
+      coordinator.verdict(for: $0, in: domain, scopeKey: scopeKey)
+    }
     let counts = ClutterAIReviewSupport.tally(visibleVerdicts)
-    let errorMessage = coordinator.domainErrors[domain]
+    let errorMessage = coordinator.domainError(for: domain, scopeKey: scopeKey)
     let resolvedError =
       errorMessage
       ?? (showUnconfiguredNotice && !coordinator.isActiveProviderConfigured
         ? AIReviewLabels.unconfiguredBannerMessage : nil)
 
     if isReviewing || counts.total > 0 || resolvedError != nil {
-      let safeIDs = coordinator.safeItemIDs(among: itemIDs, in: domain)
+      let safeIDs = coordinator.safeItemIDs(among: itemIDs, in: domain, scopeKey: scopeKey)
       let needsSetup = !coordinator.isActiveProviderConfigured && configActions != nil
 
       AIReviewBatchBanner(
@@ -67,7 +70,7 @@ struct ClutterAIBatchBannerView: View {
         suspiciousLabel: AIReviewLabels.verdictShortBadge(.suspicious),
         uncertainLabel: AIReviewLabels.verdictShortBadge(.uncertain),
         providerCaption: ClutterAIReviewSupport.activeProviderCaption(for: coordinator),
-        batchSummary: coordinator.domainBatchSummaries[domain],
+        batchSummary: coordinator.batchSummary(for: domain, scopeKey: scopeKey),
         errorMessage: resolvedError,
         isReviewing: isReviewing,
         progressText: pendingReviewCount > 0
@@ -89,7 +92,7 @@ struct ClutterAIBatchBannerView: View {
         clearTitle: AIReviewLabels.clearVerdictsButton,
         onClear: {
           showUnconfiguredNotice = false
-          coordinator.clearVerdicts(in: domain)
+          coordinator.clearVerdicts(in: domain, scopeKey: scopeKey)
         }
       )
     }

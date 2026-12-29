@@ -87,7 +87,8 @@ struct ClutterAIReviewUnitTests {
       configStore: configStore,
       credentialStore: credStore,
       codexOAuthClient: oauth,
-      service: service
+      service: service,
+      mutationBus: WorkspaceMutationBus()
     )
   }
 
@@ -190,87 +191,56 @@ struct ClutterAIReviewUnitTests {
     )
   }
 
-  /// 验证相似照片 AI 安全勾选绝不选中推荐主图或受保护照片且始终保证每组至少留一张。
-  @Test("Similar images AI safe selection never selects group primary or protected photos")
-  func similarImagesSafeSelectionGuardrails() async {
+  /// 构造相似照片 AI 安全勾选护栏测试所需的四张照片夹具分组。
+  private func makeSimilarGuardTestGroup() -> SimilarPhotoGroup {
     let primary = SimilarPhotoItem(
-      id: "p-primary",
-      path: "/Users/dev/Pictures/IMG_001.jpg",
-      fileName: "IMG_001.jpg",
-      sizeBytes: 3_000_000,
-      width: 4000,
-      height: 3000,
-      modifiedEpochSecs: 1_700_000_000,
-      sharpnessScore: 92.0,
-      exifScore: 100,
-      qualityScore: 98.0,
-      isGroupPrimary: true,
-      distanceFromPrimary: 0,
-      format: "JPEG",
-      isProtected: false
+      id: "p-primary", path: "/Users/dev/Pictures/IMG_001.jpg", fileName: "IMG_001.jpg",
+      sizeBytes: 3_000_000, width: 4000, height: 3000, modifiedEpochSecs: 1_700_000_000,
+      sharpnessScore: 92.0, exifScore: 100, qualityScore: 98.0, isGroupPrimary: true,
+      distanceFromPrimary: 0, format: "JPEG", isProtected: false
     )
     let redundantSafe = SimilarPhotoItem(
-      id: "p-redundant-safe",
-      path: "/Users/dev/Pictures/IMG_002.jpg",
-      fileName: "IMG_002.jpg",
-      sizeBytes: 2_500_000,
-      width: 4000,
-      height: 3000,
-      modifiedEpochSecs: 1_700_000_010,
-      sharpnessScore: 60.0,
-      exifScore: 80,
-      qualityScore: 70.0,
-      isGroupPrimary: false,
-      distanceFromPrimary: 0.12,
-      format: "JPEG",
-      isProtected: false
+      id: "p-redundant-safe", path: "/Users/dev/Pictures/IMG_002.jpg", fileName: "IMG_002.jpg",
+      sizeBytes: 2_500_000, width: 4000, height: 3000, modifiedEpochSecs: 1_700_000_010,
+      sharpnessScore: 60.0, exifScore: 80, qualityScore: 70.0, isGroupPrimary: false,
+      distanceFromPrimary: 0.12, format: "JPEG", isProtected: false
     )
     let redundantProtected = SimilarPhotoItem(
-      id: "p-redundant-protected",
-      path: "/Users/dev/Pictures/IMG_003.jpg",
-      fileName: "IMG_003.jpg",
-      sizeBytes: 2_200_000,
-      width: 4000,
-      height: 3000,
-      modifiedEpochSecs: 1_700_000_020,
-      sharpnessScore: 55.0,
-      exifScore: 80,
-      qualityScore: 65.0,
-      isGroupPrimary: false,
-      distanceFromPrimary: 0.14,
-      format: "JPEG",
-      isProtected: true
+      id: "p-redundant-protected", path: "/Users/dev/Pictures/IMG_003.jpg", fileName: "IMG_003.jpg",
+      sizeBytes: 2_200_000, width: 4000, height: 3000, modifiedEpochSecs: 1_700_000_020,
+      sharpnessScore: 55.0, exifScore: 80, qualityScore: 65.0, isGroupPrimary: false,
+      distanceFromPrimary: 0.14, format: "JPEG", isProtected: true
     )
     let redundantKeep = SimilarPhotoItem(
-      id: "p-redundant-keep",
-      path: "/Users/dev/Pictures/IMG_004.jpg",
-      fileName: "IMG_004.jpg",
-      sizeBytes: 2_800_000,
-      width: 4000,
-      height: 3000,
-      modifiedEpochSecs: 1_700_000_030,
-      sharpnessScore: 78.0,
-      exifScore: 90,
-      qualityScore: 82.0,
-      isGroupPrimary: false,
-      distanceFromPrimary: 0.10,
-      format: "JPEG",
-      isProtected: false
+      id: "p-redundant-keep", path: "/Users/dev/Pictures/IMG_004.jpg", fileName: "IMG_004.jpg",
+      sizeBytes: 2_800_000, width: 4000, height: 3000, modifiedEpochSecs: 1_700_000_030,
+      sharpnessScore: 78.0, exifScore: 90, qualityScore: 82.0, isGroupPrimary: false,
+      distanceFromPrimary: 0.10, format: "JPEG", isProtected: false
     )
-    let group = SimilarPhotoGroup(
+    return SimilarPhotoGroup(
       id: "sim-guard-group",
       photos: [primary, redundantSafe, redundantProtected, redundantKeep],
       primaryPhotoID: primary.id,
       reclaimableBytes: 5_300_000,
       averageSimilarity: 0.95
     )
+  }
+
+  /// 验证相似照片 AI 安全勾选绝不选中推荐主图或受保护照片且始终保证每组至少留一张。
+  @Test("Similar images AI safe selection never selects group primary or protected photos")
+  func similarImagesSafeSelectionGuardrails() async {
+    let group = makeSimilarGuardTestGroup()
     let similarReport = SimilarImagesReport(
       scannedRoots: ["/Users/dev/Pictures"],
       totalImagesScanned: 4,
       groups: [group],
       totalReclaimableBytes: 5_300_000
     )
-    let store = ClutterStore(engine: MockOhMyMacEngine(), initialSimilarReport: similarReport)
+    let store = ClutterStore(
+      engine: MockOhMyMacEngine(),
+      initialSimilarReport: similarReport,
+      mutationBus: WorkspaceMutationBus()
+    )
 
     let coordinator = makeCoordinator(verdictsByID: [
       "p-primary": .safeToProceed,
@@ -402,7 +372,11 @@ struct ClutterAIReviewUnitTests {
     #expect(dlInput.metadata["download_host"] == "downloads.example.com")
     #expect(!(dlInput.metadata.values.joined().contains("secret123")))
 
-    let store = ClutterStore(engine: MockOhMyMacEngine(), initialReport: report)
+    let store = ClutterStore(
+      engine: MockOhMyMacEngine(),
+      initialReport: report,
+      mutationBus: WorkspaceMutationBus()
+    )
     store.clearSelection()
 
     let coordinator = makeCoordinator(verdictsByID: [

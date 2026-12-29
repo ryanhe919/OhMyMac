@@ -4,35 +4,43 @@ import OhMyMacCore
 import OhMyMacUI
 import SwiftUI
 
-/// 展示空间透镜待清理队列或文件粉碎机预检清单的 AI 批量审核进度与统计横幅。
+/// 展示空间透镜待清理队列或文件粉碎机预检清单的隔离作用域 AI 批量审核进度与统计横幅。
 struct SpaceLensAIBatchBanner: View {
   let coordinator: AIReviewCoordinator
   let configActions: AIConfigActions?
   let itemIDs: [String]
+  let scopeKey: String?
   let hasTriggeredReview: Bool
+  let onClear: (() -> Void)?
 
-  /// 初始化空间透镜与粉碎机 AI 批量审核横幅组件。
+  /// 初始化空间透镜与粉碎机隔离作用域 AI 批量审核横幅组件。
   init(
     coordinator: AIReviewCoordinator,
     configActions: AIConfigActions?,
     itemIDs: [String],
-    hasTriggeredReview: Bool = true
+    scopeKey: String? = nil,
+    hasTriggeredReview: Bool = true,
+    onClear: (() -> Void)? = nil
   ) {
     self.coordinator = coordinator
     self.configActions = configActions
     self.itemIDs = itemIDs
+    self.scopeKey = scopeKey
     self.hasTriggeredReview = hasTriggeredReview
+    self.onClear = onClear
   }
 
   var body: some View {
     let counts = SpaceLensAIReviewSupport.batchCounts(
       for: itemIDs,
-      coordinator: coordinator
+      coordinator: coordinator,
+      scopeKey: scopeKey
     )
-    let isReviewing = coordinator.isReviewing(domain: .spaceLens)
-    let errorMessage = coordinator.domainErrors[.spaceLens]
+    let isReviewing = coordinator.isReviewing(domain: .spaceLens, scopeKey: scopeKey)
+    let errorMessage = coordinator.domainError(for: .spaceLens, scopeKey: scopeKey)
     let hasError = errorMessage != nil && !(errorMessage ?? "").isEmpty
-    let summary = counts.total > 0 ? coordinator.domainBatchSummaries[.spaceLens] : nil
+    let summary =
+      counts.total > 0 ? coordinator.batchSummary(for: .spaceLens, scopeKey: scopeKey) : nil
     let shouldShow = counts.total > 0 || (hasTriggeredReview && (isReviewing || hasError))
 
     if shouldShow {
@@ -58,7 +66,12 @@ struct SpaceLensAIBatchBanner: View {
         secondaryActionSystemImage: showQuickSetup ? "sparkles" : nil,
         onSecondaryAction: showQuickSetup ? { configActions?.openQuickSetup() } : nil,
         clearTooltip: AIReviewLabels.clearVerdictsButton,
-        onClear: isReviewing ? nil : { coordinator.clearVerdicts(in: .spaceLens) }
+        onClear: isReviewing
+          ? nil
+          : {
+            coordinator.clearVerdicts(in: .spaceLens, scopeKey: scopeKey)
+            onClear?()
+          }
       )
     }
   }
@@ -67,7 +80,7 @@ struct SpaceLensAIBatchBanner: View {
   private func resolvedProviderCaption(counts: SpaceLensAIReviewCounts) -> String? {
     guard counts.total > 0 else { return nil }
     for itemID in itemIDs {
-      if let verdict = coordinator.verdict(for: itemID, in: .spaceLens) {
+      if let verdict = coordinator.verdict(for: itemID, in: .spaceLens, scopeKey: scopeKey) {
         return SpaceLensAIReviewSupport.providerCaption(for: verdict)
       }
     }

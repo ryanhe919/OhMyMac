@@ -36,6 +36,10 @@ public struct ClutterAIVerdictCounts: Equatable, Sendable {
 /// 封装杂乱整理相似照片与文件条目到 AI 审核元数据输入的映射及隐私缩略图限流策略。
 public enum ClutterAIReviewSupport {
   public static let maxThumbnailsPerBatch = 6  // 单次相似图片 AI 审核批次允许附带缩略图的最大张数
+  public static let downloadsScopeKey = "clutter.downloads"  // 下载目录标签页独立 AI 审核作用域键
+  public static let duplicatesScopeKey = "clutter.duplicates"  // 重复文件标签页独立 AI 审核作用域键
+  public static let largeOldScopeKey = "clutter.largeOld"  // 大旧文件标签页独立 AI 审核作用域键
+  public static let aiClutterScopeKey = "clutter.ai"  // AI 杂乱标签页独立 AI 审核作用域键
 
   /// 将核心层 AI 结论枚举映射为纯展示层语义色调。
   public static func tone(for kind: AIReviewVerdictKind) -> AIVerdictTone {
@@ -259,11 +263,7 @@ extension ClutterStore {
     var added = 0
     for group in targetGroups {
       for photo in group.photos
-      where safeIDs.contains(photo.id)
-        && !photo.isGroupPrimary
-        && !photo.isProtected
-        && canSelectSimilarPhoto(photo, in: group)
-      {
+      where safeIDs.contains(photo.id) && canSelectSimilarPhoto(photo, in: group) {
         if !similarState.selectedPhotoIDs.contains(photo.id) {
           similarState.selectedPhotoIDs.insert(photo.id)
           added += 1
@@ -280,7 +280,7 @@ extension ClutterStore {
     guardNotice = nil
     var added = 0
     for item in filteredDownloads
-    where safeIDs.contains(item.id) && !item.isProtected && canSelectDownload(item) {
+    where safeIDs.contains(item.id) && canSelectDownload(item) {
       if !selectedIDs.contains(item.id) {
         selectedIDs.insert(item.id)
         added += 1
@@ -299,11 +299,7 @@ extension ClutterStore {
     guardNotice = nil
     var added = 0
     for item in items
-    where safeIDs.contains(item.id)
-      && !item.isGroupPrimary
-      && item.risk != .protected
-      && canSelectCleanupItem(item)
-    {
+    where safeIDs.contains(item.id) && canSelectCleanupItem(item) {
       if !canSafelySelectDuplicateMember(item, among: items) {
         continue
       }

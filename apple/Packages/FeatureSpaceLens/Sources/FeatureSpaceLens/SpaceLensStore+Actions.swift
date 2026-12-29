@@ -66,33 +66,33 @@ extension SpaceLensStore {
 
   /// 切换指定节点在右侧待清理清单中的勾选状态，严禁受保护、受限未读与聚合节点入队。
   public func toggleQueueItem(for node: SpaceLensNode) {
-    guard !isMovingToTrash else { return }
-    guard node.canQueueForTrash else {
-      noticeMessage = L10n.tr("spaceLens.queue.protectedRefused", node.displayTitle)
-      return
-    }
-    let target = Self.normalizePath(node.path)
-    if let existingIdx = cleanQueue.firstIndex(where: { Self.normalizePath($0.path) == target }) {
-      cleanQueue.remove(at: existingIdx)
-      noticeMessage = nil
-      return
-    }
-    if let covering = coveringQueuedAncestor(of: target) {
-      noticeMessage = L10n.tr("spaceLens.queue.coveredByAncestor", covering.name)
-      return
-    }
-    addToQueue(node)
+    mutateCleanQueue(for: node, removeIfPresent: true)
   }
 
   /// 将可移除节点加入跨层级待清理清单，自动去重、折叠子孙并拒绝受限或受保护目录。
   public func addToQueue(_ node: SpaceLensNode) {
+    mutateCleanQueue(for: node, removeIfPresent: false)
+  }
+
+  /// 统一执行待清理队列的安全守卫、规范路径去重、祖先覆盖检测与子孙折叠入队逻辑。
+  private func mutateCleanQueue(for node: SpaceLensNode, removeIfPresent: Bool) {
     guard !isMovingToTrash else { return }
     guard node.canQueueForTrash else {
       noticeMessage = L10n.tr("spaceLens.queue.protectedRefused", node.displayTitle)
       return
     }
-    let target = Self.normalizePath(node.path)
-    if isDirectlyQueued(target) {
+    let target = WorkspacePathMatcher.normalize(node.path)
+    guard !target.isEmpty else { return }
+    if let existingIdx = cleanQueue.firstIndex(where: {
+      WorkspacePathMatcher.normalize($0.path) == target
+    }) {
+      if removeIfPresent {
+        cleanQueue.remove(at: existingIdx)
+        if cleanQueue.isEmpty && isConfirmingTrash {
+          isConfirmingTrash = false
+        }
+        noticeMessage = nil
+      }
       return
     }
     if let covering = coveringQueuedAncestor(of: target) {
@@ -100,7 +100,7 @@ extension SpaceLensStore {
       return
     }
     cleanQueue.removeAll { existing in
-      Self.isAncestor(target, of: Self.normalizePath(existing.path))
+      Self.isAncestor(target, of: WorkspacePathMatcher.normalize(existing.path))
     }
     cleanQueue.append(SpaceLensQueueItem(node: node))
     cleanQueue.sort { lhs, rhs in
@@ -112,14 +112,19 @@ extension SpaceLensStore {
   /// 从右侧待清理清单中移除指定路径条目。
   public func removeFromQueue(path: String) {
     guard !isMovingToTrash else { return }
-    let target = Self.normalizePath(path)
-    cleanQueue.removeAll { Self.normalizePath($0.path) == target }
+    let target = WorkspacePathMatcher.normalize(path)
+    guard !target.isEmpty else { return }
+    cleanQueue.removeAll { WorkspacePathMatcher.normalize($0.path) == target }
+    if cleanQueue.isEmpty && isConfirmingTrash {
+      isConfirmingTrash = false
+    }
   }
 
   /// 清空右侧待清理清单中所有已暂存条目。
   public func clearQueue() {
     guard !isMovingToTrash else { return }
     cleanQueue.removeAll()
+    isConfirmingTrash = false
   }
 
   /// 为当前悬停或选中的真实磁盘节点触发原生 Quick Look 预览。
@@ -201,40 +206,113 @@ extension SpaceLensStore {
     await applyTrashOutcome(outcome, sessionID: capturedSessionID)
   }
 
-  /// 订阅全局跨模块状态变更总线以同步移除队列死项并刷新底层已剪枝的空间透镜目录视图。
+  /// 订阅全局跨模块状态变更总线以同步外部文件移除、云盘驱逐、清空废纸篓与外置卷弹出。
   func subscribeToWorkspaceMutations() {
     mutationBus.subscribe(owner: self) { [weak self] event in
-      guard let self, !self.isScanning, !self.isMovingToTrash else { return }
+      guard let self, !self.isMovingToTrash else { return }
       switch event {
+      case .volumeEjected(_, let mountPaths):
+        self.handleVolumeEjected(mountPaths: mountPaths)
       case .filesRemoved(let source, _, let paths, _):
-        guard source != .spaceLens, !paths.isEmpty else { return }
+        guard !self.isScanning, source != .spaceLens, !paths.isEmpty else { return }
         self.applyExternalRemovedPaths(paths)
       case .cloudFilesEvicted(let paths):
-        guard !paths.isEmpty else { return }
+        guard !self.isScanning, !paths.isEmpty else { return }
         self.applyExternalRemovedPaths(paths)
+      case .trashEmptied:
+        guard !self.isScanning else { return }
+        self.handleTrashEmptied()
       default:
         break
       }
     }
   }
 
-  /// 当外部模块或粉碎机删除路径后，原地剔除待清理队列失效项并刷新当前层级目录视图。
+  /// 当外部模块或粉碎机删除路径后，原地剔除队列失效项、刷新会话摘要并重载存活层级目录视图。
   private func applyExternalRemovedPaths(_ removedPaths: Set<String>) {
     let normalized = WorkspacePathMatcher.normalizeSet(removedPaths)
     guard !normalized.isEmpty else { return }
     cleanQueue.removeAll { WorkspacePathMatcher.matches($0.path, against: normalized) }
+    if cleanQueue.isEmpty && isConfirmingTrash {
+      isConfirmingTrash = false
+    }
+    if summary != nil, let refreshedSummary = engine.spaceLensSessionSummary() {
+      self.summary = refreshedSummary
+    }
     if let rootPath = summary?.rootPath {
       reloadSurvivingLevel(afterRemoving: normalized, fallbackRoot: rootPath)
     }
   }
 
-  /// 将后台废纸篓执行报告同步到内存目录树剪枝、跨模块缓存、当前层级视图与顶部反馈提示。
+  /// 响应清空废纸篓事件刷新最新会话摘要，并在当前浏览根目录、主目录或废纸篓时重载当前层级。
+  private func handleTrashEmptied() {
+    guard summary != nil else { return }
+    if let refreshedSummary = engine.spaceLensSessionSummary() {
+      self.summary = refreshedSummary
+    }
+    let currentRaw = currentLevel?.currentPath ?? summary?.rootPath ?? ""
+    let currentNorm = WorkspacePathMatcher.normalize(currentRaw)
+    let homeNorm = WorkspacePathMatcher.normalize(
+      FileManager.default.homeDirectoryForCurrentUser.path
+    )
+    let rootNorm = WorkspacePathMatcher.normalize(summary?.rootPath ?? "")
+    let shouldReload =
+      currentNorm == "/"
+      || currentNorm == homeNorm
+      || (!rootNorm.isEmpty && currentNorm == rootNorm)
+      || Self.isTrashDirectoryPath(currentNorm)
+    if shouldReload, !currentRaw.isEmpty {
+      loadLevel(at: currentRaw)
+    }
+  }
+
+  /// 响应外置卷弹出事件移除失效队列项，若当前根目录或会话位于被弹出卷下则重置回主目录。
+  private func handleVolumeEjected(mountPaths: Set<String>) {
+    let normalizedMounts = WorkspacePathMatcher.normalizeSet(mountPaths)
+    guard !normalizedMounts.isEmpty else { return }
+    cleanQueue.removeAll { WorkspacePathMatcher.matches($0.path, against: normalizedMounts) }
+    if cleanQueue.isEmpty && isConfirmingTrash {
+      isConfirmingTrash = false
+    }
+    let rootEjected = WorkspacePathMatcher.matches(selectedRootPath, against: normalizedMounts)
+    let summaryEjected =
+      summary.map { WorkspacePathMatcher.matches($0.rootPath, against: normalizedMounts) }
+      ?? false
+    if rootEjected || summaryEjected {
+      if isScanning {
+        cancelScan()
+      }
+      summary = nil
+      currentLevel = nil
+      cleanQueue.removeAll()
+      hoveredNodeID = nil
+      selectedNodeID = nil
+      isConfirmingTrash = false
+      selectedRootPath = WorkspacePathMatcher.normalize(
+        FileManager.default.homeDirectoryForCurrentUser.path
+      )
+    }
+  }
+
+  /// 判断规范化路径是否指向用户或外置卷废纸篓目录及其子路径。
+  private static func isTrashDirectoryPath(_ normalizedPath: String) -> Bool {
+    normalizedPath.hasSuffix("/.Trash")
+      || normalizedPath.contains("/.Trash/")
+      || normalizedPath.hasSuffix("/.Trashes")
+      || normalizedPath.contains("/.Trashes/")
+  }
+
+  /// 将后台废纸篓执行报告同步到内存目录树剪枝、单次跨模块对账、当前层级视图与顶部反馈提示。
   private func applyTrashOutcome(_ report: TrashExecutionReport, sessionID: String?) async {
     let allRemovedPaths = report.movedPaths + report.alreadyGonePaths
     let removedSet = WorkspacePathMatcher.normalizeSet(allRemovedPaths)
     cleanQueue.removeAll { WorkspacePathMatcher.matches($0.path, against: removedSet) }
+    if cleanQueue.isEmpty && isConfirmingTrash {
+      isConfirmingTrash = false
+    }
 
     let failedCount = UInt32(min(report.failures.count, Int(UInt32.max)))
+    var didReconcile = false
     if let sessionID, !report.movedPaths.isEmpty || failedCount > 0 {
       do {
         let updated = try engine.pruneSpaceLensPaths(
@@ -249,29 +327,21 @@ extension SpaceLensStore {
       } catch {
         errorMessage = error.localizedDescription
       }
-    } else if !removedSet.isEmpty {
-      let coreEngine = engine
-      await Task.detached(priority: .utility) {
-        _ = try? coreEngine.reconcileRemovedPaths(
-          removedIDs: [],
-          removedPaths: allRemovedPaths,
-          trashEmptied: false
-        )
-      }.value
+    } else if !allRemovedPaths.isEmpty {
+      await reconcileRemovedPathsInBackground(allRemovedPaths)
+      didReconcile = true
+      if summary != nil, let refreshedSummary = engine.spaceLensSessionSummary() {
+        summary = refreshedSummary
+      }
       if let rootPath = summary?.rootPath {
         reloadSurvivingLevel(afterRemoving: removedSet, fallbackRoot: rootPath)
       }
     }
 
     if !allRemovedPaths.isEmpty {
-      let coreEngine = engine
-      await Task.detached(priority: .utility) {
-        _ = try? coreEngine.reconcileRemovedPaths(
-          removedIDs: [],
-          removedPaths: allRemovedPaths,
-          trashEmptied: false
-        )
-      }.value
+      if !didReconcile {
+        await reconcileRemovedPathsInBackground(allRemovedPaths)
+      }
       mutationBus.publish(
         .filesRemoved(
           source: .spaceLens,
@@ -285,6 +355,23 @@ extension SpaceLensStore {
       mutationBus.publish(.activityRecorded(source: .spaceLens))
     }
 
+    applyTrashFeedback(report: report)
+  }
+
+  /// 在后台工作线程调用核心引擎单次对账以同步跨模块清理、智能养护与空间透镜快照。
+  private func reconcileRemovedPathsInBackground(_ removedPaths: [String]) async {
+    let coreEngine = engine
+    await Task.detached(priority: .utility) {
+      _ = try? coreEngine.reconcileRemovedPaths(
+        removedIDs: [],
+        removedPaths: removedPaths,
+        trashEmptied: false
+      )
+    }.value
+  }
+
+  /// 根据废纸篓执行统计刷新顶部反馈提示或错误文案。
+  private func applyTrashFeedback(report: TrashExecutionReport) {
     let alreadySuffix =
       report.alreadyGoneCount > 0
       ? L10n.tr("sync.alreadyGone.suffix", Int64(report.alreadyGoneCount)) : ""
@@ -312,17 +399,14 @@ extension SpaceLensStore {
     }
   }
 
-  /// 在路径被移入废纸篓后刷新当前目录视图，若当前目录自身已被移除则自动回退至最近存活祖先。
+  /// 在路径被移入废纸篓后刷新当前目录视图，使用统一路径规范化回退至最近存活祖先。
   private func reloadSurvivingLevel(afterRemoving movedSet: Set<String>, fallbackRoot: String) {
     let breadcrumbs = currentLevel?.breadcrumbs ?? []
     let candidatePaths = breadcrumbs.reversed().map(\.path) + [fallbackRoot]
     for path in candidatePaths {
-      let norm = Self.normalizePath(path)
-      let removed = movedSet.contains { removedPath in
-        removedPath == norm || Self.isAncestor(removedPath, of: norm)
-      }
-      if !removed {
-        loadLevel(at: norm)
+      let norm = WorkspacePathMatcher.normalize(path)
+      if norm.isEmpty || !WorkspacePathMatcher.matches(norm, against: movedSet) {
+        loadLevel(at: path)
         return
       }
     }

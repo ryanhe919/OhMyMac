@@ -101,7 +101,8 @@ struct SpaceLensCleanQueueSidebar: View {
     )
     let verdict = aiCoordinator?.verdict(
       for: SpaceLensAIReviewSupport.queueItemID(for: item),
-      in: .spaceLens
+      in: .spaceLens,
+      scopeKey: SpaceLensAIReviewSupport.queueScopeKey
     )
     let isWarning = verdict.map { SpaceLensAIReviewSupport.isWarningVerdict($0.verdict) } ?? false
     return VStack(alignment: .leading, spacing: 5) {
@@ -126,14 +127,19 @@ struct SpaceLensCleanQueueSidebar: View {
         SpaceLensAIVerdictBadge(
           verdict: verdict,
           compact: true,
-          isRefreshing: aiCoordinator?.isReviewing(domain: .spaceLens) ?? false,
+          isRefreshing: aiCoordinator?.isReviewing(
+            domain: .spaceLens,
+            scopeKey: SpaceLensAIReviewSupport.queueScopeKey
+          ) ?? false,
           onRefresh: aiCoordinator.map { coordinator in
             {
+              hasTriggeredQueueReview = true
               SpaceLensAIReviewSupport.triggerReview(
                 coordinator: coordinator,
                 configActions: aiConfigActions,
                 items: [SpaceLensAIReviewSupport.makeQueueItemInput(item)],
-                contextHint: "Pre-trash safety check for single queued Space Lens item"
+                contextHint: "Pre-trash safety check for single queued Space Lens item",
+                scopeKey: SpaceLensAIReviewSupport.queueScopeKey
               )
             }
           }
@@ -200,13 +206,17 @@ struct SpaceLensCleanQueueSidebar: View {
       }
 
       if let aiCoordinator, !store.cleanQueue.isEmpty {
+        let isReviewingQueue = aiCoordinator.isReviewing(
+          domain: .spaceLens,
+          scopeKey: SpaceLensAIReviewSupport.queueScopeKey
+        )
         AIReviewActionButton(
           L10n.tr("ai.w2c.action.reviewQueue"),
           loadingTitle: AIReviewLabels.reviewingButton,
           tooltip: AIReviewLabels.privacyMetadataOnlyNotice,
-          isLoading: hasTriggeredQueueReview && aiCoordinator.isReviewing(domain: .spaceLens),
+          isLoading: hasTriggeredQueueReview && isReviewingQueue,
           isCompact: true,
-          isDisabled: store.isMovingToTrash || aiCoordinator.isReviewing(domain: .spaceLens)
+          isDisabled: store.isMovingToTrash || isReviewingQueue
         ) {
           hasTriggeredQueueReview = true
           triggerQueueReview(coordinator: aiCoordinator)
@@ -250,13 +260,16 @@ struct SpaceLensCleanQueueSidebar: View {
     let queueIDs = store.cleanQueue.map(SpaceLensAIReviewSupport.queueItemID(for:))
     let warningCount = SpaceLensAIReviewSupport.queueWarningCount(
       for: store.cleanQueue,
-      coordinator: coordinator
+      coordinator: coordinator,
+      scopeKey: SpaceLensAIReviewSupport.queueScopeKey
     )
     SpaceLensAIBatchBanner(
       coordinator: coordinator,
       configActions: aiConfigActions,
       itemIDs: queueIDs,
-      hasTriggeredReview: hasTriggeredQueueReview
+      scopeKey: SpaceLensAIReviewSupport.queueScopeKey,
+      hasTriggeredReview: hasTriggeredQueueReview,
+      onClear: { hasTriggeredQueueReview = false }
     )
     if warningCount > 0 {
       HStack(alignment: .top, spacing: 6) {
@@ -286,7 +299,8 @@ struct SpaceLensCleanQueueSidebar: View {
       coordinator: coordinator,
       configActions: aiConfigActions,
       items: inputs,
-      contextHint: "Pre-trash sanity check on Space Lens clean queue: warn on Keep or Suspicious"
+      contextHint: "Pre-trash sanity check on Space Lens clean queue: warn on Keep or Suspicious",
+      scopeKey: SpaceLensAIReviewSupport.queueScopeKey
     )
   }
 }

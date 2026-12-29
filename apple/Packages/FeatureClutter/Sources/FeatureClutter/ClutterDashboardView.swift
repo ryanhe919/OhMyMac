@@ -272,7 +272,7 @@ public struct ClutterDashboardView: View {
   private var metricsGrid: some View {
     let onSimilarTab = store.activeTab == .similarImages
     let reclaimableBytes =
-      onSimilarTab ? store.totalSimilarReclaimableBytes : store.totalReclaimableBytes
+      onSimilarTab ? store.totalSimilarReclaimableBytes : store.mainReclaimableBytes
     let actionableCount =
       onSimilarTab ? store.totalSimilarRedundantCount : store.totalActionableCount
     let selectedBytesValue = onSimilarTab ? store.selectedSimilarBytes : store.selectedBytes
@@ -405,7 +405,7 @@ public struct ClutterDashboardView: View {
         fraction: fraction
       )
     }
-    if store.isTrashing {
+    if store.isAnyTrashing {
       return .busy(message: L10n.tr("clutter.status.trashing"), fraction: 0.6)
     }
     if let error = store.lastError {
@@ -415,7 +415,7 @@ public struct ClutterDashboardView: View {
       return .idle(
         text: L10n.tr(
           "clutter.status.summary",
-          ClutterFormatting.formatBytes(store.totalReclaimableBytes),
+          ClutterFormatting.formatBytes(store.mainReclaimableBytes),
           store.totalActionableCount
         ),
         tint: store.totalActionableCount > 0 ? Theme.accentBlue : Theme.safeEmerald
@@ -438,7 +438,7 @@ public struct ClutterDashboardView: View {
         fraction: fraction
       )
     }
-    if store.similarState.isTrashing {
+    if store.isAnyTrashing {
       return .busy(message: L10n.tr("clutter.status.trashing"), fraction: 0.6)
     }
     if let error = store.similarState.lastError {
