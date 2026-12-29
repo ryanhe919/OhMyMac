@@ -43,17 +43,19 @@ public struct RootSplitView: View {
   @State var cloudStore: CloudCleanupStore
   @State var performanceStore: PerformanceStore
   @State var protectionStore: ProtectionStore
-  @State private var updateManager: AppUpdateManager
-  @State private var screenCleaningCoordinator: ScreenCleaningCoordinator
+  @State var updateManager: AppUpdateManager
+  @State var screenCleaningCoordinator: ScreenCleaningCoordinator
   @State private var screenCleaningOverlayController: ScreenCleaningOverlayController?
   @State var aiReviewCoordinator: AIReviewCoordinator
-  private let menuBarPreferences: MenuBarPreferences?
+  let menuBarPreferences: MenuBarPreferences?
+  private let privilegedHelperManager: PrivilegedHelperManager?
+  let pendingActions: PendingMainWindowActions
   @State var health: CoreHealthInfo
   @State var fdaStatus: FullDiskAccessStatus
   @State private var isShowingFDAGuide = false
-  @State private var isShowingUpdateSheet = false
-  @State private var isShowingScreenCleaningSheet = false
-  @State private var isShowingAIQuickSetupSheet = false
+  @State var isShowingUpdateSheet = false
+  @State var isShowingScreenCleaningSheet = false
+  @State var isShowingAIQuickSetupSheet = false
   @State private var localization = LocalizationStore.shared
   @Environment(\.colorScheme) var colorScheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -81,11 +83,15 @@ public struct RootSplitView: View {
     aiReviewCoordinator: AIReviewCoordinator? = nil,
     menuBarPreferences: MenuBarPreferences? = nil,
     privilegedHelperManager: PrivilegedHelperManager? = nil,
+    initialFDAStatus: FullDiskAccessStatus? = nil,
+    pendingActions: PendingMainWindowActions = .shared,
     hasExternalActiveOperations: (@MainActor () -> Bool)? = nil,
     onActiveOperationsChange: (@MainActor (Bool) -> Void)? = nil
   ) {
     self.engine = engine
     self.menuBarPreferences = menuBarPreferences
+    self.privilegedHelperManager = privilegedHelperManager
+    self.pendingActions = pendingActions
     self.hasExternalActiveOperations = hasExternalActiveOperations
     let fallbackOverlayController: ScreenCleaningOverlayController? =
       screenCleaningCoordinator == nil ? ScreenCleaningOverlayController() : nil
@@ -119,7 +125,7 @@ public struct RootSplitView: View {
     _screenCleaningOverlayController = State(initialValue: fallbackOverlayController)
     _aiReviewCoordinator = State(initialValue: resolvedAICoordinator)
     _health = State(initialValue: engine.health())
-    _fdaStatus = State(initialValue: MacOSHostServices.fullDiskAccessStatus())
+    _fdaStatus = State(initialValue: initialFDAStatus ?? MacOSHostServices.fullDiskAccessStatus())
     self.onActiveOperationsChange = onActiveOperationsChange
   }
 
@@ -127,17 +133,19 @@ public struct RootSplitView: View {
     smartCareStore.isScanning
       || smartCareStore.isExecutingSafeCleanup
       || softwareStore.hasActiveOperations
+      || cleanupStore.isScanning
       || cleanupStore.isExecutingCleanup
       || clutterStore.hasActiveOperations
       || spaceLensStore.hasActiveOperations
       || cloudStore.hasActiveOperations
-      || performanceStore.isRunning
-      || performanceStore.isRunningBrowserCareAction
+      || performanceStore.hasActiveOperations
       || protectionStore.hasActiveOperations
       || screenCleaningCoordinator.isActive
       || !aiReviewCoordinator.activeReviewDomains.isEmpty
+      || aiReviewCoordinator.isFetchingModels
       || aiReviewCoordinator.isTestingConnection
       || aiReviewCoordinator.isSigningInCodex
+      || (privilegedHelperManager?.isBusy == true)
       || (hasExternalActiveOperations?() ?? false)
   }
 
@@ -252,7 +260,7 @@ public struct RootSplitView: View {
     }
     .onChange(of: selectedSection) { _, nextSection in
       if nextSection == .deepCleanup {
-        cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+        syncCleanupCachedReportIfAllowed()
       } else if nextSection == .performance {
         if performanceStore.hasLoadedOverview && !performanceStore.isRunning {
           Task {
@@ -269,13 +277,13 @@ public struct RootSplitView: View {
       }
     }
     .onChange(of: smartCareStore.report?.scannedAtEpochSecs) { _, _ in
-      cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+      syncCleanupCachedReportIfAllowed()
       Task {
         await protectionStore.malwareStore.refreshFromEngine()
       }
     }
     .onChange(of: smartCareStore.lastExecutionSummary) { _, _ in
-      cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+      syncCleanupCachedReportIfAllowed()
     }
     .onChange(of: smartCareStore.isAssistantPresented) { _, presented in
       if presented {
@@ -290,6 +298,17 @@ public struct RootSplitView: View {
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in
       handleFDAStatusUpdate(MacOSHostServices.fullDiskAccessStatus())
+      consumePendingMainWindowActions()
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(
+        for: FullDiskAccessCoachController.statusDidChangeNotification
+      )
+    ) { notification in
+      let latest =
+        (notification.userInfo?[FullDiskAccessCoachController.statusUserInfoKey]
+          as? FullDiskAccessStatus) ?? MacOSHostServices.fullDiskAccessStatus()
+      handleFDAStatusUpdate(latest)
     }
     .sheet(
       isPresented: $isShowingFDAGuide,
@@ -394,6 +413,7 @@ public struct RootSplitView: View {
       )
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.openAIQuickSetupNotification)) { _ in
+      _ = pendingActions.consumePendingAIQuickSetup()
       isShowingAIQuickSetupSheet = true
     }
     .onChange(of: updateManager.isReadyToInstall) { wasReady, isReady in
@@ -402,6 +422,8 @@ public struct RootSplitView: View {
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.checkForUpdatesNotification)) { _ in
+      _ = pendingActions.consumePendingCheckForUpdates()
+      _ = updateManager.consumePendingSheetAction()
       isShowingUpdateSheet = true
       Task {
         await updateManager.checkForUpdates(userInitiated: true)
@@ -435,6 +457,7 @@ public struct RootSplitView: View {
     }
     .onReceive(NotificationCenter.default.publisher(for: Self.openScreenCleaningNotification)) {
       _ in
+      _ = menuBarPreferences?.consumePendingScreenCleaningSheet()
       _ = screenCleaningCoordinator.refreshEnvironment()
       isShowingScreenCleaningSheet = true
     }
@@ -447,27 +470,10 @@ public struct RootSplitView: View {
       }
     }
     .onAppear {
-      if let pendingTarget = menuBarPreferences?.consumePendingNavigationTarget() {
-        navigate(toTargetSection: pendingTarget.rawValue)
-      }
-      if menuBarPreferences?.consumePendingScreenCleaningSheet() == true {
-        _ = screenCleaningCoordinator.refreshEnvironment()
-        isShowingScreenCleaningSheet = true
-      }
-      if let pendingUpdateAction = updateManager.consumePendingSheetAction() {
-        if pendingUpdateAction == .installAndRestart
-          && !hasActiveOperations && updateManager.canAutoInstallReadyUpdate
-        {
-          Task {
-            let started = await updateManager.installPreparedUpdateAndRestart()
-            if !started {
-              isShowingUpdateSheet = true
-            }
-          }
-        } else {
-          isShowingUpdateSheet = true
-        }
-      }
+      consumePendingMainWindowActions()
+    }
+    .task {
+      consumePendingMainWindowActions()
     }
   }
 

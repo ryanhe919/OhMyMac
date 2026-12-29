@@ -83,7 +83,9 @@ extension RootSplitView {
     } else if section == .myActivity {
       smartCareStore.refreshActivities()
     } else if section == .deepCleanup {
-      cleanupStore.reloadCachedReport(fallbackReport: smartCareStore.report?.cleanupReport)
+      if selectedSection == .deepCleanup {
+        syncCleanupCachedReportIfAllowed()
+      }
     } else if section == .software && (normalized == "software" || normalized == "updates") {
       softwareStore.mode = .updates
     } else if section == .software && normalized == "applications" {
@@ -131,46 +133,180 @@ extension RootSplitView {
     }
   }
 
-  /// 启动完全磁盘访问权限悬浮引导向导。
-  func startFDACoach() {
-    FullDiskAccessCoachController.shared.start(
-      canRelaunch: { !hasActiveOperations },
-      onStatusChanged: { latest in
-        handleFDAStatusUpdate(latest)
-      }
+  /// 在不存在挂起后台扫描横幅时以保留用户自定义勾选的方式同步深度清理缓存报告。
+  func syncCleanupCachedReportIfAllowed() {
+    guard !cleanupStore.hasPendingBackgroundScan else { return }
+    cleanupStore.reloadCachedReportRespectingSelection(
+      fallbackReport: smartCareStore.report?.cleanupReport
     )
   }
 
-  /// 处理权限状态变更并在首次授权后刷新受影响的存储与治理视图数据。
+  /// 消费主窗口关闭期间暂存的路由跳转、屏幕清洁、AI 快捷配置及应用更新挂起动作。
+  func consumePendingMainWindowActions() {
+    if let pendingTarget = menuBarPreferences?.consumePendingNavigationTarget() {
+      navigate(toTargetSection: pendingTarget.rawValue)
+    }
+    if menuBarPreferences?.consumePendingScreenCleaningSheet() == true {
+      _ = screenCleaningCoordinator.refreshEnvironment()
+      isShowingScreenCleaningSheet = true
+    }
+    if pendingActions.consumePendingAIQuickSetup() {
+      isShowingAIQuickSetupSheet = true
+    }
+    let pendingCheckUpdates = pendingActions.consumePendingCheckForUpdates()
+    let pendingUpdateAction = updateManager.consumePendingSheetAction()
+    if pendingCheckUpdates {
+      isShowingUpdateSheet = true
+      Task {
+        await updateManager.checkForUpdates(userInitiated: true)
+      }
+    } else if let pendingUpdateAction {
+      handlePendingUpdateAction(pendingUpdateAction)
+    }
+  }
+
+  /// 执行挂起的更新面板展示或自动替换重启操作。
+  private func handlePendingUpdateAction(_ action: PendingUpdateSheetAction) {
+    if action == .installAndRestart
+      && !hasActiveOperations && updateManager.canAutoInstallReadyUpdate
+    {
+      Task {
+        let started = await updateManager.installPreparedUpdateAndRestart()
+        if !started {
+          isShowingUpdateSheet = true
+        }
+      }
+    } else {
+      isShowingUpdateSheet = true
+    }
+  }
+
+  /// 启动完全磁盘访问权限悬浮引导向导。
+  func startFDACoach() {
+    FullDiskAccessCoachController.shared.start(
+      canRelaunch: { !hasActiveOperations }
+    )
+  }
+
+  /// 处理权限状态变更并在首次授权后刷新全部受完全磁盘访问权限影响的已加载工作区状态。
   func handleFDAStatusUpdate(_ latest: FullDiskAccessStatus) {
     let becameGranted = !fdaStatus.isGranted && latest.isGranted
     fdaStatus = latest
     guard becameGranted else { return }
 
+    refreshSoftwareAfterFDAGrant()
+    refreshCleanupAndStorageAfterFDAGrant()
+    refreshProtectionAndPerformanceAfterFDAGrant()
+  }
+
+  /// 在获得完全磁盘访问权限后刷新应用管理已加载的存储分解、治理状态、全局空间与扩展清单。
+  private func refreshSoftwareAfterFDAGrant() {
     if let target = softwareStore.inspectingFilesItem ?? softwareStore.selectedItem {
       Task {
         await softwareStore.loadBreakdown(for: target, force: true)
         await softwareStore.loadGovernance(for: target, force: true)
       }
     }
-    if softwareStore.spaceReport != nil {
+    if softwareStore.spaceReport != nil && !softwareStore.isScanningSpace {
       Task {
         await softwareStore.loadGlobalSpace(force: true)
       }
     }
-    if protectionStore.report != nil {
+    if softwareStore.extensionInventory != nil && !softwareStore.isScanningExtensions {
+      Task {
+        await softwareStore.loadExtensions(force: true)
+      }
+    }
+  }
+
+  /// 在获得完全磁盘访问权限后按需重扫智能养护、深度清理、杂乱整理、空间透镜与云盘已加载视图。
+  private func refreshCleanupAndStorageAfterFDAGrant() {
+    if smartCareStore.report != nil,
+      !smartCareStore.isScanning,
+      !smartCareStore.isExecutingSafeCleanup
+    {
+      Task {
+        await smartCareStore.runScan()
+      }
+    }
+    if cleanupStore.report != nil,
+      !cleanupStore.isScanning,
+      !cleanupStore.isExecutingCleanup
+    {
+      Task {
+        await cleanupStore.scan()
+      }
+    }
+    if clutterStore.report != nil,
+      !clutterStore.isScanning,
+      !clutterStore.isTrashing,
+      !clutterStore.similarState.isTrashing
+    {
+      Task {
+        await clutterStore.scanNow()
+      }
+    }
+    if clutterStore.similarState.report != nil,
+      !clutterStore.similarState.isScanning,
+      !clutterStore.isTrashing,
+      !clutterStore.similarState.isTrashing
+    {
+      Task {
+        await clutterStore.scanSimilarImagesNow()
+      }
+    }
+    if spaceLensStore.summary != nil,
+      !spaceLensStore.isScanning,
+      !spaceLensStore.isMovingToTrash
+    {
+      spaceLensStore.startScan(rootPath: spaceLensStore.selectedRootPath)
+    }
+    if cloudStore.report != nil,
+      !cloudStore.isScanning,
+      !cloudStore.isMutationLocked
+    {
+      Task {
+        await cloudStore.refresh()
+      }
+    }
+  }
+
+  /// 在获得完全磁盘访问权限后刷新安全权限、隐私痕迹、恶意软件查杀以及启动项与浏览器管家状态。
+  private func refreshProtectionAndPerformanceAfterFDAGrant() {
+    if protectionStore.report != nil,
+      !protectionStore.isScanning,
+      !protectionStore.isRevoking
+    {
       Task {
         await protectionStore.refresh()
       }
     }
-    if protectionStore.privacyStore.report != nil {
+    if protectionStore.privacyStore.report != nil,
+      !protectionStore.privacyStore.isScanning,
+      !protectionStore.privacyStore.isMutationLocked
+    {
       Task {
         await protectionStore.privacyStore.refresh()
       }
     }
-    if cloudStore.report != nil {
+    if protectionStore.malwareStore.report != nil,
+      !protectionStore.malwareStore.hasActiveOperations
+    {
       Task {
-        await cloudStore.refresh()
+        await protectionStore.malwareStore.startScan()
+      }
+    }
+    if performanceStore.hasLoadedStartupItems, !performanceStore.isLoadingStartupItems {
+      Task {
+        await performanceStore.refreshStartupItems()
+      }
+    }
+    if performanceStore.hasLoadedBrowserCare,
+      !performanceStore.isLoadingBrowserCare,
+      !performanceStore.isRunningBrowserCareAction
+    {
+      Task {
+        await performanceStore.refreshBrowserCare()
       }
     }
   }

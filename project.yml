@@ -91,6 +91,7 @@ targets:
           - Resources/Info.plist
           - Resources/OhMyMacPrivilegedHelper.entitlements
           - Resources/dev.ohmymac.app.helper.plist
+      - path: apple/Packages/OhMyMacCore/Sources/OhMyMacCore/BundleIdentifierValidator.swift
       - path: apple/Packages/OhMyMacCore/Sources/OhMyMacCore/PrivilegedHelperProtocol.swift
       - path: apple/Packages/OhMyMacCore/Sources/OhMyMacCore/PrivilegedHelperRequestValidator.swift
       - path: apple/Packages/OhMyMacCore/Sources/OhMyMacCore/PrivilegedHelperRequestValidator+Policies.swift

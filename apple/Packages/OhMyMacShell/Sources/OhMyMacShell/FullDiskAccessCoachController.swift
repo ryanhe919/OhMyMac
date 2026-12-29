@@ -8,6 +8,10 @@ import SwiftUI
 @MainActor
 public final class FullDiskAccessCoachController {
   public static let shared = FullDiskAccessCoachController()  // 全局共享的悬浮权限引导控制器
+  public nonisolated static let statusDidChangeNotification = Notification.Name(  // 权限变更通知名
+    "dev.ohmymac.fdaCoach.statusDidChange"
+  )
+  public nonisolated static let statusUserInfoKey = "status"  // 权限状态变更通知载荷中的状态字典键名
 
   private let coachSize = CGSize(width: 356, height: 392)
   private let spotlightGlowPadding: CGFloat = 16
@@ -16,25 +20,43 @@ public final class FullDiskAccessCoachController {
   private var coachPanel: NSPanel?
   private var spotlightPanel: NSPanel?
   private var trackingTask: Task<Void, Never>?
-  private var onStatusChanged: ((FullDiskAccessStatus) -> Void)?
+  private var statusObservers: [UUID: (FullDiskAccessStatus) -> Void] = [:]
+  private var startStatusObservers: [(FullDiskAccessStatus) -> Void] = []
   private var canRelaunch: () -> Bool = { true }
   private var userDraggedCoachPanel = false
   private var lastAppliedCoachOrigin: CGPoint?
 
   /// 初始化悬浮权限引导控制器。
-  private init() {}
+  init() {}
 
   public var isRunning: Bool {
     coachPanel != nil
   }
 
-  /// 打开系统设置并启动完全磁盘访问权限悬浮引导流程。
+  /// 注册持久化权限状态变更监听回调并返回可用于显式注销的唯一标识。
+  @discardableResult
+  public func addStatusObserver(
+    _ observer: @escaping (FullDiskAccessStatus) -> Void
+  ) -> UUID {
+    let id = UUID()
+    statusObservers[id] = observer
+    return id
+  }
+
+  /// 按唯一标识移除此前通过 addStatusObserver 注册的权限状态监听回调。
+  public func removeStatusObserver(_ id: UUID) {
+    statusObservers.removeValue(forKey: id)
+  }
+
+  /// 打开系统设置并启动完全磁盘访问权限悬浮引导流程，追加会话级状态回调而不覆盖既有观察者。
   public func start(
     canRelaunch: @escaping () -> Bool = { true },
     onStatusChanged: ((FullDiskAccessStatus) -> Void)? = nil
   ) {
     self.canRelaunch = canRelaunch
-    self.onStatusChanged = onStatusChanged
+    if let onStatusChanged {
+      startStatusObservers.append(onStatusChanged)
+    }
 
     MacOSHostServices.openFullDiskAccessSettings()
 
@@ -72,7 +94,7 @@ public final class FullDiskAccessCoachController {
     coachPanel = nil
 
     session = nil
-    onStatusChanged = nil
+    startStatusObservers.removeAll()
   }
 
   /// 创建并展示高亮蒙层与引导卡片两个悬浮面板。
@@ -267,7 +289,24 @@ public final class FullDiskAccessCoachController {
       session.currentStep = session.guideSteps.first ?? .addApp
     }
     if latest.isGranted != wasGranted {
-      onStatusChanged?(latest)
+      notifyStatusObservers(latest)
     }
+  }
+
+  /// 向全部已注册观察者、会话级回调及通知中心广播最新的完全磁盘访问权限状态变更。
+  func notifyStatusObservers(_ latest: FullDiskAccessStatus) {
+    let persistentObservers = Array(statusObservers.values)
+    let sessionObservers = startStatusObservers
+    for observer in persistentObservers {
+      observer(latest)
+    }
+    for observer in sessionObservers {
+      observer(latest)
+    }
+    NotificationCenter.default.post(
+      name: Self.statusDidChangeNotification,
+      object: self,
+      userInfo: [Self.statusUserInfoKey: latest]
+    )
   }
 }

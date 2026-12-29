@@ -19,6 +19,10 @@ public struct SettingsHealthAlertsSection: View {
     coordinator.healthAlertConfig
   }
 
+  var displayedErrorMessage: String? {
+    coordinator.healthAlertsError
+  }
+
   public var body: some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack {
@@ -56,7 +60,7 @@ public struct SettingsHealthAlertsSection: View {
           MacRule()
           malwareAlertsRow
 
-          if let error = coordinator.lastError {
+          if let error = displayedErrorMessage {
             MacRule()
             Text(error)
               .font(.system(size: 11.5))

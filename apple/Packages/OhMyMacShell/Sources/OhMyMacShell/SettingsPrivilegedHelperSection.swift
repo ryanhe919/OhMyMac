@@ -1,4 +1,4 @@
-// 偏好设置页特权 XPC 助手配置分区，展示当前签名就绪度、执行通道模式、五项白名单能力胶囊与异步安装卸载操作。
+// 偏好设置页特权 XPC 助手配置分区，展示当前签名就绪度、执行通道模式、已接入白名单能力胶囊与异步安装卸载操作。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -47,8 +47,13 @@ private struct HelperStatePresentation {
 
 /// 偏好设置中的 SMAppService 特权 XPC 助手状态、白名单能力与 askpass 回退配置视图。
 public struct SettingsPrivilegedHelperSection: View {
-  private static let capabilityColumns: [GridItem] = [  // 五项白名单能力标签的三列自适应网格定义
-    GridItem(.flexible(), spacing: 6),
+  public static let advertisedCapabilities: [PrivilegedCapability] = [  // 已在生产工作流接线的四项白名单特权能力列表
+    .flushDNS,
+    .purgeRAM,
+    .thinSnapshots,
+    .launchctlDaemon,
+  ]
+  private static let capabilityColumns: [GridItem] = [  // 已接入白名单能力标签的双列自适应网格定义
     GridItem(.flexible(), spacing: 6),
     GridItem(.flexible(), spacing: 6),
   ]
@@ -161,7 +166,7 @@ public struct SettingsPrivilegedHelperSection: View {
       }
 
       LazyVGrid(columns: Self.capabilityColumns, alignment: .leading, spacing: 6) {
-        ForEach(PrivilegedCapability.allCases) { capability in
+        ForEach(Self.advertisedCapabilities) { capability in
           capabilityPill(capability)
         }
       }

@@ -12,7 +12,7 @@ struct MenuBarPopoverHostView: View {
 
   let store: MenuBarStore
   let preferences: MenuBarPreferences
-  let mainWindowID: String
+  let mainWindowCoordinator: MainWindowCoordinator
 
   var body: some View {
     MenuBarPopoverView(
@@ -21,11 +21,16 @@ struct MenuBarPopoverHostView: View {
         openMainWorkspace(target: target)
       },
       onOpenScreenCleaning: {
-        openScreenCleaningFromMenuBar()
+        mainWindowCoordinator.openScreenCleaning(preferences: preferences)
       },
       onQuitApp: {
         NSApp.terminate(nil)
       }
+    )
+    .registerMainWindowOpener(
+      coordinator: mainWindowCoordinator,
+      source: .menuBar,
+      unregisterOnDisappear: false
     )
     .background(
       MenuBarWindowLifecycleObserver(
@@ -35,52 +40,18 @@ struct MenuBarPopoverHostView: View {
     )
     .onReceive(NotificationCenter.default.publisher(for: OhMyMacApp.openMainWindowNotification)) {
       _ in
-      openMainWorkspace(target: nil)
+      if mainWindowCoordinator.findVisibleOrMinimizedMainWindow() == nil {
+        openWindow(id: mainWindowCoordinator.mainWindowID)
+      }
     }
   }
 
-  /// 唤醒可见或已最小化的主窗口（全部关闭时调用 openWindow 新建），并投递强类型分区路由。
+  /// 唤醒可见或已最小化的主窗口（全部关闭时经由共享协调器新建），并投递强类型分区路由。
   private func openMainWorkspace(target: AppNavigationTarget?) {
     if let target {
       preferences.postNavigationRequest(target: target)
     }
-    NSApp.activate(ignoringOtherApps: true)
-    if let existing = findVisibleOrMinimizedMainWindow() {
-      if existing.isMiniaturized {
-        existing.deminiaturize(nil)
-      }
-      existing.makeKeyAndOrderFront(nil)
-    } else {
-      openWindow(id: mainWindowID)
-    }
-  }
-
-  /// 从菜单栏快捷动作唤醒或重建主窗口并立即弹出屏幕清洁模式启动面板。
-  private func openScreenCleaningFromMenuBar() {
-    NSApp.activate(ignoringOtherApps: true)
-    if let existing = findVisibleOrMinimizedMainWindow() {
-      if existing.isMiniaturized {
-        existing.deminiaturize(nil)
-      }
-      existing.makeKeyAndOrderFront(nil)
-      NotificationCenter.default.post(
-        name: RootSplitView.openScreenCleaningNotification,
-        object: nil
-      )
-    } else {
-      preferences.markPendingScreenCleaningSheet()
-      openWindow(id: mainWindowID)
-    }
-  }
-
-  /// 仅查找当前处于可见或最小化状态的主工作区窗口，避免命中已关闭的隐藏残留 NSWindow。
-  private func findVisibleOrMinimizedMainWindow() -> NSWindow? {
-    NSApp.windows.first { window in
-      guard window.canBecomeMain, !(window is NSPanel) else { return false }
-      guard window.isVisible || window.isMiniaturized else { return false }
-      let rawID = window.identifier?.rawValue ?? ""
-      return rawID.contains(mainWindowID)
-    }
+    _ = mainWindowCoordinator.activateOrRequestMainWindow()
   }
 }
 

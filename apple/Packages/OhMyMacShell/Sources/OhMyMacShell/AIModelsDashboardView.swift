@@ -345,10 +345,6 @@ public struct AIModelsDashboardView: View {
 
   /// 将 Unix 秒级时间戳按指定时区格式化为可读日期时间文本。
   func formattedEpoch(_ epochSecs: Int64) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = timeZone
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSecs)))
+    ShellDateFormatting.formatLocalTimestamp(epochSecs, timeZone: timeZone)
   }
 }
