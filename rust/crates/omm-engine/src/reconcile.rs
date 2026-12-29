@@ -131,6 +131,7 @@ impl OhMyMacEngine {
             }
             CleanupActionKind::TimeMachineThinSnapshots => {
                 let ids = self.collect_timemachine_prune_ids(request);
+                self.invalidate_purgeable_metrics_cache();
                 let _ = self.reconcile_removed_paths(ids, Vec::new(), false);
             }
             _ => {
@@ -155,6 +156,13 @@ impl OhMyMacEngine {
     pub(crate) fn invalidate_trash_metrics_cache(&self) {
         if let Ok(mut sampler) = self.metrics_sampler.lock() {
             sampler.invalidate_trash_cache();
+        }
+    }
+
+    /// 清除指标采样器中的可清除 APFS 空间短期缓存以保证快照瘦身后实时刷新。
+    pub(crate) fn invalidate_purgeable_metrics_cache(&self) {
+        if let Ok(mut sampler) = self.metrics_sampler.lock() {
+            sampler.invalidate_purgeable_cache();
         }
     }
 

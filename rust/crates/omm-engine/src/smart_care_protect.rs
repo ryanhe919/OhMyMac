@@ -137,7 +137,7 @@ impl OhMyMacEngine {
     }
 }
 
-/// 合并恶意软件扫描报告与活跃实时告警并按规范路径与 SHA-256 去重，返回唯一活跃威胁总数。
+/// 合并恶意软件扫描报告与活跃实时告警并按规范路径（无路径时回退 SHA-256）去重，返回唯一活跃威胁总数。
 pub(crate) fn count_unified_malware_threats(
     scan: Option<&MalwareScanReport>,
     active_alerts: &[RealtimeMalwareAlert],
@@ -149,13 +149,14 @@ pub(crate) fn count_unified_malware_threats(
     if let Some(report) = scan {
         for threat in &report.threats {
             count = count.saturating_add(1);
-            let norm_path = normalize_reconcile_path(&threat.file_path);
+            let norm_path = normalize_threat_path_for_dedup(&threat.file_path);
             if !norm_path.is_empty() {
                 seen_paths.insert(norm_path);
-            }
-            let norm_hash = threat.sha256_hex.trim().to_ascii_lowercase();
-            if !norm_hash.is_empty() {
-                seen_hashes.insert(norm_hash);
+            } else {
+                let norm_hash = threat.sha256_hex.trim().to_ascii_lowercase();
+                if !norm_hash.is_empty() {
+                    seen_hashes.insert(norm_hash);
+                }
             }
         }
     }
@@ -164,23 +165,28 @@ pub(crate) fn count_unified_malware_threats(
         if alert.acknowledged || alert.quarantined {
             continue;
         }
-        let norm_path = normalize_reconcile_path(&alert.threat.file_path);
+        let norm_path = normalize_threat_path_for_dedup(&alert.threat.file_path);
         let norm_hash = alert.threat.sha256_hex.trim().to_ascii_lowercase();
-        let dup_path = !norm_path.is_empty() && seen_paths.contains(&norm_path);
-        let dup_hash = !norm_hash.is_empty() && seen_hashes.contains(&norm_hash);
-        if dup_path || dup_hash {
-            continue;
-        }
-        count = count.saturating_add(1);
-        if !norm_path.is_empty() {
-            seen_paths.insert(norm_path);
-        }
-        if !norm_hash.is_empty() {
-            seen_hashes.insert(norm_hash);
+        let duplicated = if !norm_path.is_empty() {
+            !seen_paths.insert(norm_path)
+        } else {
+            !norm_hash.is_empty() && !seen_hashes.insert(norm_hash)
+        };
+        if !duplicated {
+            count = count.saturating_add(1);
         }
     }
 
     count
+}
+
+/// 标准化威胁文件路径用于扫描报告与实时告警去重，非绝对路径回退修剪尾斜杠。
+fn normalize_threat_path_for_dedup(raw: &str) -> String {
+    let normalized = normalize_reconcile_path(raw);
+    if !normalized.is_empty() {
+        return normalized;
+    }
+    raw.trim().trim_end_matches('/').to_string()
 }
 
 /// 基于统一去重后的恶意软件检测结果、活跃实时告警与规则库版本构造智能养护第五「安全防护」维度卡片。

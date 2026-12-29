@@ -1,6 +1,5 @@
 //! 编排实时恶意软件监控会话、持久化告警处置、后台增量扫描缓存更新与安全隔离联动。
 
-use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,7 +20,7 @@ use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
 use crate::malware::{QuarantineFileRequest, flatten_malware_join};
-use crate::reconcile::normalize_reconcile_path;
+use crate::smart_care_protect::count_unified_malware_threats;
 use crate::smart_care_prune::now_epoch_secs;
 
 static REALTIME_OP_SEQ: AtomicU64 = AtomicU64::new(1); // 增量扫描任务操作编号单调递增计数器
@@ -490,36 +489,11 @@ impl OhMyMacEngine {
         &self,
         last_scan: Option<&MalwareScanReport>,
     ) -> u32 {
-        let mut seen_paths = HashSet::new();
-        let mut seen_hashes = HashSet::new();
-        let mut total = last_scan.map_or(0, |r| r.threats.len() as u32);
-        for threat in last_scan.into_iter().flat_map(|r| r.threats.iter()) {
-            let norm_path = normalize_threat_identity_path(&threat.file_path);
-            if !norm_path.is_empty() {
-                seen_paths.insert(norm_path);
-            }
-            let norm_sha = threat.sha256_hex.trim().to_ascii_lowercase();
-            if !norm_sha.is_empty() {
-                seen_hashes.insert(norm_sha);
-            }
-        }
         let active_alerts = self
             .persistent_store
             .list_realtime_alerts(MAX_REALTIME_ALERTS as u32, true)
             .unwrap_or_default();
-        for alert in active_alerts {
-            let norm_path = normalize_threat_identity_path(&alert.threat.file_path);
-            let norm_sha = alert.threat.sha256_hex.trim().to_ascii_lowercase();
-            let duplicated = if !norm_path.is_empty() {
-                !seen_paths.insert(norm_path)
-            } else {
-                !norm_sha.is_empty() && !seen_hashes.insert(norm_sha)
-            };
-            if !duplicated {
-                total = total.saturating_add(1);
-            }
-        }
-        total
+        count_unified_malware_threats(last_scan, &active_alerts)
     }
 
     /// 当全部活跃实时恶意软件告警归零时自动确认后台健康告警表中的实时威胁事件。
@@ -579,15 +553,6 @@ fn default_platform_backend_name() -> &'static str {
     {
         "Sandbox Feeder"
     }
-}
-
-/// 标准化威胁文件路径用于跨扫描报告与实时告警去重比对。
-fn normalize_threat_identity_path(raw: &str) -> String {
-    let normalized = normalize_reconcile_path(raw);
-    if !normalized.is_empty() {
-        return normalized;
-    }
-    raw.trim().trim_end_matches('/').to_string()
 }
 
 /// 生成进程内单调递增的实时与增量查杀操作唯一编号。
