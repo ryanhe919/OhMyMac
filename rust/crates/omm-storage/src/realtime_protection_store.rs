@@ -307,7 +307,7 @@ pub fn mark_realtime_alert_quarantined(
     update_single_alert_flags(conn, trimmed, true, Some(true))
 }
 
-/// 批量将匹配指定路径或 SHA-256 摘要的未处置实时告警标记为已隔离或已加白确认。
+/// 批量将匹配指定规范路径或 SHA-256 摘要的未处置实时告警标记为已隔离或已加白确认。
 pub fn mark_realtime_alerts_resolved_for_target(
     conn: &Connection,
     file_path: &str,
@@ -315,9 +315,12 @@ pub fn mark_realtime_alerts_resolved_for_target(
     quarantined: bool,
 ) -> Result<u32, DomainError> {
     let alerts = list_realtime_alerts(conn, MAX_REALTIME_ALERTS as u32, false)?;
+    let target_norm = normalize_target_path(file_path);
     let mut updated = 0u32;
     for mut alert in alerts {
-        let path_match = !file_path.is_empty() && alert.threat.file_path == file_path;
+        let alert_norm = normalize_target_path(&alert.threat.file_path);
+        let path_match = (!target_norm.is_empty() && alert_norm == target_norm)
+            || (!file_path.is_empty() && alert.threat.file_path == file_path);
         let hash_match =
             !sha256_hex.is_empty() && alert.threat.sha256_hex.eq_ignore_ascii_case(sha256_hex);
         if !(path_match || hash_match) {
@@ -399,17 +402,43 @@ fn update_single_alert_flags(
     Ok(rows > 0)
 }
 
-/// 查找同目标路径与哈希的最新持久化告警记录（按检出时间倒序）以区分活跃、已忽略与已隔离状态。
+/// 查找同规范目标路径与哈希的最新持久化告警记录（按检出时间倒序）以区分活跃、已忽略与已隔离状态。
 fn find_latest_alert_by_target(
     conn: &Connection,
     file_path: &str,
     sha256_hex: &str,
 ) -> Result<Option<RealtimeMalwareAlert>, DomainError> {
+    let target_norm = normalize_target_path(file_path);
     let all = list_realtime_alerts(conn, MAX_REALTIME_ALERTS as u32, false)?;
     Ok(all.into_iter().find(|item| {
-        item.threat.file_path == file_path
-            && item.threat.sha256_hex.eq_ignore_ascii_case(sha256_hex)
+        let item_norm = normalize_target_path(&item.threat.file_path);
+        let path_match = (!target_norm.is_empty() && item_norm == target_norm)
+            || item.threat.file_path == file_path;
+        path_match && item.threat.sha256_hex.eq_ignore_ascii_case(sha256_hex)
     }))
+}
+
+/// 标准化用于跨前缀匹配的告警文件路径，去除尾部斜杠并收敛 `/private/var` 与 `/private/tmp`。
+fn normalize_target_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let stripped = trimmed.trim_end_matches('/');
+    let base = if stripped.is_empty() { "/" } else { stripped };
+    if let Some(rest) = base.strip_prefix("/private/var/") {
+        return format!("/var/{rest}");
+    }
+    if base == "/private/var" {
+        return "/var".to_string();
+    }
+    if let Some(rest) = base.strip_prefix("/private/tmp/") {
+        return format!("/tmp/{rest}");
+    }
+    if base == "/private/tmp" {
+        return "/tmp".to_string();
+    }
+    base.to_string()
 }
 
 /// 判断给定告警唯一标识符是否已存在于持久化告警表中。

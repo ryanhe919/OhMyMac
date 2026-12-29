@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::next_unique_id;
 use crate::schema::map_sqlite_err;
 
-/// 幂等写入废纸篓应用卸载残留提议，剔除受保护及需管理员权限残留并防止已忽略提议被复活。
+/// 幂等写入废纸篓应用卸载残留提议，剔除受保护及需管理员权限残留；同次忽略不复活，新删应用事件重置为活跃。
 pub(crate) fn upsert_trash_app_leftover_offer_in(
     conn: &Connection,
     offer: &TrashAppLeftoverOffer,
@@ -14,17 +14,21 @@ pub(crate) fn upsert_trash_app_leftover_offer_in(
 ) -> Result<TrashAppLeftoverOffer, DomainError> {
     let mut sanitized = sanitize_trash_offer(offer);
     let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-    let existing: Option<(String, i64)> = tx
+    let existing: Option<(String, i64, i64)> = tx
         .query_row(
-            "SELECT id, dismissed FROM trash_app_leftover_offers WHERE trashed_app_path = ?1",
+            "SELECT id, detected_at_epoch_secs, dismissed
+             FROM trash_app_leftover_offers
+             WHERE trashed_app_path = ?1",
             params![sanitized.trashed_app_path],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(map_sqlite_err)?;
 
-    if let Some((existing_id, existing_dismissed)) = existing
+    if let Some((existing_id, existing_detected_at, existing_dismissed)) = existing
         && existing_dismissed != 0
+        && sanitized.id == existing_id
+        && sanitized.detected_at_epoch_secs <= existing_detected_at
     {
         sanitized.id = existing_id;
         sanitized.dismissed = true;
@@ -39,13 +43,10 @@ pub(crate) fn upsert_trash_app_leftover_offer_in(
             (id, trashed_app_path, offer_json, detected_at_epoch_secs, dismissed)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(trashed_app_path) DO UPDATE SET
-             id = CASE
-                 WHEN trash_app_leftover_offers.dismissed != 0 THEN trash_app_leftover_offers.id
-                 ELSE excluded.id
-             END,
+             id = excluded.id,
              offer_json = excluded.offer_json,
              detected_at_epoch_secs = excluded.detected_at_epoch_secs,
-             dismissed = MAX(trash_app_leftover_offers.dismissed, excluded.dismissed)",
+             dismissed = excluded.dismissed",
         params![
             sanitized.id,
             sanitized.trashed_app_path,

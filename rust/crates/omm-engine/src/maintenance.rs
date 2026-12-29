@@ -172,8 +172,45 @@ impl OhMyMacEngine {
 
         drop(askpass_bridge);
         self.record_maintenance_activity(&report);
+        self.reconcile_post_maintenance_caches(&report);
         let _ = self.sync_smart_care_live_dimensions(false, 0).await;
         Ok(report)
+    }
+
+    /// 在可清除空间释放成功后清空采样器缓存并剪枝缓存中的 Time Machine 本地快照项。
+    pub(crate) fn reconcile_post_maintenance_caches(&self, report: &MaintenanceRunReport) {
+        let thinned = report.results.iter().any(|item| {
+            item.task_id == MaintenanceTaskId::FreeUpPurgeableSpace
+                && item.status == MaintenanceTaskStatus::Succeeded
+        });
+        if !thinned {
+            return;
+        }
+        if let Ok(mut sampler) = self.metrics_sampler.lock() {
+            sampler.invalidate_purgeable_cache();
+        }
+        let is_tm = |s: &str| s == "tm:thin:default" || s.starts_with("tm:delete:");
+        let tm_ids: Vec<String> = self
+            .cleanup
+            .cached_report()
+            .into_iter()
+            .flat_map(|r| r.items)
+            .chain(
+                self.last_smart_care_report()
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.cleanup_report)
+                    .into_iter()
+                    .flat_map(|c| c.items),
+            )
+            .filter(|i| is_tm(&i.id) || is_tm(&i.resource_id))
+            .map(|i| i.id)
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        if !tm_ids.is_empty() {
+            let _ = self.reconcile_removed_paths(tm_ids, Vec::new(), false);
+        }
     }
 
     /// 查询持久化活动历史中最近一次成功或部分成功的系统维护例程时间戳（排除进程/启动项治理记录）。
@@ -454,20 +491,10 @@ mod tests {
         let fake_sudo = dir.join("fake-sudo.sh");
         let script = format!(
             "#!/bin/sh\n\
-             if [ -z \"$SUDO_ASKPASS\" ]; then\n\
-               echo 'sudo: a password is required' >&2\n\
-               exit 1\n\
-             fi\n\
+             [ -z \"$SUDO_ASKPASS\" ] && {{ echo 'sudo: a password is required' >&2; exit 1; }}\n\
              PW=\"$($SUDO_ASKPASS 'Password:')\"\n\
-             if [ -z \"$PW\" ]; then\n\
-               echo 'sudo: no password was provided' >&2\n\
-               echo 'sudo: a password is required' >&2\n\
-               exit 1\n\
-             fi\n\
-             if [ \"$PW\" != 'maint-secret-77' ]; then\n\
-               echo 'sudo: 3 incorrect password attempts' >&2\n\
-               exit 1\n\
-             fi\n\
+             [ -z \"$PW\" ] && {{ echo 'sudo: no password was provided' >&2; echo 'sudo: a password is required' >&2; exit 1; }}\n\
+             [ \"$PW\" != 'maint-secret-77' ] && {{ echo 'sudo: 3 incorrect password attempts' >&2; exit 1; }}\n\
              printf '%s\\n' \"$*\" >> '{}'\n\
              exit 0\n",
             captured_args.display()
@@ -522,14 +549,12 @@ mod tests {
         assert!(calls.contains("-k -A -- /usr/sbin/purge"));
         assert!(calls.contains("-k -A -- /usr/bin/killall -u _mdnsresponder -HUP mDNSResponder"));
         assert!(calls.contains("-k -A -- /usr/bin/mdutil -E /"));
-        {
-            let all_logs = logged.lock().map_err(|_| "lock logs")?;
-            assert!(
-                all_logs
-                    .iter()
-                    .all(|line| !line.contains("maint-secret-77"))
-            );
-        }
+        let all_logs = logged.lock().map_err(|_| "lock logs")?.clone();
+        assert!(
+            all_logs
+                .iter()
+                .all(|line| !line.contains("maint-secret-77"))
+        );
 
         let cancel_report = engine
             .run_maintenance_tasks_with_elevation_options(
