@@ -77,8 +77,13 @@ extension PerformanceStore {
       self.pendingSudoContinuation = nil
       previous?(nil)
 
-      let label = Self.maintenanceSudoLabel(for: taskIDs)
-      let preview = Self.maintenanceSudoCommandPreview(for: taskIDs, targetVolume: targetVolume)
+      let descriptors = self.overview.tasks
+      let label = Self.maintenanceSudoLabel(for: taskIDs, descriptors: descriptors)
+      let preview = Self.maintenanceSudoCommandPreview(
+        for: taskIDs,
+        targetVolume: targetVolume,
+        descriptors: descriptors
+      )
       let subtitle = L10n.tr("perf.sudo.maintenanceSubtitle")
       self.pendingSudoContinuation = { password in
         box.withLock { $0 = password }
@@ -118,7 +123,7 @@ extension PerformanceStore {
   }
 
   /// 解析当前可优先使用的特权执行路由器（仅在注入测试路由器或 XPC 助手激活时返回）。
-  private func resolveActivePrivilegedRouter() -> PrivilegedExecutionRouter? {
+  internal func resolveActivePrivilegedRouter() -> PrivilegedExecutionRouter? {
     if let override = privilegedRouterOverride {
       return override
     }
@@ -436,8 +441,11 @@ extension PerformanceStore {
   }
 
   /// 生成用于管理员密码弹窗展示的待提权维护任务标题摘要。
-  private static func maintenanceSudoLabel(for taskIDs: [MaintenanceTaskID]) -> String {
-    let privileged = taskIDs.filter(taskMayRequireAdmin)
+  private static func maintenanceSudoLabel(
+    for taskIDs: [MaintenanceTaskID],
+    descriptors: [MaintenanceTaskDescriptor]
+  ) -> String {
+    let privileged = taskIDs.filter { taskRequiresAdmin($0, in: descriptors) }
     let targets = privileged.isEmpty ? taskIDs : privileged
     return targets.map(\.displayName).joined(separator: " · ")
   }
@@ -445,10 +453,11 @@ extension PerformanceStore {
   /// 生成用于管理员密码弹窗透明展示的待授权 sudo 命令预览文本。
   private static func maintenanceSudoCommandPreview(
     for taskIDs: [MaintenanceTaskID],
-    targetVolume: String?
+    targetVolume: String?,
+    descriptors: [MaintenanceTaskDescriptor]
   ) -> String {
     let vol = targetVolume ?? "/"
-    let privileged = taskIDs.filter(taskMayRequireAdmin)
+    let privileged = taskIDs.filter { taskRequiresAdmin($0, in: descriptors) }
     let commands: [String] = privileged.compactMap { taskID in
       switch taskID {
       case .freeUpRam:
@@ -467,8 +476,14 @@ extension PerformanceStore {
     return commands.isEmpty ? "sudo <maintenance>" : commands.joined(separator: " && ")
   }
 
-  /// 判断维护任务标识是否属于需要或可能触发管理员权限提升的例程。
-  private static func taskMayRequireAdmin(_ taskID: MaintenanceTaskID) -> Bool {
+  /// 优先从维护任务描述符的 requiresAdmin 元数据判定提权需求，仅在描述符缺失时回退静态映射。
+  internal static func taskRequiresAdmin(
+    _ taskID: MaintenanceTaskID,
+    in descriptors: [MaintenanceTaskDescriptor]
+  ) -> Bool {
+    if let descriptor = descriptors.first(where: { $0.id == taskID }) {
+      return descriptor.requiresAdmin
+    }
     switch taskID {
     case .freeUpRam, .flushDnsCache, .reindexSpotlight, .freeUpPurgeableSpace:
       return true

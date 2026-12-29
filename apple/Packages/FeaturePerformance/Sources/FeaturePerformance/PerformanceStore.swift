@@ -117,6 +117,7 @@ public final class PerformanceStore {
   internal let privilegedHelperManager: PrivilegedHelperManager?
   internal let privilegedRouterOverride: PrivilegedExecutionRouter?
   let mutationBus: WorkspaceMutationBus
+  public internal(set) var needsOverviewRefresh = false
   public internal(set) var needsStartupRefresh = false
   internal var cancelledOperationIDs: Set<String> = []
   private var hasCustomizedSelection: Bool
@@ -174,6 +175,8 @@ public final class PerformanceStore {
   public var isRunningBrowserCareAction = false
   public var browserCareFilter: ChromiumBrowserKind?
   public var browserCareIdleMinutes: UInt32 = BrowserCareOverview.defaultIdleMinutes
+  public internal(set) var browserCareSnapshotIdleMinutes: UInt32 =
+    BrowserCareOverview.defaultIdleMinutes
   public var pendingCloseDomainRequest: PendingBrowserCareDomainCloseRequest?
   public var isShowingBrowserCareHostSheet = false
   public var browserCareNotice: String?
@@ -245,6 +248,18 @@ public final class PerformanceStore {
     !orderedSelectedTaskIDs.isEmpty
   }
 
+  /// 指示性能治理工作区当前是否存在正在执行的维护、采样、启动项切换、提权或浏览器治理任务。
+  public var hasActiveOperations: Bool {
+    isRunning
+      || isRunningBrowserCareAction
+      || !togglingStartupItemIDs.isEmpty
+      || pendingSudoPrompt != nil
+      || isLoadingOverview
+      || isLoadingStartupItems
+      || isSamplingProcesses
+      || isLoadingBrowserCare
+  }
+
   /// 返回宿主机当前可用物理内存占总内存的比例（0.0 至 1.0）。
   public var ramAvailableRatio: Double {
     guard overview.ramTotalBytes > 0 else { return 0 }
@@ -271,6 +286,7 @@ public final class PerformanceStore {
   public func refreshOverview() async {
     guard !isLoadingOverview else { return }
     isLoadingOverview = true
+    needsOverviewRefresh = false
     defer { isLoadingOverview = false }
 
     let latest = await engine.maintenanceOverview()
@@ -383,8 +399,11 @@ public final class PerformanceStore {
         taskResultsByID[item.taskID] = item
       }
       await refreshOverview()
-      mutationBus.publish(.maintenanceCompleted(source: .performance))
-      mutationBus.publish(.activityRecorded(source: .performance))
+      let executedAnyTask = report.results.contains { $0.status != .cancelled }
+      if executedAnyTask {
+        mutationBus.publish(.maintenanceCompleted(source: .performance))
+        mutationBus.publish(.activityRecorded(source: .performance))
+      }
     case .failure(let error):
       if Task.isCancelled || cancelledOperationIDs.contains(opID) || error is CancellationError {
         return

@@ -321,7 +321,7 @@ extension SoftwareInspector {
 
       if !item.isProtected && item.source != .system, let store {
         HStack(spacing: 14) {
-          if item.source != .homebrewFormula {
+          if item.canResetAppData {
             Button {
               Task { await store.requestResetApp(item) }
             } label: {

@@ -51,6 +51,7 @@ extension SoftwareStore {
     )
 
     var succeededBrewTokens: [String] = []
+    var succeededAppIDs: [SoftwareItem.ID] = []
 
     defer {
       clearSudoSessionCache()
@@ -86,12 +87,16 @@ extension SoftwareStore {
         entry: entry,
         operationID: opID,
         succeeded: succeeded,
-        succeededBrewTokens: &succeededBrewTokens
+        succeededBrewTokens: &succeededBrewTokens,
+        succeededAppIDs: &succeededAppIDs
       )
       operationProgress = Double(index + 1) / Double(max(queue.count, 1))
     }
 
-    await finalizeUpgradeQueue(succeededBrewTokens: succeededBrewTokens)
+    await finalizeUpgradeQueue(
+      succeededBrewTokens: succeededBrewTokens,
+      succeededAppIDs: succeededAppIDs
+    )
   }
 
   /// 立即请求取消当前正在进行的升级或恢复任务。
@@ -449,17 +454,19 @@ extension SoftwareStore {
     }
   }
 
-  /// 记录单项升级任务的成功或失败状态并累计已成功的 Homebrew 标识。
+  /// 记录单项升级任务的成功或失败状态并累计已成功的 Homebrew 标识与应用标识。
   private func recordUpgradeJobOutcome(
     entry: UpgradeJob,
     operationID: String,
     succeeded: Bool,
-    succeededBrewTokens: inout [String]
+    succeededBrewTokens: inout [String],
+    succeededAppIDs: inout [SoftwareItem.ID]
   ) {
     if succeeded {
       upgradeItemStates[entry.item.id] = .succeeded
       upgradeCompletedCount += 1
       selectedUpdateAppIDs.remove(entry.item.id)
+      succeededAppIDs.append(entry.item.id)
       if let token = entry.brewToken {
         succeededBrewTokens.append(token)
       }
@@ -476,28 +483,62 @@ extension SoftwareStore {
       message: errLine ?? L10n.tr("store.status.upgradeFailed"))
   }
 
-  /// 完成升级队列后的可选缓存自动清理、全量刷新与完成状态收敛。
-  private func finalizeUpgradeQueue(succeededBrewTokens: [String]) async {
+  /// 完成升级队列后的可选缓存自动清理、内部缓存失效、全量刷新与跨模块同步广播。
+  private func finalizeUpgradeQueue(
+    succeededBrewTokens: [String],
+    succeededAppIDs: [SoftwareItem.ID]
+  ) async {
+    var cleanedBrewCachePaths: Set<String> = []
     if autoCleanBrewCacheAfterUpgrade, !succeededBrewTokens.isEmpty, !isUpgradeCancellationRequested
     {
       let cleanupOpID = "brew-cleanup-\(UUID().uuidString.prefix(8))"
       activeOperationID = cleanupOpID
       activeUpgradeStatusText = L10n.tr("store.status.cleaningBrewCache")
-      _ = try? await engine.runBrewCleanupTokens(
-        operationID: cleanupOpID,
-        tokens: succeededBrewTokens
-      ) { [weak self] evt in
-        Task { @MainActor in self?.appendTerminalLog(evt) }
+      let cleaned =
+        (try? await engine.runBrewCleanupTokens(
+          operationID: cleanupOpID,
+          tokens: succeededBrewTokens
+        ) { [weak self] evt in
+          Task { @MainActor in self?.appendTerminalLog(evt) }
+        }) ?? false
+      if cleaned {
+        cleanedBrewCachePaths = collectCleanedBrewCachePaths()
+        if !cleanedBrewCachePaths.isEmpty {
+          let coreEngine = engine
+          let pathList = Array(cleanedBrewCachePaths)
+          await Task.detached(priority: .utility) {
+            _ = try? coreEngine.reconcileRemovedPaths(
+              removedIDs: [],
+              removedPaths: pathList,
+              trashEmptied: false
+            )
+          }.value
+        }
       }
     }
+
+    invalidateUpgradedAppCaches(for: succeededAppIDs)
 
     activeOperationID = nil
     activeUpgradeItemID = nil
     activeUpgradeStatusText = L10n.tr("store.status.refreshingVersions")
 
     await refresh(triggerBackgroundEnrichment: false)
+    if !succeededAppIDs.isEmpty {
+      startBackgroundSecurityEnrichment(appIDs: succeededAppIDs)
+    }
     await checkUpdates()
     await loadGlobalSpace(force: true)
+    if !cleanedBrewCachePaths.isEmpty {
+      mutationBus.publish(
+        .filesRemoved(
+          source: .software,
+          itemIDs: [],
+          paths: cleanedBrewCachePaths,
+          movedToTrash: false
+        )
+      )
+    }
     if upgradeCompletedCount > 0 {
       mutationBus.publish(
         .softwareChanged(
@@ -515,5 +556,30 @@ extension SoftwareStore {
         upgradeItemStates.removeValue(forKey: id)
       }
     }
+  }
+
+  /// 收集刚经由 Homebrew 清理生效的下载缓存路径集合以通知清理与智能养护模块刷新。
+  private func collectCleanedBrewCachePaths() -> Set<String> {
+    var rawPaths =
+      spaceReport?.quickCleanItems
+      .filter { $0.category == .homebrewCache }
+      .map(\.path) ?? []
+    let defaultCache = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Caches/Homebrew")
+      .path
+    rawPaths.append(defaultCache)
+    return WorkspacePathMatcher.normalizeSet(rawPaths)
+  }
+
+  /// 失效已升级应用对应的存储明细、扩展清单、后台启动项与隐私授权缓存。
+  private func invalidateUpgradedAppCaches(for appIDs: [SoftwareItem.ID]) {
+    guard !appIDs.isEmpty else { return }
+    for appID in appIDs {
+      breakdowns.removeValue(forKey: appID)
+      launchItemsByAppID.removeValue(forKey: appID)
+      tccResultsByAppID.removeValue(forKey: appID)
+    }
+    extensionInventoryGeneration &+= 1
+    extensionInventory = nil
   }
 }

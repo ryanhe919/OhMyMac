@@ -397,7 +397,7 @@ private struct SoftwareRow: View {
         onInspectFiles(.cachesOnly)
       }
       if !item.isProtected && item.source != .system {
-        if item.source != .homebrewFormula {
+        if item.canResetAppData {
           Button(L10n.tr("software.row.context.reset"), systemImage: "arrow.counterclockwise") {
             onResetApp()
           }

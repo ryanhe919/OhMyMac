@@ -245,7 +245,7 @@ private struct ProcessConsumerRowView: View {
   @Environment(\.aiConfigActions) private var aiConfigActions
 
   private var isLockedProtected: Bool {
-    process.isSystemProtected || process.isSelfProcess || process.pid <= 1
+    !process.canTerminate
   }
 
   var body: some View {

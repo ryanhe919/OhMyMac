@@ -113,7 +113,7 @@ struct BrowserCareView: View {
         value: "\(store.displayedBrowserCareInactiveTabs)",
         subtitle: L10n.tr(
           "perf.browserCare.metric.idleThreshold",
-          Int64(store.browserCareIdleMinutes)
+          Int64(store.browserCareSnapshotIdleMinutes)
         ),
         systemImage: "moon.zzz.fill",
         tint: store.displayedBrowserCareInactiveTabs > 0 ? Theme.caskViolet : Theme.safeEmerald
@@ -176,7 +176,7 @@ struct BrowserCareView: View {
         .fixedSize()
 
         GlassBubbleButton(
-          L10n.tr("perf.browserCare.action.sleepInactive"),
+          sleepInactiveButtonTitle,
           systemImage: "moon.zzz",
           tint: Theme.caskViolet,
           isDisabled: store.isRunningBrowserCareAction
@@ -202,13 +202,24 @@ struct BrowserCareView: View {
     }
   }
 
+  private var sleepInactiveButtonTitle: String {
+    let base = L10n.tr("perf.browserCare.action.sleepInactive")
+    guard store.browserCareIdleMinutes != store.browserCareSnapshotIdleMinutes else {
+      return base
+    }
+    let presetText =
+      BrowserCareIdlePreset(rawValue: store.browserCareIdleMinutes)?.displayName
+      ?? "\(store.browserCareIdleMinutes)m"
+    return "\(base) (\(presetText))"
+  }
+
   private var idlePresetPicker: some View {
     let selection = Binding<BrowserCareIdlePreset>(
       get: {
         BrowserCareIdlePreset(rawValue: store.browserCareIdleMinutes) ?? .thirtyMinutes
       },
       set: { preset in
-        store.browserCareIdleMinutes = preset.rawValue
+        store.setBrowserCareIdleMinutes(preset.rawValue)
       }
     )
     return HStack(spacing: 6) {
