@@ -42,6 +42,24 @@ public enum WorkspaceMutationEvent: Sendable, Equatable {
   case privacyCleaned(source: WorkspaceMutationSource)
   case browserCareChanged(source: WorkspaceMutationSource)
   case ignoreRulesChanged(addedTargets: Set<String>)
+  case ignoreRulesUpdated(
+    source: WorkspaceMutationSource,
+    scope: IgnoreScope?,
+    addedTargets: Set<String>,
+    removedTargets: Set<String>
+  )
+  case volumeEjected(source: WorkspaceMutationSource, mountPaths: Set<String>)
+  case processTerminated(
+    source: WorkspaceMutationSource,
+    pid: UInt32,
+    bundleID: String?,
+    processName: String
+  )
+  case remoteCloudChanged(
+    source: WorkspaceMutationSource,
+    provider: RemoteCloudProvider,
+    trashedCount: Int
+  )
   case backgroundSmartCareScanCompleted
   case activityRecorded(source: WorkspaceMutationSource)
 }

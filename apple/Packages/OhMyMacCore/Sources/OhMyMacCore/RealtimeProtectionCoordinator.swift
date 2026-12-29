@@ -19,12 +19,12 @@ public final class RealtimeProtectionCoordinator {
   public private(set) var config: RealtimeProtectionConfig
   public private(set) var status: RealtimeProtectionStatus
   public private(set) var activeAlerts: [RealtimeMalwareAlert]
-  public private(set) var isMutating = false
   public private(set) var isRunningIncrementalScan = false
   public private(set) var lastIncrementalReport: IncrementalScanReport?
   public private(set) var lastError: String?
 
   private let engine: any OhMyMacEngineProtocol
+  private let mutationBus: WorkspaceMutationBus
   private let checkInterval: Duration
   private let alertSyncInterval: Duration
   private let sleepProvider: @Sendable (Duration) async throws -> Void
@@ -32,6 +32,8 @@ public final class RealtimeProtectionCoordinator {
   private let clockProvider: @Sendable () -> Int64
   private let autoNotifyHandler: (@MainActor ([RealtimeMalwareAlert]) -> Void)?
   private let isRunningUnderTests: Bool
+  private var activeMutationCount = 0
+  private var isPublishingMalwareChange = false
   private var schedulerTask: Task<Void, Never>?
   private var schedulerGeneration: UInt64 = 0
   private var alertSyncTask: Task<Void, Never>?
@@ -39,7 +41,7 @@ public final class RealtimeProtectionCoordinator {
   private var stateGeneration: UInt64 = 0
   private var knownAlertIDs: Set<String>
 
-  /// 使用核心引擎及可注入的调度休眠、告警同步与时钟闭包初始化共享实时防护生命周期协调器。
+  /// 使用核心引擎、跨模块变更总线及可注入的调度休眠、告警同步与时钟闭包初始化共享实时防护生命周期协调器。
   public init(
     engine: any OhMyMacEngineProtocol,
     initialConfig: RealtimeProtectionConfig? = nil,
@@ -50,9 +52,11 @@ public final class RealtimeProtectionCoordinator {
     sleep: (@Sendable (Duration) async throws -> Void)? = nil,
     alertSyncSleep: (@Sendable (Duration) async throws -> Void)? = nil,
     clock: (@Sendable () -> Int64)? = nil,
-    onAutoNotifyAlerts: (@MainActor ([RealtimeMalwareAlert]) -> Void)? = nil
+    onAutoNotifyAlerts: (@MainActor ([RealtimeMalwareAlert]) -> Void)? = nil,
+    mutationBus: WorkspaceMutationBus = .shared
   ) {
     self.engine = engine
+    self.mutationBus = mutationBus
     let resolvedConfig =
       initialConfig ?? (try? engine.realtimeProtectionConfig()) ?? RealtimeProtectionConfig()
     let resolvedStatus =
@@ -74,6 +78,12 @@ public final class RealtimeProtectionCoordinator {
     self.autoNotifyHandler = onAutoNotifyAlerts
     self.isRunningUnderTests =
       ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    subscribeToWorkspaceMutations()
+  }
+
+  /// 指示当前是否存在任一在途实时防护配置写回操作，避免并发刷新永久锁死界面交互。
+  public var isMutating: Bool {
+    activeMutationCount > 0
   }
 
   /// 按当前持久化配置在后台线程有条件启动实时监控、活跃告警同步及定期增量调度器。
@@ -130,14 +140,12 @@ public final class RealtimeProtectionCoordinator {
 
   /// 在后台线程原子更新开关字段并即时启停底层 FSEvents 监控会话，绝不覆盖其他并发配置项。
   public func setRealtimeEnabled(_ enabled: Bool) async {
-    isMutating = true
+    activeMutationCount += 1
     stateGeneration &+= 1
     let expected = stateGeneration
     let engineRef = engine
     defer {
-      if stateGeneration == expected {
-        isMutating = false
-      }
+      activeMutationCount = max(0, activeMutationCount - 1)
     }
     do {
       let result = try await Task.detached(priority: .userInitiated) {
@@ -165,14 +173,12 @@ public final class RealtimeProtectionCoordinator {
 
   /// 在后台线程原子更新定期静默增量查杀频率并同步启停定期调度循环。
   public func setPeriodicFrequency(_ frequency: PeriodicScanFrequency) async {
-    isMutating = true
+    activeMutationCount += 1
     stateGeneration &+= 1
     let expected = stateGeneration
     let engineRef = engine
     defer {
-      if stateGeneration == expected {
-        isMutating = false
-      }
+      activeMutationCount = max(0, activeMutationCount - 1)
     }
     do {
       let result = try await Task.detached(priority: .userInitiated) {
@@ -195,14 +201,12 @@ public final class RealtimeProtectionCoordinator {
 
   /// 在后台线程原子更新实时威胁自动横幅与通知开关并持久化保存。
   public func setAutoNotify(_ autoNotify: Bool) async {
-    isMutating = true
+    activeMutationCount += 1
     stateGeneration &+= 1
     let expected = stateGeneration
     let engineRef = engine
     defer {
-      if stateGeneration == expected {
-        isMutating = false
-      }
+      activeMutationCount = max(0, activeMutationCount - 1)
     }
     do {
       let saved = try await Task.detached(priority: .userInitiated) {
@@ -402,19 +406,73 @@ public final class RealtimeProtectionCoordinator {
     return schedulerGeneration == generation && config.periodicFrequency != .off
   }
 
-  /// 应用最新活跃告警集合，在计数变化时通知守护协调器对账，并在 `autoNotify` 开启时为新检出威胁派发通知。
-  private func applyIncomingAlerts(_ latest: [RealtimeMalwareAlert]) {
-    let previousActiveCount = activeAlerts.filter(\.isActive).count
+  /// 订阅跨模块状态变更总线，即使实时监控处于暂停状态也在文件删除或恶意状态变更后同步活跃告警。
+  private func subscribeToWorkspaceMutations() {
+    mutationBus.subscribe(owner: self) { [weak self] event in
+      guard let self else { return }
+      switch event {
+      case .filesRemoved:
+        Task { @MainActor [weak self] in
+          await self?.refreshAlertsAfterExternalMutation(publishBusChange: true)
+        }
+      case .malwareStateChanged:
+        guard !self.isPublishingMalwareChange else { return }
+        Task { @MainActor [weak self] in
+          await self?.refreshAlertsAfterExternalMutation(publishBusChange: false)
+        }
+      default:
+        break
+      }
+    }
+  }
+
+  /// 响应外部文件移除或恶意状态变更，无论监控是否运行均从引擎拉取最新状态与活跃告警。
+  private func refreshAlertsAfterExternalMutation(publishBusChange: Bool) async {
+    let expected = stateGeneration
+    let engineRef = engine
+    do {
+      let snapshot = try await Task.detached(priority: .utility) {
+        let st = try engineRef.realtimeProtectionStatus()
+        let alerts = try engineRef.listRealtimeAlerts(limit: 50, activeOnly: true)
+        return (st, alerts)
+      }.value
+      guard stateGeneration == expected else { return }
+      status = snapshot.0
+      applyIncomingAlerts(snapshot.1, publishBusChange: publishBusChange)
+    } catch {
+      return
+    }
+  }
+
+  /// 防重入地向跨模块变更总线广播实时恶意软件活跃状态变化，避免自我回调形成反馈循环。
+  private func publishMalwareStateChanged() {
+    guard !isPublishingMalwareChange else { return }
+    isPublishingMalwareChange = true
+    defer { isPublishingMalwareChange = false }
+    mutationBus.publish(.malwareStateChanged(source: .malware, removedPaths: []))
+  }
+
+  /// 应用最新活跃告警集合，在变化时同步通知守护协调器与变更总线，并在 `autoNotify` 开启时派发新威胁提醒。
+  private func applyIncomingAlerts(
+    _ latest: [RealtimeMalwareAlert],
+    publishBusChange: Bool = true
+  ) {
+    let previousActiveIDs = Set(activeAlerts.filter(\.isActive).map(\.id))
+    let previousActiveCount = previousActiveIDs.count
     let newlyDetected = latest.filter { $0.isActive && !knownAlertIDs.contains($0.id) }
     activeAlerts = latest
     knownAlertIDs = Set(latest.map(\.id))
-    let nextActiveCount = latest.filter(\.isActive).count
+    let nextActiveIDs = Set(latest.filter(\.isActive).map(\.id))
+    let nextActiveCount = nextActiveIDs.count
     if previousActiveCount != nextActiveCount {
       NotificationCenter.default.post(
         name: Self.didUpdateActiveAlertsNotification,
         object: nil,
         userInfo: ["activeCount": nextActiveCount]
       )
+    }
+    if publishBusChange && previousActiveIDs != nextActiveIDs {
+      publishMalwareStateChanged()
     }
     guard !newlyDetected.isEmpty, config.autoNotify else { return }
     if let autoNotifyHandler {

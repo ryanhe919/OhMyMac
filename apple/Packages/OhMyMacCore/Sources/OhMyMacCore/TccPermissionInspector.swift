@@ -262,32 +262,9 @@ public enum TccPermissionInspector {
     }
   }
 
-  /// 判断传入字符串是否满足严格的反向域名 Bundle ID 安全字符约束。
+  /// 判断传入字符串是否满足全仓统一的严格反向域名 Bundle ID 安全字符约束。
   public static func isValidBundleIdentifier(_ bundleID: String) -> Bool {
-    guard !bundleID.isEmpty,
-      bundleID.count <= 255,
-      !bundleID.hasPrefix("."),
-      !bundleID.hasPrefix("-"),
-      !bundleID.hasSuffix("."),
-      !bundleID.contains(".."),
-      bundleID.contains(".")
-    else {
-      return false
-    }
-    let segments = bundleID.split(separator: ".", omittingEmptySubsequences: false)
-    guard segments.count >= 2 else { return false }
-    for segment in segments {
-      guard let first = segment.unicodeScalars.first, isASCIIAlnum(first) else {
-        return false
-      }
-      for scalar in segment.unicodeScalars {
-        let valid = isASCIIAlnum(scalar) || scalar == "-" || scalar == "_"
-        if !valid {
-          return false
-        }
-      }
-    }
-    return true
+    BundleIdentifierValidator.isValid(bundleID)
   }
 
   /// 判断给定包标识是否属于受系统保护的 Apple 内置进程或应用。
@@ -319,12 +296,5 @@ public enum TccPermissionInspector {
         )
       } ?? fallbackPrivacySettingsURL
     return (displayName, symbol, desc?.tccutilName, riskLevel, settingsURL)
-  }
-
-  /// 判断单个 Unicode 标量是否为 ASCII 字母或数字字符。
-  private static func isASCIIAlnum(_ scalar: UnicodeScalar) -> Bool {
-    (scalar.value >= 48 && scalar.value <= 57)
-      || (scalar.value >= 65 && scalar.value <= 90)
-      || (scalar.value >= 97 && scalar.value <= 122)
   }
 }

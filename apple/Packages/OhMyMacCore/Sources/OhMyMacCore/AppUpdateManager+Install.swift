@@ -80,14 +80,16 @@ extension AppUpdateManager {
     if terminationYieldDuration > .zero {
       try? await Task.sleep(for: terminationYieldDuration)
     }
-    NotificationCenter.default.post(name: Self.willTerminateForUpdateNotification, object: nil)
-    Self.dismissBlockingModalsAndSheets()
     if let customTerminate = terminateApplication {
+      NotificationCenter.default.post(name: Self.willTerminateForUpdateNotification, object: nil)
+      Self.dismissBlockingModalsAndSheets()
       customTerminate()
     } else {
-      Self.terminateCurrentApplicationForUpdate { [weak self] in
-        self?.recoverFromAbortedTermination()
-      }
+      Self.terminateCurrentApplicationForUpdate(
+        onAborted: { [weak self] in
+          self?.recoverFromAbortedTermination()
+        }
+      )
     }
     return true
   }
@@ -110,10 +112,13 @@ extension AppUpdateManager {
     }
   }
 
-  /// 关闭所有阻塞退出的模态表单并请求应用退出，若被异步转场暂时阻断则执行有界重试并在彻底失败时回调恢复。
+  /// 仅发一次退出前通知并关闭阻塞模态表单后请求应用退出，若被异步转场暂时阻断则按需补关表单并有界重试。
   @MainActor
   static func terminateCurrentApplicationForUpdate(
     in app: NSApplication? = nil,
+    retryCount: Int = 8,
+    retryInterval: Duration = .milliseconds(100),
+    terminateAction: (@MainActor (NSApplication) -> Void)? = nil,
     onAborted: (@MainActor @Sendable () -> Void)? = nil
   ) {
     guard let app = app ?? NSApp else {
@@ -122,16 +127,27 @@ extension AppUpdateManager {
     }
     NotificationCenter.default.post(name: willTerminateForUpdateNotification, object: nil)
     dismissBlockingModalsAndSheets(in: app)
-    app.terminate(nil)
+    let triggerTerminate = terminateAction ?? { $0.terminate(nil) }
+    triggerTerminate(app)
     Task { @MainActor in
-      for _ in 0..<8 {
-        try? await Task.sleep(for: .milliseconds(100))
-        NotificationCenter.default.post(name: willTerminateForUpdateNotification, object: nil)
-        dismissBlockingModalsAndSheets(in: app)
-        app.terminate(nil)
+      for _ in 0..<retryCount {
+        try? await Task.sleep(for: retryInterval)
+        if hasBlockingModalsOrSheets(in: app) {
+          dismissBlockingModalsAndSheets(in: app)
+        }
+        triggerTerminate(app)
       }
       onAborted?()
     }
+  }
+
+  /// 检查当前应用是否存在尚未关闭的活跃模态窗口或窗口挂载表单。
+  @MainActor
+  private static func hasBlockingModalsOrSheets(in app: NSApplication) -> Bool {
+    if app.modalWindow != nil {
+      return true
+    }
+    return app.windows.contains { !$0.sheets.isEmpty || $0.attachedSheet != nil }
   }
 
   /// 当应用退出被系统意外中断且有界重试均未生效时，退出安装锁定态并提示用户重试或手动安装。

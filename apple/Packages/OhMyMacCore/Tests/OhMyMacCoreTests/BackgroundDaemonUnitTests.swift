@@ -470,7 +470,8 @@ struct BackgroundDaemonUnitTests {
       engine: engine,
       notificationPoster: waiter,
       clock: { 1_770_950_000 },
-      notificationCenter: isolatedCenter
+      notificationCenter: isolatedCenter,
+      mutationBus: WorkspaceMutationBus()
     )
     await coordinator.start()
 

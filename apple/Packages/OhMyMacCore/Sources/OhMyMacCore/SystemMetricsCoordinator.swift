@@ -26,6 +26,8 @@ public final class SystemMetricsCoordinator {
   private let sleepProvider: @Sendable (Duration) async throws -> Void
   private var pollingTask: Task<Void, Never>?
   private var pollingGeneration: UInt64 = 0
+  private var inFlightRefreshTask: Task<SystemMetricsSnapshot, Never>?
+  private var lastRefreshInstant: ContinuousClock.Instant?
   private var speedTestTask: Task<NetworkSpeedTestResult?, Never>?
   private var activeSpeedTestOperationID: String?
 
@@ -62,11 +64,14 @@ public final class SystemMetricsCoordinator {
     restartPollingLoop()
   }
 
-  /// 停止后台周期采样循环、推进轮询代际号以丢弃在途旧结果并取消定时任务。
+  /// 停止后台周期采样循环、推进轮询代际号以丢弃在途旧结果并清除已停用协调器的陈旧快照。
   public func stop() {
     pollingGeneration &+= 1
     pollingTask?.cancel()
     pollingTask = nil
+    inFlightRefreshTask = nil
+    lastRefreshInstant = nil
+    latestSnapshot = nil
     isRunning = false
   }
 
@@ -79,12 +84,39 @@ public final class SystemMetricsCoordinator {
     }
   }
 
-  /// 立即执行单次 Rust 核心与 Swift 原生传感器联合采样并写入历史环形缓冲区。
+  /// 立即执行单次 Rust 核心与 Swift 原生传感器联合采样并合并并发刷新请求。
   @discardableResult
   public func refreshNow() async -> SystemMetricsSnapshot {
-    let merged = await fetchMergedSnapshot(for: samplingMode)
-    recordSnapshot(merged)
-    return merged
+    if let existing = inFlightRefreshTask {
+      return await existing.value
+    }
+    let mode = samplingMode
+    let task = Task<SystemMetricsSnapshot, Never> { @MainActor [weak self] in
+      guard let self else {
+        return SystemMetricsSnapshot(mode: mode)
+      }
+      let merged = await self.fetchMergedSnapshot(for: mode)
+      self.recordSnapshot(merged)
+      return merged
+    }
+    inFlightRefreshTask = task
+    let snapshot = await task.value
+    if inFlightRefreshTask == task {
+      inFlightRefreshTask = nil
+    }
+    return snapshot
+  }
+
+  /// 若近期刚完成过一次采样且快照仍在有效时间窗内则直接复用，否则执行单次合并刷新。
+  @discardableResult
+  public func refreshIfStale(within window: Duration = .seconds(1)) async -> SystemMetricsSnapshot {
+    if let existing = latestSnapshot,
+      let refreshedAt = lastRefreshInstant,
+      refreshedAt.duration(to: .now) < window
+    {
+      return existing
+    }
+    return await refreshNow()
   }
 
   /// 清空已缓存的 CPU 与网络历史走势缓冲区。
@@ -108,12 +140,12 @@ public final class SystemMetricsCoordinator {
     let task = Task<NetworkSpeedTestResult?, Never> { [weak self] in
       do {
         let result = try await engine.runNetworkSpeedTest(operationID: operationID)
-        await self?.finishSpeedTest(operationID: operationID, result: result, errorMessage: nil)
+        self?.finishSpeedTest(operationID: operationID, result: result, errorMessage: nil)
         return result
       } catch {
         let cancelled = Task.isCancelled || Self.isCancellationError(error)
         let message = cancelled ? nil : error.localizedDescription
-        await self?.finishSpeedTest(operationID: operationID, result: nil, errorMessage: message)
+        self?.finishSpeedTest(operationID: operationID, result: nil, errorMessage: message)
         return nil
       }
     }
@@ -209,9 +241,10 @@ public final class SystemMetricsCoordinator {
     return text.contains("cancelled") || text.contains("canceled")
   }
 
-  /// 更新最新全机快照并向 CPU 与网络历史环形缓冲区追加记录。
+  /// 更新最新全机快照、记录刷新时间戳并向 CPU 与网络历史环形缓冲区追加记录。
   private func recordSnapshot(_ snapshot: SystemMetricsSnapshot) {
     latestSnapshot = snapshot
+    lastRefreshInstant = .now
     cpuHistory.append(
       CpuLoadHistoryPoint(
         sampledAtEpochSecs: snapshot.sampledAtEpochSecs,

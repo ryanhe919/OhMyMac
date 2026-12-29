@@ -567,10 +567,11 @@ struct CoreMetricsUnitTests {
     coordinator.setSamplingMode(.activePopover)
     await gatedEngine.gate.awaitSlowPollStarted()
     coordinator.stop()
+    #expect(coordinator.latestSnapshot == nil)
     await gatedEngine.gate.releaseSlowPoll()
     await Task.yield()
     await Task.yield()
-    #expect(coordinator.latestSnapshot?.mode == .background)
+    #expect(coordinator.latestSnapshot == nil)
     #expect(coordinator.cpuHistory.count == 1)
   }
 }

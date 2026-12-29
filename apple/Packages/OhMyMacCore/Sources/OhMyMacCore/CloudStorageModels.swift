@@ -148,6 +148,11 @@ public struct CloudStorageItem: Identifiable, Sendable, Equatable, Hashable, Cod
     self.ageDays = ageDays
     self.supportsSafeEviction = supportsSafeEviction
   }
+
+  /// 指示该云盘条目是否支持安全本地驱逐且当前仍存在本地已下载实体副本。
+  public var canSafelyEvict: Bool {
+    supportsSafeEviction && !isDataless
+  }
 }
 
 /// 描述一次云盘本地零回拉元数据扫描的完整聚合报告。

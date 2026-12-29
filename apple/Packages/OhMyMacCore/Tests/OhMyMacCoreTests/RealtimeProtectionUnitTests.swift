@@ -82,7 +82,8 @@ struct RealtimeProtectionUnitTests {
     let coordinator = RealtimeProtectionCoordinator(
       engine: engine,
       sleep: { _ in throw CancellationError() },
-      clock: { clock.now() }
+      clock: { clock.now() },
+      mutationBus: WorkspaceMutationBus()
     )
 
     await coordinator.startIfEnabled()
@@ -132,7 +133,8 @@ struct RealtimeProtectionUnitTests {
       sleep: { _ in throw CancellationError() },
       onAutoNotifyAlerts: { batch in
         notifiedBatches.append(batch)
-      }
+      },
+      mutationBus: WorkspaceMutationBus()
     )
 
     await coordinator.setRealtimeEnabled(true)

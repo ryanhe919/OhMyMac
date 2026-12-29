@@ -3,23 +3,38 @@
 import Foundation
 
 extension TccPermissionInspector {
-  /// 按全机审计条目集合构造双向分组视图、高危组合判定与汇总统计指标。
+  /// 按全机审计条目集合先去重再构造双向分组视图、高危组合判定与汇总统计指标（供外部直接调用）。
   public static func buildReport(
     entries: [TccAuditEntry],
     userDBRestricted: Bool = false,
     systemDBRestricted: Bool = false,
     scannedAtEpochSecs: Int64 = 0
   ) -> TccGlobalAuditReport {
-    let deduplicated = deduplicateAuditEntries(entries)
-    let byApplication = buildApplicationSummaries(from: deduplicated)
-    let byService = buildServiceGroups(from: deduplicated)
-    let totalAllowed = deduplicated.filter(\.allowed).count
+    buildReportFromDeduplicatedEntries(
+      entries: deduplicateAuditEntries(entries),
+      userDBRestricted: userDBRestricted,
+      systemDBRestricted: systemDBRestricted,
+      scannedAtEpochSecs: scannedAtEpochSecs
+    )
+  }
+
+  /// 基于已完成主键去重的审计条目构造排序报告、双向分组视图与汇总统计，避免内部链路重复去重。
+  static func buildReportFromDeduplicatedEntries(
+    entries: [TccAuditEntry],
+    userDBRestricted: Bool = false,
+    systemDBRestricted: Bool = false,
+    scannedAtEpochSecs: Int64 = 0
+  ) -> TccGlobalAuditReport {
+    let sorted = entries.sorted(by: compareEntries)
+    let byApplication = buildApplicationSummaries(from: sorted)
+    let byService = buildServiceGroups(from: sorted)
+    let totalAllowed = sorted.filter(\.allowed).count
     let highRiskApps = byApplication.filter(\.isHighRiskApp).count
-    let orphanGrants = deduplicated.filter { $0.allowed && $0.isLeftoverOrphan }.count
+    let orphanGrants = sorted.filter { $0.allowed && $0.isLeftoverOrphan }.count
     let unsignedApps = byApplication.filter(\.isUnsignedOrBrokenSignature).count
 
     return TccGlobalAuditReport(
-      entries: deduplicated,
+      entries: sorted,
       byService: byService,
       byApplication: byApplication,
       userDBRestricted: userDBRestricted,
@@ -66,7 +81,7 @@ extension TccPermissionInspector {
         canRevokeViaTccutil: entry.canRevokeViaTccutil
       )
     }
-    return buildReport(
+    return buildReportFromDeduplicatedEntries(
       entries: updatedEntries,
       userDBRestricted: report.userDBRestricted,
       systemDBRestricted: report.systemDBRestricted,
@@ -87,7 +102,7 @@ extension TccPermissionInspector {
         byKey[key] = entry
       }
     }
-    return Array(byKey.values).sorted(by: compareEntries)
+    return Array(byKey.values)
   }
 
   /// 按应用程序标识聚合权限条目并检测高危权限组合与风险排序。

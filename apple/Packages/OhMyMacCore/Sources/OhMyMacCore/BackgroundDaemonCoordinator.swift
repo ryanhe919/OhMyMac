@@ -4,7 +4,7 @@ import Foundation
 import Observation
 
 /// 线程安全托管并自动注销守护进程相关通知观察者令牌，满足 Swift 6 非隔离 deinit 约束。
-private final class DaemonObserverBox: @unchecked Sendable {
+final class DaemonObserverBox: @unchecked Sendable {
   private let lock = NSLock()
   private var tokens: [NSObjectProtocol] = []
   private weak var center: NotificationCenter?
@@ -65,6 +65,8 @@ public final class BackgroundDaemonCoordinator {
   public internal(set) var scheduledTaskRuns: [ScheduledTaskRunResult]
   public internal(set) var runningTaskKind: ScheduledTaskKind?
   public internal(set) var cleaningOfferID: String?
+  public internal(set) var healthAlertsError: String?
+  public internal(set) var scheduledTasksError: String?
   public internal(set) var lastError: String?
   public internal(set) var lastFeedbackMessage: String?
 
@@ -72,9 +74,10 @@ public final class BackgroundDaemonCoordinator {
   public var onOpenWorkspaceTarget: (@MainActor (AppNavigationTarget?) -> Void)?
 
   let engine: any OhMyMacEngineProtocol
+  let mutationBus: WorkspaceMutationBus
   let trashItemHandler: @Sendable (URL) throws -> URL?
   let metricsCoordinator: SystemMetricsCoordinator?
-  private let realtimeCoordinator: RealtimeProtectionCoordinator?
+  let realtimeCoordinator: RealtimeProtectionCoordinator?
   private let notificationPoster: any UserNotificationPosting
   private let hungAppDetector: any HungApplicationDetecting
   private let evaluationInterval: Duration
@@ -82,7 +85,7 @@ public final class BackgroundDaemonCoordinator {
   private let sleepProvider: (@Sendable (Duration) async throws -> Void)?
   private let offerSyncSleepProvider: (@Sendable (Duration) async throws -> Void)?
   private let clockProvider: @Sendable () -> Int64
-  private let notificationCenter: NotificationCenter
+  let notificationCenter: NotificationCenter
   private let isRunningUnderTests: Bool
 
   private var activeMutationCount = 0
@@ -92,7 +95,8 @@ public final class BackgroundDaemonCoordinator {
   private var offerSyncGeneration: UInt64 = 0
   private var stateGeneration: UInt64 = 0
   private var notifiedOfferIDs: Set<String>
-  private let malwareObserverBox = DaemonObserverBox()
+  let malwareObserverBox = DaemonObserverBox()
+  var workspaceMutationToken: UUID?
 
   /// 使用轻量内存默认值与可注入依赖初始化共享后台守护协调器（绝不在构造期执行同步阻塞 FFI）。
   public init(
@@ -113,10 +117,12 @@ public final class BackgroundDaemonCoordinator {
     sleep: (@Sendable (Duration) async throws -> Void)? = nil,
     offerSyncSleep: (@Sendable (Duration) async throws -> Void)? = nil,
     clock: (@Sendable () -> Int64)? = nil,
-    notificationCenter: NotificationCenter = .default
+    notificationCenter: NotificationCenter = .default,
+    mutationBus: WorkspaceMutationBus = .shared
   ) {
     let underTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     self.engine = engine
+    self.mutationBus = mutationBus
     self.metricsCoordinator = metricsCoordinator
     self.realtimeCoordinator = realtimeCoordinator
     self.notificationPoster =
@@ -188,6 +194,7 @@ public final class BackgroundDaemonCoordinator {
   /// 取消全部后台循环与通知订阅并在后台线程优雅停止废纸篓 FSEvents 监听流。
   public func stop() async {
     malwareObserverBox.clear()
+    unsubscribeFromWorkspaceMutations()
     cancelLoop()
     cancelOfferSyncLoop()
     let engineRef = engine
@@ -204,6 +211,7 @@ public final class BackgroundDaemonCoordinator {
   /// 在应用即将退出回调中同步中止全部后台循环、注销订阅并停止底层废纸篓 FSEvents 监听流。
   public func stopForTermination() {
     malwareObserverBox.clear()
+    unsubscribeFromWorkspaceMutations()
     cancelLoop()
     cancelOfferSyncLoop()
     if let stopped = try? engine.stopTrashAppWatcher() {
@@ -233,10 +241,15 @@ public final class BackgroundDaemonCoordinator {
       scheduledTaskRules = snapshot.3
       scheduledTaskRuns = snapshot.4
       trashWatcherStatus = snapshot.5
+      healthAlertsError = nil
+      scheduledTasksError = nil
       lastError = nil
     } catch {
       guard stateGeneration == expected else { return }
-      lastError = error.localizedDescription
+      let message = error.localizedDescription
+      healthAlertsError = message
+      scheduledTasksError = message
+      lastError = message
     }
   }
 
@@ -255,14 +268,14 @@ public final class BackgroundDaemonCoordinator {
       }.value
       guard stateGeneration == expected else { return }
       healthAlertConfig = saved
-      lastError = nil
+      setHealthAlertsError(nil)
       await syncTrashWatcherWithConfig()
       if !activeHealthAlerts.isEmpty {
         await reconcileAlertsNow()
       }
     } catch {
       guard stateGeneration == expected else { return }
-      lastError = error.localizedDescription
+      setHealthAlertsError(error.localizedDescription)
     }
   }
 
@@ -297,10 +310,10 @@ public final class BackgroundDaemonCoordinator {
       } else {
         scheduledTaskRules.append(saved)
       }
-      lastError = nil
+      setScheduledTasksError(nil)
     } catch {
       guard stateGeneration == expected else { return }
-      lastError = error.localizedDescription
+      setScheduledTasksError(error.localizedDescription)
     }
   }
 
@@ -309,18 +322,18 @@ public final class BackgroundDaemonCoordinator {
   public func runScheduledTaskNow(kind: ScheduledTaskKind) async -> ScheduledTaskRunResult? {
     guard runningTaskKind == nil else { return nil }
     runningTaskKind = kind
-    lastError = nil
+    setScheduledTasksError(nil)
     defer { runningTaskKind = nil }
     let now = clockProvider()
     do {
       let result = try await engine.executeScheduledTask(kind: kind, nowEpochSecs: now)
       await refreshState()
       if kind == .smartCareSilentScan && result.status == "succeeded" {
-        WorkspaceMutationBus.shared.publish(.backgroundSmartCareScanCompleted)
+        mutationBus.publish(.backgroundSmartCareScanCompleted)
       }
       return result
     } catch {
-      lastError = error.localizedDescription
+      setScheduledTasksError(error.localizedDescription)
       return nil
     }
   }
@@ -360,84 +373,49 @@ public final class BackgroundDaemonCoordinator {
         try engineRef.evaluateHealthAlerts(input)
       }.value
       outcome = evaluated
+      setHealthAlertsError(nil)
       for alert in evaluated.triggeredAlerts {
         await notificationPoster.postHealthAlert(alert)
       }
     } catch {
-      lastError = error.localizedDescription
+      setHealthAlertsError(error.localizedDescription)
     }
 
     if runScheduledTasks {
       if let results = try? await engine.runDueScheduledTasks(nowEpochSecs: resolvedNow),
         results.contains(where: { $0.kind == .smartCareSilentScan && $0.status == "succeeded" })
       {
-        WorkspaceMutationBus.shared.publish(.backgroundSmartCareScanCompleted)
+        mutationBus.publish(.backgroundSmartCareScanCompleted)
       }
     }
     await refreshState()
     return outcome
   }
 
-  /// 解析当前评估轮次可用的系统指标快照（在菜单栏关闭的生产环境下按需执行单次轻量后台采样）。
+  /// 解析当前评估轮次可用的系统指标快照，仅在实时指标协调器运行中时复用其缓存快照。
   private func resolveEvaluationSnapshot(
     explicit: SystemMetricsSnapshot?
   ) async -> SystemMetricsSnapshot? {
     if let explicit { return explicit }
-    if let cached = metricsCoordinator?.latestSnapshot { return cached }
+    if let metricsCoordinator, metricsCoordinator.isRunning,
+      let cached = metricsCoordinator.latestSnapshot
+    {
+      return cached
+    }
     guard !isRunningUnderTests else { return nil }
     return await engine.sampleSystemMetrics(mode: .background)
   }
 
-  /// 订阅实时恶意软件告警变化及宿主机处置完成广播，保障新威胁及时升级且已处置待办立即消解。
-  private func subscribeToRealtimeMalwareNotifications() {
-    let detectToken = notificationCenter.addObserver(
-      forName: RealtimeProtectionCoordinator.didDetectAutoNotifyAlertsNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] notification in
-      let pushed = (notification.object as? [RealtimeMalwareAlert])?.count ?? 0
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        let liveCount = self.realtimeCoordinator?.activeAlerts.filter(\.isActive).count ?? 0
-        let count = UInt32(max(pushed, liveCount, 1))
-        Task { @MainActor [weak self] in
-          _ = await self?.evaluateNow(activeMalwareAlertCount: count, runScheduledTasks: false)
-        }
-      }
-    }
-    let updateToken = notificationCenter.addObserver(
-      forName: RealtimeProtectionCoordinator.didUpdateActiveAlertsNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] notification in
-      let nextCount = notification.userInfo?["activeCount"] as? Int
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        let resolved = UInt32(
-          max(0, nextCount ?? self.realtimeCoordinator?.activeAlerts.filter(\.isActive).count ?? 0)
-        )
-        Task { @MainActor [weak self] in
-          _ = await self?.evaluateNow(activeMalwareAlertCount: resolved, runScheduledTasks: false)
-        }
-      }
-    }
-    let remediationToken = notificationCenter.addObserver(
-      forName: Self.didCompleteHostRemediationNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] _ in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        Task { @MainActor [weak self] in
-          await self?.reconcileAlertsNow()
-        }
-      }
-    }
-    malwareObserverBox.store(
-      tokens: [detectToken, updateToken, remediationToken],
-      in: notificationCenter
-    )
-    subscribeToWorkspaceMutations()
+  /// 更新健康告警分区专属错误状态并同步维护向后兼容的 `lastError` 属性。
+  func setHealthAlertsError(_ message: String?) {
+    healthAlertsError = message
+    lastError = message ?? scheduledTasksError
+  }
+
+  /// 更新定时计划任务分区专属错误状态并同步维护向后兼容的 `lastError` 属性。
+  func setScheduledTasksError(_ message: String?) {
+    scheduledTasksError = message
+    lastError = message ?? healthAlertsError
   }
 
   /// 依据当前配置启停废纸篓 `.app` 监听会话与轻量 3 秒提议同步循环。

@@ -376,19 +376,20 @@ public final class PrivilegedHelperManager {
   /// 同步注册特权 XPC LaunchDaemon 并在未签名构建或系统拒绝时安全保留 askpass 回退链路。
   @discardableResult
   public func registerHelper() -> Bool {
-    refreshStatus()
-    guard signingSnapshot.isHelperRegistrationEligible else {
+    let signing = codeSigningProbe.probeCurrentApp()
+    applySnapshot(signing: signing, daemon: daemonController.currentStatus())
+    guard signing.isHelperRegistrationEligible else {
       lastActionError = L10n.tr("settings.helper.error.unsignedNotEligible")
       return false
     }
     do {
       try daemonController.register()
       lastActionError = nil
-      refreshStatus()
+      applySnapshot(signing: signing, daemon: daemonController.currentStatus())
       return true
     } catch {
       lastActionError = error.localizedDescription
-      refreshStatus()
+      applySnapshot(signing: signing, daemon: daemonController.currentStatus())
       return false
     }
   }
@@ -408,10 +409,10 @@ public final class PrivilegedHelperManager {
       }
       do {
         try controller.register()
-        return (probe.probeCurrentApp(), controller.currentStatus(), nil, true)
+        return (signing, controller.currentStatus(), nil, true)
       } catch {
         return (
-          probe.probeCurrentApp(), controller.currentStatus(), error.localizedDescription, false
+          signing, controller.currentStatus(), error.localizedDescription, false
         )
       }
     }.value
