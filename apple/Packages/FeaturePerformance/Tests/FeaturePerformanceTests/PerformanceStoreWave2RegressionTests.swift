@@ -459,7 +459,7 @@ struct PerformanceStoreWave2RegressionTests {
   @Test("hasActiveOperations and canonical ProcessSample, GlobalStartupItem, and admin predicates")
   func activeOperationsAndCanonicalPredicates() {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
     #expect(!store.hasActiveOperations)
 
     store.isRunning = true

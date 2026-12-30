@@ -110,7 +110,7 @@ struct RealtimeProtectionSecurityTests {
     let mockEngine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
     let coordinator = RealtimeProtectionCoordinator(
       engine: mockEngine,
-      sleep: { _ in throw CancellationError() }
+      sleep: { _ in throw CancellationError() }, mutationBus: WorkspaceMutationBus()
     )
     #expect(!coordinator.status.isRunning)
     #expect(coordinator.config.periodicFrequency == .off)

@@ -73,7 +73,7 @@ struct CloudCleanupStoreStressTests {
       engine: engine,
       initialReport: report,
       initialAvailabilityFilter: .allIncludingCloudOnly,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     let started = Date()
@@ -105,7 +105,8 @@ struct CloudCleanupStoreStressTests {
   @Test("Rapid scan restart storm settles cleanly without leaked busy state")
   func rapidScanStormConvergesCleanly() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = CloudCleanupStore(engine: engine, autoScanOnAppear: false)
+    let store = CloudCleanupStore(
+      engine: engine, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
 
     for _ in 0..<25 {
       store.startScan()

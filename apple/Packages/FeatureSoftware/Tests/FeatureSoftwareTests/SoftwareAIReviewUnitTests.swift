@@ -83,7 +83,7 @@ struct SoftwareAIReviewUnitTests {
       configStore: configStore,
       credentialStore: credStore,
       codexOAuthClient: oauth,
-      service: service
+      service: service, mutationBus: WorkspaceMutationBus()
     )
   }
 
@@ -226,7 +226,7 @@ struct SoftwareAIReviewUnitTests {
     #expect(input.metadata["artifact_count"] == "2")
     #expect(input.metadata["paths_summary"]?.isEmpty == false)
 
-    let store = SoftwareStore(engine: MockOhMyMacEngine())
+    let store = SoftwareStore(engine: MockOhMyMacEngine(), mutationBus: WorkspaceMutationBus())
     store.selectedSpaceArtifactIDs.removeAll()
     let coordinator = makeCoordinator(verdictsByID: [
       "grp-safe": .safeToProceed,

@@ -76,7 +76,9 @@ struct RemoteCloudStoreStressTests {
     )
     service.setReport(report, for: .googleDrive)
 
-    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
 
     let started = ContinuousClock.now

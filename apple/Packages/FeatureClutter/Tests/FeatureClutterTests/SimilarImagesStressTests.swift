@@ -79,7 +79,7 @@ struct SimilarImagesStressTests {
       engine: engine,
       initialSimilarReport: report,
       initialTab: .similarImages,
-      trashExecutor: { _ in }
+      mutationBus: WorkspaceMutationBus(), trashExecutor: { _ in }
     )
 
     let started = ContinuousClock.now
@@ -161,7 +161,8 @@ struct SimilarImagesStressTests {
     }
 
     let slowEngine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 250)
-    let store = ClutterStore(engine: slowEngine, initialTab: .similarImages)
+    let store = ClutterStore(
+      engine: slowEngine, initialTab: .similarImages, mutationBus: WorkspaceMutationBus())
     for _ in 0..<8 {
       store.startSimilarImagesScan()
       store.cancelSimilarImagesScan()

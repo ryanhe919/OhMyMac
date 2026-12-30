@@ -106,7 +106,8 @@ struct CloudEmailAIReviewUnitTests {
       configStore: InMemoryAIProviderConfigStore(),
       credentialStore: credStore,
       codexOAuthClient: OpenAICodexOAuthClient(credentialStore: credStore),
-      service: CloudEmailStubAIReviewService(verdictsByItemID: verdictsByItemID)
+      service: CloudEmailStubAIReviewService(verdictsByItemID: verdictsByItemID),
+      mutationBus: WorkspaceMutationBus()
     )
   }
 
@@ -330,7 +331,7 @@ struct CloudEmailAIReviewUnitTests {
       engine: engine,
       initialReports: [.googleDrive: fixture.report],
       initialTab: .duplicates,
-      autoLoadOnAppear: false
+      autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     let primaryInput = CloudEmailAIReviewSupport.makeRemoteDuplicateMemberInput(
@@ -394,7 +395,7 @@ struct CloudEmailAIReviewUnitTests {
       initialAccounts: [fixture.account],
       initialReports: ["acct-1": fixture.report],
       initialCategory: .oldPromotions,
-      autoLoadOnAppear: false
+      autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     let rows = store.filteredSenderGroups
@@ -525,7 +526,7 @@ struct CloudEmailAIReviewUnitTests {
       initialReport: report,
       initialSafetyChecks: safetyChecks,
       initialAvailabilityFilter: .allIncludingCloudOnly,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     let coordinator = Self.makeCoordinator(verdictsByItemID: [

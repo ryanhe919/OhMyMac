@@ -22,7 +22,7 @@ struct SmartCareStoreUnitTests {
     let store = SmartCareStore(
       engine: engine,
       initialReport: nil,
-      autoLoadPersisted: false
+      autoLoadPersisted: false, mutationBus: WorkspaceMutationBus()
     )
 
     #expect(store.report == nil)
@@ -49,7 +49,7 @@ struct SmartCareStoreUnitTests {
     let failingStore = SmartCareStore(
       engine: failingEngine,
       initialReport: nil,
-      autoLoadPersisted: false
+      autoLoadPersisted: false, mutationBus: WorkspaceMutationBus()
     )
     await failingStore.runScan()
     #expect(failingStore.lastError == "Smart Care probe failed")
@@ -87,6 +87,7 @@ struct SmartCareStoreUnitTests {
       engine: engine,
       initialReport: adversarialReport,
       autoLoadPersisted: false,
+      mutationBus: WorkspaceMutationBus(),
       trashExecutor: { path, _ in
         trashedPaths.withLock { $0.append(path) }
         return URL(fileURLWithPath: path)
@@ -120,7 +121,7 @@ struct SmartCareStoreUnitTests {
       engine: engine,
       initialReport: nil,
       autoLoadPersisted: false,
-      trashExecutor: { path, _ in URL(fileURLWithPath: path) }
+      mutationBus: WorkspaceMutationBus(), trashExecutor: { path, _ in URL(fileURLWithPath: path) }
     )
     await store.runScan()
     let before = try #require(store.report)
@@ -178,6 +179,7 @@ struct SmartCareStoreUnitTests {
       initialReport: failReport,
       initialNotifications: [],
       autoLoadPersisted: false,
+      mutationBus: WorkspaceMutationBus(),
       trashExecutor: { _, _ in throw OhMyMacEngineError.operationFailed("permission denied") }
     )
     let failSummary = await failStore.executeSafeCleanup()
@@ -204,7 +206,7 @@ struct SmartCareStoreUnitTests {
       initialReport: skipReport,
       initialNotifications: [],
       autoLoadPersisted: false,
-      trashExecutor: { path, _ in URL(fileURLWithPath: path) }
+      mutationBus: WorkspaceMutationBus(), trashExecutor: { path, _ in URL(fileURLWithPath: path) }
     )
     #expect(skipStore.safeExecutableItems.isEmpty)
     let skipSummary = await skipStore.executeSafeCleanup()
@@ -220,7 +222,7 @@ struct SmartCareStoreUnitTests {
     let store = SmartCareStore(
       engine: slowEngine,
       initialReport: nil,
-      autoLoadPersisted: false
+      autoLoadPersisted: false, mutationBus: WorkspaceMutationBus()
     )
     let task = Task {
       await store.runScan()
@@ -314,7 +316,7 @@ struct SmartCareStoreUnitTests {
       initialReport: MockOhMyMacEngine.emptySmartCareReport,
       initialActivities: events,
       initialNotifications: notifs,
-      autoLoadPersisted: false
+      autoLoadPersisted: false, mutationBus: WorkspaceMutationBus()
     )
 
     #expect(store.unreadNotificationCount == 2)

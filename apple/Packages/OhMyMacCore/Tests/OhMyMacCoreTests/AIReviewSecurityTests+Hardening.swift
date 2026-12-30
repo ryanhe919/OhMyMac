@@ -141,7 +141,7 @@ extension AIReviewSecurityTests {
       configStore: InMemoryAIProviderConfigStore(),
       credentialStore: credStore,
       codexOAuthClient: OpenAICodexOAuthClient(credentialStore: credStore),
-      service: service
+      service: service, mutationBus: WorkspaceMutationBus()
     )
     _ = await coordinator.review(
       domain: .deepCleanup,

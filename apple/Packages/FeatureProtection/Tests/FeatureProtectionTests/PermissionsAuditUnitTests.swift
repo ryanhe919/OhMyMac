@@ -359,7 +359,8 @@ struct PermissionsAuditUnitTests {
   @Test("ProtectionStore filters, searches, revokes single & batch grants, and records activities")
   func storeFilteringAndSingleBatchRevocationLifecycle() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ProtectionStore(engine: engine, autoScanOnAppear: false)
+    let store = ProtectionStore(
+      engine: engine, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
 
     await store.refresh()
     let initialAllowed = store.totalAllowedCount
@@ -427,7 +428,8 @@ struct PermissionsAuditUnitTests {
     let baseEngine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let revokeGate = AsyncGate()
     let gatedEngine = GatedRevokeEngine(inner: baseEngine, gate: revokeGate)
-    let store = ProtectionStore(engine: gatedEngine, autoScanOnAppear: false)
+    let store = ProtectionStore(
+      engine: gatedEngine, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
     await store.refresh()
 
     let firstEntry = try #require(
@@ -465,6 +467,7 @@ struct PermissionsAuditUnitTests {
     let raceStore = ProtectionStore(
       engine: baseEngine,
       autoScanOnAppear: false,
+      mutationBus: WorkspaceMutationBus(),
       auditProvider: {
         let index = invocationCounter.withLock { current -> Int in
           current += 1
@@ -503,6 +506,7 @@ struct PermissionsAuditUnitTests {
       engine: engine,
       initialReport: MockOhMyMacEngine.makeRestrictedSystemDBAuditReport(),
       autoScanOnAppear: false,
+      mutationBus: WorkspaceMutationBus(),
       settingsURLOpener: { url in
         openedURLs.append(url)
         return true

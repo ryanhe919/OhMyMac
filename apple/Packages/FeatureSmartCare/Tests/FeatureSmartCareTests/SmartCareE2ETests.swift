@@ -49,7 +49,8 @@ struct SmartCareE2ETests {
     )
     _ = try engine.saveCleanupConfig(isolatedConfig)
 
-    let store = SmartCareStore(engine: engine, autoLoadPersisted: true)
+    let store = SmartCareStore(
+      engine: engine, autoLoadPersisted: true, mutationBus: WorkspaceMutationBus())
     #expect(store.activities.isEmpty)
     #expect(store.activitySummary.totalEvents == 0)
 
@@ -80,7 +81,8 @@ struct SmartCareE2ETests {
     #expect(declutterCard.issueCount == 0)
     #expect(declutterCard.reclaimableBytes == 0)
 
-    let reloadedStore = SmartCareStore(engine: engine, autoLoadPersisted: true)
+    let reloadedStore = SmartCareStore(
+      engine: engine, autoLoadPersisted: true, mutationBus: WorkspaceMutationBus())
     #expect(reloadedStore.safeExecutableItems.isEmpty)
     #expect(reloadedStore.report?.safeActionableItemIDs.isEmpty == true)
     #expect(reloadedStore.healthScore == (try engine.macHealthScore()))

@@ -304,7 +304,7 @@ struct AIReviewSecurityTests {
       configStore: configStore,
       credentialStore: keyStore,
       codexOAuthClient: OpenAICodexOAuthClient(credentialStore: keyStore),
-      service: MockAIReviewService()
+      service: MockAIReviewService(), mutationBus: WorkspaceMutationBus()
     )
     try coordinator.saveAPIKey("AIzaSyZeroDefaultsLeakSecret987654321", for: .googleAIStudio)
     coordinator.updateConfig { $0.activeProvider = .googleAIStudio }

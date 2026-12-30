@@ -20,7 +20,7 @@ struct MailCleanupStoreStressTests {
       service: MockMailCleanupService(engine: engine, initiallyPopulated: false),
       initialAccounts: [fixture.snapshot],
       initialReports: [fixture.snapshot.id: fixture.report],
-      autoLoadOnAppear: false
+      autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     let start = ContinuousClock.now

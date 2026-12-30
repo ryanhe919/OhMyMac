@@ -141,7 +141,9 @@ struct RemoteCloudStoreUnitTests {
   func smartDuplicateSelectionKeepsNewestUnselected() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: true)
-    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
     store.selectedTab = .duplicates
 
@@ -168,7 +170,9 @@ struct RemoteCloudStoreUnitTests {
   func rapidRescanDropsStaleGenerationDeterministically() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let controlled = ControlledRemoteCloudService()
-    let store = RemoteCloudStore(engine: engine, service: controlled, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: controlled, autoLoadOnAppear: false,
+      mutationBus: WorkspaceMutationBus())
     await store.refreshAccounts()
 
     store.startScan(for: .googleDrive)
@@ -217,7 +221,9 @@ struct RemoteCloudStoreUnitTests {
   func moveToCloudTrashFullAndPartialFailures() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: true)
-    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
 
     let files = store.filteredLargeFiles.filter { $0.provider == .googleDrive }
@@ -247,7 +253,9 @@ struct RemoteCloudStoreUnitTests {
   func byoClientIDSaveRejectAndClear() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: false)
-    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
 
     let rejected = store.saveBYOClientID("GOCSPX-secret_token", for: .oneDrive)
@@ -275,7 +283,9 @@ struct RemoteCloudStoreUnitTests {
   func cloudUsedFilterAndAggregatedScanErrors() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: true)
-    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
 
     let allUsed = store.totalCloudUsedBytes
@@ -296,7 +306,9 @@ struct RemoteCloudStoreUnitTests {
   func cancelScanAbortsInFlightScanProvider() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let controlled = ControlledRemoteCloudService()
-    let store = RemoteCloudStore(engine: engine, service: controlled, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: controlled, autoLoadOnAppear: false,
+      mutationBus: WorkspaceMutationBus())
     await store.refreshAccounts()
 
     let waiter = Task {

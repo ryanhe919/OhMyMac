@@ -13,7 +13,8 @@ struct RealtimeProtectionStoreTests {
   @Test("MalwareStore loads realtime state, toggles monitor, and runs incremental scan")
   func loadToggleAndIncrementalScan() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = MalwareStore(engine: engine, autoLoadOnAppear: true)
+    let store = MalwareStore(
+      engine: engine, autoLoadOnAppear: true, mutationBus: WorkspaceMutationBus())
 
     await store.loadIfNeeded()
     #expect(store.realtimeConfig.enabled)
@@ -39,7 +40,8 @@ struct RealtimeProtectionStoreTests {
   @Test("One-click alert quarantine, whitelist-dismiss, dismiss, and protected path refusal")
   func alertQuarantineWhitelistDismissAndProtectedGuard() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = MalwareStore(engine: engine, autoLoadOnAppear: false)
+    let store = MalwareStore(
+      engine: engine, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus())
     await store.refreshFromEngine(refreshRuleStatus: true)
     await store.refreshRealtimeProtectionState()
 
@@ -101,13 +103,13 @@ struct RealtimeProtectionStoreTests {
       initialRealtimeConfig: RealtimeProtectionConfig(enabled: true),
       initialRealtimeStatus: MockOhMyMacEngine.makeSampleRealtimeStatus(),
       initialRealtimeAlerts: alerts,
-      autoLoadOnAppear: false
+      autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     let protectionStore = ProtectionStore(
       engine: engine,
       initialMode: .malware,
       malwareStore: malwareStore,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     #expect(protectionStore.totalProtectionBadgeCount == alerts.count)
     #expect(malwareStore.threatCount == alerts.count)
@@ -120,12 +122,12 @@ struct RealtimeProtectionStoreTests {
     let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
     let sharedCoordinator = RealtimeProtectionCoordinator(
       engine: engine,
-      sleep: { _ in throw CancellationError() }
+      sleep: { _ in throw CancellationError() }, mutationBus: WorkspaceMutationBus()
     )
     let store = MalwareStore(
       engine: engine,
       realtimeCoordinator: sharedCoordinator,
-      autoLoadOnAppear: false
+      autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     await sharedCoordinator.setPeriodicFrequency(.weekly)

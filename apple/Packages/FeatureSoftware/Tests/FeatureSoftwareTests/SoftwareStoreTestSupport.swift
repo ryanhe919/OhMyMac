@@ -67,7 +67,7 @@ func makeTestStore(
     initialBreakdowns: options.breakdowns,
     initialIsUpgrading: options.isUpgrading,
     initialUpgradeItemStates: options.upgradeItemStates,
-    initialActiveUpgradeItemID: options.activeUpgradeItemID
+    initialActiveUpgradeItemID: options.activeUpgradeItemID, mutationBus: WorkspaceMutationBus()
   )
 }
 

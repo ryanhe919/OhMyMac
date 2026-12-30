@@ -19,7 +19,7 @@ extension CleanupStoreUnitTests {
     #expect(CleanupSettingsSheet.parsePreservedLanguages("  , ; \n ").isEmpty)
 
     let engine = StubCleanupEngine()
-    let store = CleanupStore(engine: engine)
+    let store = CleanupStore(engine: engine, mutationBus: WorkspaceMutationBus())
     #expect(!store.config.enableBinarySlimming)
     var updated = store.config
     updated.enableBinarySlimming = true
@@ -81,7 +81,8 @@ extension CleanupStoreUnitTests {
       dockerAvailable: false
     )
     let engine = StubCleanupEngine()
-    let store = CleanupStore(engine: engine, initialReport: report)
+    let store = CleanupStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     #expect(store.selectedIDs.isEmpty)
     store.selectAllSafeInCurrentFilter()
@@ -108,7 +109,8 @@ extension CleanupStoreUnitTests {
         thinItem.id: 38_111_222,
       ]
     )
-    let store = CleanupStore(engine: engine, initialReport: report)
+    let store = CleanupStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     #expect(store.selectedIDs.isEmpty)
     store.toggleSelection(for: langItem)
@@ -144,7 +146,8 @@ extension CleanupStoreUnitTests {
       dockerRuntime: nil,
       dockerAvailable: false
     )
-    let zeroStore = CleanupStore(engine: zeroEngine, initialReport: zeroReport)
+    let zeroStore = CleanupStore(
+      engine: zeroEngine, initialReport: zeroReport, mutationBus: WorkspaceMutationBus())
     zeroStore.toggleSelection(for: langItem)
     let zeroSummary = await zeroStore.executeSelectedCleanup(confirmedIrreversible: true)
     #expect(zeroSummary.succeededCount == 1)
@@ -174,7 +177,8 @@ extension CleanupStoreUnitTests {
       dockerRuntime: nil,
       dockerAvailable: false
     )
-    let store = CleanupStore(engine: engine, initialReport: report)
+    let store = CleanupStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
     store.toggleSelection(for: blockedItem)
 
     let summary = await store.executeSelectedCleanup(confirmedIrreversible: true)
@@ -201,7 +205,8 @@ extension CleanupStoreUnitTests {
       dockerAvailable: false
     )
     let engine = StubCleanupEngine()
-    let store = CleanupStore(engine: engine, initialReport: report)
+    let store = CleanupStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     store.ignoreItem(langItem)
     #expect(engine.ignoredKeys == [langItem.id])

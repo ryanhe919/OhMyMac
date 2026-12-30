@@ -18,6 +18,7 @@ extension CloudCleanupStoreUnitTests {
       initialReport: report,
       initialAvailabilityFilter: .allIncludingCloudOnly,
       autoScanOnAppear: false,
+      mutationBus: WorkspaceMutationBus(),
       quickLookPreviewer: { path in
         previewedPaths.append(path)
         return true
@@ -95,7 +96,7 @@ extension CloudCleanupStoreUnitTests {
     let store = CloudCleanupStore(
       engine: engine,
       initialReport: initialReport,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     store.focusedItemID = workItem.id
     store.applyRemovedPathsLocally([workItem.path])
@@ -157,7 +158,7 @@ extension CloudCleanupStoreUnitTests {
       engine: scanEngine,
       evictionService: evictionService,
       initialReport: report,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     store.startScan()

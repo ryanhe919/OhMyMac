@@ -64,7 +64,8 @@ extension CleanupStoreUnitTests {
     )
 
     let engine = StubCleanupEngine(nextScanReport: reportWithWarnings)
-    let store = CleanupStore(engine: engine, initialReport: reportWithWarnings)
+    let store = CleanupStore(
+      engine: engine, initialReport: reportWithWarnings, mutationBus: WorkspaceMutationBus())
 
     #expect(CleanupActionKind.xcodeUnavailableSimulatorsPrune.isIrreversibleCLI)
     #expect(!CleanupActionKind.xcodeUnavailableSimulatorsPrune.displayName.isEmpty)

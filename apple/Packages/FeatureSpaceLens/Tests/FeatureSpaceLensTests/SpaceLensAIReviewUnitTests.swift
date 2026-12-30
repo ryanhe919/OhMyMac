@@ -172,7 +172,8 @@ struct SpaceLensAIReviewUnitTests {
 
     let items = [cacheItem, docsItem, suspiciousItem]
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let spaceStore = SpaceLensStore(engine: engine, initialQueue: items)
+    let spaceStore = SpaceLensStore(
+      engine: engine, initialQueue: items, mutationBus: WorkspaceMutationBus())
     let shredTarget = ShredTargetInspection(
       path: docsItem.path,
       name: docsItem.name,
@@ -180,7 +181,8 @@ struct SpaceLensAIReviewUnitTests {
       sizeBytes: docsItem.sizeBytes,
       safety: .allowed
     )
-    let shredStore = ShredderStore(engine: engine, initialTargets: [shredTarget])
+    let shredStore = ShredderStore(
+      engine: engine, initialTargets: [shredTarget], mutationBus: WorkspaceMutationBus())
 
     let coordinator = Self.makeCoordinator(verdictsByItemID: [
       SpaceLensAIReviewSupport.queueItemID(for: cacheItem): .safeToProceed,

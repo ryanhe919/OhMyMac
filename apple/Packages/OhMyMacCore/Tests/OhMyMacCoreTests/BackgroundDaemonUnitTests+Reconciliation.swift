@@ -84,7 +84,7 @@ extension BackgroundDaemonUnitTests {
 
     let coordinator = BackgroundDaemonCoordinator(
       engine: engine,
-      notificationPoster: InMemoryUserNotificationPoster()
+      notificationPoster: InMemoryUserNotificationPoster(), mutationBus: WorkspaceMutationBus()
     )
     await coordinator.refreshState()
     #expect(coordinator.activeHealthAlerts.count == 2)
@@ -132,7 +132,7 @@ extension BackgroundDaemonUnitTests {
     let coordinator = BackgroundDaemonCoordinator(
       engine: engine,
       notificationPoster: InMemoryUserNotificationPoster(),
-      trashItemHandler: { _ in nil }
+      trashItemHandler: { _ in nil }, mutationBus: WorkspaceMutationBus()
     )
     await coordinator.refreshState()
     #expect(coordinator.trashLeftoverOffers.count == 1)
@@ -157,7 +157,7 @@ extension BackgroundDaemonUnitTests {
       engine: engine,
       notificationPoster: InMemoryUserNotificationPoster(),
       hungAppDetector: detector,
-      clock: { 1_798_242_501 }
+      clock: { 1_798_242_501 }, mutationBus: WorkspaceMutationBus()
     )
 
     let strained = SystemMetricsSnapshot(

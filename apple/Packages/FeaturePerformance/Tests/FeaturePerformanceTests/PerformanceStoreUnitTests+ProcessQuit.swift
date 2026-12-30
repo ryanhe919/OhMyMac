@@ -14,6 +14,7 @@ extension PerformanceStoreUnitTests {
     let store = PerformanceStore(
       engine: engine,
       initialMode: .processes,
+      mutationBus: WorkspaceMutationBus(),
       runningAppOverlayProvider: {
         [
           9204: RunningAppProcessOverlay(
@@ -68,7 +69,7 @@ extension PerformanceStoreUnitTests {
     let store = PerformanceStore(
       engine: engine,
       initialMode: .processes,
-      runningAppOverlayProvider: { [:] }
+      mutationBus: WorkspaceMutationBus(), runningAppOverlayProvider: { [:] }
     )
     await store.loadProcessesIfNeeded()
 
@@ -115,6 +116,7 @@ extension PerformanceStoreUnitTests {
     let store = PerformanceStore(
       engine: RustOhMyMacEngine(),
       initialMode: .processes,
+      mutationBus: WorkspaceMutationBus(),
       runningAppOverlayProvider: {
         [
           gracefulPID: RunningAppProcessOverlay(

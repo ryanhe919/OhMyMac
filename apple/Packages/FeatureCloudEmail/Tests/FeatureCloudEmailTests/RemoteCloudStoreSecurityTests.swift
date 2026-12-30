@@ -15,7 +15,9 @@ struct RemoteCloudStoreSecurityTests {
   func disconnectImmediatelyWipesReportsAndSelections() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: true)
-    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
 
     let gdriveFiles = store.filteredLargeFiles.filter { $0.provider == .googleDrive }
@@ -46,7 +48,9 @@ struct RemoteCloudStoreSecurityTests {
       "Request failed with Authorization: Bearer \(leakedToken) &refresh_token=1//0g_ref_888",
       for: .googleDrive
     )
-    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
     await store.scanProvider(.googleDrive)
 
@@ -62,7 +66,9 @@ struct RemoteCloudStoreSecurityTests {
   func cloudTrashItemsCannotBeSelectedOrMutated() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: true)
-    let store = RemoteCloudStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = RemoteCloudStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
     store.selectedTab = .cloudTrash
 

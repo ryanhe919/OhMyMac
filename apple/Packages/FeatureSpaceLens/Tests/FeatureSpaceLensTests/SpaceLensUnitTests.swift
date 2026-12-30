@@ -73,7 +73,8 @@ struct SpaceLensUnitTests {
   @Test("Store scan, drill-down, breadcrumb jump, and navigate-up flow")
   func scanDrillDownAndBreadcrumbs() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = SpaceLensStore(engine: engine, initialRootPath: "/Users/demo")
+    let store = SpaceLensStore(
+      engine: engine, initialRootPath: "/Users/demo", mutationBus: WorkspaceMutationBus())
 
     await store.performScan()
     #expect(store.summary?.rootPath == "/Users/demo")
@@ -105,7 +106,8 @@ struct SpaceLensUnitTests {
   @Test("Protected nodes and OtherAggregated bucket are strictly refused from Clean Queue")
   func protectedAndAggregatedNodesRefusedFromQueue() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = SpaceLensStore(engine: engine, initialRootPath: "/Users/demo")
+    let store = SpaceLensStore(
+      engine: engine, initialRootPath: "/Users/demo", mutationBus: WorkspaceMutationBus())
     await store.performScan()
 
     let sshNode = try #require(store.currentLevel?.nodes.first { $0.name == ".ssh" })
@@ -132,6 +134,7 @@ struct SpaceLensUnitTests {
     let store = SpaceLensStore(
       engine: engine,
       initialRootPath: "/Users/demo",
+      mutationBus: WorkspaceMutationBus(),
       quickLookHandler: { path in
         previewedPaths.append(path)
         return true
@@ -178,6 +181,7 @@ struct SpaceLensUnitTests {
     let store = SpaceLensStore(
       engine: engine,
       initialRootPath: "/Users/demo",
+      mutationBus: WorkspaceMutationBus(),
       trashMover: { path, coreEngine in
         _ = try coreEngine.validateRemovablePath(path)
         return URL(
@@ -214,7 +218,8 @@ struct SpaceLensUnitTests {
   )
   func canvasInteractionRestrictedRefusalAndCoveredAncestorNotice() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = SpaceLensStore(engine: engine, initialRootPath: "/Users/demo")
+    let store = SpaceLensStore(
+      engine: engine, initialRootPath: "/Users/demo", mutationBus: WorkspaceMutationBus())
     await store.performScan()
 
     let projectsNode = try #require(store.currentLevel?.nodes.first { $0.name == "Projects" })
@@ -268,7 +273,7 @@ struct SpaceLensUnitTests {
     let store = SpaceLensStore(
       engine: engine,
       initialRootPath: "/Users/demo///",
-      initialQueue: [forgedOther]
+      initialQueue: [forgedOther], mutationBus: WorkspaceMutationBus()
     )
     #expect(store.selectedRootPath == "/Users/demo")
     #expect(store.cleanQueue.isEmpty)
@@ -319,6 +324,7 @@ struct SpaceLensUnitTests {
     let store = SpaceLensStore(
       engine: engine,
       initialRootPath: "/Users/demo",
+      mutationBus: WorkspaceMutationBus(),
       trashMover: { path, coreEngine in
         _ = try coreEngine.validateRemovablePath(path)
         return URL(

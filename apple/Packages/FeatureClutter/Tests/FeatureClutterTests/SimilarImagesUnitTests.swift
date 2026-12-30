@@ -189,6 +189,7 @@ struct SimilarImagesUnitTests {
       engine: engine,
       initialSimilarReport: sampleReport,
       initialTab: .similarImages,
+      mutationBus: WorkspaceMutationBus(),
       trashExecutor: { path in
         probe.record(path: path, isMainThread: Thread.isMainThread)
       }
@@ -236,7 +237,8 @@ struct SimilarImagesUnitTests {
   @Test("Switching sensitivity via selectSimilarSensitivity updates grouped results cleanly")
   func sensitivitySwitchingUpdatesGroups() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ClutterStore(engine: engine, initialTab: .similarImages)
+    let store = ClutterStore(
+      engine: engine, initialTab: .similarImages, mutationBus: WorkspaceMutationBus())
 
     await store.scanSimilarImagesNow()
     #expect(store.filteredSimilarGroups.count == 2)
@@ -302,7 +304,7 @@ struct SimilarImagesUnitTests {
       initialReport: clutterReport,
       initialSimilarReport: similarReport,
       initialTab: .downloads,
-      trashExecutor: { _ in }
+      mutationBus: WorkspaceMutationBus(), trashExecutor: { _ in }
     )
 
     #expect(!store.canSelectDownload(dlPrimary))
@@ -394,7 +396,7 @@ struct SimilarImagesUnitTests {
       initialReport: clutterReport,
       initialSimilarReport: similarReport,
       initialTab: .largeOld,
-      trashExecutor: { _ in }
+      mutationBus: WorkspaceMutationBus(), trashExecutor: { _ in }
     )
     store.similarState.focusedPhotoPath = p1.path
     store.toggleCleanupItemSelection(folderItem)

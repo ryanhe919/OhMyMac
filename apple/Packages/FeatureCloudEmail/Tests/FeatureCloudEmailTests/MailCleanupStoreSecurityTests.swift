@@ -16,7 +16,9 @@ struct MailCleanupStoreSecurityTests {
     let engine = try RustOhMyMacEngine(inMemory: true)
     let secretPW = "top-secret-app-pw-882199"
     let failingService = FailingAuthMailService(leakingSecret: secretPW)
-    let store = MailCleanupStore(engine: engine, service: failingService, autoLoadOnAppear: false)
+    let store = MailCleanupStore(
+      engine: engine, service: failingService, autoLoadOnAppear: false,
+      mutationBus: WorkspaceMutationBus())
 
     let ok = await store.addAccount(
       config: MailServerConfig(
@@ -41,7 +43,9 @@ struct MailCleanupStoreSecurityTests {
   func nonOneClickRejectedAndUnsubscribeDecrementsKPI() async throws {
     let engine = try RustOhMyMacEngine(inMemory: true)
     let service = MockMailCleanupService(engine: engine, initiallyPopulated: true)
-    let store = MailCleanupStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = MailCleanupStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
 
     let manualOnly = MailUnsubscribeTarget(
@@ -78,7 +82,9 @@ struct MailCleanupStoreSecurityTests {
   func alreadyInTrashGuardAndSnapshotFreeze() async throws {
     let engine = try RustOhMyMacEngine(inMemory: true)
     let service = MockMailCleanupService(engine: engine, initiallyPopulated: true)
-    let store = MailCleanupStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = MailCleanupStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
 
     store.selectedCategory = .draftsAndTrash

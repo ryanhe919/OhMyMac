@@ -92,7 +92,7 @@ struct BackgroundDaemonSecurityTests {
       trashItemHandler: { _ in
         counter.increment()
         return nil
-      }
+      }, mutationBus: WorkspaceMutationBus()
     )
 
     let outcome = await coordinator.cleanTrashAppLeftovers(offer: offer)
@@ -113,7 +113,7 @@ struct BackgroundDaemonSecurityTests {
     let coordinator = BackgroundDaemonCoordinator(
       engine: engine,
       notificationPoster: poster,
-      clock: { 1_770_700_500 }
+      clock: { 1_770_700_500 }, mutationBus: WorkspaceMutationBus()
     )
 
     await coordinator.refreshState()
@@ -237,7 +237,7 @@ struct BackgroundDaemonSecurityTests {
       trashItemHandler: { _ in
         counter.increment()
         return nil
-      }
+      }, mutationBus: WorkspaceMutationBus()
     )
     await coordinator.refreshState()
 

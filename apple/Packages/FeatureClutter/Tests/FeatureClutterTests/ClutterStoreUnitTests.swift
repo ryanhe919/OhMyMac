@@ -58,7 +58,8 @@ struct ClutterStoreUnitTests {
       durationMs: 20,
       scannedAtEpochSecs: 1_766_550_000
     )
-    let store = ClutterStore(engine: engine, initialReport: customReport)
+    let store = ClutterStore(
+      engine: engine, initialReport: customReport, mutationBus: WorkspaceMutationBus())
 
     #expect(store.filteredDownloads.count == 6)
 
@@ -84,7 +85,9 @@ struct ClutterStoreUnitTests {
   @Test("All 4 duplicate retention policies switch primary identity and lock primary copies")
   func duplicateRetentionPoliciesAndPrimaryLock() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ClutterStore(engine: engine, initialReport: MockOhMyMacEngine.sampleClutterReport)
+    let store = ClutterStore(
+      engine: engine, initialReport: MockOhMyMacEngine.sampleClutterReport,
+      mutationBus: WorkspaceMutationBus())
     let dockerID = "dl:dmg-chrome"
     let dockerItem = try #require(store.report?.downloads.first { $0.id == dockerID })
     store.toggleDownloadSelection(dockerItem)
@@ -141,6 +144,7 @@ struct ClutterStoreUnitTests {
     let store = ClutterStore(
       engine: engine,
       initialReport: report,
+      mutationBus: WorkspaceMutationBus(),
       trashExecutor: { path in
         probe.record(path: path, isMainThread: Thread.isMainThread)
       }
@@ -274,7 +278,9 @@ struct ClutterStoreUnitTests {
   @Test("Large & Old multi-dimensional decimal size, age, and file kind filters compose accurately")
   func largeOldMultiDimensionalFiltering() {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ClutterStore(engine: engine, initialReport: MockOhMyMacEngine.sampleClutterReport)
+    let store = ClutterStore(
+      engine: engine, initialReport: MockOhMyMacEngine.sampleClutterReport,
+      mutationBus: WorkspaceMutationBus())
 
     #expect(store.filteredLargeOldFiles.count == 3)
     #expect(ClutterSizeBucket.over1GB.minBytes == 1_000_000_000)
@@ -302,7 +308,7 @@ struct ClutterStoreUnitTests {
   @Test("External volume and custom folder scope switching passes scan roots to engine")
   func externalVolumeAndCustomFolderSwitching() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ClutterStore(engine: engine)
+    let store = ClutterStore(engine: engine, mutationBus: WorkspaceMutationBus())
 
     await store.refreshVolumes()
     #expect(store.availableVolumes.count == 2)
@@ -351,7 +357,8 @@ struct ClutterStoreUnitTests {
       aiClutter: base.aiClutter + [ollamaItem],
       totalReclaimableBytes: base.totalReclaimableBytes
     )
-    let store = ClutterStore(engine: engine, initialReport: report)
+    let store = ClutterStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     #expect(!store.canSelectCleanupItem(ollamaItem))
     store.toggleCleanupItemSelection(ollamaItem)
@@ -373,6 +380,7 @@ struct ClutterStoreUnitTests {
     let store = ClutterStore(
       engine: engine,
       initialReport: MockOhMyMacEngine.sampleClutterReport,
+      mutationBus: WorkspaceMutationBus(),
       trashExecutor: { path in
         probe.record(path: path, isMainThread: Thread.isMainThread)
       }

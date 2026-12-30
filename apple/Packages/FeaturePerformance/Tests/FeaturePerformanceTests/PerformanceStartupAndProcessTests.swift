@@ -11,7 +11,7 @@ extension PerformanceStoreUnitTests {
   @Test("Startup items filtering, orphan badge, inline toggle, and read-only trash/Apple guards")
   func startupItemsFilteringToggleAndSafetyGuards() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
 
     #expect(!store.hasLoadedStartupItems)
     await store.loadStartupItemsIfNeeded()
@@ -80,6 +80,7 @@ extension PerformanceStoreUnitTests {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let store = PerformanceStore(
       engine: engine,
+      mutationBus: WorkspaceMutationBus(),
       sudoPasswordValidator: { password in
         if password == "valid-secret" { return .valid }
         if password == "non-admin" { return .notAdminAccount }
@@ -173,7 +174,7 @@ extension PerformanceStoreUnitTests {
       )
     )
 
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
     await store.loadStartupItemsIfNeeded()
     store.requestTrashStartupItem(orphanItem)
     #expect(store.pendingTrashStartupItem?.id == orphanItem.id)
@@ -192,6 +193,7 @@ extension PerformanceStoreUnitTests {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let store = PerformanceStore(
       engine: engine,
+      mutationBus: WorkspaceMutationBus(),
       runningAppOverlayProvider: {
         [
           9204: RunningAppProcessOverlay(
@@ -367,7 +369,8 @@ extension PerformanceStoreStressTests {
       )
     )
 
-    let store = PerformanceStore(engine: engine, runningAppOverlayProvider: { [:] })
+    let store = PerformanceStore(
+      engine: engine, mutationBus: WorkspaceMutationBus(), runningAppOverlayProvider: { [:] })
     let start = ContinuousClock.now
     await store.loadProcessesIfNeeded()
     await store.loadStartupItemsIfNeeded()

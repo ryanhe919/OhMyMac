@@ -132,7 +132,7 @@ struct PerformanceStoreStressTests {
   @Test("High-frequency 10,000 log stream via real AsyncStream stays ordered, bounded, and fast")
   func highFrequencyRealLogStreamStaysOrderedBoundedAndFast() async {
     let engine = HighFrequencyLogStreamEngine(eventCount: Self.totalStressLogEvents)
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
     await store.loadOverviewIfNeeded()
 
     let start = ContinuousClock.now

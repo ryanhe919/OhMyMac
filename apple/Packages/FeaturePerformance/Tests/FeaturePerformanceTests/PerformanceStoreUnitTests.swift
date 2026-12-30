@@ -173,7 +173,7 @@ struct PerformanceStoreUnitTests {
   @Test("Overview loads lazily via async API and pre-selects only safe recommended routines")
   func catalogLoadsLazilyAndPreselectsOnlySafeTasks() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
 
     #expect(!store.hasLoadedOverview)
     #expect(store.overview.tasks.isEmpty)
@@ -208,7 +208,7 @@ struct PerformanceStoreUnitTests {
   @Test("Selection toggling, empty selection guard, and select-safe reset work cleanly")
   func selectionManagementAndEmptyGuard() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
     await store.loadOverviewIfNeeded()
 
     store.clearSelection()
@@ -232,7 +232,7 @@ struct PerformanceStoreUnitTests {
   func mailRunningProducesBlockedReceipt() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     engine.setMockMailRunning(true)
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
     await store.loadOverviewIfNeeded()
 
     store.clearSelection()
@@ -253,7 +253,7 @@ struct PerformanceStoreUnitTests {
   @Test("Streaming log guard drops foreign operation IDs and clearLogs stays empty")
   func streamingLogsFilterForeignOperationIDsAndClearCleanly() async throws {
     let engine = FilteredStreamTestEngine()
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
     await store.loadOverviewIfNeeded()
 
     await store.runSelectedTasks()
@@ -283,7 +283,7 @@ struct PerformanceStoreUnitTests {
   @Test("Managed task start/cancel resets state cleanly and separates cancelled from blocked")
   func managedTaskCancellationAndErrorHandling() async throws {
     let slowEngine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 120)
-    let store = PerformanceStore(engine: slowEngine)
+    let store = PerformanceStore(engine: slowEngine, mutationBus: WorkspaceMutationBus())
     await store.loadOverviewIfNeeded()
 
     store.startRunSelectedTasks()
@@ -296,7 +296,8 @@ struct PerformanceStoreUnitTests {
     #expect(store.lastError == nil)
 
     let cancelledEngine = FilteredStreamTestEngine(returnCancelledReport: true)
-    let cancelledStore = PerformanceStore(engine: cancelledEngine)
+    let cancelledStore = PerformanceStore(
+      engine: cancelledEngine, mutationBus: WorkspaceMutationBus())
     await cancelledStore.loadOverviewIfNeeded()
     await cancelledStore.runSelectedTasks()
     let cancelledReport = try #require(cancelledStore.lastReport)
@@ -307,7 +308,7 @@ struct PerformanceStoreUnitTests {
       scenario: .error("Maintenance execution failed"),
       simulatedDelayMs: 0
     )
-    let failingStore = PerformanceStore(engine: failingEngine)
+    let failingStore = PerformanceStore(engine: failingEngine, mutationBus: WorkspaceMutationBus())
     await failingStore.loadOverviewIfNeeded()
     await failingStore.runSelectedTasks()
     #expect(failingStore.lastError == "Maintenance execution failed")
@@ -348,6 +349,7 @@ struct PerformanceStoreUnitTests {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let store = PerformanceStore(
       engine: engine,
+      mutationBus: WorkspaceMutationBus(),
       sudoPasswordValidator: { password in
         password == "admin-ok" ? .valid : .incorrectPassword
       }
@@ -388,7 +390,7 @@ struct PerformanceStoreUnitTests {
   @Test("Cancelling maintenance sudo prompt suppresses follow-up prompts and blocks cleanly")
   func cancellingMaintenanceSudoPromptBlocksCleanly() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = PerformanceStore(engine: engine)
+    let store = PerformanceStore(engine: engine, mutationBus: WorkspaceMutationBus())
     await store.loadOverviewIfNeeded()
 
     store.clearSelection()
@@ -422,6 +424,7 @@ struct PerformanceStoreUnitTests {
     )
     let store = PerformanceStore(
       engine: engine,
+      mutationBus: WorkspaceMutationBus(),
       sudoPasswordValidator: { password in
         password == "admin-ok" ? .valid : .incorrectPassword
       },

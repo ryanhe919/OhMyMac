@@ -19,7 +19,8 @@ struct ClutterStoreStressTests {
   func highVolumeFilteringAndSelectionPerformance() {
     let report = Self.makeStressReport()
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ClutterStore(engine: engine, initialReport: report)
+    let store = ClutterStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     let started = ContinuousClock.now
     store.downloadSourceFilter = .chrome

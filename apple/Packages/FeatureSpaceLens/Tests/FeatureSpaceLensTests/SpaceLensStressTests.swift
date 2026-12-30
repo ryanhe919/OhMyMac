@@ -96,7 +96,7 @@ struct SpaceLensStressTests {
         breadcrumbs: [SpaceLensBreadcrumb(name: "Stress", path: "/Users/demo/Stress")],
         totalBytes: denseNodes.reduce(UInt64(0)) { $0 &+ $1.sizeBytes },
         nodes: denseNodes
-      )
+      ), mutationBus: WorkspaceMutationBus()
     )
 
     let expectedQueueable = denseNodes.filter(\.canQueueForTrash).count

@@ -68,7 +68,8 @@ struct CleanupStoreUnitTests {
       nextScanReport: MockOhMyMacEngine.sampleCleanupReport,
       scanProgressEvents: progressEvents
     )
-    let store = CleanupStore(engine: engine, initialSelection: "obsolete-item-id")
+    let store = CleanupStore(
+      engine: engine, initialSelection: "obsolete-item-id", mutationBus: WorkspaceMutationBus())
     #expect(store.report == nil)
     #expect(store.allItems.isEmpty)
     #expect(store.totalReclaimableBytes == 0)
@@ -90,7 +91,8 @@ struct CleanupStoreUnitTests {
     #expect(store.report == MockOhMyMacEngine.sampleCleanupReport)
     #expect(store.selectedItemID == retainedID)
 
-    let busyStore = CleanupStore(engine: engine, initialIsScanning: true)
+    let busyStore = CleanupStore(
+      engine: engine, initialIsScanning: true, mutationBus: WorkspaceMutationBus())
     await busyStore.scan()
     #expect(engine.scanCallCount == 2)
   }
@@ -100,7 +102,8 @@ struct CleanupStoreUnitTests {
   func filteringRiskSummariesSearchAndSorting() {
     let items = MockOhMyMacEngine.sampleCleanupItems
     let report = MockOhMyMacEngine.sampleCleanupReport
-    let store = CleanupStore(engine: StubCleanupEngine(), initialReport: report)
+    let store = CleanupStore(
+      engine: StubCleanupEngine(), initialReport: report, mutationBus: WorkspaceMutationBus())
 
     #expect(CleanupFilter.allCases.count == CleanupCategory.allCases.count + 1)
     #expect(store.filteredItems.count == items.count)
@@ -205,7 +208,8 @@ struct CleanupStoreUnitTests {
       dockerAvailable: false
     )
     let engine = StubCleanupEngine()
-    let store = CleanupStore(engine: engine, initialReport: report)
+    let store = CleanupStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     #expect(store.selectedIDs.isEmpty)
     #expect(store.selectedItems.isEmpty)
@@ -241,7 +245,9 @@ struct CleanupStoreUnitTests {
   )
   func groupPrimaryInvariantKeepOneGuardAndBatchSelection() {
     let fixtures = makeGroupFixtures()
-    let store = CleanupStore(engine: StubCleanupEngine(), initialReport: fixtures.report)
+    let store = CleanupStore(
+      engine: StubCleanupEngine(), initialReport: fixtures.report,
+      mutationBus: WorkspaceMutationBus())
 
     #expect(!store.selectedIDs.contains(fixtures.primaryDup.id))
     #expect(store.selectedIDs == [fixtures.secondaryDup.id, fixtures.safeCache.id])
@@ -336,7 +342,7 @@ struct CleanupStoreUnitTests {
     let store = CleanupStore(
       engine: engine,
       initialReport: report,
-      initialSelection: oldInstaller.id
+      initialSelection: oldInstaller.id, mutationBus: WorkspaceMutationBus()
     )
 
     var updated = store.config
@@ -368,7 +374,8 @@ struct CleanupStoreUnitTests {
       saveConfigError: "Read-only config file",
       ignorePathError: "Disk full"
     )
-    let failingStore = CleanupStore(engine: failingEngine, initialReport: report)
+    let failingStore = CleanupStore(
+      engine: failingEngine, initialReport: report, mutationBus: WorkspaceMutationBus())
     failingStore.saveConfig(updated)
     #expect(failingStore.lastError != nil)
     #expect(failingStore.config == CleanupConfig())
@@ -399,7 +406,8 @@ struct CleanupStoreUnitTests {
       failedCLIItemIDs: [fixtures.failedCLI.id],
       blockedTrashPaths: [fixtures.failedTrash.targetPath]
     )
-    let store = CleanupStore(engine: engine, initialReport: fixtures.report)
+    let store = CleanupStore(
+      engine: engine, initialReport: fixtures.report, mutationBus: WorkspaceMutationBus())
     #expect(store.selectedTrashItems.count == 2)
     #expect(store.selectedIrreversibleCLIItems.count == 2)
     #expect(store.selectedCount == 4)

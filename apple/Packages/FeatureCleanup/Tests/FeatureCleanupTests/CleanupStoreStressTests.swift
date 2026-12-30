@@ -36,7 +36,8 @@ struct CleanupStoreStressTests {
       cleanupReport: dataset.report,
       simulatedDelayMs: 0
     )
-    let store = CleanupStore(engine: engine, initialReport: dataset.report)
+    let store = CleanupStore(
+      engine: engine, initialReport: dataset.report, mutationBus: WorkspaceMutationBus())
 
     #expect(store.allItems.count == Self.totalItemCount)
     #expect(store.selectedCount == dataset.expectedSelectableSafeNonPrimaryCount)
@@ -100,7 +101,8 @@ struct CleanupStoreStressTests {
       cleanupReport: dataset.report,
       simulatedDelayMs: 0
     )
-    let store = CleanupStore(engine: engine, initialReport: dataset.report)
+    let store = CleanupStore(
+      engine: engine, initialReport: dataset.report, mutationBus: WorkspaceMutationBus())
 
     store.selectedFilter = .category(.duplicateFiles)
     let dupItems = store.filteredItems

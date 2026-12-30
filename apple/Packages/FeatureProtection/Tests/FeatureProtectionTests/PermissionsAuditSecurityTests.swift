@@ -204,7 +204,8 @@ struct PermissionsAuditSecurityTests {
     }
 
     let spyEngine = SpyTccEngine()
-    let store = ProtectionStore(engine: spyEngine, autoScanOnAppear: false)
+    let store = ProtectionStore(
+      engine: spyEngine, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
     let injectedEntry = TccAuditEntry(
       clientBundleID: "com.evil;rm -rf /",
       clientDisplayName: "Injected",
@@ -244,7 +245,8 @@ struct PermissionsAuditSecurityTests {
     }
 
     let spyEngine = SpyTccEngine()
-    let store = ProtectionStore(engine: spyEngine, autoScanOnAppear: false)
+    let store = ProtectionStore(
+      engine: spyEngine, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
 
     let spoofedAppleEntry = TccAuditEntry(
       clientBundleID: "com.apple.Safari",

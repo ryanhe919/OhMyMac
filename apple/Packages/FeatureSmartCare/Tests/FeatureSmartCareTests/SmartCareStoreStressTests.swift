@@ -27,7 +27,7 @@ struct SmartCareStoreStressTests {
       engine: engine,
       initialReport: report,
       initialActivities: events,
-      autoLoadPersisted: false
+      autoLoadPersisted: false, mutationBus: WorkspaceMutationBus()
     )
 
     let points = store.activityTrendPoints

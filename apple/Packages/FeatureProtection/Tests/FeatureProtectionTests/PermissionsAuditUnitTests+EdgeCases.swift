@@ -79,6 +79,7 @@ extension PermissionsAuditUnitTests {
       engine: engine,
       initialReport: MockOhMyMacEngine.makeSampleGlobalAuditReport(),
       autoScanOnAppear: false,
+      mutationBus: WorkspaceMutationBus(),
       auditProvider: {
         let idx = scanCounter.withLock { current -> Int in
           current += 1
@@ -161,7 +162,7 @@ extension PermissionsAuditUnitTests {
     let store = ProtectionStore(
       engine: gatedEngine,
       initialReport: initialReport,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     let dualApp = try #require(store.report?.byApplication.first)
     store.requestBatchRevoke(for: dualApp)
@@ -192,7 +193,8 @@ extension PermissionsAuditUnitTests {
   )
   func batchFailureReasonsFailedActivityAndMixedSettingsOnlyNotice() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ProtectionStore(engine: engine, autoScanOnAppear: false)
+    let store = ProtectionStore(
+      engine: engine, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
     await store.refresh()
 
     let surgeApp = try #require(
@@ -268,7 +270,7 @@ extension PermissionsAuditUnitTests {
     let store = ProtectionStore(
       engine: engine,
       initialReport: baseReport,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     store.filter = .highRisk

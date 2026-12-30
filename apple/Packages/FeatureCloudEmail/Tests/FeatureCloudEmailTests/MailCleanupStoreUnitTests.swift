@@ -15,7 +15,9 @@ struct MailCleanupStoreUnitTests {
   func loadFilterAndSelectionWorkflow() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let service = MockMailCleanupService(engine: engine, initiallyPopulated: true)
-    let store = MailCleanupStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = MailCleanupStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
 
     await store.refreshAccounts()
     #expect(store.accounts.count == 3)
@@ -48,7 +50,9 @@ struct MailCleanupStoreUnitTests {
   func addUnsubscribeCleanupAndDisconnectLifecycle() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let service = MockMailCleanupService(engine: engine, initiallyPopulated: true)
-    let store = MailCleanupStore(engine: engine, service: service, autoLoadOnAppear: false)
+    let store = MailCleanupStore(
+      engine: engine, service: service, autoLoadOnAppear: false, mutationBus: WorkspaceMutationBus()
+    )
     await store.refreshAccounts()
 
     let added = await store.addAccount(

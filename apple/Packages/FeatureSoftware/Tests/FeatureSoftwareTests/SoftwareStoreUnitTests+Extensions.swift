@@ -322,7 +322,7 @@ extension SoftwareStoreUnitTests {
     let store = SoftwareStore(
       engine: engine,
       autoRefreshOnAppear: false,
-      initialExtensionInventory: staleInventory
+      initialExtensionInventory: staleInventory, mutationBus: WorkspaceMutationBus()
     )
 
     let scanTask = Task { await store.loadExtensions(force: true) }

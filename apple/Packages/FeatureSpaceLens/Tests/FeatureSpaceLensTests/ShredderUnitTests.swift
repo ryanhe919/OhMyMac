@@ -13,7 +13,7 @@ struct ShredderUnitTests {
   @Test("Drop ingestion deduplicates paths, ignores non-file URLs, and classifies blocked targets")
   func dropDeduplicationAndBlockedClassification() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = ShredderStore(engine: engine)
+    let store = ShredderStore(engine: engine, mutationBus: WorkspaceMutationBus())
 
     let urls: [URL] = [
       URL(fileURLWithPath: "/Users/demo/Desktop/secret.pdf"),
@@ -38,7 +38,7 @@ struct ShredderUnitTests {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let store = ShredderStore(
       engine: engine,
-      initialTargets: MockOhMyMacEngine.sampleShredTargets
+      initialTargets: MockOhMyMacEngine.sampleShredTargets, mutationBus: WorkspaceMutationBus()
     )
 
     store.requestShredConfirmation()
@@ -78,7 +78,7 @@ struct ShredderUnitTests {
     let store = ShredderStore(
       engine: engine,
       initialTargets: MockOhMyMacEngine.sampleShredTargets,
-      initialOverwriteMode: .threePassRandom
+      initialOverwriteMode: .threePassRandom, mutationBus: WorkspaceMutationBus()
     )
 
     store.requestShredConfirmation()
@@ -111,12 +111,12 @@ struct ShredderUnitTests {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let shredder = ShredderStore(
       engine: engine,
-      initialTargets: MockOhMyMacEngine.sampleShredTargets
+      initialTargets: MockOhMyMacEngine.sampleShredTargets, mutationBus: WorkspaceMutationBus()
     )
     let spaceLens = SpaceLensStore(
       engine: engine,
       initialWorkspaceMode: .shredder,
-      shredderStore: shredder
+      shredderStore: shredder, mutationBus: WorkspaceMutationBus()
     )
 
     shredder.isShredding = true
@@ -148,6 +148,7 @@ struct ShredderUnitTests {
     var revealed: String?
     let store = ShredderStore(
       engine: engine,
+      mutationBus: WorkspaceMutationBus(),
       quickLookHandler: { path in
         quickLooked = path
         return true
@@ -179,7 +180,7 @@ struct ShredderUnitTests {
     let store = ShredderStore(
       engine: engine,
       initialTargets: initial,
-      initialOverwriteMode: .singlePassRandom
+      initialOverwriteMode: .singlePassRandom, mutationBus: WorkspaceMutationBus()
     )
 
     store.requestShredConfirmation()
@@ -216,7 +217,7 @@ struct ShredderUnitTests {
 
     let store = ShredderStore(
       engine: engine,
-      initialTargets: MockOhMyMacEngine.sampleShredTargets
+      initialTargets: MockOhMyMacEngine.sampleShredTargets, mutationBus: WorkspaceMutationBus()
     )
     store.requestShredConfirmation()
     store.apfsDisclaimerAcknowledged = true
@@ -240,7 +241,8 @@ struct ShredderUnitTests {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 300)
     let store = ShredderStore(
       engine: engine,
-      initialTargets: Array(MockOhMyMacEngine.sampleShredTargets.prefix(1))
+      initialTargets: Array(MockOhMyMacEngine.sampleShredTargets.prefix(1)),
+      mutationBus: WorkspaceMutationBus()
     )
     store.requestShredConfirmation()
     store.apfsDisclaimerAcknowledged = true

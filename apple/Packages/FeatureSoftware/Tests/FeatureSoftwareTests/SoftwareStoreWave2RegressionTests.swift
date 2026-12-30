@@ -514,7 +514,8 @@ struct SoftwareStoreWave2RegressionTests {
       configStore: InMemoryAIProviderConfigStore(),
       credentialStore: credStore,
       codexOAuthClient: OpenAICodexOAuthClient(credentialStore: credStore),
-      service: OrphanLookupAIReviewService(verdictsByID: [orphanGroup.id: .suspicious])
+      service: OrphanLookupAIReviewService(verdictsByID: [orphanGroup.id: .suspicious]),
+      mutationBus: bus
     )
     _ = await coordinator.review(
       domain: .softwareLeftovers,

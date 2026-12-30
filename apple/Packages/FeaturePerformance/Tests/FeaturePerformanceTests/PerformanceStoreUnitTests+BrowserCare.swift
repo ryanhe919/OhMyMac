@@ -117,7 +117,8 @@ extension PerformanceStoreUnitTests {
   @Test("Browser Care loads telemetry, filters by browser, and aggregates domains accurately")
   func browserCareLoadFilterAndDomainAggregation() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = PerformanceStore(engine: engine, initialMode: .browserCare)
+    let store = PerformanceStore(
+      engine: engine, initialMode: .browserCare, mutationBus: WorkspaceMutationBus())
 
     await store.loadBrowserCareIfNeeded()
     #expect(store.hasLoadedBrowserCare)
@@ -149,7 +150,8 @@ extension PerformanceStoreUnitTests {
   )
   func browserCareActionsAndDomainConfirmationFlow() async throws {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = PerformanceStore(engine: engine, initialMode: .browserCare)
+    let store = PerformanceStore(
+      engine: engine, initialMode: .browserCare, mutationBus: WorkspaceMutationBus())
     await store.loadBrowserCareIfNeeded()
 
     await store.closeDuplicateBrowserTabs()
@@ -186,7 +188,8 @@ extension PerformanceStoreUnitTests {
     let store = PerformanceStore(
       engine: engine,
       initialMode: .browserCare,
-      initialBrowserCareOverview: MockOhMyMacEngine.makeSampleBrowserCareOverview()
+      initialBrowserCareOverview: MockOhMyMacEngine.makeSampleBrowserCareOverview(),
+      mutationBus: WorkspaceMutationBus()
     )
 
     let actionTask = Task {
@@ -209,7 +212,8 @@ extension PerformanceStoreUnitTests {
     "Browser Care validates 32-char [a-p] extension IDs and registers/unregisters host manifests")
   func browserCareExtensionIDValidationAndHostRegistration() async {
     let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
-    let store = PerformanceStore(engine: engine, initialMode: .browserCare)
+    let store = PerformanceStore(
+      engine: engine, initialMode: .browserCare, mutationBus: WorkspaceMutationBus())
     await store.loadBrowserCareIfNeeded()
 
     #expect(store.installedBrowserCareHostCount == 0)
@@ -280,7 +284,7 @@ extension PerformanceStoreStressTests {
     let store = PerformanceStore(
       engine: engine,
       initialMode: .browserCare,
-      initialBrowserCareOverview: overview
+      initialBrowserCareOverview: overview, mutationBus: WorkspaceMutationBus()
     )
 
     let clock = ContinuousClock()

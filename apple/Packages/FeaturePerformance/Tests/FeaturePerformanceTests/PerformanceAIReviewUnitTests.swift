@@ -86,7 +86,8 @@ struct PerformanceAIReviewUnitTests {
       configStore: InMemoryAIProviderConfigStore(),
       credentialStore: credStore,
       codexOAuthClient: OpenAICodexOAuthClient(credentialStore: credStore),
-      service: PerformanceStubAIReviewService(verdictsByItemID: verdictsByItemID)
+      service: PerformanceStubAIReviewService(verdictsByItemID: verdictsByItemID),
+      mutationBus: WorkspaceMutationBus()
     )
   }
 
@@ -244,7 +245,8 @@ struct PerformanceAIReviewUnitTests {
       engine: engine,
       initialOverview: overview,
       initialStartupInventory: GlobalStartupInventory(backgroundItems: [startup]),
-      initialProcessSnapshot: ProcessSnapshot(processes: [proc], totalProcessCount: 1)
+      initialProcessSnapshot: ProcessSnapshot(processes: [proc], totalProcessCount: 1),
+      mutationBus: WorkspaceMutationBus()
     )
 
     let coordinator = Self.makeCoordinator(verdictsByItemID: [

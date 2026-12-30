@@ -23,7 +23,8 @@ extension CleanupStoreUnitTests {
     )
 
     let engine = StubCleanupEngine()
-    let store = CleanupStore(engine: engine, initialReport: report)
+    let store = CleanupStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     #expect(!store.selectedIDs.contains(trashBin.id))
     #expect(!store.selectedIDs.contains(tmThin.id))
@@ -63,7 +64,8 @@ extension CleanupStoreUnitTests {
       dockerAvailable: false
     )
     let trashEngine = StubCleanupEngine(reclaimedBytesByItemID: [trashBin.id: 48_123_456])
-    let trashStore = CleanupStore(engine: trashEngine, initialReport: trashReport)
+    let trashStore = CleanupStore(
+      engine: trashEngine, initialReport: trashReport, mutationBus: WorkspaceMutationBus())
     trashStore.toggleSelection(for: trashBin)
 
     let trashSummary = await trashStore.executeSelectedCleanup(confirmedIrreversible: true)
@@ -85,7 +87,8 @@ extension CleanupStoreUnitTests {
       dockerAvailable: false
     )
     let tmEngine = StubCleanupEngine()
-    let tmStore = CleanupStore(engine: tmEngine, initialReport: tmReport)
+    let tmStore = CleanupStore(
+      engine: tmEngine, initialReport: tmReport, mutationBus: WorkspaceMutationBus())
     tmStore.toggleSelection(for: tmItem)
 
     let tmSummary = await tmStore.executeSelectedCleanup(confirmedIrreversible: true)
@@ -122,7 +125,8 @@ extension CleanupStoreUnitTests {
       dockerAvailable: false
     )
     let engine = try RustOhMyMacEngine(inMemory: true)
-    let store = CleanupStore(engine: engine, initialReport: report)
+    let store = CleanupStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     #expect(store.selectedIDs == [mailItem.id])
     #expect(!store.requiresIrreversibleConfirmation)
@@ -152,7 +156,8 @@ extension CleanupStoreUnitTests {
       dockerAvailable: false
     )
     let zeroEngine = StubCleanupEngine(reclaimedBytesByItemID: [alreadyEmptyTrash.id: 0])
-    let zeroStore = CleanupStore(engine: zeroEngine, initialReport: emptyReport)
+    let zeroStore = CleanupStore(
+      engine: zeroEngine, initialReport: emptyReport, mutationBus: WorkspaceMutationBus())
     zeroStore.toggleSelection(for: alreadyEmptyTrash)
 
     let zeroSummary = await zeroStore.executeSelectedCleanup(confirmedIrreversible: true)
@@ -173,7 +178,8 @@ extension CleanupStoreUnitTests {
       failedCLIItemIDs: [partialTrash.id],
       reclaimedBytesByItemID: [partialTrash.id: 12_345]
     )
-    let partialStore = CleanupStore(engine: partialEngine, initialReport: partialReport)
+    let partialStore = CleanupStore(
+      engine: partialEngine, initialReport: partialReport, mutationBus: WorkspaceMutationBus())
     partialStore.toggleSelection(for: partialTrash)
 
     let partialSummary = await partialStore.executeSelectedCleanup(confirmedIrreversible: true)
@@ -235,7 +241,8 @@ extension CleanupStoreUnitTests {
       dockerAvailable: false
     )
     let engine = StubCleanupEngine()
-    let store = CleanupStore(engine: engine, initialReport: report)
+    let store = CleanupStore(
+      engine: engine, initialReport: report, mutationBus: WorkspaceMutationBus())
 
     #expect(store.selectedIDs.isEmpty)
     store.selectAllSafeInCurrentFilter()

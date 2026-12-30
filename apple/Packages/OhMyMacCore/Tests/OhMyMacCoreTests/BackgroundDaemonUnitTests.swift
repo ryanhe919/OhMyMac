@@ -63,7 +63,7 @@ struct BackgroundDaemonUnitTests {
       engine: engine,
       notificationPoster: poster,
       hungAppDetector: hung,
-      clock: { 1_770_500_000 }
+      clock: { 1_770_500_000 }, mutationBus: WorkspaceMutationBus()
     )
 
     let strainedSnapshot = SystemMetricsSnapshot(
@@ -171,7 +171,7 @@ struct BackgroundDaemonUnitTests {
         recorder.record(url.path)
         try FileManager.default.removeItem(at: url)
         return nil
-      }
+      }, mutationBus: WorkspaceMutationBus()
     )
 
     let result = await coordinator.cleanTrashAppLeftovers(
@@ -244,7 +244,7 @@ struct BackgroundDaemonUnitTests {
       notificationPoster: InMemoryUserNotificationPoster(),
       trashItemHandler: { _ in
         throw NSError(domain: "TestTrash", code: 1, userInfo: [NSLocalizedDescriptionKey: "denied"])
-      }
+      }, mutationBus: WorkspaceMutationBus()
     )
     await failingCoordinator.refreshState()
     let failOutcome = await failingCoordinator.cleanTrashAppLeftovers(offer: offer)
@@ -260,7 +260,7 @@ struct BackgroundDaemonUnitTests {
         recorder.record(url.path)
         try FileManager.default.removeItem(at: url)
         return nil
-      }
+      }, mutationBus: WorkspaceMutationBus()
     )
     await okCoordinator.refreshState()
     let okOutcome = await okCoordinator.cleanTrashAppLeftovers(offer: offer)
@@ -279,7 +279,7 @@ struct BackgroundDaemonUnitTests {
       engine: engine,
       notificationPoster: InMemoryUserNotificationPoster(),
       sleep: { _ in throw CancellationError() },
-      clock: { 1_770_600_000 }
+      clock: { 1_770_600_000 }, mutationBus: WorkspaceMutationBus()
     )
 
     await coordinator.updateHealthAlertConfig(
@@ -347,7 +347,7 @@ struct BackgroundDaemonUnitTests {
     engine.setMockProcessSnapshot(MockOhMyMacEngine.sampleProcessSnapshot)
     let coordinator = BackgroundDaemonCoordinator(
       engine: engine,
-      notificationPoster: InMemoryUserNotificationPoster()
+      notificationPoster: InMemoryUserNotificationPoster(), mutationBus: WorkspaceMutationBus()
     )
     await coordinator.refreshState()
 
@@ -430,7 +430,7 @@ struct BackgroundDaemonUnitTests {
       notificationPoster: poster,
       hungAppDetector: detector,
       clock: { 1_770_900_000 },
-      notificationCenter: isolatedCenter
+      notificationCenter: isolatedCenter, mutationBus: WorkspaceMutationBus()
     )
 
     let outcome = await coordinator.evaluateNow(

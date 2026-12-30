@@ -179,7 +179,9 @@ struct PrivacyTracesUnitTests {
   func runningBrowserSelectionStrictlyBlocked() {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let report = MockOhMyMacEngine.makeSamplePrivacyReport(runningBrowsers: [.chrome])
-    let store = PrivacyStore(engine: engine, initialReport: report, autoScanOnAppear: false)
+    let store = PrivacyStore(
+      engine: engine, initialReport: report, autoScanOnAppear: false,
+      mutationBus: WorkspaceMutationBus())
 
     let chromeFinding = report.findings.first { $0.browser == .chrome }
     let arcFinding = report.findings.first { $0.browser == .arc }
@@ -246,7 +248,8 @@ struct PrivacyTracesUnitTests {
       scanStartedSignals: [staleStarted, freshStarted],
       scanReports: [staleReport, freshReport]
     )
-    let store = PrivacyStore(engine: gated, autoScanOnAppear: false)
+    let store = PrivacyStore(
+      engine: gated, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
 
     let firstTask = Task { @MainActor in
       await store.refresh()
@@ -281,13 +284,13 @@ struct PrivacyTracesUnitTests {
     let privacyStore = PrivacyStore(
       engine: gated,
       initialReport: initial,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     let protectionStore = ProtectionStore(
       engine: gated,
       initialMode: .privacy,
       privacyStore: privacyStore,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     guard
@@ -338,7 +341,7 @@ struct PrivacyTracesUnitTests {
       engine: engine,
       initialReport: report,
       autoScanOnAppear: false,
-      fullDiskAccessOpener: { fdaOpened = true }
+      mutationBus: WorkspaceMutationBus(), fullDiskAccessOpener: { fdaOpened = true }
     )
 
     #expect(store.safariFdaRestricted)
@@ -396,7 +399,7 @@ struct PrivacyTracesUnitTests {
         runningBrowsers: [],
         cookieWhitelist: ["github.com"]
       ),
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
 
     let inFlightScan = Task { @MainActor in
@@ -433,7 +436,7 @@ struct PrivacyTracesUnitTests {
       let failStore = PrivacyStore(
         engine: failEngine,
         initialReport: initial,
-        autoScanOnAppear: false
+        autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
       )
       failStore.toggleSelection(for: target)
       failStore.requestCleanConfirmation()
@@ -446,7 +449,7 @@ struct PrivacyTracesUnitTests {
     let throwStore = PrivacyStore(
       engine: throwEngine,
       initialReport: initial,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     if let first = throwStore.cleanableFindings.first {
       throwStore.toggleSelection(for: first)

@@ -218,7 +218,8 @@ struct CloudCleanupStoreUnitTests {
   @Test("Filters by provider, availability, size threshold, and search query accurately")
   func scanFilterAndSelectionBehavior() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = CloudCleanupStore(engine: engine, autoScanOnAppear: false)
+    let store = CloudCleanupStore(
+      engine: engine, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
 
     await store.refresh()
     #expect(store.providers.count == 4)
@@ -358,7 +359,7 @@ struct CloudCleanupStoreUnitTests {
       engine: engine,
       evictionService: evictionService,
       initialReport: fixture.report,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     store.toggleSelection(for: fixture.uploaded)
     store.toggleSelection(for: fixture.pending)
@@ -440,7 +441,7 @@ struct CloudCleanupStoreUnitTests {
       engine: engine,
       evictionService: evictionService,
       initialReport: report,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     store.requestDeleteConfirmation(for: [item])
     #expect(store.pendingDeleteConfirmation?.items.count == 1)
@@ -465,7 +466,7 @@ struct CloudCleanupStoreUnitTests {
       engine: engine,
       evictionService: succeedingService,
       initialReport: report,
-      autoScanOnAppear: false
+      autoScanOnAppear: false, mutationBus: WorkspaceMutationBus()
     )
     cleanStore.requestDeleteConfirmation(for: [item])
     await cleanStore.executeConfirmedDelete(acknowledgedCloudLoss: true)
@@ -478,7 +479,8 @@ struct CloudCleanupStoreUnitTests {
   @Test("Concurrent scan restart cancels prior operation and ignores stale generation results")
   func concurrentScanCancellationAndGenerationIsolation() async {
     let engine = ControlledCloudScanEngine()
-    let store = CloudCleanupStore(engine: engine, autoScanOnAppear: false)
+    let store = CloudCleanupStore(
+      engine: engine, autoScanOnAppear: false, mutationBus: WorkspaceMutationBus())
 
     store.startScan()
     await engine.waitForStartedScans(1)

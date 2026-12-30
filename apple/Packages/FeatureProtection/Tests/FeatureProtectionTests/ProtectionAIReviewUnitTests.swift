@@ -87,7 +87,8 @@ struct ProtectionAIReviewUnitTests {
       configStore: InMemoryAIProviderConfigStore(),
       credentialStore: credStore,
       codexOAuthClient: OpenAICodexOAuthClient(credentialStore: credStore),
-      service: ProtectionStubAIReviewService(verdictsByItemID: verdictsByItemID)
+      service: ProtectionStubAIReviewService(verdictsByItemID: verdictsByItemID),
+      mutationBus: WorkspaceMutationBus()
     )
   }
 
@@ -261,7 +262,9 @@ struct ProtectionAIReviewUnitTests {
       runningBrowsers: [.safari]
     )
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
-    let store = PrivacyStore(engine: engine, initialReport: report, autoScanOnAppear: false)
+    let store = PrivacyStore(
+      engine: engine, initialReport: report, autoScanOnAppear: false,
+      mutationBus: WorkspaceMutationBus())
 
     let coordinator = Self.makeCoordinator(verdictsByItemID: [
       "chrome-cache": .safeToProceed,
