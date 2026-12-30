@@ -17,7 +17,8 @@ permissions:
 jobs:
   verify:
     name: Pre-Release Style & Tests
-    runs-on: macos-26
+    timeout-minutes: 45
+    runs-on: [self-hosted, macOS, ARM64, YF-MacbookPro]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,22 +27,16 @@ jobs:
 
       - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -n "$XCODE_APP" ]]; then
-            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          fi
+          echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
           xcodebuild -version
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: rustfmt, clippy
-          targets: aarch64-apple-darwin
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: rust
+      - name: Verify local Rust toolchain (self-hosted)
+        run: |
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
+          rustup component list --installed | grep -q '^rustfmt' || rustup component add rustfmt
+          rustup component list --installed | grep -q '^clippy' || rustup component add clippy
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@bdbd0424e15b78b35f9b453b20c4b0ee96c153b1 # cargo-deny
@@ -83,10 +78,11 @@ jobs:
 
   package-and-release:
     name: Build DMG & Publish GitHub Release
+    timeout-minutes: 45
     needs: [verify]
     permissions:
       contents: write
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, YF-MacbookPro]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,10 +92,7 @@ jobs:
 
       - name: Select Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -n "$XCODE_APP" ]]; then
-            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          fi
+          echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
           xcodebuild -version
 
       - name: Resolve release tag and version metadata
@@ -126,15 +119,11 @@ jobs:
             echo "dmg_name=OhMyMac-${VERSION}-arm64.dmg"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Setup Rust toolchain (aarch64-apple-darwin)
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          targets: aarch64-apple-darwin
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: rust
+      - name: Verify local Rust toolchain (self-hosted)
+        run: |
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
 
       - name: Install XcodeGen
         run: |
@@ -154,7 +143,8 @@ jobs:
           KEYCHAIN_PATH="$RUNNER_TEMP/ohmymac-signing.keychain-db"
           CERT_PATH="$RUNNER_TEMP/signing-cert.p12"
           KEYCHAIN_BACKUP="$RUNNER_TEMP/keychain-list.txt"
-          trap 'rm -f "$CERT_PATH"' EXIT
+          SMOKE_BIN="$RUNNER_TEMP/codesign-smoke-bin"
+          trap 'rm -f "$CERT_PATH" "$SMOKE_BIN"' EXIT
 
           RESOLVED_IDENTITY="${DEVELOPER_ID_APPLICATION:-${MACOS_SIGNING_IDENTITY_SECRET:-$MACOS_SIGNING_IDENTITY_VAR}}"
           if [[ -n "$DEVELOPER_ID_APPLICATION" || "$RESOLVED_IDENTITY" == "Developer ID Application:"* ]]; then
@@ -198,8 +188,18 @@ jobs:
             echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
             echo "signing_mode=$RESOLVED_MODE" >> "$GITHUB_OUTPUT"
           else
-            echo "ERROR: Signing identity is configured (${RESOLVED_MODE}), but MACOS_CERTIFICATE_P12 / MACOS_CERTIFICATE_PASSWORD secrets are missing on cloud runner; refusing silent Ad-hoc downgrade." >&2
-            exit 1
+            if ! security find-identity -v -p codesigning | grep -Fq "$RESOLVED_IDENTITY"; then
+              echo "ERROR: Configured signing identity was not found in self-hosted login keychain." >&2
+              exit 1
+            fi
+            cp /usr/bin/true "$SMOKE_BIN"
+            chmod 755 "$SMOKE_BIN"
+            codesign --force --options runtime --timestamp --sign "$RESOLVED_IDENTITY" "$SMOKE_BIN"
+            codesign --verify --strict "$SMOKE_BIN"
+            rm -f "$SMOKE_BIN"
+
+            echo "Verified non-interactive self-hosted keychain signing (mode=${RESOLVED_MODE})."
+            echo "signing_mode=$RESOLVED_MODE" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build and package release DMG
@@ -223,7 +223,7 @@ jobs:
         env:
           KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
         run: |
-          rm -f "$RUNNER_TEMP/signing-cert.p12" || true
+          rm -f "$RUNNER_TEMP/signing-cert.p12" "$RUNNER_TEMP/codesign-smoke-bin" || true
           KEYCHAIN_BACKUP="$RUNNER_TEMP/keychain-list.txt"
           if [[ -f "$KEYCHAIN_BACKUP" ]]; then
             restored_keychains=()
