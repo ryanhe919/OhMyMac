@@ -16,7 +16,11 @@ extension MenuBarStoreUnitTests {
       engine: engine,
       hardwareCollector: MenuBarStubHardwareCollector(overlay: MacOSHardwareOverlay())
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine,
+      metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus()
+    )
 
     let loadedBefore = store.hasLoadedBrowserCare
     #expect(!loadedBefore)
@@ -53,7 +57,11 @@ extension MenuBarStoreUnitTests {
       engine: engine,
       hardwareCollector: MenuBarStubHardwareCollector(overlay: MacOSHardwareOverlay())
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine,
+      metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus()
+    )
 
     await store.loadBrowserCareNow()
     let connectedCount = store.browserCareOverview.connectedBrowserCount

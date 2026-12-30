@@ -326,7 +326,8 @@ struct MenuBarStoreUnitTests {
       engine: engine,
       hardwareCollector: MenuBarStubHardwareCollector(overlay: MacOSHardwareOverlay())
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine, metricsCoordinator: coordinator, mutationBus: WorkspaceMutationBus())
 
     let laptopSnapshot = MockOhMyMacEngine.makeSampleSystemMetricsSnapshot(
       mode: .activePopover,
@@ -365,7 +366,8 @@ struct MenuBarStoreUnitTests {
       hardwareCollector: MenuBarStubHardwareCollector(overlay: MacOSHardwareOverlay()),
       sleep: { duration in try await sleeper.sleep(for: duration) }
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine, metricsCoordinator: coordinator, mutationBus: WorkspaceMutationBus())
 
     store.handlePopoverOpen()
     let activeInterval = await sleeper.awaitSleep(at: 0)
@@ -395,7 +397,8 @@ struct MenuBarStoreUnitTests {
       engine: engine,
       hardwareCollector: MenuBarStubHardwareCollector(overlay: MacOSHardwareOverlay())
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine, metricsCoordinator: coordinator, mutationBus: WorkspaceMutationBus())
 
     let beforeCount = coordinator.cpuHistory.count
     await store.freeUpRam()
@@ -425,6 +428,7 @@ struct MenuBarStoreUnitTests {
     let store = MenuBarStore(
       engine: engine,
       metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus(),
       trashTargetsResolver: { _ in targets }
     )
 
@@ -457,7 +461,8 @@ struct MenuBarStoreUnitTests {
       engine: engine,
       hardwareCollector: MenuBarStubHardwareCollector(overlay: MacOSHardwareOverlay())
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine, metricsCoordinator: coordinator, mutationBus: WorkspaceMutationBus())
 
     await store.toggleSpeedTest()
     #expect(coordinator.lastSpeedTestResult?.downloadMbps == 486.4)
@@ -478,7 +483,8 @@ struct MenuBarStoreUnitTests {
     _ = await coordinator.refreshNow()
 
     engine.setProcessError("proc sample unavailable")
-    let fallbackStore = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let fallbackStore = MenuBarStore(
+      engine: engine, metricsCoordinator: coordinator, mutationBus: WorkspaceMutationBus())
     await fallbackStore.loadTopProcessesNow()
     #expect(fallbackStore.processLoadError?.contains("proc sample unavailable") == true)
     #expect(!fallbackStore.displayedMemoryProcesses.isEmpty)
@@ -533,7 +539,8 @@ struct MenuBarStoreUnitTests {
     let store = MenuBarStore(
       engine: engine,
       metricsCoordinator: coordinator,
-      externalVolumeService: extService
+      externalVolumeService: extService,
+      mutationBus: WorkspaceMutationBus()
     )
 
     await store.previewHiddenFiles(forVolumePath: diskDir.path)

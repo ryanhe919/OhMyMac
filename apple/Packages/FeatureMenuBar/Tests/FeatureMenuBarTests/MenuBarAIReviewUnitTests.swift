@@ -83,7 +83,8 @@ struct MenuBarAIReviewUnitTests {
       configStore: configStore,
       credentialStore: credStore,
       codexOAuthClient: oauth,
-      service: service
+      service: service,
+      mutationBus: WorkspaceMutationBus()
     )
   }
 

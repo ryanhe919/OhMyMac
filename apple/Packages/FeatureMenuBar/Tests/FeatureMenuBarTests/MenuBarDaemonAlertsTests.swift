@@ -15,14 +15,17 @@ struct MenuBarDaemonAlertsTests {
   func reflectsDaemonAlertsAndHandlesActions() async {
     let engine = MockOhMyMacEngine(scenario: .populated, simulatedDelayMs: 0)
     let metrics = SystemMetricsCoordinator(engine: engine)
+    let mutationBus = WorkspaceMutationBus()
     let daemon = BackgroundDaemonCoordinator(
       engine: engine,
-      notificationPoster: InMemoryUserNotificationPoster()
+      notificationPoster: InMemoryUserNotificationPoster(),
+      mutationBus: mutationBus
     )
     let store = MenuBarStore(
       engine: engine,
       metricsCoordinator: metrics,
-      daemonCoordinator: daemon
+      daemonCoordinator: daemon,
+      mutationBus: mutationBus
     )
 
     await daemon.refreshState()
@@ -82,18 +85,21 @@ struct MenuBarDaemonAlertsTests {
 
     let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
     engine.daemonMock.configure(offers: [offer])
+    let mutationBus = WorkspaceMutationBus()
     let daemon = BackgroundDaemonCoordinator(
       engine: engine,
       notificationPoster: InMemoryUserNotificationPoster(),
       trashItemHandler: { url in
         try FileManager.default.removeItem(at: url)
         return nil
-      }
+      },
+      mutationBus: mutationBus
     )
     let store = MenuBarStore(
       engine: engine,
       metricsCoordinator: SystemMetricsCoordinator(engine: engine),
-      daemonCoordinator: daemon
+      daemonCoordinator: daemon,
+      mutationBus: mutationBus
     )
 
     store.openLeftoverConfirmSheet(for: offer)
@@ -155,13 +161,15 @@ struct MenuBarDaemonAlertsTests {
 
     let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
     engine.daemonMock.configure(alerts: [pairedAlert], offers: [offer])
+    let mutationBus = WorkspaceMutationBus()
     let daemon = BackgroundDaemonCoordinator(
       engine: engine,
       notificationPoster: InMemoryUserNotificationPoster(),
       trashItemHandler: { _ in
         throw NSError(
           domain: "TrashFail", code: 13, userInfo: [NSLocalizedDescriptionKey: "EACCES"])
-      }
+      },
+      mutationBus: mutationBus
     )
     await daemon.refreshState()
     #expect(daemon.displayedHealthAlerts.isEmpty)
@@ -170,7 +178,8 @@ struct MenuBarDaemonAlertsTests {
     let store = MenuBarStore(
       engine: engine,
       metricsCoordinator: SystemMetricsCoordinator(engine: engine),
-      daemonCoordinator: daemon
+      daemonCoordinator: daemon,
+      mutationBus: mutationBus
     )
     store.openLeftoverConfirmSheet(for: offer)
     let outcome = await store.confirmCleanLeftovers(
@@ -225,11 +234,13 @@ struct MenuBarDaemonAlertsTests {
 
     let metrics = SystemMetricsCoordinator(engine: engine)
     _ = await metrics.refreshNow()
+    let mutationBus = WorkspaceMutationBus()
     let daemon = BackgroundDaemonCoordinator(
       engine: engine,
       metricsCoordinator: metrics,
       notificationPoster: InMemoryUserNotificationPoster(),
-      clock: { 1_798_242_501 }
+      clock: { 1_798_242_501 },
+      mutationBus: mutationBus
     )
     _ = await daemon.evaluateNow(metricsSnapshot: strained, nowEpochSecs: 1_798_242_501)
     #expect(daemon.activeHealthAlerts.count == 2)
@@ -238,6 +249,7 @@ struct MenuBarDaemonAlertsTests {
       engine: engine,
       metricsCoordinator: metrics,
       daemonCoordinator: daemon,
+      mutationBus: mutationBus,
       trashTargetsResolver: { _ in
         [MenuBarTrashTarget(volumeLabel: "Macintosh HD", path: "/Users/demo/.Trash")]
       }

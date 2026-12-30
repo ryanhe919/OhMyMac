@@ -231,7 +231,11 @@ struct MenuBarStoreStressTests {
       engine: engine,
       hardwareCollector: StressHardwareCollector()
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine,
+      metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus()
+    )
 
     let firstTask = Task { @MainActor in
       await store.freeUpRam()
@@ -265,7 +269,11 @@ struct MenuBarStoreStressTests {
       hardwareCollector: StressHardwareCollector()
     )
     _ = await coordinator.refreshNow()
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine,
+      metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus()
+    )
 
     await engine.gate.enableFirstProcessGate()
     store.openDetail(.memory)
@@ -300,7 +308,11 @@ struct MenuBarStoreStressTests {
         }
       }
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine,
+      metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus()
+    )
 
     for round in 0..<60 {
       store.handlePopoverOpen()

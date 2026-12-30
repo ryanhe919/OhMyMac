@@ -164,7 +164,11 @@ extension MenuBarStoreUnitTests {
       engine: engine,
       hardwareCollector: MenuBarStubHardwareCollector(overlay: MacOSHardwareOverlay())
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine,
+      metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus()
+    )
 
     let runTask = Task { @MainActor in
       await store.toggleSpeedTest()
@@ -200,6 +204,7 @@ extension MenuBarStoreUnitTests {
     let store = MenuBarStore(
       engine: engine,
       metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus(),
       trashTargetsResolver: { _ in
         [MenuBarTrashTarget(volumeLabel: "Macintosh HD", path: "/Users/test/.Trash")]
       },
@@ -245,6 +250,7 @@ extension MenuBarStoreUnitTests {
     let store = MenuBarStore(
       engine: engine,
       metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus(),
       trashTargetsResolver: { _ in
         [
           MenuBarTrashTarget(volumeLabel: "Macintosh HD", path: "/Users/test/.Trash"),
@@ -272,7 +278,11 @@ extension MenuBarStoreUnitTests {
       engine: engine,
       hardwareCollector: MenuBarStubHardwareCollector(overlay: MacOSHardwareOverlay())
     )
-    let store = MenuBarStore(engine: engine, metricsCoordinator: coordinator)
+    let store = MenuBarStore(
+      engine: engine,
+      metricsCoordinator: coordinator,
+      mutationBus: WorkspaceMutationBus()
+    )
 
     await store.freeUpRam()
     #expect(store.feedbackBanner?.tone == .warning)
@@ -309,7 +319,8 @@ extension MenuBarStoreUnitTests {
     let devStore = MenuBarStore(
       engine: engine,
       metricsCoordinator: coordinator,
-      externalVolumeService: extService
+      externalVolumeService: extService,
+      mutationBus: WorkspaceMutationBus()
     )
     let ok = await devStore.cleanHiddenFiles(forVolumePath: diskDir.path)
     #expect(!ok)
