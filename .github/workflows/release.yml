@@ -10,107 +10,14 @@ on:
         description: "Release tag to build (e.g. v0.2.0). Must already exist on the repo."
         required: true
         type: string
-      runner_mode:
-        description: "macOS runner selection (auto: prefer online self-hosted, fallback to macos-15)"
-        required: false
-        default: "auto"
-        type: choice
-        options:
-          - auto
-          - self-hosted
-          - github-hosted
 
 permissions:
   contents: read
 
 jobs:
-  select-macos-runner:
-    name: Select macOS Runner (Self-Hosted / Cloud Fallback)
-    runs-on: ubuntu-latest
-    outputs:
-      runs_on: ${{ steps.select.outputs.runs_on }}
-      mode: ${{ steps.select.outputs.mode }}
-    steps:
-      - name: Resolve available macOS runner
-        id: select
-        env:
-          RUNNER_MODE: ${{ inputs.runner_mode || 'auto' }}
-          RUNNERS_READ_TOKEN: ${{ secrets.RUNNERS_READ_TOKEN }}
-          SELF_HOSTED_MAC_HEARTBEAT: ${{ vars.SELF_HOSTED_MAC_HEARTBEAT }}
-          HEARTBEAT_TTL_SECONDS: "420"
-          TARGET_LABEL: ohmymac-mac
-        run: |
-          set -euo pipefail
-          SELF_HOSTED_JSON='["self-hosted","macOS","ARM64","ohmymac-mac"]'
-          CLOUD_JSON='"macos-15"'
-
-          if [[ "$RUNNER_MODE" == "github-hosted" ]]; then
-            echo "Manual override: github-hosted."
-            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
-            echo "mode=github-hosted (manual)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [[ "$RUNNER_MODE" == "self-hosted" ]]; then
-            echo "Manual override: self-hosted."
-            echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
-            echo "mode=self-hosted (manual)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [[ -n "${RUNNERS_READ_TOKEN}" ]]; then
-            HTTP_BODY="$(mktemp)"
-            HTTP_CODE="$(curl -sS -o "$HTTP_BODY" -w '%{http_code}' \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer ${RUNNERS_READ_TOKEN}" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" || echo "000")"
-
-            if [[ "$HTTP_CODE" == "200" ]]; then
-              ONLINE_COUNT="$(jq --arg label "$TARGET_LABEL" \
-                '[.runners[] | select(.status == "online") | select(any(.labels[]; .name == $label))] | length' \
-                "$HTTP_BODY" 2>/dev/null || echo "0")"
-              rm -f "$HTTP_BODY"
-
-              if [[ "${ONLINE_COUNT:-0}" -gt 0 ]]; then
-                echo "Found ${ONLINE_COUNT} online self-hosted runner(s) matching '${TARGET_LABEL}' via API."
-                echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
-                echo "mode=self-hosted (api ${ONLINE_COUNT} online)" >> "$GITHUB_OUTPUT"
-              else
-                echo "No online self-hosted runner matching '${TARGET_LABEL}' via API; falling back to GitHub-hosted macos-15."
-                echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
-                echo "mode=github-hosted (api-offline)" >> "$GITHUB_OUTPUT"
-              fi
-              exit 0
-            fi
-
-            echo "::warning::Failed to query repository runners API (HTTP ${HTTP_CODE}); checking heartbeat fallback."
-            rm -f "$HTTP_BODY"
-          fi
-
-          if [[ "${SELF_HOSTED_MAC_HEARTBEAT}" =~ ^[0-9]+$ && "${SELF_HOSTED_MAC_HEARTBEAT}" -gt 0 ]]; then
-            NOW_UTC="$(date -u +%s)"
-            AGE=$((NOW_UTC - SELF_HOSTED_MAC_HEARTBEAT))
-            if (( AGE >= -120 && AGE <= HEARTBEAT_TTL_SECONDS )); then
-              echo "Fresh self-hosted heartbeat detected (${AGE}s ago, TTL=${HEARTBEAT_TTL_SECONDS}s)."
-              echo "runs_on=${SELF_HOSTED_JSON}" >> "$GITHUB_OUTPUT"
-              echo "mode=self-hosted (heartbeat ${AGE}s ago)" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "Self-hosted heartbeat is stale (${AGE}s > ${HEARTBEAT_TTL_SECONDS}s); falling back to GitHub-hosted macos-15."
-            echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
-            echo "mode=github-hosted (heartbeat-stale-${AGE}s)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          echo "Self-hosted runner marked offline or no online signal configured; falling back to GitHub-hosted macos-15."
-          echo "runs_on=${CLOUD_JSON}" >> "$GITHUB_OUTPUT"
-          echo "mode=github-hosted (heartbeat-offline)" >> "$GITHUB_OUTPUT"
-
   verify:
     name: Pre-Release Style & Tests
-    needs: [select-macos-runner]
-    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,34 +26,19 @@ jobs:
 
       - name: Select Xcode toolchain
         run: |
-          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
-            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
-          else
-            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-            if [[ -n "$XCODE_APP" ]]; then
-              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-            fi
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$XCODE_APP" ]]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           fi
           xcodebuild -version
 
       - name: Setup Rust toolchain
-        if: runner.environment != 'self-hosted'
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
           targets: aarch64-apple-darwin
 
-      - name: Verify local Rust toolchain (self-hosted)
-        if: runner.environment == 'self-hosted'
-        run: |
-          rustc --version
-          cargo --version
-          rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
-          rustup component list --installed | grep -q '^rustfmt' || rustup component add rustfmt
-          rustup component list --installed | grep -q '^clippy' || rustup component add clippy
-
       - name: Cache Rust build artifacts
-        if: runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
@@ -191,10 +83,10 @@ jobs:
 
   package-and-release:
     name: Build DMG & Publish GitHub Release
-    needs: [select-macos-runner, verify]
+    needs: [verify]
     permissions:
       contents: write
-    runs-on: ${{ fromJson(needs.select-macos-runner.outputs.runs_on) }}
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -204,13 +96,9 @@ jobs:
 
       - name: Select Xcode toolchain
         run: |
-          if [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
-            echo "Using local self-hosted Xcode toolchain: $(xcode-select -p)"
-          else
-            XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-            if [[ -n "$XCODE_APP" ]]; then
-              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-            fi
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$XCODE_APP" ]]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           fi
           xcodebuild -version
 
@@ -239,20 +127,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust toolchain (aarch64-apple-darwin)
-        if: runner.environment != 'self-hosted'
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
 
-      - name: Verify local Rust toolchain (self-hosted)
-        if: runner.environment == 'self-hosted'
-        run: |
-          rustc --version
-          cargo --version
-          rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
-
       - name: Cache Rust build artifacts
-        if: runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust
@@ -275,8 +154,7 @@ jobs:
           KEYCHAIN_PATH="$RUNNER_TEMP/ohmymac-signing.keychain-db"
           CERT_PATH="$RUNNER_TEMP/signing-cert.p12"
           KEYCHAIN_BACKUP="$RUNNER_TEMP/keychain-list.txt"
-          SMOKE_BIN="$RUNNER_TEMP/codesign-smoke-bin"
-          trap 'rm -f "$CERT_PATH" "$SMOKE_BIN"' EXIT
+          trap 'rm -f "$CERT_PATH"' EXIT
 
           RESOLVED_IDENTITY="${DEVELOPER_ID_APPLICATION:-${MACOS_SIGNING_IDENTITY_SECRET:-$MACOS_SIGNING_IDENTITY_VAR}}"
           if [[ -n "$DEVELOPER_ID_APPLICATION" || "$RESOLVED_IDENTITY" == "Developer ID Application:"* ]]; then
@@ -319,19 +197,6 @@ jobs:
             echo "Imported signing certificate into isolated temporary keychain (mode=${RESOLVED_MODE})."
             echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
             echo "signing_mode=$RESOLVED_MODE" >> "$GITHUB_OUTPUT"
-          elif [[ "${RUNNER_ENVIRONMENT:-}" == "self-hosted" ]]; then
-            if ! security find-identity -v -p codesigning | grep -Fq "$RESOLVED_IDENTITY"; then
-              echo "ERROR: Configured signing identity was not found in self-hosted login keychain." >&2
-              exit 1
-            fi
-            cp /usr/bin/true "$SMOKE_BIN"
-            chmod 755 "$SMOKE_BIN"
-            codesign --force --options runtime --timestamp --sign "$RESOLVED_IDENTITY" "$SMOKE_BIN"
-            codesign --verify --strict "$SMOKE_BIN"
-            rm -f "$SMOKE_BIN"
-
-            echo "Verified non-interactive self-hosted keychain signing (mode=${RESOLVED_MODE})."
-            echo "signing_mode=$RESOLVED_MODE" >> "$GITHUB_OUTPUT"
           else
             echo "ERROR: Signing identity is configured (${RESOLVED_MODE}), but MACOS_CERTIFICATE_P12 / MACOS_CERTIFICATE_PASSWORD secrets are missing on cloud runner; refusing silent Ad-hoc downgrade." >&2
             exit 1
@@ -358,7 +223,7 @@ jobs:
         env:
           KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
         run: |
-          rm -f "$RUNNER_TEMP/signing-cert.p12" "$RUNNER_TEMP/codesign-smoke-bin" || true
+          rm -f "$RUNNER_TEMP/signing-cert.p12" || true
           KEYCHAIN_BACKUP="$RUNNER_TEMP/keychain-list.txt"
           if [[ -f "$KEYCHAIN_BACKUP" ]]; then
             restored_keychains=()
