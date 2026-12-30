@@ -28,6 +28,9 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
+skip = [
+    { crate = "syn@2", reason = "uniffi 0.33.0 仍依赖 syn 2，其传递依赖与工作区其余宏已使用 syn 3，均为编译期过程宏" },
+]
 
 [sources]
 unknown-registry = "deny"

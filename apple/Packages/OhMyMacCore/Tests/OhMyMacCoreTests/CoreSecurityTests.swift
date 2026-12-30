@@ -8,7 +8,7 @@ import Testing
 @testable import OhMyMacCore
 
 /// 为安全测试提供独立隔离的离线响应拦截协议。
-private final class SecurityMockURLProtocol: URLProtocol, @unchecked Sendable {
+private final class SecurityMockURLProtocol: URLProtocol {
   static let routes = Mutex<[String: (status: Int, data: Data)]>([:])  // 按请求地址注册的隔离模拟响应表
 
   /// 判断当前网络请求是否命中安全测试注册的隔离路由。

@@ -81,6 +81,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: apple/OhMyMacApp/Resources/OhMyMac.entitlements
         ENABLE_HARDENED_RUNTIME: YES
         COMBINE_HIDPI_IMAGES: YES
+        LM_SKIP_METADATA_EXTRACTION: YES
 
   OhMyMacPrivilegedHelper:
     type: tool

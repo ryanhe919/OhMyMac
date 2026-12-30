@@ -86,24 +86,28 @@ private final class QuickLookPreviewCoordinator: NSResponder, QLPreviewPanelData
   }
 
   /// 声明当前协调器支持接管 Quick Look 预览面板控制权。
-  override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel?) -> Bool {
+  nonisolated override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel?) -> Bool {
     true
   }
 
   /// 在 Quick Look 面板开始受控时绑定数据源与代理。
-  override func beginPreviewPanelControl(_ panel: QLPreviewPanel?) {
+  nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel?) {
     guard let panel else { return }
-    bindPanel(panel)
+    MainActor.assumeIsolated {
+      bindPanel(panel)
+    }
   }
 
   /// 在 Quick Look 面板结束受控时安全解除自身绑定。
-  override func endPreviewPanelControl(_ panel: QLPreviewPanel?) {
+  nonisolated override func endPreviewPanelControl(_ panel: QLPreviewPanel?) {
     guard let panel else { return }
-    if panel.dataSource === self {
-      panel.dataSource = nil
-    }
-    if panel.delegate === self {
-      panel.delegate = nil
+    MainActor.assumeIsolated {
+      if panel.dataSource === self {
+        panel.dataSource = nil
+      }
+      if panel.delegate === self {
+        panel.delegate = nil
+      }
     }
   }
 

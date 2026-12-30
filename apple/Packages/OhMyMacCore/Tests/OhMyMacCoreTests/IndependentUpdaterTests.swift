@@ -7,7 +7,7 @@ import Testing
 @testable import OhMyMacCore
 
 /// 为更新目录与订阅测试提供确定性离线网络拦截的模拟协议类。
-final class MockUpdaterURLProtocol: URLProtocol, @unchecked Sendable {
+final class MockUpdaterURLProtocol: URLProtocol {
   static let routes = Mutex<[String: (status: Int, data: Data)]>([:])  // 按请求地址注册的模拟响应路由表
 
   /// 判断请求地址是否已注册到离线模拟路由表。

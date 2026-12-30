@@ -291,6 +291,29 @@ verify_app_bundle() {
   echo "    Verified Info.plist: v${embedded_version} (build ${embedded_build}), repo=${embedded_repo}"
 }
 
+# 使用系统镜像工具生成压缩只读 DMG 文件（新系统优先 diskutil，旧系统回退 hdiutil）
+build_dmg_image() {
+  local volume_name="$1"
+  local source_dir="$2"
+  local dmg_path="$3"
+
+  if diskutil help image create from >/dev/null 2>&1; then
+    diskutil image create from \
+      --format UDZO \
+      --volumeName "$volume_name" \
+      "$source_dir" \
+      "$dmg_path"
+  else
+    hdiutil create \
+      -volname "$volume_name" \
+      -srcfolder "$source_dir" \
+      -ov \
+      -format UDZO \
+      -imagekey zlib-level=9 \
+      "$dmg_path"
+  fi
+}
+
 # 打包压缩 DMG 镜像并生成对应的 SHA-256 摘要文件
 create_dmg_archive() {
   local app_path="$1"
@@ -307,13 +330,7 @@ create_dmg_archive() {
   local dmg_path="$output_dir/$dmg_name"
   rm -f "$dmg_path" "${dmg_path}.sha256"
 
-  hdiutil create \
-    -volname "OhMyMac ${version}" \
-    -srcfolder "$dmg_stage_dir" \
-    -ov \
-    -format UDZO \
-    -imagekey zlib-level=9 \
-    "$dmg_path"
+  build_dmg_image "OhMyMac ${version}" "$dmg_stage_dir" "$dmg_path"
 
   notarize_and_staple_dmg "$dmg_path"
 
