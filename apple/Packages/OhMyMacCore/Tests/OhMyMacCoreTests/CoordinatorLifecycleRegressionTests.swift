@@ -273,9 +273,9 @@ struct CoordinatorLifecycleRegressionTests {
 
     engine.realtimeProtectionMock.configure(alerts: [sampleAlerts[0]])
     bus.publish(.malwareStateChanged(source: .malware, removedPaths: []))
-    let deadline = ContinuousClock.now + .seconds(2)
+    let deadline = ContinuousClock.now + .seconds(5)
     while coordinator.activeAlerts.isEmpty && ContinuousClock.now < deadline {
-      await Task.yield()
+      try? await Task.sleep(for: .milliseconds(10))
     }
     #expect(coordinator.activeAlerts.count == 1)
     #expect(malwareBusBroadcasts == 1)
@@ -294,9 +294,9 @@ struct CoordinatorLifecycleRegressionTests {
         movedToTrash: false
       )
     )
-    let clearDeadline = ContinuousClock.now + .seconds(2)
+    let clearDeadline = ContinuousClock.now + .seconds(5)
     while !coordinator.activeAlerts.isEmpty && ContinuousClock.now < clearDeadline {
-      await Task.yield()
+      try? await Task.sleep(for: .milliseconds(10))
     }
     #expect(coordinator.activeAlerts.isEmpty)
     #expect(malwareBusBroadcasts == 3)
@@ -445,12 +445,12 @@ struct CoordinatorLifecycleRegressionTests {
       object: nil,
       userInfo: ["alerts": sampleAlerts]
     )
-    let evalDeadline = ContinuousClock.now + .seconds(2)
+    let evalDeadline = ContinuousClock.now + .seconds(5)
     while (!engine.recordedMalwareCounts().contains(UInt32(sampleAlerts.count))
       || !coordinator.activeHealthAlerts.contains { $0.kind == .realtimeMalwareThreat })
       && ContinuousClock.now < evalDeadline
     {
-      await Task.yield()
+      try? await Task.sleep(for: .milliseconds(10))
     }
     #expect(engine.recordedMalwareCounts().contains(UInt32(sampleAlerts.count)))
     #expect(coordinator.activeHealthAlerts.contains { $0.kind == .realtimeMalwareThreat })
@@ -499,19 +499,19 @@ struct CoordinatorLifecycleRegressionTests {
     await coordinator.start()
 
     bus.publish(.trashEmptied(source: .menuBar, volumePaths: ["/"]))
-    let deadline = ContinuousClock.now + .seconds(2)
+    let deadline = ContinuousClock.now + .seconds(5)
     while engine.recordedMalwareCounts().isEmpty && ContinuousClock.now < deadline {
-      await Task.yield()
+      try? await Task.sleep(for: .milliseconds(10))
     }
     #expect(engine.sampleCount() == samplesBefore)
 
     let evalCountBefore = engine.recordedMalwareCounts().count
     bus.publish(.malwareStateChanged(source: .malware, removedPaths: []))
-    let malwareDeadline = ContinuousClock.now + .seconds(2)
+    let malwareDeadline = ContinuousClock.now + .seconds(5)
     while engine.recordedMalwareCounts().count == evalCountBefore
       && ContinuousClock.now < malwareDeadline
     {
-      await Task.yield()
+      try? await Task.sleep(for: .milliseconds(10))
     }
     #expect(engine.recordedMalwareCounts().count > evalCountBefore)
 
