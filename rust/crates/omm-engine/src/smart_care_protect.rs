@@ -70,12 +70,7 @@ impl OhMyMacEngine {
             timed = timeout_fut => match timed {
                 Ok(res) => match flatten_malware_join(res) {
                     Ok(report) => {
-                        let effective_report = if self.should_store_smart_care_scan(&report) {
-                            self.store_malware_scan_report(&report);
-                            report
-                        } else {
-                            self.last_malware_scan_report().unwrap_or(report)
-                        };
+                        let effective_report = self.merge_and_store_smart_care_malware_scan(report);
                         (Some(effective_report), None)
                     }
                     Err(err) => (None, Some(err.to_string())),

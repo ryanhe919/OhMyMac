@@ -438,3 +438,53 @@ Preferred networks on en0:
     assert!(running.contains(&BrowserKind::Brave));
     Ok(())
 }
+
+/// 验证共享文件列表严格白名单保护访达边栏收藏，同时识别 `.sfl4` 与真实每应用最近文档子目录。
+#[test]
+fn recent_items_protects_finder_favorites_and_detects_sfl4_and_app_recents() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let home = fs::canonicalize(tmp.path())?;
+    let sfl_root = home.join("Library/Application Support/com.apple.sharedfilelist");
+    let app_recents = sfl_root.join("com.apple.LSSharedFileList.ApplicationRecentDocuments");
+    fs::create_dir_all(&app_recents)?;
+
+    for protected in [
+        "com.apple.LSSharedFileList.FavoriteItems.sfl3",
+        "com.apple.LSSharedFileList.FavoriteVolumes.sfl3",
+        "com.apple.LSSharedFileList.FavoriteServers.sfl4",
+        "com.apple.LSSharedFileList.SessionLoginItems.sfl3",
+    ] {
+        fs::write(sfl_root.join(protected), vec![0x11u8; 512])?;
+    }
+    fs::write(
+        sfl_root.join("com.apple.LSSharedFileList.RecentDocuments.sfl4"),
+        vec![0x22u8; 512],
+    )?;
+    fs::write(
+        app_recents.join("com.apple.preview.sfl4"),
+        vec![0x33u8; 512],
+    )?;
+
+    let cfg = PrivacyScanConfig::for_sandbox(home, HashSet::new());
+    let report = scan_privacy_traces(&cfg, &[], &AtomicBool::new(false))?;
+    assert_eq!(report.findings.len(), 2);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| !f.subtitle.contains("Favorite") && !f.subtitle.contains("SessionLoginItems"))
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.subtitle.ends_with("RecentDocuments.sfl4"))
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.subtitle.ends_with("com.apple.preview.sfl4"))
+    );
+    Ok(())
+}

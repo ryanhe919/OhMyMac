@@ -1,4 +1,4 @@
-//! 实现 macOS 系统共享最近记录（`.sfl3`/`.sfl2`）与访达最近文件夹历史的扫描、清理与批量守护进程刷新。
+//! 实现 macOS 系统共享最近记录（`.sfl4`/`.sfl3`/`.sfl2`）与访达最近文件夹历史的扫描、清理与批量守护进程刷新。
 
 use std::fs;
 use std::path::Path;
@@ -15,6 +15,18 @@ use crate::path_safety::{
 #[cfg(target_os = "macos")]
 const KILLALL_TIMEOUT_SECS: u64 = 3; // 刷新系统守护进程的最大超时秒数
 const FINDER_PLIST_FINDING_ID: &str = "privacy:recent:finder_plist"; // 访达最近记录条目的固定唯一标识
+const ALLOWED_ROOT_RECENT_SFL_PREFIXES: &[&str] = &[
+    // 共享文件列表根目录仅允许纳入清理的纯最近记录前缀（严格排除 FavoriteItems/FavoriteVolumes/FavoriteServers/SessionLoginItems）
+    "com.apple.lssharedfilelist.recentapplications.",
+    "com.apple.lssharedfilelist.recentdocuments.",
+    "com.apple.lssharedfilelist.recentservers.",
+    "com.apple.lssharedfilelist.recenthosts.",
+];
+const APP_RECENT_SUBDIRS: &[&str] = &[
+    // 各应用最近文档子目录名称（含 macOS 真实标准名与兼容短名）
+    "com.apple.LSSharedFileList.ApplicationRecentDocuments",
+    "ApplicationRecentDocuments",
+];
 
 /// 封装单条系统最近记录清理结果以及是否需要在批次结束后刷新系统守护进程的标记。
 #[derive(Debug, Clone)]
@@ -27,7 +39,7 @@ pub struct RecentCleanEffect {
     pub finder_plist_cleaned: bool,
 }
 
-/// 扫描共享文件列表 `.sfl3`/`.sfl2` 与访达 `com.apple.finder.plist` 中的最近访问痕迹。
+/// 扫描共享文件列表（`.sfl4`/`.sfl3`/`.sfl2`，严格白名单排除收藏夹）与访达 `com.apple.finder.plist` 中的最近访问痕迹。
 pub fn scan_recent_items(home_dir: &Path, warnings: &mut Vec<String>) -> Vec<PrivacyFinding> {
     let mut findings = Vec::new();
     let sfl_root = home_dir.join("Library/Application Support/com.apple.sharedfilelist");
@@ -37,13 +49,29 @@ pub fn scan_recent_items(home_dir: &Path, warnings: &mut Vec<String>) -> Vec<Pri
                 "Skipped com.apple.sharedfilelist because directory is a symlink".to_string(),
             );
         } else if meta.is_dir() {
-            collect_sfl_dir(home_dir, &sfl_root, &sfl_root, &mut findings, warnings);
-            let app_recent = sfl_root.join("ApplicationRecentDocuments");
-            if let Ok(sub_meta) = fs::symlink_metadata(&app_recent)
-                && !sub_meta.file_type().is_symlink()
-                && sub_meta.is_dir()
-            {
-                collect_sfl_dir(home_dir, &app_recent, &sfl_root, &mut findings, warnings);
+            collect_sfl_dir(
+                home_dir,
+                &sfl_root,
+                &sfl_root,
+                true,
+                &mut findings,
+                warnings,
+            );
+            for subdir in APP_RECENT_SUBDIRS {
+                let app_recent = sfl_root.join(subdir);
+                if let Ok(sub_meta) = fs::symlink_metadata(&app_recent)
+                    && !sub_meta.file_type().is_symlink()
+                    && sub_meta.is_dir()
+                {
+                    collect_sfl_dir(
+                        home_dir,
+                        &app_recent,
+                        &sfl_root,
+                        false,
+                        &mut findings,
+                        warnings,
+                    );
+                }
             }
         }
     }
@@ -152,11 +180,12 @@ pub fn flush_finder_preferences_daemon() {
     }
 }
 
-/// 收集指定目录下的合法 `.sfl3`/`.sfl2` 文件并过滤掉任何符号链接或越界目标。
+/// 收集指定目录下的合法 `.sfl4`/`.sfl3`/`.sfl2` 最近记录文件，根目录强制按白名单排除 Finder 边栏收藏。
 fn collect_sfl_dir(
     home_dir: &Path,
     dir: &Path,
     sfl_root: &Path,
+    root_allowlist_only: bool,
     findings: &mut Vec<PrivacyFinding>,
     warnings: &mut Vec<String>,
 ) {
@@ -166,6 +195,9 @@ fn collect_sfl_dir(
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         if !is_sfl_extension(&path) {
+            continue;
+        }
+        if root_allowlist_only && !is_allowed_root_recent_sfl(&path) {
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -341,11 +373,26 @@ fn rewrite_finder_plist_without_recents(
     Ok((removed, reclaimed))
 }
 
-/// 判断路径是否具备 `.sfl3` 或 `.sfl2` 共享文件列表后缀。
+/// 判断共享文件列表根目录中的文件是否命中允许清理的纯最近记录前缀白名单。
+fn is_allowed_root_recent_sfl(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    ALLOWED_ROOT_RECENT_SFL_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// 判断路径是否具备 `.sfl4`、`.sfl3` 或 `.sfl2` 共享文件列表后缀。
 fn is_sfl_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("sfl3") || ext.eq_ignore_ascii_case("sfl2"))
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("sfl4")
+                || ext.eq_ignore_ascii_case("sfl3")
+                || ext.eq_ignore_ascii_case("sfl2")
+        })
 }
 
 /// 为常见共享文件列表文件名生成可读展示标题。
@@ -354,14 +401,19 @@ fn friendly_sfl_title(path: &Path) -> String {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("Recent Items");
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("sfl3")
+        .to_ascii_lowercase();
     if name.contains("RecentApplications") {
-        return "Recent Applications (.sfl3)".to_string();
+        return format!("Recent Applications (.{ext})");
     }
     if name.contains("RecentDocuments") {
-        return "Recent Documents (.sfl3)".to_string();
+        return format!("Recent Documents (.{ext})");
     }
     if name.contains("RecentServers") || name.contains("RecentHosts") {
-        return "Recent Servers & Hosts (.sfl3)".to_string();
+        return format!("Recent Servers & Hosts (.{ext})");
     }
     format!("Recent List · {name}")
 }
