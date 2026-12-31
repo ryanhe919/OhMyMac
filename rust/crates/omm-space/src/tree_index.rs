@@ -12,6 +12,9 @@ use crate::prune::{build_breadcrumbs, normalize_clean_path, validate_clean_absol
 pub const DEFAULT_LEVEL_LIMIT: usize = 40; // 单层懒加载默认返回的最大子节点数
 pub const MAX_LEVEL_LIMIT: usize = 200; // 单层懒加载允许返回的最大子节点上限
 pub(crate) const NO_NODE: u32 = u32::MAX; // 缺失父级或兄弟节点时的哨兵索引值
+const NO_MTIME_SENTINEL: i64 = i64::MIN; // 缺失修改时间戳时的紧凑哨兵值
+const FLAG_RESTRICTED: u8 = 0x01; // 节点存在权限受限子目录的位标志
+const FLAG_REMOVED: u8 = 0x02; // 节点已被剪枝移除的位标志
 
 /// 表示并行扫描阶段产出的临时子树节点结构，随后将扁平化写入紧凑连续数组。
 #[derive(Debug)]
@@ -26,47 +29,53 @@ pub(crate) struct RawSubtree {
     pub(crate) children: Vec<RawSubtree>,
 }
 
-/// 存储于连续内存数组中的单个目录树索引槽位。
+/// 存储于连续内存数组中的紧凑目录树索引槽位，节点名称统一切片引用扁平字符串缓冲区以消除百万级堆分配。
 #[derive(Debug)]
 struct IndexedNode {
     parent: u32,
     first_child: u32,
     next_sibling: u32,
-    name: Box<str>,
+    name_offset: u32,
+    name_len: u16,
     kind: SpaceNodeKind,
+    flags: u8,
     size_bytes: u64,
     apparent_size_bytes: u64,
     item_count: u64,
-    modified_epoch_secs: Option<i64>,
-    is_restricted: bool,
-    removed: bool,
+    modified_epoch_secs: i64,
 }
 
-/// 持有扁平连续数组目录树索引与会话摘要的空间透镜核心数据结构。
+/// 持有扁平连续数组目录树索引、统一字符串池与会话摘要的空间透镜核心数据结构。
 #[derive(Debug)]
 pub struct SpaceTreeIndex {
     session_id: String,
     root_path: PathBuf,
     nodes: Vec<IndexedNode>,
+    names_arena: String,
     summary: SpaceLensSessionSummary,
 }
 
 impl SpaceTreeIndex {
-    /// 将扫描产出的临时子树迭代扁平化为紧凑连续数组目录树索引并零克隆转移节点名称。
+    /// 将扫描产出的临时子树迭代扁平化为紧凑连续数组目录树索引与扁平字符串池，彻底消除每节点独立堆分配。
     pub(crate) fn from_raw_tree(
         root_path: PathBuf,
         raw_root: RawSubtree,
         summary: SpaceLensSessionSummary,
     ) -> Self {
         let estimated = (summary.total_files + summary.total_directories + 1) as usize;
-        let mut nodes = Vec::with_capacity(estimated.min(2_000_000));
-        let (root_idx, root_children) = push_indexed_node(&mut nodes, NO_NODE, raw_root);
+        let capped = estimated.min(2_000_000);
+        let mut nodes = Vec::with_capacity(capped);
+        let mut names_arena =
+            String::with_capacity(capped.saturating_mul(20).min(64 * 1024 * 1024));
+        let (root_idx, root_children) =
+            push_indexed_node(&mut nodes, &mut names_arena, NO_NODE, raw_root);
         let mut stack: Vec<(u32, Vec<RawSubtree>)> = vec![(root_idx, root_children)];
 
         while let Some((parent_idx, children)) = stack.pop() {
             let mut prev_sibling = NO_NODE;
             for child in children {
-                let (child_idx, grand_children) = push_indexed_node(&mut nodes, parent_idx, child);
+                let (child_idx, grand_children) =
+                    push_indexed_node(&mut nodes, &mut names_arena, parent_idx, child);
                 if prev_sibling == NO_NODE {
                     nodes[parent_idx as usize].first_child = child_idx;
                 } else {
@@ -83,6 +92,7 @@ impl SpaceTreeIndex {
             session_id: summary.session_id.clone(),
             root_path,
             nodes,
+            names_arena,
             summary,
         }
     }
@@ -124,7 +134,7 @@ impl SpaceTreeIndex {
                 ))
             })?;
         let current = &self.nodes[node_idx as usize];
-        if current.removed {
+        if (current.flags & FLAG_REMOVED) != 0 {
             return Err(DomainError::InvalidArgument(format!(
                 "path has already been removed from session: {}",
                 normalized_target.display()
@@ -133,13 +143,19 @@ impl SpaceTreeIndex {
 
         let effective_limit = clamp_level_limit(limit);
         let mut active_children = self.collect_active_children(node_idx);
-        active_children.sort_by(|&a, &b| {
+        let cmp_children = |&a: &u32, &b: &u32| {
             let na = &self.nodes[a as usize];
             let nb = &self.nodes[b as usize];
             nb.size_bytes
                 .cmp(&na.size_bytes)
-                .then_with(|| na.name.cmp(&nb.name))
-        });
+                .then_with(|| self.node_name(na).cmp(self.node_name(nb)))
+        };
+        if active_children.len() > effective_limit {
+            active_children.select_nth_unstable_by(effective_limit, cmp_children);
+            active_children[..effective_limit].sort_by(cmp_children);
+        } else {
+            active_children.sort_by(cmp_children);
+        }
 
         let total_bytes = current.size_bytes;
         let current_path_str = normalized_target.to_string_lossy().to_string();
@@ -171,7 +187,7 @@ impl SpaceTreeIndex {
 
     /// 供同 crate 剪枝模块查询指定节点是否已被标记移除。
     pub(crate) fn is_node_removed(&self, idx: u32) -> bool {
-        self.nodes[idx as usize].removed
+        (self.nodes[idx as usize].flags & FLAG_REMOVED) != 0
     }
 
     /// 供同 crate 剪枝模块读取节点的父索引。
@@ -198,7 +214,7 @@ impl SpaceTreeIndex {
     /// 供同 crate 剪枝模块将单个节点置为已移除并返回其分类、大小及首子节点索引。
     pub(crate) fn mark_single_node_removed(&mut self, idx: u32) -> (SpaceNodeKind, u64, u32) {
         let node = &mut self.nodes[idx as usize];
-        node.removed = true;
+        node.flags |= FLAG_REMOVED;
         (node.kind, node.size_bytes, node.first_child)
     }
 
@@ -272,12 +288,19 @@ impl SpaceTreeIndex {
         let mut cursor = self.nodes[parent_idx as usize].first_child;
         while cursor != NO_NODE {
             let node = &self.nodes[cursor as usize];
-            if !node.removed {
+            if (node.flags & FLAG_REMOVED) == 0 {
                 children.push(cursor);
             }
             cursor = node.next_sibling;
         }
         children
+    }
+
+    /// 从扁平字符串池零分配借用单个节点的 UTF-8 短名称切片。
+    fn node_name(&self, node: &IndexedNode) -> &str {
+        let start = node.name_offset as usize;
+        let end = start.saturating_add(usize::from(node.name_len));
+        self.names_arena.get(start..end).unwrap_or("")
     }
 
     /// 将排序后的直接子节点列表实例化为 Top-N 领域节点与可选尾部聚合节点。
@@ -295,15 +318,18 @@ impl SpaceTreeIndex {
 
         for &child_idx in &sorted_children[..visible_count] {
             let child = &self.nodes[child_idx as usize];
-            let child_path = current_path.join(child.name.as_ref());
+            let child_name = self.node_name(child);
+            let child_path = current_path.join(child_name);
             let child_path_str = child_path.to_string_lossy().to_string();
             let (is_protected, protection_reason) = evaluate_node_protection(&guard, &child_path);
             let has_children = self.has_active_children(child_idx);
             let share = compute_share(child.size_bytes, total_bytes);
+            let modified_epoch_secs = (child.modified_epoch_secs != NO_MTIME_SENTINEL)
+                .then_some(child.modified_epoch_secs);
 
             out.push(SpaceLensNode {
                 id: format!("node:{child_path_str}"),
-                name: child.name.to_string(),
+                name: child_name.to_string(),
                 path: child_path_str,
                 parent_path: Some(current_path_str.to_string()),
                 kind: child.kind,
@@ -313,9 +339,9 @@ impl SpaceTreeIndex {
                 share_of_parent: share,
                 is_protected,
                 protection_reason,
-                is_restricted: child.is_restricted,
+                is_restricted: (child.flags & FLAG_RESTRICTED) != 0,
                 has_children,
-                modified_epoch_secs: child.modified_epoch_secs,
+                modified_epoch_secs,
             });
         }
 
@@ -343,7 +369,7 @@ impl SpaceTreeIndex {
             let node = &self.nodes[idx as usize];
             tail_size = tail_size.saturating_add(node.size_bytes);
             tail_apparent = tail_apparent.saturating_add(node.apparent_size_bytes);
-            any_restricted |= node.is_restricted;
+            any_restricted |= (node.flags & FLAG_RESTRICTED) != 0;
         }
         let tail_count = tail_indices.len() as u64;
         SpaceLensNode {
@@ -369,7 +395,7 @@ impl SpaceTreeIndex {
         let mut cursor = self.nodes[node_idx as usize].first_child;
         while cursor != NO_NODE {
             let child = &self.nodes[cursor as usize];
-            if !child.removed {
+            if (child.flags & FLAG_REMOVED) == 0 {
                 return true;
             }
             cursor = child.next_sibling;
@@ -382,7 +408,7 @@ impl SpaceTreeIndex {
         let mut cursor = self.nodes[parent_idx as usize].first_child;
         while cursor != NO_NODE {
             let child = &self.nodes[cursor as usize];
-            if child.name.as_ref() == name {
+            if self.node_name(child) == name {
                 return Some(cursor);
             }
             cursor = child.next_sibling;
@@ -418,9 +444,10 @@ fn evaluate_node_protection(guard: &MacOsSafetyGuard, path: &Path) -> (bool, Opt
     }
 }
 
-/// 移动单个临时子树节点的名称与标量元数据至连续索引数组并返回新索引与子节点列表。
+/// 将单个临时子树节点的名称追加至扁平字符串池并写入紧凑索引槽位，返回新索引与子节点列表。
 fn push_indexed_node(
     nodes: &mut Vec<IndexedNode>,
+    names_arena: &mut String,
     parent: u32,
     raw: RawSubtree,
 ) -> (u32, Vec<RawSubtree>) {
@@ -435,18 +462,38 @@ fn push_indexed_node(
         modified_epoch_secs,
         children,
     } = raw;
+    let (name_offset, name_len) = append_arena_name(names_arena, &name);
+    let flags = if is_restricted { FLAG_RESTRICTED } else { 0 };
     nodes.push(IndexedNode {
         parent,
         first_child: NO_NODE,
         next_sibling: NO_NODE,
-        name,
+        name_offset,
+        name_len,
         kind,
+        flags,
         size_bytes,
         apparent_size_bytes,
         item_count,
-        modified_epoch_secs,
-        is_restricted,
-        removed: false,
+        modified_epoch_secs: modified_epoch_secs.unwrap_or(NO_MTIME_SENTINEL),
     });
     (idx, children)
+}
+
+/// 向扁平字符串池追加 UTF-8 节点短名称并返回安全的 `(offset, len)` 切片坐标。
+fn append_arena_name(arena: &mut String, name: &str) -> (u32, u16) {
+    let truncated = if name.len() <= usize::from(u16::MAX) {
+        name
+    } else {
+        let mut end = usize::from(u16::MAX);
+        while end > 0 && !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        &name[..end]
+    };
+    let Ok(offset) = u32::try_from(arena.len()) else {
+        return (0, 0);
+    };
+    arena.push_str(truncated);
+    (offset, truncated.len() as u16)
 }

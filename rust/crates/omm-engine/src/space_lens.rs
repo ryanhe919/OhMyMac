@@ -44,11 +44,14 @@ impl OhMyMacEngine {
         .await?;
 
         let summary = index.summary().clone();
-        let mut session_guard = self
-            .space_lens_session
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *session_guard = Some(index);
+        let previous = {
+            let mut session_guard = self
+                .space_lens_session
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            session_guard.replace(index)
+        };
+        drop(previous);
         Ok(summary)
     }
 

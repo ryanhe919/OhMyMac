@@ -14,11 +14,11 @@ use crate::prune::validate_clean_absolute_path;
 use crate::tree_index::{RawSubtree, SpaceTreeIndex};
 use crate::walk_helpers::{
     PROGRESS_TOTAL_STEPS, ScanContext, build_regular_file_leaf, build_session_summary,
-    build_symlink_leaf, classify_directory_kind, display_short_name, metadata_mtime_epoch,
+    build_symlink_leaf, classify_directory_kind, display_short_name_boxed, metadata_mtime_epoch,
     rollup_children_metrics, scan_cancelled_error, should_enter_subdirectory,
 };
 
-const PARALLEL_DEPTH_LIMIT: usize = 3; // 触发子目录并行扇出的最大目录深度
+const PARALLEL_DEPTH_LIMIT: usize = 8; // 触发子目录动态工作窃取并行扇出的最大目录深度
 
 /// 描述一次空间透镜目录树扫描的输入路径、会话标识与取消控制令牌。
 #[derive(Debug, Clone)]
@@ -197,7 +197,7 @@ fn walk_directory_parallel<F: Fn(ScanProgressEvent) + Send + Sync>(
     children.extend(subdir_nodes);
 
     let meta = DirNodeMeta {
-        name: display_short_name(dir_path).into_boxed_str(),
+        name: display_short_name_boxed(dir_path),
         kind,
         inside_app_bundle,
         is_restricted: read.is_restricted,
@@ -257,7 +257,7 @@ fn open_iterative_frame<F: Fn(ScanProgressEvent) + Send + Sync>(
 
     Some(IterativeDirFrame {
         meta: DirNodeMeta {
-            name: display_short_name(dir_path).into_boxed_str(),
+            name: display_short_name_boxed(dir_path),
             kind: classify_directory_kind(dir_path),
             inside_app_bundle,
             is_restricted: read.is_restricted,

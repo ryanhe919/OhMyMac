@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::Instant;
 
 use omm_domain::{DomainError, ScanProgressEvent, SpaceLensSessionSummary, SpaceNodeKind};
 use omm_scanner::{file_disk_bytes, now_epoch_secs};
@@ -16,6 +16,9 @@ use crate::volume_stats::{ScannedVolumeHints, compute_volume_breakdown};
 
 const PROGRESS_THROTTLE_MS: u64 = 75; // 实时进度回调的最小节流间隔毫秒数
 pub(crate) const PROGRESS_TOTAL_STEPS: u32 = 100; // 空间透镜扫描进度上报总步长刻度
+const INODE_SHARD_COUNT: usize = 64; // 目录与硬链接去重分片锁数量（2 的幂次以便位掩码路由）
+const INODE_SHARD_MASK: usize = INODE_SHARD_COUNT - 1; // 分片索引快速位掩码
+const DEV_HASH_MIX: u64 = 0x9e37_79b9_7f4a_7c15; // 混合设备号与 inode 号的黄金比例常数
 
 const MACOS_VIRTUAL_ROOT_EXCLUSIONS: &[&str] = &[
     // 扫描启动卷时必须排除的 macOS Firmlink 数据卷与伪文件系统挂载根路径
@@ -27,13 +30,36 @@ const MACOS_VIRTUAL_ROOT_EXCLUSIONS: &[&str] = &[
     "/home",
 ];
 
-/// 封装扫描期间跨工作线程共享的卷边界、目录/硬链接去重表与进度节流状态。
+/// 提供 64 分片互斥锁保护的 `(dev, ino)` 高并发去重集合，显著降低多核目录树遍历锁竞争。
+struct ShardedInodeSet {
+    shards: [Mutex<HashSet<(u64, u64)>>; INODE_SHARD_COUNT],
+}
+
+impl ShardedInodeSet {
+    /// 初始化空的 64 分片 inode 去重集合。
+    fn new() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Mutex::new(HashSet::new())),
+        }
+    }
+
+    /// 尝试登记 `(dev, ino)`，仅首次出现时返回 `true`。
+    fn insert(&self, dev: u64, ino: u64) -> bool {
+        let shard_idx = ((ino ^ dev.wrapping_mul(DEV_HASH_MIX)) as usize) & INODE_SHARD_MASK;
+        let mut guard = self.shards[shard_idx]
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert((dev, ino))
+    }
+}
+
+/// 封装扫描期间跨工作线程共享的卷边界、分片目录/硬链接去重表与进度节流状态。
 pub(crate) struct ScanContext<F: Fn(ScanProgressEvent) + Send + Sync> {
     pub(crate) root_dev: u64,
     pub(crate) scanning_startup_root: bool,
     pub(crate) cancel_flag: Arc<AtomicBool>,
-    seen_hardlinks: Mutex<HashSet<(u64, u64)>>,
-    seen_dirs: Mutex<HashSet<(u64, u64)>>,
+    seen_hardlinks: ShardedInodeSet,
+    seen_dirs: ShardedInodeSet,
     pub(crate) files_scanned: AtomicU64,
     pub(crate) dirs_scanned: AtomicU64,
     pub(crate) app_bytes_scanned: AtomicU64,
@@ -45,7 +71,7 @@ pub(crate) struct ScanContext<F: Fn(ScanProgressEvent) + Send + Sync> {
 }
 
 impl<F: Fn(ScanProgressEvent) + Send + Sync> ScanContext<F> {
-    /// 创建绑定目标挂载设备号与去重集合的扫描共享上下文。
+    /// 创建绑定目标挂载设备号与分片去重集合的扫描共享上下文。
     pub(crate) fn new(
         root_dev: u64,
         root_ino: u64,
@@ -53,14 +79,14 @@ impl<F: Fn(ScanProgressEvent) + Send + Sync> ScanContext<F> {
         cancel_flag: Arc<AtomicBool>,
         on_progress: F,
     ) -> Self {
-        let mut initial_dirs = HashSet::new();
-        initial_dirs.insert((root_dev, root_ino));
+        let seen_dirs = ShardedInodeSet::new();
+        let _ = seen_dirs.insert(root_dev, root_ino);
         Self {
             root_dev,
             scanning_startup_root,
             cancel_flag,
-            seen_hardlinks: Mutex::new(HashSet::new()),
-            seen_dirs: Mutex::new(initial_dirs),
+            seen_hardlinks: ShardedInodeSet::new(),
+            seen_dirs,
             files_scanned: AtomicU64::new(0),
             dirs_scanned: AtomicU64::new(0),
             app_bytes_scanned: AtomicU64::new(0),
@@ -79,11 +105,7 @@ impl<F: Fn(ScanProgressEvent) + Send + Sync> ScanContext<F> {
 
     /// 对多硬链接文件执行 `(dev, ino)` 线程安全去重并返回是否首次计入物理占用。
     pub(crate) fn claim_hardlink_first_occurrence(&self, dev: u64, ino: u64) -> bool {
-        let mut guard = self
-            .seen_hardlinks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let first = guard.insert((dev, ino));
+        let first = self.seen_hardlinks.insert(dev, ino);
         if !first {
             self.hardlink_dedups.fetch_add(1, Ordering::Relaxed);
         }
@@ -92,11 +114,7 @@ impl<F: Fn(ScanProgressEvent) + Send + Sync> ScanContext<F> {
 
     /// 登记目录 `(dev, ino)` 防止 Firmlink 或绑定挂载子树被重复遍历。
     pub(crate) fn claim_directory_visit(&self, dev: u64, ino: u64) -> bool {
-        let mut guard = self
-            .seen_dirs
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.insert((dev, ino))
+        self.seen_dirs.insert(dev, ino)
     }
 
     /// 按节流窗口向调用方推送扫描进行中的实时进度事件。
@@ -132,10 +150,9 @@ impl<F: Fn(ScanProgressEvent) + Send + Sync> ScanContext<F> {
 
 /// 判断给定目录路径是否命中扫描启动卷 `/` 时需排除的 macOS Firmlink 或伪文件系统根路径。
 pub fn should_skip_macos_virtual_path(path: &Path) -> bool {
-    let raw = path.to_string_lossy();
     MACOS_VIRTUAL_ROOT_EXCLUSIONS
         .iter()
-        .any(|excluded| raw.as_ref() == *excluded)
+        .any(|excluded| path == Path::new(excluded))
 }
 
 /// 校验子目录是否位于同卷设备边界内、不属于排除的伪挂载点且尚未被访问过。
@@ -161,7 +178,7 @@ pub(crate) fn build_symlink_leaf<F: Fn(ScanProgressEvent) + Send + Sync>(
 ) -> RawSubtree {
     ctx.files_scanned.fetch_add(1, Ordering::Relaxed);
     RawSubtree {
-        name: display_short_name(path).into_boxed_str(),
+        name: display_short_name_boxed(path),
         kind: SpaceNodeKind::File,
         size_bytes: 0,
         apparent_size_bytes: meta.len(),
@@ -192,7 +209,7 @@ pub(crate) fn build_regular_file_leaf<F: Fn(ScanProgressEvent) + Send + Sync>(
     ctx.files_scanned.fetch_add(1, Ordering::Relaxed);
 
     RawSubtree {
-        name: display_short_name(path).into_boxed_str(),
+        name: display_short_name_boxed(path),
         kind: SpaceNodeKind::File,
         size_bytes,
         apparent_size_bytes: apparent,
@@ -276,20 +293,23 @@ pub(crate) fn classify_directory_kind(path: &Path) -> SpaceNodeKind {
     }
 }
 
-/// 从文件元信息中提取最近修改时间的 Unix 秒级时间戳。
+/// 从文件元信息中直接读取最近修改时间的 Unix 秒级时间戳（避免构造 SystemTime 开销）。
 pub(crate) fn metadata_mtime_epoch(meta: &fs::Metadata) -> Option<i64> {
-    let modified = meta.modified().ok()?;
-    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
-    Some(duration.as_secs() as i64)
+    let mtime = meta.mtime();
+    (mtime >= 0).then_some(mtime)
 }
 
-/// 提取路径末尾文件名用于节点与进度展示，根目录回退为 `/`。
-pub(crate) fn display_short_name(path: &Path) -> String {
+/// 提取路径末尾文件名用于进度展示，根目录回退为 `/`。
+pub(crate) fn display_short_name(path: &Path) -> &str {
     path.file_name()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("/")
-        .to_string()
+}
+
+/// 以单次堆分配提取路径末尾文件名用于目录树节点存储。
+pub(crate) fn display_short_name_boxed(path: &Path) -> Box<str> {
+    Box::from(display_short_name(path))
 }
 
 /// 构造空间透镜扫描被用户主动取消时返回的领域错误。
