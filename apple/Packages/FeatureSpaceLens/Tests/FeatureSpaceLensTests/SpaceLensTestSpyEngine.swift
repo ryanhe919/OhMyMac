@@ -314,7 +314,7 @@ final class RecordingSpaceLensEngine: OhMyMacEngineProtocol, @unchecked Sendable
     )
   }
 
-  /// 转发粉碎执行，或在配置为模拟中途取消时直接抛出 CancellationError。
+  /// 转发粉碎执行并模拟真实 Rust 引擎对成功粉碎路径的内建单次对账，或在配置为模拟中途取消时直接抛出 CancellationError。
   func executeShredTargets(
     paths: [String],
     mode: ShredOverwriteMode,
@@ -325,13 +325,22 @@ final class RecordingSpaceLensEngine: OhMyMacEngineProtocol, @unchecked Sendable
     if lock.withLock({ cancelShredOnExecute }) {
       throw CancellationError()
     }
-    return try await inner.executeShredTargets(
+    let report = try await inner.executeShredTargets(
       paths: paths,
       mode: mode,
       confirmedIrreversible: confirmedIrreversible,
       operationID: operationID,
       onProgress: onProgress
     )
+    let succeededPaths = report.outcomes.filter(\.succeeded).map(\.path)
+    if !succeededPaths.isEmpty {
+      _ = try? reconcileRemovedPaths(
+        removedIDs: [],
+        removedPaths: succeededPaths,
+        trashEmptied: false
+      )
+    }
+    return report
   }
 
   /// 记录调用序与调用次数、按需延迟后转发跨模块路径对账。

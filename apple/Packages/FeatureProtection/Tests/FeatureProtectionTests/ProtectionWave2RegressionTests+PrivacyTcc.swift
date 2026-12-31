@@ -241,9 +241,7 @@ struct PrivacyAndTccWave2RegressionTests {
     await store.confirmClean()
 
     let expectedRemoved = WorkspacePathMatcher.normalize(removedCachePath)
-    #expect(engine.recordedReconciledPaths.count == 1)
-    let reconciledPaths = WorkspacePathMatcher.normalizeSet(engine.recordedReconciledPaths[0])
-    #expect(reconciledPaths == [expectedRemoved])
+    #expect(engine.recordedReconciledPaths.isEmpty)
     #expect(
       recorder.snapshot.contains(
         .filesRemoved(
