@@ -14,6 +14,7 @@ use omm_domain::{
     SoftwareItem, normalize_reconcile_path,
 };
 use omm_scanner::SoftwareSignatureMetadata;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -101,7 +102,7 @@ pub(crate) async fn compute_inventory_fingerprints_async(
     }
     tokio::task::spawn_blocking(move || {
         candidates
-            .iter()
+            .par_iter()
             .map(|item| (item.id.clone(), compute_bundle_fingerprint(item)))
             .collect()
     })
@@ -317,7 +318,7 @@ async fn build_targets_with_fingerprints_async(
 ) -> Vec<SecurityInspectTarget> {
     tokio::task::spawn_blocking(move || {
         items
-            .iter()
+            .par_iter()
             .map(|item| SecurityInspectTarget {
                 id: item.id.clone(),
                 inspect_path: PathBuf::from(
@@ -429,8 +430,8 @@ fn compute_bundle_fingerprint(item: &SoftwareItem) -> BundleSecurityFingerprint 
     let resources_dir = bundle_path.join("Contents/Resources");
     let code_sig_dir = bundle_path.join("Contents/_CodeSignature");
 
-    let main_exec_stamp = omm_scanner::parse_app_bundle_metadata(bundle_path)
-        .executable_name
+    let main_exec_stamp = omm_scanner::read_app_bundle_plist_info(bundle_path)
+        .and_then(|info| info.executable_name)
         .map(|name| macos_dir.join(name))
         .and_then(|path| stat_path(&path));
 

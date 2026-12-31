@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use omm_domain::{ExtensionCategory, ExtensionItem, ExtensionScope, compare_versions};
 use omm_scanner::calculate_path_size_bytes;
+use rayon::prelude::*;
 use serde_json::Value;
 
 const BROWSER_MANAGED_REASON: &str =
@@ -43,6 +44,11 @@ const CHROMIUM_BROWSERS: &[ChromiumBrowserSpec] = &[
         browser_name: "Arc",
         slug: "arc",
         relative_user_data: "Library/Application Support/Arc/User Data",
+    },
+    ChromiumBrowserSpec {
+        browser_name: "Brave Browser",
+        slug: "brave",
+        relative_user_data: "Library/Application Support/BraveSoftware/Brave-Browser",
     },
 ];
 
@@ -128,21 +134,28 @@ fn scan_chromium_profile_extensions(
         Err(_) => return,
     };
 
-    for entry in entries.flatten() {
-        let ext_dir = entry.path();
-        if !ext_dir.is_dir() {
-            continue;
-        }
-        let Some(ext_id) = ext_dir.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if ext_id.eq_ignore_ascii_case("Temp") || ext_id.starts_with('.') {
-            continue;
-        }
-        if let Some(item) = parse_chromium_extension_dir(&ext_dir, ext_id, profile_name, spec) {
-            output.items.push(item);
-        }
-    }
+    let candidates: Vec<(PathBuf, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let ext_dir = entry.path();
+            if !ext_dir.is_dir() {
+                return None;
+            }
+            let ext_id = ext_dir.file_name()?.to_str()?.to_string();
+            if ext_id.eq_ignore_ascii_case("Temp") || ext_id.starts_with('.') {
+                return None;
+            }
+            Some((ext_dir, ext_id))
+        })
+        .collect();
+
+    let items: Vec<ExtensionItem> = candidates
+        .par_iter()
+        .filter_map(|(ext_dir, ext_id)| {
+            parse_chromium_extension_dir(ext_dir, ext_id, profile_name, spec)
+        })
+        .collect();
+    output.items.extend(items);
 }
 
 /// 解析单个 Chromium 扩展目录下的最新版本 `manifest.json` 及 `_locales` 名称。

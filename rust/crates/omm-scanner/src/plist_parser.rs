@@ -43,7 +43,7 @@ pub struct AppBundleMetadata {
     pub app_group_ids: Vec<String>,
 }
 
-/// 描述从应用程序包信息清单提取的基础标识与版本摘要。
+/// 描述从应用程序包信息清单提取的基础标识、主程序名与版本摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppBundlePlistInfo {
     /// 应用包唯一标识符。
@@ -52,6 +52,8 @@ pub struct AppBundlePlistInfo {
     pub short_version: Option<String>,
     /// 应用展示名称。
     pub display_name: Option<String>,
+    /// 应用主可执行文件名称（`CFBundleExecutable`）。
+    pub executable_name: Option<String>,
 }
 
 /// 解析应用程序包的内容根目录（兼容标准 `Contents/` 与 Apple Silicon iOS `WrappedBundle` 结构）。
@@ -156,11 +158,18 @@ pub fn read_app_bundle_plist_info(app_bundle: &Path) -> Option<AppBundlePlistInf
         .and_then(|v| v.as_string())
         .or_else(|| dict.get("CFBundleName").and_then(|v| v.as_string()))
         .map(ToOwned::to_owned);
+    let executable_name = dict
+        .get("CFBundleExecutable")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
 
     Some(AppBundlePlistInfo {
         bundle_id,
         short_version,
         display_name,
+        executable_name,
     })
 }
 

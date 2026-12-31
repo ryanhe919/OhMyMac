@@ -1,10 +1,12 @@
 //! 解析 macOS PlugInKit 应用扩展与小组件注册表并识别宿主应用及 Safari 扩展。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use omm_domain::{ExtensionCategory, ExtensionItem, ExtensionScope};
 use omm_scanner::{calculate_path_size_bytes, read_app_bundle_plist_info};
+use rayon::prelude::*;
 
 #[cfg(target_os = "macos")]
 use std::time::Duration;
@@ -22,6 +24,21 @@ const SAFARI_EXTENSION_POINTS: &[&str] = &[
     "com.apple.safari.web-extension",
     "com.apple.safari.extension",
     "com.apple.safari.content-blocker",
+];
+const OPT_IN_EXTENSION_POINTS: &[&str] = &[
+    // 需用户显式启用（PlugInKit 选举位为 '+' 或 '!'）方生效的 macOS 扩展挂载点列表
+    "com.apple.safari.web-extension",
+    "com.apple.safari.extension",
+    "com.apple.safari.content-blocker",
+    "com.apple.share-services",
+    "com.apple.ui-services",
+    "com.apple.findersync",
+    "com.apple.photo-editing",
+    "com.apple.photo-project",
+    "com.apple.quicklook.preview",
+    "com.apple.quicklook.thumbnail",
+    "com.apple.fileprovider-nonui",
+    "com.apple.services",
 ];
 const APPLE_BUILT_IN_REASON: &str = "macOS 系统内置 Apple 扩展，默认只读保护"; // 系统内置扩展只读保护说明
 const APPEX_HOST_BOUND_REASON: &str =
@@ -100,12 +117,15 @@ pub fn parse_pluginkit_output(stdout: &str) -> Vec<ExtensionItem> {
     parse_pluginkit_output_with_home(stdout, home.as_deref())
 }
 
-/// 使用可注入用户主目录解析 PlugInKit 输出文本并按扩展点自动归类 Safari 扩展。
+/// 缓存宿主 `.app` 应用包的名称与 Bundle ID 避免同一宿主下数十个 `.appex` 重复解析 Info.plist。
+type HostAppInfoCache = Mutex<HashMap<PathBuf, (Option<String>, Option<String>)>>;
+
+/// 使用可注入用户主目录解析 PlugInKit 输出文本并并行提取包元信息与磁盘大小。
 pub fn parse_pluginkit_output_with_home(
     stdout: &str,
     home_dir: Option<&Path>,
 ) -> Vec<ExtensionItem> {
-    let mut items = Vec::new();
+    let mut rows = Vec::new();
     let mut seen = HashSet::new();
 
     for line in stdout.lines() {
@@ -120,10 +140,13 @@ pub fn parse_pluginkit_output_with_home(
         if !seen.insert(dedup_key) {
             continue;
         }
-        items.push(build_pluginkit_item(row, home_dir));
+        rows.push(row);
     }
 
-    items
+    let host_cache: HostAppInfoCache = Mutex::new(HashMap::new());
+    rows.into_par_iter()
+        .map(|row| build_pluginkit_item(row, home_dir, &host_cache))
+        .collect()
 }
 
 /// 解析单行 `pluginkit -m -v -D` 文本输出并跳过汇总与空行。
@@ -219,10 +242,14 @@ fn split_identifier_and_version(raw: &str) -> Option<(String, Option<String>)> {
 }
 
 /// 根据单行 PlugInKit 记录结合磁盘清单元信息构造完整扩展领域模型。
-fn build_pluginkit_item(row: RawPluginkitRow, home_dir: Option<&Path>) -> ExtensionItem {
+fn build_pluginkit_item(
+    row: RawPluginkitRow,
+    home_dir: Option<&Path>,
+    host_cache: &HostAppInfoCache,
+) -> ExtensionItem {
     let path_buf = PathBuf::from(&row.path);
     let appex_meta = read_appex_plist_meta(&path_buf);
-    let (host_app_name, host_bundle_id) = extract_host_app_info(&path_buf);
+    let (host_app_name, host_bundle_id) = extract_host_app_info(&path_buf, host_cache);
     let is_apple = is_apple_protected(&row.identifier, &path_buf);
     let scope = classify_pluginkit_scope(&path_buf, home_dir, is_apple);
     let is_safari = appex_meta
@@ -250,7 +277,7 @@ fn build_pluginkit_item(row: RawPluginkitRow, home_dir: Option<&Path>) -> Extens
     } else {
         0
     };
-    let is_enabled = !matches!(row.election, '-' | '=' | '?');
+    let is_enabled = resolve_pluginkit_enabled(row.election, appex_meta.extension_point.as_deref());
     let protection_reason = if is_apple {
         Some(APPLE_BUILT_IN_REASON.to_string())
     } else {
@@ -277,6 +304,21 @@ fn build_pluginkit_item(row: RawPluginkitRow, home_dir: Option<&Path>) -> Extens
         protection_reason,
         extension_point: appex_meta.extension_point,
     }
+}
+
+/// 根据 PlugInKit 选举标志位与扩展挂载点特性准确判定扩展当前是否启用。
+fn resolve_pluginkit_enabled(election: char, extension_point: Option<&str>) -> bool {
+    match election {
+        '+' | '!' => true,
+        '-' | '=' | '?' => false,
+        _ => !extension_point.is_some_and(is_opt_in_extension_point),
+    }
+}
+
+/// 判断扩展挂载点是否属于必须经用户显式勾选方才启用的扩展类型。
+fn is_opt_in_extension_point(point: &str) -> bool {
+    let lower = point.trim().to_ascii_lowercase();
+    OPT_IN_EXTENSION_POINTS.contains(&lower.as_str())
 }
 
 /// 读取 `.appex` 扩展包的信息清单以获取展示名称和扩展挂载点标识。
@@ -321,8 +363,11 @@ fn plist_string(dict: &plist::Dictionary, key: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-/// 沿扩展包父目录向上定位最近的宿主 `.app` 应用名称与包标识。
-fn extract_host_app_info(appex_path: &Path) -> (Option<String>, Option<String>) {
+/// 沿扩展包父目录向上定位最近的宿主 `.app` 应用名称与包标识，并借助并发缓存复用解析结果。
+fn extract_host_app_info(
+    appex_path: &Path,
+    host_cache: &HostAppInfoCache,
+) -> (Option<String>, Option<String>) {
     for ancestor in appex_path.ancestors().skip(1) {
         let is_app = ancestor
             .extension()
@@ -331,20 +376,34 @@ fn extract_host_app_info(appex_path: &Path) -> (Option<String>, Option<String>) 
         if !is_app {
             continue;
         }
-        if let Some(info) = read_app_bundle_plist_info(ancestor) {
+        if let Some(cached) = host_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(ancestor)
+            .cloned()
+        {
+            return cached;
+        }
+        let resolved = if let Some(info) = read_app_bundle_plist_info(ancestor) {
             let name = info.display_name.or_else(|| {
                 ancestor
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .map(ToOwned::to_owned)
             });
-            return (name, info.bundle_id);
-        }
-        let fallback_name = ancestor
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(ToOwned::to_owned);
-        return (fallback_name, None);
+            (name, info.bundle_id)
+        } else {
+            let fallback_name = ancestor
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(ToOwned::to_owned);
+            (fallback_name, None)
+        };
+        host_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(ancestor.to_path_buf(), resolved.clone());
+        return resolved;
     }
     (None, None)
 }

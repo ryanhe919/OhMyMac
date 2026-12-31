@@ -262,7 +262,7 @@ impl OhMyMacEngine {
         self.uninstaller.validate_path(path)
     }
 
-    /// 异步执行全部软件源扫描、合并去重并流式上报扫描进度。
+    /// 异步并发执行全部软件源扫描、合并去重并流式上报扫描进度。
     pub async fn scan_all<F>(&self, on_progress: F) -> Result<Vec<SoftwareItem>, DomainError>
     where
         F: Fn(ScanProgressEvent) + Send + Sync,
@@ -278,23 +278,32 @@ impl OhMyMacEngine {
             discovered_count: 0,
         });
 
-        for (index, provider) in self.providers.iter().enumerate() {
-            let step = (index + 1) as u32;
-            on_progress(ScanProgressEvent {
-                stage: provider.id().to_string(),
-                message: format!("正在扫描 {}...", provider.display_name()),
-                completed_steps: index as u32,
-                total_steps,
-                discovered_count: all_items.len() as u32,
+        let mut join_set = tokio::task::JoinSet::new();
+        for provider in &self.providers {
+            let prov = Arc::clone(provider);
+            join_set.spawn(async move {
+                let id = prov.id().to_string();
+                let display_name = prov.display_name().to_string();
+                let result = prov.scan().await;
+                (id, display_name, result)
             });
+        }
 
-            let mut discovered = provider.scan().await?;
+        let mut completed: u32 = 0;
+        while let Some(joined) = join_set.join_next().await {
+            let (prov_id, display_name, scan_res) =
+                joined.map_err(|err| DomainError::ProviderFailure {
+                    provider: "scan_all".to_string(),
+                    message: format!("software provider task join error: {err}"),
+                })?;
+            let mut discovered = scan_res?;
             all_items.append(&mut discovered);
+            completed = completed.saturating_add(1);
 
             on_progress(ScanProgressEvent {
-                stage: provider.id().to_string(),
-                message: format!("已完成 {} 扫描", provider.display_name()),
-                completed_steps: step,
+                stage: prov_id,
+                message: format!("已完成 {display_name} 扫描"),
+                completed_steps: completed,
                 total_steps,
                 discovered_count: all_items.len() as u32,
             });

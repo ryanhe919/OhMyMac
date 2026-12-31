@@ -1,18 +1,21 @@
 //! 提供 APFS 实际磁盘占用统计与文件修改时间计算能力。
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 #[cfg(target_os = "macos")]
 use std::os::macos::fs::MetadataExt as MacosMetadataExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
 
 const APFS_BLOCK_SIZE_BYTES: u64 = 512; // 磁盘分配块字节大小
 const SECONDS_PER_DAY: i64 = 86_400; // 单日包含的秒数
-const PARALLEL_SUBDIR_THRESHOLD: usize = 4; // 启用并行目录统计的最小子目录数量
+const MAX_PARALLEL_TRAVERSAL_DEPTH: usize = 3; // 穿透单子目录包装层（如 .app/Contents）并扇出并行统计的最大深度
+const PARALLEL_FANOUT_THRESHOLD: usize = 2; // 触发 Rayon 并行扇出的最小子目录数量
 #[cfg(target_os = "macos")]
 const SF_DATALESS_FLAG: u32 = 0x4000_0000; // macOS iCloud 与 FileProvider 仅云端占位文件标志位
 #[cfg(target_os = "macos")]
@@ -29,14 +32,40 @@ pub struct DiskUsageResult {
     pub restricted_dirs: u32,
 }
 
-/// 计算目标文件或目录的实际物理磁盘占用并统计权限受限目录数量。
+/// 在目录大小统计中按需去重多硬链接文件的共享 inode 记录表（仅 `nlink > 1` 时加锁）。
+#[derive(Default)]
+struct HardlinkDeduplicator {
+    seen: Mutex<HashSet<(u64, u64)>>,
+}
+
+impl HardlinkDeduplicator {
+    /// 校验常规文件是否应计入物理磁盘占用，多硬链接仅首次出现返回 `true`。
+    fn claim_file(&self, meta: &fs::Metadata) -> bool {
+        if meta.nlink() <= 1 {
+            return true;
+        }
+        let mut guard = self
+            .seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert((meta.dev(), meta.ino()))
+    }
+}
+
+/// 计算目标文件或目录的实际物理磁盘占用并统计权限受限目录数量（支持穿透 `.app/Contents` 多核并行与硬链接去重）。
 pub fn calculate_disk_usage(path: &Path) -> DiskUsageResult {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return DiskUsageResult::default();
     };
-    if meta.file_type().is_symlink() || meta.is_file() {
+    if meta.file_type().is_symlink() {
         return DiskUsageResult {
             bytes: meta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES),
+            restricted_dirs: 0,
+        };
+    }
+    if meta.is_file() {
+        return DiskUsageResult {
+            bytes: file_disk_bytes(&meta),
             restricted_dirs: 0,
         };
     }
@@ -44,24 +73,8 @@ pub fn calculate_disk_usage(path: &Path) -> DiskUsageResult {
         return DiskUsageResult::default();
     }
 
-    let entries = match fs::read_dir(path) {
-        Ok(rd) => rd.flatten().map(|e| e.path()).collect::<Vec<_>>(),
-        Err(err) => {
-            return DiskUsageResult {
-                bytes: 0,
-                restricted_dirs: u32::from(err.kind() == ErrorKind::PermissionDenied),
-            };
-        }
-    };
-
-    let (sub_bytes, sub_restricted) = entries
-        .par_iter()
-        .map(|child| walk_disk_usage_serial(child))
-        .reduce(
-            || (0u64, 0u32),
-            |(b1, r1), (b2, r2)| (b1.saturating_add(b2), r1.saturating_add(r2)),
-        );
-
+    let dedup = HardlinkDeduplicator::default();
+    let (sub_bytes, sub_restricted) = walk_disk_usage_parallel(path, 0, &dedup);
     DiskUsageResult {
         bytes: meta
             .blocks()
@@ -71,19 +84,71 @@ pub fn calculate_disk_usage(path: &Path) -> DiskUsageResult {
     }
 }
 
-/// 统计单个子目录树的实际磁盘块占用与受限目录数。
-fn walk_disk_usage_serial(path: &Path) -> (u64, u32) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return (0, 0);
+/// 在浅层深度穿透单子目录包装层并按子目录扇出并行统计磁盘占用与受限目录数。
+fn walk_disk_usage_parallel(dir: &Path, depth: usize, dedup: &HardlinkDeduplicator) -> (u64, u32) {
+    let entries = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(err) => {
+            return (0, u32::from(err.kind() == ErrorKind::PermissionDenied));
+        }
     };
-    let own_bytes = meta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES);
-    if !meta.is_dir() || meta.file_type().is_symlink() {
-        return (own_bytes, 0);
+
+    let mut immediate_bytes: u64 = 0;
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let child = entry.path();
+        let Ok(cmeta) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if cmeta.file_type().is_symlink() {
+            immediate_bytes = immediate_bytes
+                .saturating_add(cmeta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES));
+        } else if cmeta.is_dir() {
+            immediate_bytes = immediate_bytes
+                .saturating_add(cmeta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES));
+            subdirs.push(child);
+        } else if cmeta.is_file() && dedup.claim_file(&cmeta) {
+            immediate_bytes = immediate_bytes.saturating_add(file_disk_bytes(&cmeta));
+        }
     }
 
-    let mut stack = vec![path.to_path_buf()];
-    let mut total_bytes = own_bytes;
-    let mut restricted = 0u32;
+    let (sub_bytes, sub_restricted) = if subdirs.len() >= PARALLEL_FANOUT_THRESHOLD {
+        subdirs
+            .par_iter()
+            .map(|sub| {
+                if depth + 1 < MAX_PARALLEL_TRAVERSAL_DEPTH {
+                    walk_disk_usage_parallel(sub, depth + 1, dedup)
+                } else {
+                    walk_disk_usage_serial(sub, dedup)
+                }
+            })
+            .reduce(
+                || (0u64, 0u32),
+                |(b1, r1), (b2, r2)| (b1.saturating_add(b2), r1.saturating_add(r2)),
+            )
+    } else {
+        let mut bytes_acc: u64 = 0;
+        let mut restricted_acc: u32 = 0;
+        for sub in &subdirs {
+            let (b, r) = if depth + 1 < MAX_PARALLEL_TRAVERSAL_DEPTH {
+                walk_disk_usage_parallel(sub, depth + 1, dedup)
+            } else {
+                walk_disk_usage_serial(sub, dedup)
+            };
+            bytes_acc = bytes_acc.saturating_add(b);
+            restricted_acc = restricted_acc.saturating_add(r);
+        }
+        (bytes_acc, restricted_acc)
+    };
+
+    (immediate_bytes.saturating_add(sub_bytes), sub_restricted)
+}
+
+/// 迭代统计单个深层子目录树的实际磁盘块占用、去重多硬链接并累计权限受限目录数。
+fn walk_disk_usage_serial(root: &Path, dedup: &HardlinkDeduplicator) -> (u64, u32) {
+    let mut stack = vec![root.to_path_buf()];
+    let mut total_bytes: u64 = 0;
+    let mut restricted: u32 = 0;
 
     while let Some(dir) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
@@ -100,10 +165,15 @@ fn walk_disk_usage_serial(path: &Path) -> (u64, u32) {
             let Ok(cmeta) = fs::symlink_metadata(&child) else {
                 continue;
             };
-            total_bytes =
-                total_bytes.saturating_add(cmeta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES));
-            if cmeta.is_dir() && !cmeta.file_type().is_symlink() {
+            if cmeta.file_type().is_symlink() {
+                total_bytes = total_bytes
+                    .saturating_add(cmeta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES));
+            } else if cmeta.is_dir() {
+                total_bytes = total_bytes
+                    .saturating_add(cmeta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES));
                 stack.push(child);
+            } else if cmeta.is_file() && dedup.claim_file(&cmeta) {
+                total_bytes = total_bytes.saturating_add(file_disk_bytes(&cmeta));
             }
         }
     }
@@ -173,7 +243,7 @@ pub fn days_since(epoch_secs: i64, now_secs: i64) -> u32 {
     ((now_secs - epoch_secs) / SECONDS_PER_DAY) as u32
 }
 
-/// 计算路径在不跟随符号链接条件下的总物理磁盘占用字节数。
+/// 计算路径在不跟随符号链接条件下的总物理磁盘占用字节数（支持多核穿透并行与硬链接去重）。
 pub fn calculate_path_size_bytes(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
@@ -188,7 +258,13 @@ pub fn calculate_path_size_bytes(path: &Path) -> u64 {
         return 0;
     }
 
-    let Ok(entries) = fs::read_dir(path) else {
+    let dedup = HardlinkDeduplicator::default();
+    calculate_dir_size_parallel(path, 0, &dedup)
+}
+
+/// 在浅层深度穿透单子目录包装层并扇出并行计算常规文件的真实磁盘占用字节数。
+fn calculate_dir_size_parallel(dir: &Path, depth: usize, dedup: &HardlinkDeduplicator) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
 
@@ -204,29 +280,44 @@ pub fn calculate_path_size_bytes(path: &Path) -> u64 {
             continue;
         }
         if cmeta.is_file() {
-            immediate_files_bytes = immediate_files_bytes.saturating_add(file_disk_bytes(&cmeta));
+            if dedup.claim_file(&cmeta) {
+                immediate_files_bytes =
+                    immediate_files_bytes.saturating_add(file_disk_bytes(&cmeta));
+            }
         } else if cmeta.is_dir() {
             subdirs.push(child);
         }
     }
 
-    let subdir_bytes: u64 = if subdirs.len() >= PARALLEL_SUBDIR_THRESHOLD {
+    let subdir_bytes: u64 = if subdirs.len() >= PARALLEL_FANOUT_THRESHOLD {
         subdirs
             .par_iter()
-            .map(|dir| calculate_dir_size_iterative(dir))
+            .map(|sub| {
+                if depth + 1 < MAX_PARALLEL_TRAVERSAL_DEPTH {
+                    calculate_dir_size_parallel(sub, depth + 1, dedup)
+                } else {
+                    calculate_dir_size_iterative(sub, dedup)
+                }
+            })
             .sum()
     } else {
         subdirs
             .iter()
-            .map(|dir| calculate_dir_size_iterative(dir))
+            .map(|sub| {
+                if depth + 1 < MAX_PARALLEL_TRAVERSAL_DEPTH {
+                    calculate_dir_size_parallel(sub, depth + 1, dedup)
+                } else {
+                    calculate_dir_size_iterative(sub, dedup)
+                }
+            })
             .sum()
     };
 
     immediate_files_bytes.saturating_add(subdir_bytes)
 }
 
-/// 统计单个目录树内全部常规文件的物理磁盘占用字节数。
-fn calculate_dir_size_iterative(root: &Path) -> u64 {
+/// 统计单个深层目录树内全部常规文件的物理磁盘占用字节数并去重多硬链接。
+fn calculate_dir_size_iterative(root: &Path, dedup: &HardlinkDeduplicator) -> u64 {
     let mut total: u64 = 0;
     let mut stack = vec![root.to_path_buf()];
 
@@ -243,7 +334,9 @@ fn calculate_dir_size_iterative(root: &Path) -> u64 {
                 continue;
             }
             if meta.is_file() {
-                total = total.saturating_add(file_disk_bytes(&meta));
+                if dedup.claim_file(&meta) {
+                    total = total.saturating_add(file_disk_bytes(&meta));
+                }
             } else if meta.is_dir() {
                 stack.push(child);
             }

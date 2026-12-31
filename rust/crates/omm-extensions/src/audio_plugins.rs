@@ -26,6 +26,12 @@ pub(crate) const AUDIO_PLUGIN_SPECS: &[PluginDirSpec] = &[
         extensions: &["vst3"],
         extension_point: Some("VST3"),
     },
+    PluginDirSpec {
+        relative_subdir: "Audio/Plug-Ins/CLAP",
+        category: ExtensionCategory::AudioPlugin,
+        extensions: &["clap"],
+        extension_point: Some("CLAP"),
+    },
 ];
 
 /// 扫描注入根目录下的用户级与系统级 Audio Units、VST 与 VST3 音频插件。

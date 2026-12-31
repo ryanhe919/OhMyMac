@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use omm_domain::{ExtensionCategory, ExtensionItem, ExtensionScope, MacOsSafetyGuard, SafetyGuard};
 use omm_scanner::calculate_path_size_bytes;
+use rayon::prelude::*;
 
 const APPLE_PLUGIN_PROTECTED_REASON: &str = "Apple 系统内置插件，默认只读保护"; // Apple 内置插件保护原因说明
 const SYSTEM_PLUGIN_PROTECTED_REASON: &str =
@@ -171,19 +172,16 @@ fn scan_single_plugin_dir(
         Err(_) => return,
     };
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !matches_plugin_extension(&path, spec.extensions) {
-            continue;
-        }
-        output.items.push(build_bundle_plugin_item(
-            &path,
-            dir,
-            library_root,
-            default_scope,
-            spec,
-        ));
-    }
+    let matched_paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| matches_plugin_extension(path, spec.extensions))
+        .collect();
+    let built: Vec<ExtensionItem> = matched_paths
+        .par_iter()
+        .map(|path| build_bundle_plugin_item(path, dir, library_root, default_scope, spec))
+        .collect();
+    output.items.extend(built);
 }
 
 /// 构造单个传统或音频插件包的完整领域记录与安全保护属性。
