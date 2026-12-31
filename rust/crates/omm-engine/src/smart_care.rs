@@ -1,16 +1,15 @@
 //! 实现智能养护五合一编排引擎，统一调度清理、更新、整理与未来扩展槽位扫描。
 
 use std::collections::HashSet;
-use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use omm_cleanup::prune_report_by_ids_and_paths;
 use omm_domain::{
-    CleanupConfig, CleanupScanReport, DomainError, IgnoreRule, IgnoreScope, ScanProgressEvent,
+    CleanupConfig, CleanupScanReport, DomainError, IgnoreScope, ScanProgressEvent,
     SmartCarePreferences, SmartCareReport, SoftwareItem, is_declutter_category,
 };
-use serde_json::Value;
 
 use crate::OhMyMacEngine;
 use crate::cancellation::{CancellationGuard, CancellationSignal};
@@ -19,11 +18,13 @@ use crate::smart_care_cards::{
     collect_brew_outdated_result, collect_mas_outdated_result, partition_cleanup_report,
     report_has_permission_warnings,
 };
-use crate::smart_care_prune::{collect_engine_health_signals, now_epoch_secs};
+use crate::smart_care_prune::{
+    collect_engine_health_signals, item_matches_clutter_rules, load_fresh_outdated_cache,
+    now_epoch_secs, save_outdated_cache,
+};
 use crate::smart_care_score::{build_recommendations, compute_health_score_from_signals};
 
 pub(crate) const SNAPSHOT_KEY_OUTDATED_CACHE: &str = "smart_care_outdated_cache"; // 轻量更新检查结果缓存键名
-const OUTDATED_CACHE_TTL_SECS: i64 = 600; // 轻量更新检查缓存有效秒数（10 分钟）
 const SMART_CARE_BREW_TIMEOUT_SECS: u64 = 8; // 智能养护阶段检查 Homebrew 更新的超时秒数
 const SMART_CARE_MAS_TIMEOUT_SECS: u64 = 5; // 智能养护阶段检查 App Store 更新的超时秒数
 const SMART_CARE_TOTAL_STEPS: u32 = 5; // 智能养护五维编排统一进度总步数
@@ -58,13 +59,14 @@ impl<'a> SmartCareOrchestrator<'a> {
             None => self.engine.smart_care_preferences().unwrap_or_default(),
         };
         let op_id = operation_id.unwrap_or_else(next_smart_care_operation_id);
-        let cancel_guard = CancellationGuard::register(self.engine, op_id);
+        let cancel_guard = CancellationGuard::register_with_flag(self.engine, op_id);
 
         let mut report = self
             .execute_staged_scan(
                 &prefs,
                 cleanup_config_override,
                 cancel_guard.signal(),
+                cancel_guard.flag(),
                 &on_progress,
             )
             .await?;
@@ -91,6 +93,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         prefs: &SmartCarePreferences,
         cleanup_config_override: Option<CleanupConfig>,
         cancel_signal: &CancellationSignal,
+        cancel_flag: Arc<AtomicBool>,
         on_progress: &F,
     ) -> Result<SmartCareReport, DomainError>
     where
@@ -104,6 +107,7 @@ impl<'a> SmartCareOrchestrator<'a> {
                 prefs,
                 cleanup_config_override,
                 cancel_signal,
+                cancel_flag,
                 on_progress,
             )
             .await?;
@@ -226,6 +230,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         prefs: &SmartCarePreferences,
         cleanup_config_override: Option<CleanupConfig>,
         cancel_signal: &CancellationSignal,
+        cancel_flag: Arc<AtomicBool>,
         on_progress: &F,
     ) -> Result<Option<CleanupScanReport>, DomainError>
     where
@@ -264,17 +269,21 @@ impl<'a> SmartCareOrchestrator<'a> {
         };
 
         let result = if persist_deep_cleanup_cache {
-            let fut = self
-                .engine
-                .scan_deep_cleanup(Some(effective), forward_progress);
+            let fut = self.engine.scan_deep_cleanup_with_cancel(
+                Some(effective),
+                Some(cancel_flag),
+                forward_progress,
+            );
             tokio::select! {
                 res = fut => res,
                 _ = cancel_signal.cancelled() => return Err(cancelled_error()),
             }
         } else {
-            let fut = self
-                .engine
-                .scan_deep_cleanup_isolated(Some(effective), forward_progress);
+            let fut = self.engine.scan_deep_cleanup_isolated_with_cancel(
+                Some(effective),
+                Some(cancel_flag),
+                forward_progress,
+            );
             tokio::select! {
                 res = fut => res,
                 _ = cancel_signal.cancelled() => return Err(cancelled_error()),
@@ -340,7 +349,7 @@ impl<'a> SmartCareOrchestrator<'a> {
             });
         }
 
-        if let Some(cached_ids) = self.load_fresh_outdated_cache() {
+        if let Some(cached_ids) = load_fresh_outdated_cache(self.engine) {
             let filtered = self.count_non_ignored_updates(&cached_ids);
             return Ok(UpdateCheckOutcome {
                 installed_count,
@@ -351,7 +360,7 @@ impl<'a> SmartCareOrchestrator<'a> {
 
         let (ids, unavailable_reason) = self.probe_live_outdated_ids(cancel_signal).await?;
         if unavailable_reason.is_none() {
-            self.save_outdated_cache(&ids);
+            save_outdated_cache(self.engine, &ids);
         }
         let filtered_count = self.count_non_ignored_updates(&ids);
         Ok(UpdateCheckOutcome {
@@ -395,35 +404,53 @@ impl<'a> SmartCareOrchestrator<'a> {
         }
     }
 
-    /// 带快速超时和取消感知地探测 Homebrew 与 App Store 过期条目标识集合。
+    /// 并发且带快速超时与取消感知地探测 Homebrew 与 App Store 过期条目标识集合。
     async fn probe_live_outdated_ids(
         &self,
         cancel_signal: &CancellationSignal,
     ) -> Result<(Vec<String>, Option<String>), DomainError> {
+        let has_brew = self.engine.is_homebrew_installed();
+        let has_mas = self.engine.is_mas_installed();
+
+        let brew_fut = async {
+            if has_brew {
+                Some(
+                    tokio::time::timeout(
+                        Duration::from_secs(SMART_CARE_BREW_TIMEOUT_SECS),
+                        self.engine.check_brew_outdated(false),
+                    )
+                    .await,
+                )
+            } else {
+                None
+            }
+        };
+        let mas_fut = async {
+            if has_mas {
+                Some(
+                    tokio::time::timeout(
+                        Duration::from_secs(SMART_CARE_MAS_TIMEOUT_SECS),
+                        self.engine.check_mas_outdated(),
+                    )
+                    .await,
+                )
+            } else {
+                None
+            }
+        };
+
+        let combined_fut = async { tokio::join!(brew_fut, mas_fut) };
+        let (brew_opt, mas_opt) = tokio::select! {
+            pair = combined_fut => pair,
+            _ = cancel_signal.cancelled() => return Err(cancelled_error()),
+        };
+
         let mut ids = Vec::new();
         let mut unavailable: Option<String> = None;
-
-        if self.engine.is_homebrew_installed() {
-            let brew_fut = tokio::time::timeout(
-                Duration::from_secs(SMART_CARE_BREW_TIMEOUT_SECS),
-                self.engine.check_brew_outdated(false),
-            );
-            let brew_res = tokio::select! {
-                res = brew_fut => res,
-                _ = cancel_signal.cancelled() => return Err(cancelled_error()),
-            };
+        if let Some(brew_res) = brew_opt {
             collect_brew_outdated_result(brew_res, &mut ids, &mut unavailable);
         }
-
-        if self.engine.is_mas_installed() {
-            let mas_fut = tokio::time::timeout(
-                Duration::from_secs(SMART_CARE_MAS_TIMEOUT_SECS),
-                self.engine.check_mas_outdated(),
-            );
-            let mas_res = tokio::select! {
-                res = mas_fut => res,
-                _ = cancel_signal.cancelled() => return Err(cancelled_error()),
-            };
+        if let Some(mas_res) = mas_opt {
             collect_mas_outdated_result(mas_res, &mut ids, &mut unavailable);
         }
 
@@ -448,37 +475,6 @@ impl<'a> SmartCareOrchestrator<'a> {
             }
         }
         count
-    }
-
-    /// 读取仍在有效期内的更新检查缓存标识列表。
-    fn load_fresh_outdated_cache(&self) -> Option<Vec<String>> {
-        let snapshot = self
-            .engine
-            .persistent_store
-            .load_scan_snapshot(SNAPSHOT_KEY_OUTDATED_CACHE)
-            .ok()??;
-        let age = now_epoch_secs().saturating_sub(snapshot.updated_at_epoch_secs);
-        if !(0..=OUTDATED_CACHE_TTL_SECS).contains(&age) {
-            return None;
-        }
-        let parsed: Value = serde_json::from_str(&snapshot.payload_json).ok()?;
-        let arr = parsed.get("ids")?.as_array()?;
-        Some(
-            arr.iter()
-                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                .collect(),
-        )
-    }
-
-    /// 将完整无异常探测到的待更新标识列表写入轻量快照缓存。
-    fn save_outdated_cache(&self, ids: &[String]) {
-        let payload = serde_json::json!({ "ids": ids });
-        if let Ok(serialized) = serde_json::to_string(&payload) {
-            let _ = self
-                .engine
-                .persistent_store
-                .save_scan_snapshot(SNAPSHOT_KEY_OUTDATED_CACHE, &serialized);
-        }
     }
 }
 
@@ -528,26 +524,26 @@ impl OhMyMacEngine {
     where
         F: Fn(ScanProgressEvent) + Send + Sync,
     {
+        self.scan_deep_cleanup_isolated_with_cancel(override_config, None, on_progress)
+            .await
+    }
+
+    /// 执行支持协作取消标志的隔离只读深度清理扫描且不覆盖深度清理页缓存。
+    pub(crate) async fn scan_deep_cleanup_isolated_with_cancel<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
         let mut effective = override_config.unwrap_or_else(|| self.cleanup.config());
         self.merge_persistent_ignores_into_cleanup(&mut effective);
         self.cleanup
-            .scan_isolated(Some(effective), on_progress)
+            .scan_isolated_with_cancel(Some(effective), cancel_flag, on_progress)
             .await
     }
-}
-
-/// 判断单条杂乱清理项是否命中任意 Clutter 作用域忽略规则。
-fn item_matches_clutter_rules(item: &omm_domain::CleanupItem, rules: &[IgnoreRule]) -> bool {
-    let canonical = fs::canonicalize(&item.target_path)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| item.target_path.clone());
-    rules.iter().any(|rule| {
-        rule.matches(IgnoreScope::Clutter, &item.id)
-            || (!item.resource_id.is_empty()
-                && rule.matches(IgnoreScope::Clutter, &item.resource_id))
-            || rule.matches(IgnoreScope::Clutter, &item.target_path)
-            || rule.matches(IgnoreScope::Clutter, &canonical)
-    })
 }
 
 /// 生成进程内唯一且不会同秒碰撞的智能养护任务标识。

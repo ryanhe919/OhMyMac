@@ -12,6 +12,7 @@ miniz_oxide.workspace = true
 omm-domain.workspace = true
 omm-scanner.workspace = true
 plist.workspace = true
+rayon.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

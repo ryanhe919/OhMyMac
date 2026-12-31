@@ -471,9 +471,26 @@ impl OhMyMacEngine {
     where
         F: Fn(ScanProgressEvent) + Send + Sync,
     {
+        self.scan_deep_cleanup_with_cancel(override_config, None, on_progress)
+            .await
+    }
+
+    /// 执行支持协作取消标志的全机深度清理扫描并持久化最新快照。
+    pub(crate) async fn scan_deep_cleanup_with_cancel<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        cancel_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
         let mut effective = override_config.unwrap_or_else(|| self.cleanup.config());
         self.merge_persistent_ignores_into_cleanup(&mut effective);
-        let report = self.cleanup.scan(Some(effective), on_progress).await?;
+        let report = self
+            .cleanup
+            .scan_with_cancel(Some(effective), cancel_flag, on_progress)
+            .await?;
         self.persist_cleanup_snapshot(&report);
         Ok(report)
     }

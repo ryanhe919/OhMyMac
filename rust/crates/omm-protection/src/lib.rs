@@ -17,6 +17,7 @@ mod malware_scanner;
 mod malware_signatures;
 mod malware_targets;
 mod malware_updater;
+mod malware_worker;
 mod path_safety;
 mod process_guard;
 mod quarantine;

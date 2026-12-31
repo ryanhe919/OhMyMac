@@ -6,6 +6,7 @@ mod rules;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
@@ -34,6 +35,7 @@ struct EvaluateContext<'a> {
     active_guard: &'a ActiveUsageSnapshot,
     min_artifact_bytes: u64,
     now_secs: i64,
+    cancel_flag: Option<&'a AtomicBool>,
 }
 
 /// 扫描指定项目根目录集合中的休眠项目构建产物与依赖目录。
@@ -42,12 +44,23 @@ pub fn scan_stale_projects(
     config: &CleanupConfig,
     active_guard: &ActiveUsageSnapshot,
 ) -> Vec<CleanupItem> {
-    scan_stale_projects_with_threshold(
+    scan_stale_projects_with_cancel(roots, config, active_guard, None)
+}
+
+/// 支持协作取消标志的休眠项目构建产物与依赖目录扫描入口。
+pub fn scan_stale_projects_with_cancel(
+    roots: &[PathBuf],
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+    cancel_flag: Option<&AtomicBool>,
+) -> Vec<CleanupItem> {
+    scan_stale_projects_with_threshold_and_cancel(
         roots,
         config,
         active_guard,
         DEFAULT_MIN_ARTIFACT_BYTES,
         now_epoch_secs(),
+        cancel_flag,
     )
 }
 
@@ -59,14 +72,47 @@ pub fn scan_stale_projects_with_threshold(
     min_artifact_bytes: u64,
     now_secs: i64,
 ) -> Vec<CleanupItem> {
+    scan_stale_projects_with_threshold_and_cancel(
+        roots,
+        config,
+        active_guard,
+        min_artifact_bytes,
+        now_secs,
+        None,
+    )
+}
+
+/// 使用自定义最小体积阈值、基准时间与可选取消标志扫描休眠项目产物。
+fn scan_stale_projects_with_threshold_and_cancel(
+    roots: &[PathBuf],
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+    min_artifact_bytes: u64,
+    now_secs: i64,
+    cancel_flag: Option<&AtomicBool>,
+) -> Vec<CleanupItem> {
     let mut candidates = Vec::new();
     let mut visited_dirs = HashSet::new();
 
     for root in roots {
+        if is_cancelled(cancel_flag) {
+            return Vec::new();
+        }
         if !root.is_dir() {
             continue;
         }
-        discover_candidates(root, 0, config, &mut visited_dirs, &mut candidates);
+        discover_candidates(
+            root,
+            0,
+            config,
+            cancel_flag,
+            &mut visited_dirs,
+            &mut candidates,
+        );
+    }
+
+    if is_cancelled(cancel_flag) {
+        return Vec::new();
     }
 
     let mut seen_artifacts = HashSet::new();
@@ -77,6 +123,7 @@ pub fn scan_stale_projects_with_threshold(
         active_guard,
         min_artifact_bytes,
         now_secs,
+        cancel_flag,
     };
     let mut items: Vec<CleanupItem> = candidates
         .into_par_iter()
@@ -91,15 +138,24 @@ pub fn scan_stale_projects_with_threshold(
     items
 }
 
+/// 检查可选协作取消标志是否已置位。
+fn is_cancelled(cancel_flag: Option<&AtomicBool>) -> bool {
+    cancel_flag.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
 /// 递归遍历工作区目录以发现符合规则的项目构建与依赖产物目录。
 fn discover_candidates(
     dir: &Path,
     depth: usize,
     config: &CleanupConfig,
+    cancel_flag: Option<&AtomicBool>,
     visited: &mut HashSet<PathBuf>,
     out: &mut Vec<CandidateArtifact>,
 ) {
-    if depth > MAX_SEARCH_DEPTH || config.is_ignored(&dir.to_string_lossy()) {
+    if is_cancelled(cancel_flag)
+        || depth > MAX_SEARCH_DEPTH
+        || config.is_ignored(&dir.to_string_lossy())
+    {
         return;
     }
     let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
@@ -114,10 +170,13 @@ fn discover_candidates(
         collect_matched_artifacts(dir, &entries.file_names, &entries.child_dirs, config, out);
 
     for (child_name, child_path) in entries.child_dirs {
+        if is_cancelled(cancel_flag) {
+            return;
+        }
         if matched_artifact_paths.contains(&child_path) || should_skip_descent_dir(&child_name) {
             continue;
         }
-        discover_candidates(&child_path, depth + 1, config, visited, out);
+        discover_candidates(&child_path, depth + 1, config, cancel_flag, visited, out);
     }
 }
 
@@ -202,6 +261,9 @@ fn is_valid_python_venv(rule: &ArtifactRule, artifact_path: &Path) -> bool {
 
 /// 评估单个候选产物的项目休眠天数、空间占用及活跃服务保护状态。
 fn evaluate_candidate(cand: CandidateArtifact, ctx: &EvaluateContext<'_>) -> Option<CleanupItem> {
+    if is_cancelled(ctx.cancel_flag) {
+        return None;
+    }
     let latest_activity = compute_project_latest_activity(&cand.project_root)?;
     let inactive_days = days_since(latest_activity, ctx.now_secs);
     if inactive_days < ctx.config.stale_project_days {

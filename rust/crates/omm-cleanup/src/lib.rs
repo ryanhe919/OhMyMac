@@ -27,6 +27,7 @@ mod mail_attachments_tests;
 pub mod media_versions;
 pub mod orphaned_leftovers;
 mod report_prune;
+mod scan_dispatch;
 pub mod stale_projects;
 pub mod system_app_caches;
 mod system_cache_scan;
@@ -44,6 +45,7 @@ pub use report_prune::{prune_report_by_ids_and_paths, reconcile_grouped_items};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -51,10 +53,15 @@ use omm_domain::{
     CleanupActionKind, CleanupActionOutcome, CleanupActionRequest, CleanupCategory, CleanupConfig,
     CleanupItem, CleanupScanReport, DomainError, MacOsSafetyGuard, SafetyGuard, ScanProgressEvent,
 };
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::active_guard::ActiveUsageSnapshot;
 use crate::config::{
     load_default_config, resolve_project_roots, resolve_scan_directories, save_default_config,
+};
+use crate::scan_dispatch::{
+    CATEGORY_SCAN_CONCURRENCY, SharedScanContext, is_scan_cancelled, run_category_scanner,
 };
 
 /// 统筹全部深度清理扫描器、配置持久化与命令行清理执行的顶层服务。
@@ -63,34 +70,6 @@ pub struct DeepCleanupService {
     config: RwLock<CleanupConfig>,
     last_report: RwLock<Option<CleanupScanReport>>,
     persist_config: bool,
-}
-
-/// 封装单个分类扫描执行时共享的配置、目录与环境上下文。
-struct CategoryScanContext<'a> {
-    config: &'a CleanupConfig,
-    project_roots: &'a [PathBuf],
-    scan_dirs: &'a [PathBuf],
-    active_guard: &'a ActiveUsageSnapshot,
-    docker_items: &'a [CleanupItem],
-}
-
-/// 封装单个分类扫描任务返回的候选项、可选状态提示与非致命告警集合。
-#[derive(Default)]
-struct CategoryScanOutput {
-    items: Vec<CleanupItem>,
-    status_note: Option<String>,
-    warnings: Vec<String>,
-}
-
-impl CategoryScanOutput {
-    /// 构造仅包含清理候选项且无额外告警的分类扫描输出。
-    fn from_items(items: Vec<CleanupItem>) -> Self {
-        Self {
-            items,
-            status_note: None,
-            warnings: Vec::new(),
-        }
-    }
 }
 
 impl Default for DeepCleanupService {
@@ -196,7 +175,22 @@ impl DeepCleanupService {
     where
         F: Fn(ScanProgressEvent) + Send + Sync,
     {
-        self.scan_internal(override_config, true, on_progress).await
+        self.scan_internal(override_config, true, None, on_progress)
+            .await
+    }
+
+    /// 按配置并附带协作取消标志并发调度全部已启用的深度清理分析器并更新深度清理缓存。
+    pub async fn scan_with_cancel<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        self.scan_internal(override_config, true, cancel_flag, on_progress)
+            .await
     }
 
     /// 执行隔离只读深度清理扫描且不覆盖深度清理页已缓存的完整扫描报告。
@@ -208,15 +202,30 @@ impl DeepCleanupService {
     where
         F: Fn(ScanProgressEvent) + Send + Sync,
     {
-        self.scan_internal(override_config, false, on_progress)
+        self.scan_internal(override_config, false, None, on_progress)
             .await
     }
 
-    /// 按配置调度深度清理分析器并根据参数决定是否刷新服务级缓存。
+    /// 执行带协作取消标志的隔离只读深度清理扫描且不覆盖深度清理页缓存。
+    pub async fn scan_isolated_with_cancel<F>(
+        &self,
+        override_config: Option<CleanupConfig>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        on_progress: F,
+    ) -> Result<CleanupScanReport, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        self.scan_internal(override_config, false, cancel_flag, on_progress)
+            .await
+    }
+
+    /// 按配置以有界并发度调度深度清理分析器并在取消时及时回收任务与返回取消错误。
     async fn scan_internal<F>(
         &self,
         override_config: Option<CleanupConfig>,
         update_cache: bool,
+        cancel_flag: Option<Arc<AtomicBool>>,
         on_progress: F,
     ) -> Result<CleanupScanReport, DomainError>
     where
@@ -240,51 +249,36 @@ impl DeepCleanupService {
             discovered_count: 0,
         });
 
+        if is_scan_cancelled(cancel_flag.as_ref()) {
+            return Err(cleanup_cancelled_error());
+        }
+
         let docker_discovery = probe_docker_context(&cfg).await;
+        if is_scan_cancelled(cancel_flag.as_ref()) {
+            return Err(cleanup_cancelled_error());
+        }
         let active_guard = collect_active_guard(&cfg, docker_discovery.bind_mounts.clone()).await;
         let (mut category_notes, mut warnings) =
             build_initial_notes_and_warnings(&cfg, &project_roots, &docker_discovery);
 
-        let scan_ctx = CategoryScanContext {
-            config: &cfg,
-            project_roots: &project_roots,
-            scan_dirs: &scan_dirs,
-            active_guard: &active_guard,
-            docker_items: &docker_discovery.items,
-        };
-        let mut all_items: Vec<CleanupItem> = Vec::new();
+        let shared_ctx = Arc::new(SharedScanContext {
+            config: cfg,
+            project_roots: project_roots.clone(),
+            scan_dirs: scan_dirs.clone(),
+            active_guard,
+            docker_items: docker_discovery.items,
+            cancel_flag: cancel_flag.clone(),
+        });
 
-        for (idx, category) in enabled.iter().enumerate() {
-            let step_before = (idx + 1) as u32;
-            on_progress(ScanProgressEvent {
-                stage: category.id().to_string(),
-                message: format!("正在扫描 {}...", category.display_name()),
-                completed_steps: step_before,
-                total_steps,
-                discovered_count: all_items.len() as u32,
-            });
-
-            let mut outcome = run_category_scanner(*category, &scan_ctx).await;
-            self.filter_removable_items(&mut outcome.items);
-            if let Some(note) = outcome.status_note {
-                category_notes.entry(*category).or_insert(note);
-            }
-            if !outcome.warnings.is_empty() {
-                category_notes
-                    .entry(*category)
-                    .or_insert_with(|| outcome.warnings[0].clone());
-                warnings.extend(outcome.warnings);
-            }
-            all_items.append(&mut outcome.items);
-
-            on_progress(ScanProgressEvent {
-                stage: category.id().to_string(),
-                message: format!("已完成 {}", category.display_name()),
-                completed_steps: (idx + 2) as u32,
-                total_steps,
-                discovered_count: all_items.len() as u32,
-            });
-        }
+        let all_items = self
+            .collect_concurrent_category_results(
+                enabled,
+                shared_ctx,
+                &mut category_notes,
+                &mut warnings,
+                &on_progress,
+            )
+            .await?;
 
         let report = report_prune::build_report(report_prune::ReportBuildInput {
             items: all_items,
@@ -310,6 +304,70 @@ impl DeepCleanupService {
         });
 
         Ok(report)
+    }
+
+    /// 按有界并发度执行各清理分类扫描任务、应用安全守卫并响应协作取消信号。
+    async fn collect_concurrent_category_results<F>(
+        &self,
+        enabled: Vec<CleanupCategory>,
+        shared_ctx: Arc<SharedScanContext>,
+        category_notes: &mut HashMap<CleanupCategory, String>,
+        warnings: &mut Vec<String>,
+        on_progress: &F,
+    ) -> Result<Vec<CleanupItem>, DomainError>
+    where
+        F: Fn(ScanProgressEvent) + Send + Sync,
+    {
+        let total_steps = (enabled.len() + 1) as u32;
+        let cancel_flag = shared_ctx.cancel_flag.clone();
+        let semaphore = Arc::new(Semaphore::new(CATEGORY_SCAN_CONCURRENCY));
+        let mut join_set = JoinSet::new();
+        for category in enabled {
+            let ctx_clone = Arc::clone(&shared_ctx);
+            let sem_clone = Arc::clone(&semaphore);
+            join_set.spawn(async move {
+                let _permit = sem_clone.acquire_owned().await.ok();
+                let outcome = run_category_scanner(category, ctx_clone).await;
+                (category, outcome)
+            });
+        }
+
+        let mut all_items: Vec<CleanupItem> = Vec::new();
+        let mut completed_categories: u32 = 0;
+        while let Some(joined) = join_set.join_next().await {
+            if is_scan_cancelled(cancel_flag.as_ref()) {
+                join_set.abort_all();
+                return Err(cleanup_cancelled_error());
+            }
+            let Ok((category, mut outcome)) = joined else {
+                continue;
+            };
+            self.filter_removable_items(&mut outcome.items);
+            if let Some(note) = outcome.status_note {
+                category_notes.entry(category).or_insert(note);
+            }
+            if !outcome.warnings.is_empty() {
+                category_notes
+                    .entry(category)
+                    .or_insert_with(|| outcome.warnings[0].clone());
+                warnings.extend(outcome.warnings);
+            }
+            all_items.append(&mut outcome.items);
+            completed_categories = completed_categories.saturating_add(1);
+
+            on_progress(ScanProgressEvent {
+                stage: category.id().to_string(),
+                message: format!("已完成 {}", category.display_name()),
+                completed_steps: completed_categories.saturating_add(1).min(total_steps),
+                total_steps,
+                discovered_count: all_items.len() as u32,
+            });
+        }
+
+        if is_scan_cancelled(cancel_flag.as_ref()) {
+            return Err(cleanup_cancelled_error());
+        }
+        Ok(all_items)
     }
 
     /// 执行基于命令行的清理动作，并对废纸篓类及只读项返回安全提示。
@@ -439,126 +497,11 @@ fn build_initial_notes_and_warnings(
     (category_notes, warnings)
 }
 
-/// 调度执行单个深度清理分类对应的扫描分析任务。
-async fn run_category_scanner(
-    category: CleanupCategory,
-    ctx: &CategoryScanContext<'_>,
-) -> CategoryScanOutput {
-    let cfg = ctx.config.clone();
-    match category {
-        CleanupCategory::StaleProjectArtifacts => {
-            let roots = ctx.project_roots.to_vec();
-            let guard_snap = ctx.active_guard.clone();
-            CategoryScanOutput::from_items(
-                tokio::task::spawn_blocking(move || {
-                    stale_projects::scan_stale_projects(&roots, &cfg, &guard_snap)
-                })
-                .await
-                .unwrap_or_default(),
-            )
-        }
-        CleanupCategory::DuplicateFiles => {
-            let dirs = ctx.scan_dirs.to_vec();
-            CategoryScanOutput::from_items(
-                tokio::task::spawn_blocking(move || duplicates::scan_duplicate_files(&dirs, &cfg))
-                    .await
-                    .unwrap_or_default(),
-            )
-        }
-        CleanupCategory::OldInstallers => {
-            let dirs = ctx.scan_dirs.to_vec();
-            CategoryScanOutput::from_items(
-                tokio::task::spawn_blocking(move || installers::scan_old_installers(&dirs, &cfg))
-                    .await
-                    .unwrap_or_default(),
-            )
-        }
-        CleanupCategory::DockerSlimming => {
-            CategoryScanOutput::from_items(ctx.docker_items.to_vec())
-        }
-        CleanupCategory::DevToolCaches => CategoryScanOutput::from_items(
-            tokio::task::spawn_blocking(move || dev_caches::scan_dev_tool_caches(&cfg))
-                .await
-                .unwrap_or_default(),
-        ),
-        CleanupCategory::XcodeAppleDev => CategoryScanOutput::from_items(
-            tokio::task::spawn_blocking(move || xcode_apple::scan_xcode_apple_dev(&cfg))
-                .await
-                .unwrap_or_default(),
-        ),
-        CleanupCategory::AiModelsAndCaches => {
-            let guard_snap = ctx.active_guard.clone();
-            CategoryScanOutput::from_items(
-                tokio::task::spawn_blocking(move || {
-                    ai_caches::scan_ai_models_and_caches_with_guard(&cfg, &guard_snap)
-                })
-                .await
-                .unwrap_or_default(),
-            )
-        }
-        CleanupCategory::OrphanedAppLeftovers => {
-            let guard_snap = ctx.active_guard.clone();
-            CategoryScanOutput::from_items(
-                tokio::task::spawn_blocking(move || {
-                    orphaned_leftovers::scan_orphaned_leftovers(&cfg, &guard_snap)
-                })
-                .await
-                .unwrap_or_default(),
-            )
-        }
-        CleanupCategory::LargeOldFiles => {
-            let dirs = ctx.scan_dirs.to_vec();
-            CategoryScanOutput::from_items(
-                tokio::task::spawn_blocking(move || {
-                    large_old_files::scan_large_old_files(&dirs, &cfg)
-                })
-                .await
-                .unwrap_or_default(),
-            )
-        }
-        CleanupCategory::SystemAndAppCaches => {
-            let guard_snap = ctx.active_guard.clone();
-            tokio::task::spawn_blocking(move || scan_all_system_junk(&cfg, &guard_snap))
-                .await
-                .unwrap_or_default()
-        }
-    }
-}
-
-/// 聚合系统与应用缓存、日志、邮件附件、废纸篓、快照、损坏偏好、启动项、iOS 备份与媒体缓存全量扫描。
-fn scan_all_system_junk(
-    cfg: &CleanupConfig,
-    active_guard: &ActiveUsageSnapshot,
-) -> CategoryScanOutput {
-    let sys_out = system_app_caches::scan_system_and_app_caches_with_diagnostics(cfg, active_guard);
-    let mut items = sys_out.items;
-    let mut warnings = sys_out.warnings;
-    items.extend(broken_prefs::scan_broken_preferences(cfg));
-    items.extend(broken_launch_items::scan_broken_launch_items(cfg));
-
-    let ios_out = ios_backups::scan_ios_backups_and_firmware(cfg);
-    items.extend(ios_out.items);
-    warnings.extend(ios_out.warnings);
-
-    let media_out = media_versions::scan_media_and_versions(cfg);
-    items.extend(media_out.items);
-    warnings.extend(media_out.warnings);
-
-    if cfg.enable_binary_slimming {
-        let slim_out = binary_slimming::scan_binary_slimming(cfg, active_guard);
-        items.extend(slim_out.items);
-        warnings.extend(slim_out.warnings);
-    }
-
-    items.sort_by(|a, b| {
-        b.size_bytes
-            .cmp(&a.size_bytes)
-            .then_with(|| a.title.cmp(&b.title))
-    });
-    CategoryScanOutput {
-        items,
-        status_note: sys_out.status_note,
-        warnings,
+/// 构造深度清理扫描被协作取消时返回的统一领域错误。
+fn cleanup_cancelled_error() -> DomainError {
+    DomainError::ProviderFailure {
+        provider: "cleanup".to_string(),
+        message: "Deep cleanup scan cancelled".to_string(),
     }
 }
 

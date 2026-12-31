@@ -423,3 +423,51 @@ pub(crate) fn now_epoch_secs() -> i64 {
         .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
+
+const OUTDATED_CACHE_TTL_SECS: i64 = 600; // 轻量更新检查缓存有效秒数（10 分钟）
+
+/// 读取仍在有效期内的更新检查缓存标识列表。
+pub(crate) fn load_fresh_outdated_cache(engine: &OhMyMacEngine) -> Option<Vec<String>> {
+    let snapshot = engine
+        .persistent_store
+        .load_scan_snapshot(crate::smart_care::SNAPSHOT_KEY_OUTDATED_CACHE)
+        .ok()??;
+    let age = now_epoch_secs().saturating_sub(snapshot.updated_at_epoch_secs);
+    if !(0..=OUTDATED_CACHE_TTL_SECS).contains(&age) {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&snapshot.payload_json).ok()?;
+    let arr = parsed.get("ids")?.as_array()?;
+    Some(
+        arr.iter()
+            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+            .collect(),
+    )
+}
+
+/// 将完整无异常探测到的待更新标识列表写入轻量快照缓存。
+pub(crate) fn save_outdated_cache(engine: &OhMyMacEngine, ids: &[String]) {
+    let payload = serde_json::json!({ "ids": ids });
+    if let Ok(serialized) = serde_json::to_string(&payload) {
+        let _ = engine
+            .persistent_store
+            .save_scan_snapshot(crate::smart_care::SNAPSHOT_KEY_OUTDATED_CACHE, &serialized);
+    }
+}
+
+/// 判断单条杂乱清理项是否命中任意 Clutter 作用域忽略规则。
+pub(crate) fn item_matches_clutter_rules(
+    item: &omm_domain::CleanupItem,
+    rules: &[omm_domain::IgnoreRule],
+) -> bool {
+    let canonical = std::fs::canonicalize(&item.target_path)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| item.target_path.clone());
+    rules.iter().any(|rule| {
+        rule.matches(omm_domain::IgnoreScope::Clutter, &item.id)
+            || (!item.resource_id.is_empty()
+                && rule.matches(omm_domain::IgnoreScope::Clutter, &item.resource_id))
+            || rule.matches(omm_domain::IgnoreScope::Clutter, &item.target_path)
+            || rule.matches(omm_domain::IgnoreScope::Clutter, &canonical)
+    })
+}
