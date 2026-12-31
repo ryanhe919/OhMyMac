@@ -5,6 +5,31 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use omm_domain::{CleanupCategory, CleanupConfig, DomainError};
+use omm_scanner::is_macos_package_bundle;
+
+const SKIPPED_SCAN_BUILD_DIRS: &[&str] = &[
+    // 重复文件、大旧文件与安装包扫描应跳过的版本控制、虚拟环境及构建产物目录名集合
+    ".git",
+    ".Trash",
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    ".build",
+    "DerivedData",
+    "Pods",
+    ".gradle",
+    ".next",
+    ".nuxt",
+    ".dart_tool",
+    ".terraform",
+    "__pycache__",
+];
+
+/// 判断目录是否属于应跳过的版本控制、构建产物目录或 macOS 复合包。
+pub(crate) fn is_skipped_scan_dir(name: &str, path: &Path) -> bool {
+    SKIPPED_SCAN_BUILD_DIRS.contains(&name) || is_macos_package_bundle(path)
+}
 
 const COMMON_PROJECT_DIRS: &[&str] = &[
     // 自动探测的常见项目根目录列表

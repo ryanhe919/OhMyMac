@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::UNIX_EPOCH;
@@ -12,10 +13,10 @@ use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
     DuplicateRetentionPolicy,
 };
-use omm_scanner::{
-    days_since, file_disk_bytes, is_macos_package_bundle, mtime_epoch_secs, now_epoch_secs,
-};
+use omm_scanner::{days_since, file_disk_bytes, is_dataless_file, now_epoch_secs};
 use rayon::prelude::*;
+
+use crate::config::is_skipped_scan_dir;
 
 const QUICK_SAMPLE_BYTES: usize = 8192; // 快速摘要单段采样字节长度
 const FULL_HASH_BUF_BYTES: usize = 65536; // 全量流式校验读取缓冲区大小
@@ -43,11 +44,12 @@ impl FileEntry {
     }
 }
 
-/// 封装候选文件采集过程中的目录栈、去重状态与取消信号。
+/// 封装候选文件采集过程中的目录栈、路径与 inode 去重状态及取消信号。
 struct CandidateCollectState<'a> {
     config: &'a CleanupConfig,
     cancel: Option<&'a AtomicBool>,
     visited_files: HashSet<PathBuf>,
+    visited_inodes: HashSet<(u64, u64)>,
     stack: Vec<PathBuf>,
     entries: Vec<FileEntry>,
 }
@@ -368,6 +370,7 @@ fn collect_candidate_files(
         config,
         cancel,
         visited_files: HashSet::new(),
+        visited_inodes: HashSet::new(),
         stack: directories.to_vec(),
         entries: Vec::new(),
     };
@@ -417,7 +420,7 @@ fn collect_dir_candidates(dir: &Path, state: &mut CandidateCollectState<'_>) {
         };
 
         if meta.is_dir() {
-            if !is_skipped_duplicate_dir(&name, &path) {
+            if !is_skipped_scan_dir(&name, &path) {
                 state.stack.push(path);
             }
         } else if meta.is_file() {
@@ -426,58 +429,45 @@ fn collect_dir_candidates(dir: &Path, state: &mut CandidateCollectState<'_>) {
     }
 }
 
-/// 判断目录是否属于重复文件扫描应跳过的特殊目录或应用包。
-fn is_skipped_duplicate_dir(name: &str, path: &Path) -> bool {
-    matches!(name, ".git" | ".Trash" | "node_modules" | ".venv" | "venv")
-        || is_macos_package_bundle(path)
-}
-
-/// 校验单个常规文件并去重加入候选文件集合。
+/// 校验单个常规文件，跳过仅云端占位与硬链接同 inode 副本后加入候选文件集合。
 fn record_candidate_file(
     path: PathBuf,
     name: &str,
     meta: &fs::Metadata,
     state: &mut CandidateCollectState<'_>,
 ) {
-    if name == ".DS_Store" || name.starts_with("._") {
+    if name == ".DS_Store" || name.starts_with("._") || is_dataless_file(meta) {
         return;
     }
     let logical_size = meta.len();
-    if logical_size < state.config.duplicate_min_bytes {
+    let disk_size = file_disk_bytes(meta);
+    if logical_size < state.config.duplicate_min_bytes || disk_size == 0 {
         return;
     }
     let canon_file = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     if state.config.is_ignored(&canon_file.to_string_lossy())
         || !state.visited_files.insert(canon_file.clone())
+        || !state.visited_inodes.insert((meta.dev(), meta.ino()))
     {
         return;
     }
-    let mtime_secs = mtime_epoch_secs(&canon_file);
-    let mtime_nanos = extract_modified_epoch_nanos(meta);
-    let ctime_nanos = extract_created_epoch_nanos(meta);
+    let mtime_nanos = system_time_to_epoch_nanos(meta.modified());
+    let mtime_secs = mtime_nanos.map(|ns| (ns / 1_000_000_000) as i64);
+    let ctime_nanos = system_time_to_epoch_nanos(meta.created());
     state.entries.push(FileEntry {
         mtime_secs,
         mtime_nanos,
         ctime_nanos,
-        disk_size: file_disk_bytes(meta),
+        disk_size,
         logical_size,
         path: canon_file,
     });
 }
 
-/// 从文件元数据中提取亚秒级创建时间（macOS 对应 birthtime）。
-fn extract_created_epoch_nanos(meta: &fs::Metadata) -> Option<i128> {
-    meta.created()
-        .ok()
-        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as i128)
-}
-
-/// 从文件元数据中提取亚秒级修改时间。
-fn extract_modified_epoch_nanos(meta: &fs::Metadata) -> Option<i128> {
-    meta.modified()
-        .ok()
-        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+/// 将标准库系统时间结果安全转换为 Unix 亚秒级纳秒时间戳。
+fn system_time_to_epoch_nanos(ts: std::io::Result<std::time::SystemTime>) -> Option<i128> {
+    ts.ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos() as i128)
 }
 

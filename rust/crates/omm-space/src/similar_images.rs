@@ -221,7 +221,7 @@ fn inspect_discovered_entry(
         }
         return;
     }
-    if !meta.is_file() {
+    if !meta.is_file() || omm_scanner::is_dataless_file(&meta) {
         return;
     }
     let Some(format) = canonical_image_format(child) else {

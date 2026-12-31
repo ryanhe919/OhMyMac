@@ -11,7 +11,7 @@ mod software_signature;
 
 pub use apfs::{
     DiskUsageResult, calculate_disk_usage, calculate_path_size_bytes, days_since, file_disk_bytes,
-    file_mtime_epoch, mtime_epoch_secs, now_epoch_secs,
+    file_mtime_epoch, is_dataless_file, mtime_epoch_secs, now_epoch_secs,
 };
 pub use bundle_discovery::{
     DiscoveredApp, discover_app_bundles, is_macos_package_bundle, list_child_directories,

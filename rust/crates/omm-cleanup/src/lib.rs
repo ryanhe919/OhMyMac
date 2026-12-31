@@ -404,7 +404,8 @@ async fn collect_active_guard(
 ) -> ActiveUsageSnapshot {
     let need_active_guard = cfg.is_category_enabled(CleanupCategory::StaleProjectArtifacts)
         || cfg.is_category_enabled(CleanupCategory::OrphanedAppLeftovers)
-        || cfg.is_category_enabled(CleanupCategory::SystemAndAppCaches);
+        || cfg.is_category_enabled(CleanupCategory::SystemAndAppCaches)
+        || cfg.is_category_enabled(CleanupCategory::AiModelsAndCaches);
     if need_active_guard {
         tokio::task::spawn_blocking(move || ActiveUsageSnapshot::collect(bind_mounts))
             .await
@@ -485,11 +486,16 @@ async fn run_category_scanner(
                 .await
                 .unwrap_or_default(),
         ),
-        CleanupCategory::AiModelsAndCaches => CategoryScanOutput::from_items(
-            tokio::task::spawn_blocking(move || ai_caches::scan_ai_models_and_caches(&cfg))
+        CleanupCategory::AiModelsAndCaches => {
+            let guard_snap = ctx.active_guard.clone();
+            CategoryScanOutput::from_items(
+                tokio::task::spawn_blocking(move || {
+                    ai_caches::scan_ai_models_and_caches_with_guard(&cfg, &guard_snap)
+                })
                 .await
                 .unwrap_or_default(),
-        ),
+            )
+        }
         CleanupCategory::OrphanedAppLeftovers => {
             let guard_snap = ctx.active_guard.clone();
             CategoryScanOutput::from_items(

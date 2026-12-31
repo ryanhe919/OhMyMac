@@ -22,7 +22,8 @@ use crate::shredder_fd::open_symlink_itself_at;
 use crate::shredder_fd::{
     clear_user_immutable_on_fd, ensure_owner_writable_fd, fstat_fd, fstatat_nofollow,
     name_to_cstring, open_entry_readonly_nofollow, open_file_write_nofollow, pin_verified_dir,
-    stat_dev_ino, stat_immutable_flags, stat_is_lnk, stat_is_reg, stat_nlink, stat_size, unlink_at,
+    stat_dev_ino, stat_immutable_flags, stat_is_dataless, stat_is_lnk, stat_is_reg, stat_nlink,
+    stat_size, unlink_at,
 };
 use crate::shredder_guard::validate_target_for_shred;
 
@@ -389,6 +390,13 @@ fn verify_regular_file_stat(
         return Err(DomainError::ProtectedPath {
             path: display_path.to_path_buf(),
             reason: "hardlinked file (nlink > 1) refused before overwrite".to_string(),
+        });
+    }
+    if stat_is_dataless(stat) {
+        return Err(DomainError::ProtectedPath {
+            path: display_path.to_path_buf(),
+            reason: "cloud-only dataless placeholder (SF_DATALESS) refused before overwrite"
+                .to_string(),
         });
     }
     let (_, is_sf) = stat_immutable_flags(stat);

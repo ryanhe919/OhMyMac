@@ -1,13 +1,13 @@
 //! 实现智能养护清理报告互斥分区统计、路径安全过滤、剪枝重建与五维状态卡片构造逻辑。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub(crate) use omm_domain::is_safe_one_click_item;
 use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
     CleanupScanReport, MaintenanceOverview, SmartCareCard, SmartCareDimension,
     SmartCareDimensionStatus, SmartCarePreferences, clean_dimension_categories,
-    declutter_dimension_categories, is_declutter_category,
+    declutter_dimension_categories, is_declutter_category, normalize_reconcile_path,
 };
 
 use crate::maintenance::build_live_speed_up_card;
@@ -85,7 +85,7 @@ pub(crate) fn build_smart_care_cleanup_config(
     base
 }
 
-/// 将单次深度清理报告互斥划分为清理与杂乱整理两个维度的指标，杜绝重复统计。
+/// 将单次深度清理报告按规范路径及祖先覆盖关系去重后互斥划分为清理与杂乱整理两个维度。
 pub(crate) fn partition_cleanup_report(
     report: Option<&CleanupScanReport>,
 ) -> (PartitionMetrics, PartitionMetrics) {
@@ -96,16 +96,69 @@ pub(crate) fn partition_cleanup_report(
         return (clean, declutter);
     };
 
+    let mut fs_candidates: Vec<(String, bool, &CleanupItem)> = Vec::new();
+    let mut non_fs_seen: HashSet<&str> = HashSet::new();
+
     for item in &report.items {
+        if !is_actionable_partition_item(item) {
+            continue;
+        }
+        if item.target_path.starts_with('/') {
+            let norm = normalize_reconcile_path(&item.target_path);
+            if !norm.is_empty() {
+                fs_candidates.push((norm, is_safe_one_click_item(item), item));
+                continue;
+            }
+        }
+        if non_fs_seen.insert(item.id.as_str()) {
+            let bucket = if is_declutter_category(item.category) {
+                &mut declutter
+            } else {
+                &mut clean
+            };
+            accumulate_partition_item(bucket, item);
+        }
+    }
+
+    fs_candidates.sort_by(|a, b| {
+        a.0.split('/')
+            .cmp(b.0.split('/'))
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.size_bytes.cmp(&a.2.size_bytes))
+    });
+
+    let mut active_parent: Option<String> = None;
+    for (norm, _, item) in fs_candidates {
+        if let Some(ref parent) = active_parent
+            && is_same_or_descendant_path(&norm, parent)
+        {
+            continue;
+        }
         let bucket = if is_declutter_category(item.category) {
             &mut declutter
         } else {
             &mut clean
         };
         accumulate_partition_item(bucket, item);
+        active_parent = Some(norm);
     }
 
     (clean, declutter)
+}
+
+/// 判断清理项是否满足非受保护且非主副本的可操作统计条件。
+fn is_actionable_partition_item(item: &CleanupItem) -> bool {
+    item.risk != CleanupRiskLevel::Protected
+        && item.action != CleanupActionKind::AdvisoryOnly
+        && !item.is_group_primary
+}
+
+/// 判断规范路径是否与已计入的父路径完全一致或为其子孙路径。
+fn is_same_or_descendant_path(candidate: &str, ancestor: &str) -> bool {
+    candidate == ancestor
+        || (ancestor != "/"
+            && candidate.starts_with(ancestor)
+            && candidate.as_bytes().get(ancestor.len()) == Some(&b'/'))
 }
 
 /// 检查深度清理报告告警中是否包含受限目录或权限不足提示。
@@ -473,3 +526,7 @@ fn append_warning_reason(target: &mut Option<String>, message: String) {
         *target = Some(message);
     }
 }
+
+#[cfg(test)]
+#[path = "smart_care_cards_tests.rs"]
+mod tests;

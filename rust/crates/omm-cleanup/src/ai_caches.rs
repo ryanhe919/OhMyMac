@@ -16,9 +16,10 @@ use omm_scanner::{
 use rayon::prelude::*;
 use tokio::time::timeout;
 
+use crate::active_guard::ActiveUsageSnapshot;
 use crate::ai_agent_caches::{
     filter_safe_ai_items, has_symlink_between, is_protected_ai_user_data_path_in,
-    scan_extended_ai_clutter_in,
+    scan_extended_ai_clutter_with_guard,
 };
 use crate::docker::parse_human_size;
 
@@ -79,10 +80,18 @@ const EXTRA_AI_CACHE_RULES: &[ExtraAiCacheRule] = &[
 
 /// 扫描当前用户主目录下的本地模型与相关缓存。
 pub fn scan_ai_models_and_caches(config: &CleanupConfig) -> Vec<CleanupItem> {
+    scan_ai_models_and_caches_with_guard(config, &ActiveUsageSnapshot::default())
+}
+
+/// 结合活跃进程快照扫描当前用户主目录下的本地模型与相关缓存。
+pub fn scan_ai_models_and_caches_with_guard(
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+) -> Vec<CleanupItem> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
     };
-    scan_ai_models_and_caches_in(&home, config, MIN_AI_BYTES)
+    scan_ai_models_and_caches_in_with_guard(&home, config, active_guard, MIN_AI_BYTES)
 }
 
 /// 在指定主目录与体积阈值下扫描本地模型与相关缓存。
@@ -91,13 +100,34 @@ pub fn scan_ai_models_and_caches_in(
     config: &CleanupConfig,
     min_bytes: u64,
 ) -> Vec<CleanupItem> {
+    scan_ai_models_and_caches_in_with_guard(
+        home,
+        config,
+        &ActiveUsageSnapshot::default(),
+        min_bytes,
+    )
+}
+
+/// 在指定主目录、体积阈值与活跃应用保护快照下扫描本地模型与相关缓存。
+pub fn scan_ai_models_and_caches_in_with_guard(
+    home: &Path,
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+    min_bytes: u64,
+) -> Vec<CleanupItem> {
     let now = now_epoch_secs();
     let mut items = Vec::new();
 
     items.extend(scan_huggingface_cache(home, config, min_bytes, now));
     items.extend(scan_ollama_models(config));
     items.extend(scan_extra_ai_caches(home, config, min_bytes, now));
-    items.extend(scan_extended_ai_clutter_in(home, config, min_bytes, now));
+    items.extend(scan_extended_ai_clutter_with_guard(
+        home,
+        config,
+        active_guard,
+        min_bytes,
+        now,
+    ));
 
     let mut safe_items = filter_safe_ai_items(items, Some(home));
     safe_items.sort_by(|a, b| {

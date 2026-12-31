@@ -256,7 +256,7 @@ fn inspect_incremental_file(
     path: &Path,
     meta: &fs::Metadata,
 ) -> Result<(), DomainError> {
-    if is_incomplete_download_path(path) {
+    if is_incomplete_download_path(path) || omm_scanner::is_dataless_file(meta) {
         return Ok(());
     }
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -303,7 +303,7 @@ fn inspect_incremental_file(
             ctx.restricted_dir_count = ctx.restricted_dir_count.saturating_add(1);
             return Ok(());
         }
-        FileReadOutcome::Unreadable => return Ok(()),
+        FileReadOutcome::SkippedDataless | FileReadOutcome::Unreadable => return Ok(()),
     };
 
     ctx.scanned_file_count = ctx.scanned_file_count.saturating_add(1);

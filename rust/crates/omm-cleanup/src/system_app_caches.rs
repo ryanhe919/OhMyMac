@@ -125,13 +125,6 @@ const SAFE_APP_CACHE_RULES: &[SafeAppCacheRule] = &[
         reason: "VS Code 界面临时缓存目录，重启自动重建",
     },
     SafeAppCacheRule {
-        id: "cursor_cached_data",
-        app: "Cursor",
-        title: "Cursor 字节码缓存",
-        rel_path: "Library/Application Support/Cursor/CachedData",
-        reason: "Cursor 旧版本 V8 字节码缓存，不影响扩展与配置",
-    },
-    SafeAppCacheRule {
         id: "slack_cache",
         app: "Slack",
         title: "Slack 媒体与网页缓存",

@@ -16,6 +16,8 @@ const MAX_GETPATH_BUF_LEN: usize = 4096; // 查询文件描述符内核规范路
 pub(crate) const UF_IMMUTABLE_FLAG: u32 = 0x0000_0002; // macOS 用户不可变锁定标志位 (uchg)
 #[cfg(target_os = "macos")]
 pub(crate) const SF_IMMUTABLE_FLAG: u32 = 0x0002_0000; // macOS 系统不可变锁定标志位 (schg)
+#[cfg(target_os = "macos")]
+pub(crate) const SF_DATALESS_FLAG: u32 = 0x4000_0000; // macOS iCloud 仅云端无本地块文件标志位
 
 /// 持有受托管的 Unix 文件描述符并在离开作用域时自动关闭。
 pub(crate) struct OwnedFd(libc::c_int);
@@ -215,6 +217,19 @@ pub(crate) fn stat_immutable_flags(stat: &libc::stat) -> (bool, bool) {
     {
         let _ = stat;
         (false, false)
+    }
+}
+
+/// 判断 `libc::stat` 是否带有 macOS 仅云端无本地块占位标志位 (`SF_DATALESS`)。
+pub(crate) fn stat_is_dataless(stat: &libc::stat) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        (stat.st_flags & SF_DATALESS_FLAG) != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = stat;
+        false
     }
 }
 

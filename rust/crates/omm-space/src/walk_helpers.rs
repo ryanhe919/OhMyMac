@@ -9,23 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
 
 use omm_domain::{DomainError, ScanProgressEvent, SpaceLensSessionSummary, SpaceNodeKind};
-use omm_scanner::now_epoch_secs;
+use omm_scanner::{file_disk_bytes, now_epoch_secs};
 
 use crate::tree_index::RawSubtree;
 use crate::volume_stats::{ScannedVolumeHints, compute_volume_breakdown};
 
-#[cfg(target_os = "macos")]
-use std::os::macos::fs::MetadataExt as MacosMetadataExt;
-
 const PROGRESS_THROTTLE_MS: u64 = 75; // 实时进度回调的最小节流间隔毫秒数
 pub(crate) const PROGRESS_TOTAL_STEPS: u32 = 100; // 空间透镜扫描进度上报总步长刻度
-const APFS_BLOCK_SIZE_BYTES: u64 = 512; // POSIX 与 APFS 磁盘块大小字节基准
-#[cfg(target_os = "macos")]
-const SF_DATALESS: u32 = 0x4000_0000; // macOS iCloud 仅云端无本地块文件标志位
-#[cfg(target_os = "macos")]
-const UF_COMPRESSED: u32 = 0x0000_0020; // macOS APFS 内联压缩文件标志位
-#[cfg(target_os = "macos")]
-const INLINE_COMPRESSED_MAX_BYTES: u64 = 4_096; // 内联压缩小文件保留逻辑长度的最大上限
 
 const MACOS_VIRTUAL_ROOT_EXCLUSIONS: &[&str] = &[
     // 扫描启动卷时必须排除的 macOS Firmlink 数据卷与伪文件系统挂载根路径
@@ -213,27 +203,9 @@ pub(crate) fn build_regular_file_leaf<F: Fn(ScanProgressEvent) + Send + Sync>(
     }
 }
 
-/// 计算常规文件的真实物理分配字节数，正确将 macOS iCloud 仅云端与稀疏文件计为零额外块占用。
+/// 计算常规文件的真实物理分配字节数，统一复用 `omm_scanner::file_disk_bytes` 排除仅云端与稀疏空洞。
 fn allocated_file_bytes(meta: &fs::Metadata) -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        let flags = meta.st_flags();
-        if (flags & SF_DATALESS) != 0 {
-            return 0;
-        }
-        let allocated = meta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES);
-        if allocated > 0 {
-            return allocated;
-        }
-        if (flags & UF_COMPRESSED) != 0 && meta.len() <= INLINE_COMPRESSED_MAX_BYTES {
-            return meta.len();
-        }
-        0
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        meta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES)
-    }
+    file_disk_bytes(meta)
 }
 
 /// 汇总所有直接子节点的物理占用、逻辑大小、条目计数与受限标志。

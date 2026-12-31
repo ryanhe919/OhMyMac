@@ -9,10 +9,12 @@ use omm_domain::{
     CleanupActionKind, CleanupCategory, CleanupConfig, CleanupItem, CleanupRiskLevel,
 };
 use omm_scanner::{
-    days_since, discover_app_bundles, file_disk_bytes, is_macos_package_bundle, mtime_epoch_secs,
+    days_since, discover_app_bundles, file_disk_bytes, is_dataless_file, mtime_epoch_secs,
     now_epoch_secs, read_app_bundle_plist_info,
 };
 use regex::Regex;
+
+use crate::config::is_skipped_scan_dir;
 
 const MAX_INSTALLER_SCAN_DEPTH: usize = 4; // 安装包目录遍历的最大嵌套深度
 const MAX_ARCH_STRIP_PASSES: usize = 4; // 剥离架构与平台修饰词的最大迭代次数
@@ -41,6 +43,8 @@ struct InstallerEntry {
     version: Option<ParsedVersion>,
     extension: String,
     looks_like_copy: bool,
+    is_archive: bool,
+    in_documents: bool,
 }
 
 /// 记录本机已安装应用程序的名称与已解析版本号。
@@ -110,7 +114,7 @@ pub fn scan_old_installers(directories: &[PathBuf], config: &CleanupConfig) -> V
     items
 }
 
-/// 对同一应用的多个安装包按新旧排序并生成同组清理项。
+/// 对同一应用的多个安装包按版本、文稿目录优先与副本标识排序并生成同组清理项。
 fn build_multi_version_group_items(
     app_key: &str,
     mut group: Vec<InstallerEntry>,
@@ -120,8 +124,9 @@ fn build_multi_version_group_items(
     group.sort_by(|a, b| {
         b.version
             .cmp(&a.version)
-            .then_with(|| b.mtime_secs.cmp(&a.mtime_secs))
+            .then_with(|| b.in_documents.cmp(&a.in_documents))
             .then_with(|| a.looks_like_copy.cmp(&b.looks_like_copy))
+            .then_with(|| b.mtime_secs.cmp(&a.mtime_secs))
             .then_with(|| a.file_name.cmp(&b.file_name))
     });
 
@@ -190,6 +195,15 @@ fn build_group_installer_item(
         )
     };
 
+    let allow_auto_safe = !entry.is_archive && !entry.in_documents;
+    let (risk, recommended_selected) = if is_primary {
+        (CleanupRiskLevel::Safe, false)
+    } else if allow_auto_safe {
+        (CleanupRiskLevel::Safe, true)
+    } else {
+        (CleanupRiskLevel::ReviewRequired, false)
+    };
+
     CleanupItem {
         id: format!("installer:{path_str}"),
         category: CleanupCategory::OldInstallers,
@@ -204,9 +218,9 @@ fn build_group_installer_item(
         size_bytes: entry.disk_size,
         last_modified_epoch_secs: entry.mtime_secs,
         inactive_days: inactive,
-        risk: CleanupRiskLevel::Safe,
+        risk,
         action: CleanupActionKind::MoveToTrash,
-        recommended_selected: !is_primary,
+        recommended_selected,
         reason,
         rebuild_hint: Some(
             "移入废纸篓可随时恢复，需要时也可从官网或 Homebrew 重新获取".to_string(),
@@ -333,10 +347,11 @@ fn collect_dir_installers(dir: &Path, depth: usize, state: &mut InstallerCollect
         };
 
         if meta.is_dir() {
-            if name != ".git" && name != ".Trash" && !is_macos_package_bundle(&path) {
+            if !is_skipped_scan_dir(name, &path) {
                 state.stack.push((path, depth + 1));
             }
         } else if meta.is_file()
+            && !is_dataless_file(&meta)
             && let Some(parsed) = parse_installer_file(&path, name, &meta)
         {
             let canon_file = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -345,6 +360,15 @@ fn collect_dir_installers(dir: &Path, depth: usize, state: &mut InstallerCollect
             }
         }
     }
+}
+
+/// 判断路径中是否包含指定名称集合中的任意目录分段（忽略 ASCII 大小写）。
+fn path_has_dir_component(path: &Path, names: &[&str]) -> bool {
+    path.components().any(|comp| {
+        comp.as_os_str()
+            .to_str()
+            .is_some_and(|seg| names.iter().any(|target| seg.eq_ignore_ascii_case(target)))
+    })
 }
 
 /// 根据文件后缀和命名规则解析单个安装包文件条目。
@@ -372,6 +396,10 @@ fn parse_installer_file(
         (stem, ext, is_arch)
     };
 
+    if is_archive && path_has_dir_component(path, &["Documents", "Desktop"]) {
+        return None;
+    }
+
     let (app_key, display_app, version, looks_like_copy) = parse_app_and_version(stem)?;
     if is_archive && version.is_none() {
         return None;
@@ -387,6 +415,8 @@ fn parse_installer_file(
         version,
         extension: ext,
         looks_like_copy,
+        is_archive,
+        in_documents: path_has_dir_component(path, &["Documents"]),
     })
 }
 

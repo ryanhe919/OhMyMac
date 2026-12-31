@@ -12,6 +12,12 @@ const APFS_BLOCK_BYTES: u64 = 512; // 磁盘块统计单位字节数
 const MAX_DELETE_DEPTH: usize = 128; // 清倒废纸篓目录树允许的最大嵌套深度
 #[cfg(target_os = "macos")]
 const MAX_GETPATH_BUF_LEN: usize = 4096; // 查询文件描述符规范路径的缓冲区字节长度
+#[cfg(target_os = "macos")]
+const SF_DATALESS_FLAG: u32 = 0x4000_0000; // macOS iCloud 仅云端占位文件标志位
+#[cfg(target_os = "macos")]
+const UF_COMPRESSED_FLAG: u32 = 0x0000_0020; // macOS APFS 内联压缩文件标志位
+#[cfg(target_os = "macos")]
+const INLINE_COMPRESSED_MAX_BYTES: u64 = 4_096; // 内联压缩小文件保留逻辑长度上限
 
 /// 持有受托管的 Unix 文件描述符并在离开作用域时自动关闭。
 struct OwnedFd(libc::c_int);
@@ -414,14 +420,26 @@ fn read_errno() -> i32 {
     0
 }
 
-/// 根据 POSIX stat 结构计算单个常规文件占用的物理磁盘字节数。
+/// 根据 POSIX stat 结构计算单个常规文件占用的真实物理磁盘字节数（排除仅云端与稀疏空洞）。
 fn stat_disk_bytes(stat: &libc::stat) -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        if (stat.st_flags & SF_DATALESS_FLAG) != 0 {
+            return 0;
+        }
+    }
     let allocated = u64::try_from(stat.st_blocks)
         .unwrap_or(0)
         .saturating_mul(APFS_BLOCK_BYTES);
     if allocated > 0 {
-        allocated
-    } else {
-        u64::try_from(stat.st_size).unwrap_or(0)
+        return allocated;
     }
+    #[cfg(target_os = "macos")]
+    {
+        let logical = u64::try_from(stat.st_size).unwrap_or(0);
+        if (stat.st_flags & UF_COMPRESSED_FLAG) != 0 && logical <= INLINE_COMPRESSED_MAX_BYTES {
+            return logical;
+        }
+    }
+    0
 }

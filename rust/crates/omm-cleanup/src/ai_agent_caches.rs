@@ -10,6 +10,18 @@ use omm_domain::{
 pub use omm_domain::{is_protected_ai_user_data_path, is_protected_ai_user_data_path_in};
 use omm_scanner::{calculate_path_size_bytes, days_since, mtime_epoch_secs};
 
+use crate::active_guard::ActiveUsageSnapshot;
+
+/// 封装扩展 AI 规则扫描时的配置、安全守卫与活跃进程快照上下文。
+struct AiRuleEvalContext<'a> {
+    home: &'a Path,
+    config: &'a CleanupConfig,
+    guard: &'a dyn SafetyGuard,
+    active_guard: &'a ActiveUsageSnapshot,
+    min_bytes: u64,
+    now: i64,
+}
+
 /// 描述单个扩展 AI 模型目录或 AI 编程工具严格可重建缓存目录的扫描规则。
 struct AiExtendedRule {
     id: &'static str,
@@ -291,37 +303,75 @@ pub fn scan_extended_ai_clutter_in(
     min_bytes: u64,
     now: i64,
 ) -> Vec<CleanupItem> {
+    scan_extended_ai_clutter_with_guard(
+        home,
+        config,
+        &ActiveUsageSnapshot::default(),
+        min_bytes,
+        now,
+    )
+}
+
+/// 在指定主目录下结合运行中应用快照扫描扩展 AI 模型与编程工具缓存，自动保护活跃应用缓存目录。
+pub fn scan_extended_ai_clutter_with_guard(
+    home: &Path,
+    config: &CleanupConfig,
+    active_guard: &ActiveUsageSnapshot,
+    min_bytes: u64,
+    now: i64,
+) -> Vec<CleanupItem> {
     let guard = MacOsSafetyGuard;
+    let ctx = AiRuleEvalContext {
+        home,
+        config,
+        guard: &guard,
+        active_guard,
+        min_bytes,
+        now,
+    };
     let mut items = Vec::new();
     for rule in AI_MODEL_EXTENSION_RULES
         .iter()
         .chain(AI_CODING_AGENT_CACHE_RULES.iter())
     {
-        if let Some(item) = evaluate_ai_extended_rule(home, rule, config, &guard, min_bytes, now) {
+        if let Some(item) = evaluate_ai_extended_rule(&ctx, rule) {
             items.push(item);
         }
     }
     items
 }
 
-/// 按单条扩展 AI 规则安全检查目录边界、中间符号链接与硬保护清单并构造清理候选项。
+/// 根据扩展 AI 缓存规则标识提取对应的桌面应用进程匹配名称。
+fn running_app_hint_for_rule(rule_id: &str) -> Option<&'static str> {
+    if rule_id.starts_with("cursor_") {
+        Some("Cursor")
+    } else if rule_id.starts_with("windsurf_") {
+        Some("Windsurf")
+    } else if rule_id.starts_with("claude_desktop_") {
+        Some("Claude")
+    } else if rule_id.starts_with("antigravity_") {
+        Some("Antigravity")
+    } else if rule_id.starts_with("codex_") {
+        Some("Codex")
+    } else {
+        None
+    }
+}
+
+/// 按单条扩展 AI 规则安全检查目录边界、中间符号链接、运行中应用与硬保护清单并构造清理候选项。
 fn evaluate_ai_extended_rule(
-    home: &Path,
+    ctx: &AiRuleEvalContext<'_>,
     rule: &AiExtendedRule,
-    config: &CleanupConfig,
-    guard: &dyn SafetyGuard,
-    min_bytes: u64,
-    now: i64,
 ) -> Option<CleanupItem> {
-    if has_symlink_between(home, rule.rel_path) {
+    if has_symlink_between(ctx.home, rule.rel_path) {
         return None;
     }
-    let path = home.join(rule.rel_path);
+    let path = ctx.home.join(rule.rel_path);
     let item_id = format!("ai:ext:{}", rule.id);
     let path_str = path.to_string_lossy().to_string();
-    if config.is_ignored(&path_str)
-        || config.is_ignored(&item_id)
-        || is_protected_ai_user_data_path_in(&path, Some(home))
+    if ctx.config.is_ignored(&path_str)
+        || ctx.config.is_ignored(&item_id)
+        || is_protected_ai_user_data_path_in(&path, Some(ctx.home))
     {
         return None;
     }
@@ -333,19 +383,44 @@ fn evaluate_ai_extended_rule(
 
     let canonical = fs::canonicalize(&path).ok()?;
     let canon_str = canonical.to_string_lossy().to_string();
-    if config.is_ignored(&canon_str)
-        || is_protected_ai_user_data_path_in(&canonical, Some(home))
-        || guard.validate_removable(&canonical).is_err()
+    if ctx.config.is_ignored(&canon_str)
+        || is_protected_ai_user_data_path_in(&canonical, Some(ctx.home))
+        || ctx.guard.validate_removable(&canonical).is_err()
     {
         return None;
     }
 
     let size_bytes = calculate_path_size_bytes(&canonical);
-    if size_bytes < min_bytes {
+    if size_bytes < ctx.min_bytes {
         return None;
     }
 
     let mtime = mtime_epoch_secs(&canonical);
+    let active_hit = running_app_hint_for_rule(rule.id).and_then(|app| {
+        ctx.active_guard
+            .match_running_app_for_entry(app, &canonical)
+    });
+    let (risk, action, selected, protection_reason, reason) = if let Some(hit) = active_hit {
+        (
+            CleanupRiskLevel::Protected,
+            CleanupActionKind::AdvisoryOnly,
+            false,
+            Some(format!("关联应用正在运行（{hit}），已自动跳过清理")),
+            format!("检测到 {hit}，关闭应用后再清理可重建缓存更安全"),
+        )
+    } else {
+        (
+            if rule.safe {
+                CleanupRiskLevel::Safe
+            } else {
+                CleanupRiskLevel::ReviewRequired
+            },
+            CleanupActionKind::MoveToTrash,
+            rule.auto_select,
+            None,
+            rule.reason.to_string(),
+        )
+    };
 
     Some(CleanupItem {
         id: item_id,
@@ -356,15 +431,11 @@ fn evaluate_ai_extended_rule(
         resource_id: canon_str,
         size_bytes,
         last_modified_epoch_secs: mtime,
-        inactive_days: mtime.map(|ts| days_since(ts, now)),
-        risk: if rule.safe {
-            CleanupRiskLevel::Safe
-        } else {
-            CleanupRiskLevel::ReviewRequired
-        },
-        action: CleanupActionKind::MoveToTrash,
-        recommended_selected: rule.auto_select,
-        reason: rule.reason.to_string(),
+        inactive_days: mtime.map(|ts| days_since(ts, ctx.now)),
+        risk,
+        action,
+        recommended_selected: selected,
+        reason,
         rebuild_hint: Some(rule.rebuild_hint.to_string()),
         group_id: Some(format!(
             "ai:group:{}",
@@ -373,7 +444,7 @@ fn evaluate_ai_extended_rule(
         group_title: Some(format!("{} 本地资源", rule.subcategory)),
         is_group_primary: false,
         project_root: None,
-        protection_reason: None,
+        protection_reason,
         metadata_notes: vec![
             format!("分类：{}", rule.subcategory),
             if rule.safe {

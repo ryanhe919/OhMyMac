@@ -32,6 +32,9 @@ const CURATED_CACHE_TOP_ENTRIES: &[&str] = &[
     "org.swift.swiftpm",
     "cocoapods",
     "ms-playwright",
+    "mlx",
+    "github-copilot",
+    "com.openai.codex",
 ];
 
 const PROTECTED_CACHE_PREFIXES: &[&str] = &[

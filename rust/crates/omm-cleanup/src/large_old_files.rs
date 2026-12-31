@@ -10,8 +10,10 @@ use omm_domain::{
     ClutterAgeBucket, ClutterFileKind, ClutterSizeBucket,
 };
 use omm_scanner::{
-    days_since, file_disk_bytes, is_macos_package_bundle, mtime_epoch_secs, now_epoch_secs,
+    days_since, file_disk_bytes, is_dataless_file, mtime_epoch_secs, now_epoch_secs,
 };
+
+use crate::config::is_skipped_scan_dir;
 
 const MAX_LARGE_FILE_RESULTS: usize = 250; // 大文件扫描结果返回的最大条目数
 const BYTES_PER_MB: u64 = 1_000_000; // 十进制兆字节换算基数（与 macOS Finder 对齐）
@@ -138,9 +140,9 @@ fn scan_single_directory(dir: &Path, state: &mut LargeFileScanState<'_>) {
     }
 }
 
-/// 判断目录是否属于无需深入遍历的忽略目录或应用包。
+/// 判断目录是否属于无需深入遍历的忽略目录、构建产物目录或应用包。
 fn should_skip_directory(name: &str, path: &Path) -> bool {
-    matches!(name, ".git" | ".Trash" | "node_modules" | ".venv") || is_macos_package_bundle(path)
+    is_skipped_scan_dir(name, path)
 }
 
 /// 评估单个文件是否满足真实磁盘占用与不活跃条件并构造带多维分类标注的清理项。
@@ -150,6 +152,9 @@ fn build_large_old_file_item(
     meta: &fs::Metadata,
     state: &mut LargeFileScanState<'_>,
 ) -> Option<CleanupItem> {
+    if is_dataless_file(meta) {
+        return None;
+    }
     let disk_size = file_disk_bytes(meta);
     if disk_size < state.min_bytes {
         return None;

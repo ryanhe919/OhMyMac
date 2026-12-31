@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::io::ErrorKind;
+#[cfg(target_os = "macos")]
+use std::os::macos::fs::MetadataExt as MacosMetadataExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,6 +13,12 @@ use rayon::prelude::*;
 const APFS_BLOCK_SIZE_BYTES: u64 = 512; // 磁盘分配块字节大小
 const SECONDS_PER_DAY: i64 = 86_400; // 单日包含的秒数
 const PARALLEL_SUBDIR_THRESHOLD: usize = 4; // 启用并行目录统计的最小子目录数量
+#[cfg(target_os = "macos")]
+const SF_DATALESS_FLAG: u32 = 0x4000_0000; // macOS iCloud 与 FileProvider 仅云端占位文件标志位
+#[cfg(target_os = "macos")]
+const UF_COMPRESSED_FLAG: u32 = 0x0000_0020; // macOS APFS 内联压缩文件标志位
+#[cfg(target_os = "macos")]
+const INLINE_COMPRESSED_MAX_BYTES: u64 = 4_096; // 内联压缩小文件保留逻辑长度的最大上限
 
 /// 描述路径实际物理磁盘占用统计与受限目录计数结果。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -109,10 +117,36 @@ pub fn file_mtime_epoch(path: &Path) -> Option<u64> {
     u64::try_from(mtime).ok().filter(|&secs| secs > 0)
 }
 
-/// 计算单个文件元信息对应的物理磁盘占用字节数。
+/// 判断文件元数据是否标记为 macOS 仅云端无本地块占位文件（`SF_DATALESS`）。
+pub fn is_dataless_file(meta: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        (meta.st_flags() & SF_DATALESS_FLAG) != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// 计算单个文件元信息对应的真实物理磁盘占用字节数，避免将仅云端占位或稀疏文件虚报为逻辑大小。
 pub fn file_disk_bytes(meta: &fs::Metadata) -> u64 {
+    if is_dataless_file(meta) {
+        return 0;
+    }
     let allocated = meta.blocks().saturating_mul(APFS_BLOCK_SIZE_BYTES);
-    if allocated > 0 { allocated } else { meta.len() }
+    if allocated > 0 {
+        return allocated;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if (meta.st_flags() & UF_COMPRESSED_FLAG) != 0 && meta.len() <= INLINE_COMPRESSED_MAX_BYTES
+        {
+            return meta.len();
+        }
+    }
+    0
 }
 
 /// 获取当前系统时间的 Unix 秒级时间戳。
@@ -247,6 +281,22 @@ mod tests {
         let size = calculate_path_size_bytes(tmp.path());
         assert!(size >= 8192 + 16384);
         assert!(size < 8192 + 16384 * 2);
+        Ok(())
+    }
+
+    /// 验证零块稀疏文件不会被误报为完整逻辑字节占用。
+    #[test]
+    fn sparse_zero_block_file_reports_zero_physical_bytes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = tempfile::tempdir()?;
+        let sparse = tmp.path().join("sparse.img");
+        let file = fs::File::create(&sparse)?;
+        file.set_len(1024 * 1024)?;
+        drop(file);
+
+        let meta = fs::symlink_metadata(&sparse)?;
+        assert_eq!(meta.len(), 1024 * 1024);
+        assert_eq!(file_disk_bytes(&meta), 0);
         Ok(())
     }
 }

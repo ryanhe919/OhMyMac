@@ -20,13 +20,14 @@ pub(crate) struct ReportBuildInput {
     pub(crate) duration_ms: u64,
 }
 
-/// 按分类汇总全部扫描结果并统计可回收与安全可回收空间总量。
+/// 按分类汇总全部扫描结果、执行跨分类主副本保护与路径去重并统计可回收空间总量。
 pub(crate) fn build_report(input: ReportBuildInput) -> CleanupScanReport {
+    let items = reconcile_cross_category_overlaps(input.items);
     let (category_summaries, total_reclaimable_bytes, safe_reclaimable_bytes) =
-        aggregate_category_summaries(&input.items, &input.category_notes);
+        aggregate_category_summaries(&items, &input.category_notes);
 
     CleanupScanReport {
-        items: input.items,
+        items,
         category_summaries,
         total_reclaimable_bytes,
         safe_reclaimable_bytes,
@@ -71,7 +72,7 @@ pub fn prune_report_by_ids_and_paths(
         return None;
     }
 
-    let remaining_items = reconcile_grouped_items(filtered);
+    let remaining_items = reconcile_cross_category_overlaps(reconcile_grouped_items(filtered));
     let category_notes: HashMap<CleanupCategory, String> = current
         .category_summaries
         .iter()
@@ -183,19 +184,129 @@ fn grouped_item_key(item: &CleanupItem) -> Option<(CleanupCategory, String)> {
     Some((item.category, gid.to_string()))
 }
 
-/// 按全部深度清理分类聚合条目数量、受保护数量及可回收与安全可回收字节数。
+/// 对跨分类共享同一路径的清理项实施主副本锁定、最高保护级别传播与一键清理去重。
+pub(crate) fn reconcile_cross_category_overlaps(mut items: Vec<CleanupItem>) -> Vec<CleanupItem> {
+    let mut locked_primaries: HashSet<String> = HashSet::new();
+    let mut protected_reasons: HashMap<String, String> = HashMap::new();
+    let mut review_required_paths: HashSet<String> = HashSet::new();
+
+    for item in &items {
+        let norm = normalize_fs_target_path(&item.target_path);
+        if norm.is_empty() {
+            continue;
+        }
+        if item.is_group_primary {
+            locked_primaries.insert(norm.clone());
+        } else if item.risk == CleanupRiskLevel::Protected
+            || item.action == CleanupActionKind::AdvisoryOnly
+        {
+            let reason = item
+                .protection_reason
+                .clone()
+                .unwrap_or_else(|| "已受其他分类的保护规则锁定，禁止自动清理".to_string());
+            protected_reasons.entry(norm.clone()).or_insert(reason);
+        } else if item.risk == CleanupRiskLevel::ReviewRequired
+            && item.category != CleanupCategory::LargeOldFiles
+        {
+            review_required_paths.insert(norm);
+        }
+    }
+
+    let mut seen_safe_paths: HashSet<String> = HashSet::new();
+    for item in &mut items {
+        let norm = normalize_fs_target_path(&item.target_path);
+        if norm.is_empty() {
+            continue;
+        }
+        if !item.is_group_primary && locked_primaries.contains(&norm) {
+            item.risk = CleanupRiskLevel::Protected;
+            item.action = CleanupActionKind::AdvisoryOnly;
+            item.recommended_selected = false;
+            item.protection_reason = Some("已受其他分类的主副本保护锁定，禁止自动清理".to_string());
+        } else if item.risk != CleanupRiskLevel::Protected
+            && item.action != CleanupActionKind::AdvisoryOnly
+            && let Some(reason) = protected_reasons.get(&norm)
+        {
+            item.risk = CleanupRiskLevel::Protected;
+            item.action = CleanupActionKind::AdvisoryOnly;
+            item.recommended_selected = false;
+            item.protection_reason = Some(reason.clone());
+        } else if item.risk == CleanupRiskLevel::Safe && review_required_paths.contains(&norm) {
+            item.risk = CleanupRiskLevel::ReviewRequired;
+            item.recommended_selected = false;
+        } else if is_safe_one_click_item(item) && !seen_safe_paths.insert(norm) {
+            item.recommended_selected = false;
+        }
+    }
+
+    items
+}
+
+/// 标准化指向本地绝对文件系统路径的目标字符串，非文件系统资源返回空串。
+fn normalize_fs_target_path(raw: &str) -> String {
+    if !raw.starts_with('/') {
+        return String::new();
+    }
+    normalize_reconcile_path(raw)
+}
+
+/// 按规范路径及父子祖先覆盖关系对可回收条目去重并计算真实物理可回收字节总和。
+fn sum_deduped_item_bytes(items: &[&CleanupItem]) -> u64 {
+    let mut fs_entries: Vec<(String, u64)> = Vec::new();
+    let mut non_fs_seen: HashSet<&str> = HashSet::new();
+    let mut total: u64 = 0;
+
+    for item in items {
+        let norm = normalize_fs_target_path(&item.target_path);
+        if norm.is_empty() {
+            if non_fs_seen.insert(item.id.as_str()) {
+                total = total.saturating_add(item.size_bytes);
+            }
+        } else {
+            fs_entries.push((norm, item.size_bytes));
+        }
+    }
+
+    fs_entries.sort_by(|a, b| {
+        a.0.split('/')
+            .cmp(b.0.split('/'))
+            .then_with(|| b.1.cmp(&a.1))
+    });
+    let mut active_parent: Option<String> = None;
+    for (path, size) in fs_entries {
+        if let Some(ref parent) = active_parent
+            && is_same_or_descendant_path(&path, parent)
+        {
+            continue;
+        }
+        total = total.saturating_add(size);
+        active_parent = Some(path);
+    }
+
+    total
+}
+
+/// 判断候选规范路径是否与已计入的父路径完全一致或为其子孙路径。
+fn is_same_or_descendant_path(candidate: &str, ancestor: &str) -> bool {
+    candidate == ancestor
+        || (ancestor != "/"
+            && candidate.starts_with(ancestor)
+            && candidate.as_bytes().get(ancestor.len()) == Some(&b'/'))
+}
+
+/// 按全部深度清理分类聚合条目数量、受保护数量及跨分类去重后的可回收与安全可回收字节数。
 fn aggregate_category_summaries(
     items: &[CleanupItem],
     category_notes: &HashMap<CleanupCategory, String>,
 ) -> (Vec<CategorySummary>, u64, u64) {
     let mut category_summaries = Vec::new();
-    let mut total_reclaimable_bytes: u64 = 0;
-    let mut safe_reclaimable_bytes: u64 = 0;
+    let mut actionable_items: Vec<&CleanupItem> = Vec::new();
+    let mut safe_items: Vec<&CleanupItem> = Vec::new();
 
     for category in CleanupCategory::all() {
         let mut item_count = 0u32;
-        let mut reclaimable = 0u64;
         let mut protected_count = 0u32;
+        let mut cat_actionable: Vec<&CleanupItem> = Vec::new();
 
         for item in items.iter().filter(|i| i.category == category) {
             item_count = item_count.saturating_add(1);
@@ -208,25 +319,115 @@ fn aggregate_category_summaries(
             if item.is_group_primary {
                 continue;
             }
-            reclaimable = reclaimable.saturating_add(item.size_bytes);
+            cat_actionable.push(item);
+            actionable_items.push(item);
             if is_safe_one_click_item(item) {
-                safe_reclaimable_bytes = safe_reclaimable_bytes.saturating_add(item.size_bytes);
+                safe_items.push(item);
             }
         }
 
-        total_reclaimable_bytes = total_reclaimable_bytes.saturating_add(reclaimable);
         category_summaries.push(CategorySummary {
             category,
             item_count,
-            reclaimable_bytes: reclaimable,
+            reclaimable_bytes: sum_deduped_item_bytes(&cat_actionable),
             protected_count,
             status_note: category_notes.get(&category).cloned(),
         });
     }
+
+    let total_reclaimable_bytes = sum_deduped_item_bytes(&actionable_items);
+    let safe_reclaimable_bytes = sum_deduped_item_bytes(&safe_items);
 
     (
         category_summaries,
         total_reclaimable_bytes,
         safe_reclaimable_bytes,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 构造用于跨分类重叠与路径祖先去重测试的最小清理项夹具。
+    fn sample_item(
+        id: &str,
+        category: CleanupCategory,
+        path: &str,
+        size_bytes: u64,
+        risk: CleanupRiskLevel,
+        is_primary: bool,
+    ) -> CleanupItem {
+        CleanupItem {
+            id: id.to_string(),
+            category,
+            subcategory: "test".to_string(),
+            title: id.to_string(),
+            target_path: path.to_string(),
+            resource_id: path.to_string(),
+            size_bytes,
+            last_modified_epoch_secs: None,
+            inactive_days: None,
+            risk,
+            action: CleanupActionKind::MoveToTrash,
+            recommended_selected: risk == CleanupRiskLevel::Safe && !is_primary,
+            reason: "test".to_string(),
+            rebuild_hint: None,
+            group_id: Some("grp:1".to_string()),
+            group_title: None,
+            is_group_primary: is_primary,
+            project_root: None,
+            protection_reason: None,
+            metadata_notes: Vec::new(),
+        }
+    }
+
+    /// 验证路径组件排序能够正确区分连字符兄弟目录与子目录且不重复统计子孙节点。
+    #[test]
+    fn dedup_totals_handles_hyphen_sibling_and_descendant_paths() {
+        let dir = sample_item(
+            "dir",
+            CleanupCategory::SystemAndAppCaches,
+            "/tmp/a/b",
+            10_000,
+            CleanupRiskLevel::Safe,
+            false,
+        );
+        let sibling = sample_item(
+            "sib",
+            CleanupCategory::SystemAndAppCaches,
+            "/tmp/a/b-extra",
+            4_000,
+            CleanupRiskLevel::Safe,
+            false,
+        );
+        let child = sample_item(
+            "child",
+            CleanupCategory::OrphanedAppLeftovers,
+            "/tmp/a/b/nested.dat",
+            3_000,
+            CleanupRiskLevel::Safe,
+            false,
+        );
+        let dup_same = sample_item(
+            "dup",
+            CleanupCategory::OldInstallers,
+            "/tmp/a/b-extra",
+            4_000,
+            CleanupRiskLevel::Safe,
+            false,
+        );
+        let report = build_report(ReportBuildInput {
+            items: vec![dir, sibling, child, dup_same],
+            category_notes: HashMap::new(),
+            project_roots: Vec::new(),
+            scan_dirs: Vec::new(),
+            docker_runtime: None,
+            docker_available: false,
+            warnings: Vec::new(),
+            duration_ms: 1,
+        });
+        assert_eq!(report.total_reclaimable_bytes, 14_000);
+        assert_eq!(report.safe_reclaimable_bytes, 14_000);
+    }
 }
