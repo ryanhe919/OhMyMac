@@ -368,14 +368,23 @@ fn resolve_interface_name(index: u32) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// 按接口优先级（en0 → 物理网卡 → 非虚拟接口 → 兜底接口）选定主网络接口统计数据。
+/// 按链路活跃态、接口层级、真实流量与名称确定性选定主网络接口统计数据（避免离线 en0 压过活跃有线网卡）。
 #[cfg(unix)]
 fn select_primary_interface(
     ipv4_by_iface: &HashMap<String, String>,
     link_by_iface: &HashMap<String, (u64, u64, bool)>,
 ) -> NetworkRawCounters {
     let mut candidates: Vec<&String> = ipv4_by_iface.keys().collect();
-    candidates.sort_by_key(|name| (interface_priority(name), name.as_str()));
+    candidates.sort_by_key(|name| {
+        let (rx, tx, link_up) = link_by_iface.get(*name).copied().unwrap_or((0, 0, true));
+        (
+            !link_up,
+            interface_priority(name),
+            std::cmp::Reverse(rx.saturating_add(tx)),
+            name.as_str() != "en0",
+            name.as_str(),
+        )
+    });
 
     if let Some(best) = candidates.into_iter().next() {
         let (rx_bytes, tx_bytes, link_up) =
@@ -390,7 +399,16 @@ fn select_primary_interface(
     }
 
     let mut link_names: Vec<&String> = link_by_iface.keys().collect();
-    link_names.sort_by_key(|name| (interface_priority(name), name.as_str()));
+    link_names.sort_by_key(|name| {
+        let (rx, tx, link_up) = link_by_iface[*name];
+        (
+            !link_up,
+            interface_priority(name),
+            std::cmp::Reverse(rx.saturating_add(tx)),
+            name.as_str() != "en0",
+            name.as_str(),
+        )
+    });
     if let Some(fallback) = link_names.into_iter().next() {
         let (rx_bytes, tx_bytes, link_up) = link_by_iface[fallback];
         return NetworkRawCounters {
@@ -405,14 +423,11 @@ fn select_primary_interface(
     NetworkRawCounters::default()
 }
 
-/// 为网络接口分配主链路选择优先级数值（越小越优先）。
+/// 为网络接口分配主链路选择优先级数值（越小越优先，物理以太网与 Wi-Fi 同属最高优先级）。
 #[cfg(unix)]
 fn interface_priority(name: &str) -> u8 {
-    if name == "en0" {
-        return 0;
-    }
     if name.starts_with("en") || name.starts_with("eth") || name.starts_with("wlan") {
-        return 1;
+        return 0;
     }
     if name.starts_with("awdl")
         || name.starts_with("llw")
@@ -422,12 +437,12 @@ fn interface_priority(name: &str) -> u8 {
         || name.starts_with("gif")
         || name.starts_with("stf")
     {
-        return 4;
-    }
-    if name.starts_with("utun") || name.starts_with("tun") || name.starts_with("wg") {
         return 3;
     }
-    2
+    if name.starts_with("utun") || name.starts_with("tun") || name.starts_with("wg") {
+        return 2;
+    }
+    1
 }
 
 /// 通过 getifaddrs 与 read_unaligned 安全收集各活跃非回环接口的 IPv4 局域网地址映射表。

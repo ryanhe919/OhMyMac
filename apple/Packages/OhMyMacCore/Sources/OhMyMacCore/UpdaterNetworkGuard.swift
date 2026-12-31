@@ -62,39 +62,213 @@ public enum UpdaterNetworkGuard {
     PublicEndpointNetworkGuard.isPublicHost(rawHost)
   }
 
-  /// 通过流式分块读取 HTTP 响应体并在超过指定字节上限时立即中止连接。
+  /// 通过原生分块数据回调流式读取 HTTP 响应体并在超过指定字节上限时立即中止连接。
   static func fetchBoundedData(
     session: URLSession,
     request: URLRequest,
     maxBytes: Int
   ) async throws -> (Data, HTTPURLResponse) {
-    let (asyncBytes, response) = try await session.bytes(for: request)
-    guard let http = response as? HTTPURLResponse else {
-      throw AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse"))
-    }
-    if http.expectedContentLength > Int64(maxBytes) {
-      throw AppUpdateError.networkFailure(
-        "Response exceeds maximum allowed size (\(maxBytes) bytes)")
-    }
-    var data = Data()
-    if http.expectedContentLength > 0 {
-      data.reserveCapacity(min(Int(http.expectedContentLength), maxBytes))
-    }
-    for try await byte in asyncBytes {
-      try Task.checkCancellation()
-      if data.count >= maxBytes {
-        throw AppUpdateError.networkFailure(
-          "Response exceeded maximum allowed size (\(maxBytes) bytes)"
-        )
+    let bufferLock = NSLock()
+    let dataBox = LockedDataBox()
+    let http = try await streamBounded(
+      session: session,
+      request: request,
+      maxBytes: Int64(maxBytes),
+      redirectDelegate: nil,
+      onChunk: { chunk, _, expectedLength in
+        bufferLock.withLock {
+          if dataBox.data.isEmpty, expectedLength > 0 {
+            dataBox.data.reserveCapacity(min(Int(expectedLength), maxBytes))
+          }
+          dataBox.data.append(chunk)
+        }
       }
-      data.append(byte)
+    )
+    let collected = bufferLock.withLock { dataBox.data }
+    return (collected, http)
+  }
+
+  /// 使用原生 `URLSessionDataDelegate` 以大块网络缓冲区流式接收响应并强制执行体积上限与重定向守卫。
+  static func streamBounded(
+    session: URLSession,
+    request: URLRequest,
+    maxBytes: Int64,
+    redirectDelegate: UpdaterRedirectSecurityDelegate?,
+    onChunk: @escaping @Sendable (Data, Int64, Int64) throws -> Void
+  ) async throws -> HTTPURLResponse {
+    let task = session.dataTask(with: request)
+    let delegate = BoundedChunkStreamDelegate(
+      maxBytes: maxBytes,
+      redirectDelegate: redirectDelegate,
+      onChunk: onChunk
+    )
+    task.delegate = delegate
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        delegate.start(task: task, continuation: continuation)
+      }
+    } onCancel: {
+      task.cancel()
     }
-    return (data, http)
   }
 
   /// 校验单个 IPv4 或 IPv6 地址字符串属于可路由公网单播空间。
   static func isPublicIPAddress(_ rawIP: String) -> Bool {
     PublicEndpointNetworkGuard.isPublicIPAddress(rawIP)
+  }
+}
+
+/// 在并发回调闭包间安全承载可变字节缓冲区的最小引用包装器。
+private final class LockedDataBox: @unchecked Sendable {
+  var data = Data()
+}
+
+/// 基于 `URLSessionDataDelegate` 的分块受限流式接收代理，彻底替代逐字节异步迭代。
+private final class BoundedChunkStreamDelegate: NSObject, URLSessionDataDelegate,
+  @unchecked Sendable
+{
+  private let lock = NSLock()
+  private let maxBytes: Int64
+  private let redirectDelegate: UpdaterRedirectSecurityDelegate?
+  private let onChunk: @Sendable (Data, Int64, Int64) throws -> Void
+  private var httpResponse: HTTPURLResponse?
+  private var expectedLength: Int64 = 0
+  private var receivedBytes: Int64 = 0
+  private var recordedError: Error?
+  private var continuation: CheckedContinuation<HTTPURLResponse, Error>?
+  private var isFinished = false
+
+  /// 初始化带字节上限、重定向守卫与分块回调的数据流代理。
+  init(
+    maxBytes: Int64,
+    redirectDelegate: UpdaterRedirectSecurityDelegate?,
+    onChunk: @escaping @Sendable (Data, Int64, Int64) throws -> Void
+  ) {
+    self.maxBytes = maxBytes
+    self.redirectDelegate = redirectDelegate
+    self.onChunk = onChunk
+    super.init()
+  }
+
+  /// 绑定续体并启动底层网络数据任务。
+  func start(
+    task: URLSessionDataTask,
+    continuation: CheckedContinuation<HTTPURLResponse, Error>
+  ) {
+    lock.withLock { self.continuation = continuation }
+    task.resume()
+  }
+
+  /// 在重定向前委托统一安全策略代理校验目标协议与主机合法性。
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    if let redirectDelegate {
+      redirectDelegate.urlSession(
+        session,
+        task: task,
+        willPerformHTTPRedirection: response,
+        newRequest: request,
+        completionHandler: completionHandler
+      )
+    } else {
+      completionHandler(request)
+    }
+  }
+
+  /// 收到响应头时校验 HTTP 类型及声明体积上限，越界立即取消连接。
+  func urlSession(
+    _ session: URLSession,
+    dataTask: URLSessionDataTask,
+    didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    guard let http = response as? HTTPURLResponse else {
+      recordErrorIfNeeded(AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse")))
+      completionHandler(.cancel)
+      return
+    }
+    if http.expectedContentLength > maxBytes {
+      recordErrorIfNeeded(
+        AppUpdateError.networkFailure("Response exceeds maximum allowed size (\(maxBytes) bytes)")
+      )
+      completionHandler(.cancel)
+      return
+    }
+    lock.withLock {
+      httpResponse = http
+      expectedLength = max(http.expectedContentLength, 0)
+    }
+    completionHandler(.allow)
+  }
+
+  /// 按操作系统投递的大块缓冲区校验累计字节数并交由调用方处理。
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    let state = lock.withLock { () -> (Bool, Int64, Int64) in
+      if recordedError != nil {
+        return (false, receivedBytes, expectedLength)
+      }
+      let nextTotal = receivedBytes + Int64(data.count)
+      if nextTotal > maxBytes {
+        recordedError = AppUpdateError.networkFailure(
+          "Response exceeded maximum allowed size (\(maxBytes) bytes)"
+        )
+        return (false, nextTotal, expectedLength)
+      }
+      receivedBytes = nextTotal
+      return (true, nextTotal, expectedLength)
+    }
+    guard state.0 else {
+      dataTask.cancel()
+      return
+    }
+    do {
+      try onChunk(data, state.1, state.2)
+    } catch {
+      recordErrorIfNeeded(error)
+      dataTask.cancel()
+    }
+  }
+
+  /// 任务完成或失败时仅恢复一次续体返回结果或标准化错误。
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    let outcome = lock.withLock {
+      () -> (CheckedContinuation<HTTPURLResponse, Error>?, HTTPURLResponse?, Error?) in
+      guard !isFinished else { return (nil, nil, nil) }
+      isFinished = true
+      let cont = continuation
+      continuation = nil
+      return (cont, httpResponse, recordedError)
+    }
+    guard let cont = outcome.0 else { return }
+    if let recorded = outcome.2 {
+      cont.resume(throwing: recorded)
+    } else if let error {
+      if (error as? URLError)?.code == .cancelled {
+        cont.resume(throwing: CancellationError())
+      } else {
+        cont.resume(throwing: error)
+      }
+    } else if let http = outcome.1 {
+      cont.resume(returning: http)
+    } else {
+      cont.resume(
+        throwing: AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse"))
+      )
+    }
+  }
+
+  /// 在尚未记录错误时保存首个触发中止的错误原因。
+  private func recordErrorIfNeeded(_ error: Error) {
+    lock.withLock {
+      if recordedError == nil {
+        recordedError = error
+      }
+    }
   }
 }
 

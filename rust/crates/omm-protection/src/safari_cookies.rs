@@ -14,7 +14,7 @@ const COOKIE_MIN_RECORD_LEN: usize = 56; // 单条 Cookie 二进制记录固定�
 const MAX_COOKIE_PAGES: usize = 4_096; // 防畸形文件内存膨胀的最大页数上限
 const MAX_COOKIES_PER_PAGE: usize = 65_536; // 单页最大 Cookie 记录数上限
 const MAX_BINARY_COOKIES_FILE_BYTES: u64 = 64 * 1024 * 1024; // binarycookies 读取体积硬上限（64 MiB）
-const DEFAULT_TRAILER_SUFFIX: [u8; 8] = [0x07, 0x17, 0x20, 0x05, 0x00, 0x00, 0x00, 0x4b]; // 默认 CFNetwork 尾部魔数与长度后缀
+const DEFAULT_TRAILER_SUFFIX: [u8; 8] = [0x07, 0x17, 0x20, 0x05, 0x00, 0x00, 0x00, 0x00]; // 无附带 bplist 时的标准 CFNetwork 尾部魔数与零长度后缀
 
 /// 表示单条 Safari binarycookies 原始记录及其提取出的域名。
 #[derive(Debug, Clone)]

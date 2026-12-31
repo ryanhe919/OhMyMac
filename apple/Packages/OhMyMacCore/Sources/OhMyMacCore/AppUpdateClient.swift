@@ -18,11 +18,11 @@ public protocol AppUpdateTransport: Sendable {
 
 /// 基于系统网络会话的更新传输实现。
 public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
-  private static let writeChunkBytes = 64 * 1024  // 下载写入缓冲区容量字节数
-  private static let progressStepBytes = 128 * 1024  // 进度回调触发间隔字节数
+  private static let progressStepBytes: Int64 = 128 * 1024  // 进度回调触发间隔字节数
   private static let resourceTimeoutSeconds: TimeInterval = 60 * 15  // 单次资源下载超时秒数
 
   private let session: URLSession
+  private let redirectDelegate: UpdaterRedirectSecurityDelegate
   private let allowedDomainSuffixes: [String]
   private let maxDataBytes: Int
   private let maxDownloadBytes: Int64
@@ -45,6 +45,7 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
       allowHTTP: false,
       allowedDomainSuffixes: allowedDomainSuffixes
     )
+    self.redirectDelegate = redirectDelegate
     self.session = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
     self.allowedDomainSuffixes = allowedDomainSuffixes
     self.maxDataBytes = maxDataBytes
@@ -73,12 +74,14 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
     }
   }
 
-  /// 流式下载远程文件至指定本地位置并汇报实时进度与体积上限校验。
+  /// 通过原生分块流式回调下载远程文件至本地暂存路径并汇报实时进度与体积上限校验。
   public func download(
     for request: URLRequest,
     to destinationURL: URL,
     onProgress: @escaping @Sendable (Int64, Int64) -> Void
   ) async throws -> HTTPURLResponse {
+    var partURL: URL?
+    var writer: ChunkedPartFileWriter?
     do {
       if let url = request.url {
         try UpdaterNetworkGuard.validateURL(
@@ -87,34 +90,49 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
           allowedDomainSuffixes: allowedDomainSuffixes
         )
       }
-      let (asyncBytes, response) = try await session.bytes(for: request)
-      guard let httpResponse = response as? HTTPURLResponse else {
-        throw AppUpdateError.networkFailure(L10n.tr("updater.error.nonHttpResponse"))
-      }
-      guard (200..<300).contains(httpResponse.statusCode) else {
-        return httpResponse
-      }
-      if httpResponse.expectedContentLength > maxDownloadBytes {
-        throw AppUpdateError.networkFailure("Installer asset exceeds maximum allowed size")
-      }
-
-      let partURL = try preparePartFile(for: destinationURL)
-      let expectedLength = max(httpResponse.expectedContentLength, 0)
-      let receivedBytes = try await writeDownloadedStream(
-        asyncBytes,
-        to: partURL,
-        expectedLength: expectedLength,
+      let createdPartURL = try preparePartFile(for: destinationURL)
+      partURL = createdPartURL
+      let fileWriter = try ChunkedPartFileWriter(
+        partURL: createdPartURL,
+        progressStepBytes: Self.progressStepBytes,
         onProgress: onProgress
       )
+      writer = fileWriter
 
+      let httpResponse = try await UpdaterNetworkGuard.streamBounded(
+        session: session,
+        request: request,
+        maxBytes: maxDownloadBytes,
+        redirectDelegate: redirectDelegate,
+        onChunk: { chunk, receivedTotal, expectedLength in
+          try fileWriter.append(
+            chunk: chunk,
+            receivedTotal: receivedTotal,
+            expectedLength: expectedLength
+          )
+        }
+      )
+      let receivedBytes = try fileWriter.close()
+      guard (200..<300).contains(httpResponse.statusCode) else {
+        try? FileManager.default.removeItem(at: createdPartURL)
+        return httpResponse
+      }
+
+      let expectedLength = max(httpResponse.expectedContentLength, 0)
       onProgress(receivedBytes, expectedLength > 0 ? expectedLength : receivedBytes)
-      try commitDownloadedFile(from: partURL, to: destinationURL)
+      try commitDownloadedFile(from: createdPartURL, to: destinationURL)
       return httpResponse
     } catch is CancellationError {
+      writer?.closeQuietly()
+      if let partURL { try? FileManager.default.removeItem(at: partURL) }
       throw CancellationError()
     } catch let error as AppUpdateError {
+      writer?.closeQuietly()
+      if let partURL { try? FileManager.default.removeItem(at: partURL) }
       throw error
     } catch {
+      writer?.closeQuietly()
+      if let partURL { try? FileManager.default.removeItem(at: partURL) }
       throw AppUpdateError.networkFailure(error.localizedDescription)
     }
   }
@@ -141,49 +159,6 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
     return partURL
   }
 
-  /// 将异步字节流分块写入暂存文件并按间隔上报已接收字节数与强制体积上限。
-  private func writeDownloadedStream(
-    _ asyncBytes: URLSession.AsyncBytes,
-    to partURL: URL,
-    expectedLength: Int64,
-    onProgress: @escaping @Sendable (Int64, Int64) -> Void
-  ) async throws -> Int64 {
-    let handle = try FileHandle(forWritingTo: partURL)
-    var receivedBytes: Int64 = 0
-    var lastReportedBytes: Int64 = 0
-    var buffer = Data()
-    buffer.reserveCapacity(Self.writeChunkBytes)
-
-    do {
-      for try await byte in asyncBytes {
-        try Task.checkCancellation()
-        if receivedBytes + Int64(buffer.count) >= maxDownloadBytes {
-          throw AppUpdateError.networkFailure("Installer download exceeded maximum allowed size")
-        }
-        buffer.append(byte)
-        if buffer.count >= Self.writeChunkBytes {
-          try handle.write(contentsOf: buffer)
-          receivedBytes += Int64(buffer.count)
-          buffer.removeAll(keepingCapacity: true)
-          if receivedBytes - lastReportedBytes >= Self.progressStepBytes {
-            lastReportedBytes = receivedBytes
-            onProgress(receivedBytes, expectedLength)
-          }
-        }
-      }
-      if !buffer.isEmpty {
-        try handle.write(contentsOf: buffer)
-        receivedBytes += Int64(buffer.count)
-      }
-      try handle.close()
-      return receivedBytes
-    } catch {
-      try? handle.close()
-      try? FileManager.default.removeItem(at: partURL)
-      throw error
-    }
-  }
-
   /// 将完成下载的暂存文件原子移动到最终目标路径。
   private func commitDownloadedFile(from partURL: URL, to destinationURL: URL) throws {
     let fileManager = FileManager.default
@@ -191,6 +166,64 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
       try fileManager.removeItem(at: destinationURL)
     }
     try fileManager.moveItem(at: partURL, to: destinationURL)
+  }
+}
+
+/// 线程安全封装暂存下载文件句柄的分块落盘写入器与节流进度回调。
+private final class ChunkedPartFileWriter: @unchecked Sendable {
+  private let lock = NSLock()
+  private let handle: FileHandle
+  private let progressStepBytes: Int64
+  private let onProgress: @Sendable (Int64, Int64) -> Void
+  private var lastReportedBytes: Int64 = 0
+  private var totalWrittenBytes: Int64 = 0
+  private var isClosed = false
+
+  /// 打开指定暂存文件路径准备顺序分块写入。
+  init(
+    partURL: URL,
+    progressStepBytes: Int64,
+    onProgress: @escaping @Sendable (Int64, Int64) -> Void
+  ) throws {
+    self.handle = try FileHandle(forWritingTo: partURL)
+    self.progressStepBytes = progressStepBytes
+    self.onProgress = onProgress
+  }
+
+  /// 将网络分块直接写入磁盘并在达到步进阈值时通知进度。
+  func append(chunk: Data, receivedTotal: Int64, expectedLength: Int64) throws {
+    let shouldReport: Bool = try lock.withLock {
+      guard !isClosed else { return false }
+      try handle.write(contentsOf: chunk)
+      totalWrittenBytes = receivedTotal
+      if receivedTotal - lastReportedBytes >= progressStepBytes {
+        lastReportedBytes = receivedTotal
+        return true
+      }
+      return false
+    }
+    if shouldReport {
+      onProgress(receivedTotal, expectedLength)
+    }
+  }
+
+  /// 关闭底层文件句柄并返回累计写入字节总数。
+  func close() throws -> Int64 {
+    try lock.withLock {
+      guard !isClosed else { return totalWrittenBytes }
+      isClosed = true
+      try handle.close()
+      return totalWrittenBytes
+    }
+  }
+
+  /// 在错误或取消路径上安全关闭文件句柄。
+  func closeQuietly() {
+    lock.withLock {
+      guard !isClosed else { return }
+      isClosed = true
+      try? handle.close()
+    }
   }
 }
 
