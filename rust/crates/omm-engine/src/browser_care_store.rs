@@ -161,7 +161,7 @@ pub(crate) fn write_snapshot_atomic_for_instance(
             source,
         })?;
 
-    if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+    if let Err(source) = file.write_all(&bytes) {
         let _ = fs::remove_file(&tmp_path);
         return Err(DomainError::Io {
             path: tmp_path,

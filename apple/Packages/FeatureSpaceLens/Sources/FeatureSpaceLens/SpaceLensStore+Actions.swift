@@ -315,12 +315,16 @@ extension SpaceLensStore {
     var didReconcile = false
     if let sessionID, !report.movedPaths.isEmpty || failedCount > 0 {
       do {
-        let updated = try engine.pruneSpaceLensPaths(
-          sessionID: sessionID,
-          removedPaths: allRemovedPaths,
-          failedCount: failedCount
-        )
+        let coreEngine = engine
+        let updated = try await Task.detached(priority: .userInitiated) {
+          try coreEngine.pruneSpaceLensPaths(
+            sessionID: sessionID,
+            removedPaths: allRemovedPaths,
+            failedCount: failedCount
+          )
+        }.value
         summary = updated
+        didReconcile = true
         if !removedSet.isEmpty {
           reloadSurvivingLevel(afterRemoving: removedSet, fallbackRoot: updated.rootPath)
         }

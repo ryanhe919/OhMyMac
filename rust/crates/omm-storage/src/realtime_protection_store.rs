@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use omm_domain::{
     DomainError, IncrementalCacheEntry, RealtimeAlertSource, RealtimeMalwareAlert,
-    RealtimeProtectionConfig,
+    RealtimeProtectionConfig, normalize_reconcile_path,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -258,23 +258,29 @@ pub fn upsert_realtime_alert(
         None => alert.clone(),
     };
 
+    let file_path_norm = normalize_reconcile_path(&stored.threat.file_path);
+    let sha_lower = stored.threat.sha256_hex.to_ascii_lowercase();
     let json = serde_json::to_string(&stored)
         .map_err(|err| DomainError::InvalidArgument(err.to_string()))?;
     conn.execute(
         "INSERT INTO malware_realtime_alerts
-            (id, alert_json, detected_at_epoch_secs, acknowledged, quarantined)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+            (id, alert_json, detected_at_epoch_secs, acknowledged, quarantined, file_path_norm, sha256_hex)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(id) DO UPDATE SET
             alert_json = excluded.alert_json,
             detected_at_epoch_secs = excluded.detected_at_epoch_secs,
             acknowledged = excluded.acknowledged,
-            quarantined = excluded.quarantined",
+            quarantined = excluded.quarantined,
+            file_path_norm = excluded.file_path_norm,
+            sha256_hex = excluded.sha256_hex",
         params![
             stored.id,
             json,
             stored.detected_at_epoch_secs,
             i64::from(stored.acknowledged),
             i64::from(stored.quarantined),
+            file_path_norm,
+            sha_lower,
         ],
     )
     .map_err(map_sqlite_err)?;
@@ -307,22 +313,26 @@ pub fn mark_realtime_alert_quarantined(
     update_single_alert_flags(conn, trimmed, true, Some(true))
 }
 
-/// 批量将匹配指定规范路径或 SHA-256 摘要的未处置实时告警标记为已隔离或已加白确认。
+/// 按索引快速将匹配指定规范路径或 SHA-256 摘要的未处置实时告警标记为已隔离或已加白确认。
 pub fn mark_realtime_alerts_resolved_for_target(
     conn: &Connection,
     file_path: &str,
     sha256_hex: &str,
     quarantined: bool,
 ) -> Result<u32, DomainError> {
-    let alerts = list_realtime_alerts(conn, MAX_REALTIME_ALERTS as u32, false)?;
-    let target_norm = normalize_target_path(file_path);
+    let target_norm = normalize_reconcile_path(file_path);
+    let sha_lower = sha256_hex.trim().to_ascii_lowercase();
+    if target_norm.is_empty() && file_path.is_empty() && sha_lower.is_empty() {
+        return Ok(0);
+    }
+    let candidates = query_candidate_alerts_by_target(conn, &target_norm, &sha_lower)?;
     let mut updated = 0u32;
-    for mut alert in alerts {
-        let alert_norm = normalize_target_path(&alert.threat.file_path);
+    for mut alert in candidates {
+        let alert_norm = normalize_reconcile_path(&alert.threat.file_path);
         let path_match = (!target_norm.is_empty() && alert_norm == target_norm)
             || (!file_path.is_empty() && alert.threat.file_path == file_path);
         let hash_match =
-            !sha256_hex.is_empty() && alert.threat.sha256_hex.eq_ignore_ascii_case(sha256_hex);
+            !sha_lower.is_empty() && alert.threat.sha256_hex.eq_ignore_ascii_case(&sha_lower);
         if !(path_match || hash_match) {
             continue;
         }
@@ -332,18 +342,101 @@ pub fn mark_realtime_alerts_resolved_for_target(
         }
         alert.acknowledged = true;
         alert.quarantined = next_quarantined;
-        let json = serde_json::to_string(&alert)
-            .map_err(|err| DomainError::InvalidArgument(err.to_string()))?;
-        conn.execute(
-            "UPDATE malware_realtime_alerts
-             SET alert_json = ?1, acknowledged = 1, quarantined = ?2
-             WHERE id = ?3",
-            params![json, i64::from(alert.quarantined), alert.id],
-        )
-        .map_err(map_sqlite_err)?;
+        update_resolved_alert_row(conn, &alert, &alert_norm)?;
         updated = updated.saturating_add(1);
     }
     Ok(updated)
+}
+
+/// 在单事务内批量消解多条已移除规范路径对应的未处置实时恶意软件告警，避免逐路径全表扫描。
+pub fn mark_realtime_alerts_resolved_for_targets(
+    conn: &Connection,
+    normalized_paths: &[String],
+    quarantined: bool,
+) -> Result<u32, DomainError> {
+    if normalized_paths.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
+    let mut updated = 0u32;
+    for path in normalized_paths {
+        let norm = normalize_reconcile_path(path);
+        if norm.is_empty() {
+            continue;
+        }
+        let candidates = query_candidate_alerts_by_target(&tx, &norm, "")?;
+        for mut alert in candidates {
+            let alert_norm = normalize_reconcile_path(&alert.threat.file_path);
+            if alert_norm != norm {
+                continue;
+            }
+            let next_quarantined = alert.quarantined || quarantined;
+            if alert.acknowledged && alert.quarantined == next_quarantined {
+                continue;
+            }
+            alert.acknowledged = true;
+            alert.quarantined = next_quarantined;
+            update_resolved_alert_row(&tx, &alert, &alert_norm)?;
+            updated = updated.saturating_add(1);
+        }
+    }
+    tx.commit().map_err(map_sqlite_err)?;
+    Ok(updated)
+}
+
+/// 按规范路径或哈希索引查询可能命中的实时告警行（兼容尚未回填索引列的旧记录）。
+fn query_candidate_alerts_by_target(
+    conn: &Connection,
+    target_norm: &str,
+    sha_lower: &str,
+) -> Result<Vec<RealtimeMalwareAlert>, DomainError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT alert_json FROM malware_realtime_alerts
+             WHERE ((?1 != '' AND file_path_norm = ?1)
+                 OR (?2 != '' AND sha256_hex = ?2)
+                 OR file_path_norm = '')
+             ORDER BY detected_at_epoch_secs DESC, id DESC",
+        )
+        .map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map(params![target_norm, sha_lower], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(map_sqlite_err)?;
+    let mut out = Vec::new();
+    for raw in rows.flatten() {
+        if let Ok(parsed) = serde_json::from_str::<RealtimeMalwareAlert>(&raw) {
+            out.push(parsed);
+        }
+    }
+    Ok(out)
+}
+
+/// 更新单条已解决实时告警的 JSON 快照、状态标志位与规范路径/哈希索引列。
+fn update_resolved_alert_row(
+    conn: &Connection,
+    alert: &RealtimeMalwareAlert,
+    alert_norm: &str,
+) -> Result<(), DomainError> {
+    let json = serde_json::to_string(alert)
+        .map_err(|err| DomainError::InvalidArgument(err.to_string()))?;
+    let sha_lower = alert.threat.sha256_hex.to_ascii_lowercase();
+    conn.execute(
+        "UPDATE malware_realtime_alerts
+         SET alert_json = ?1, acknowledged = 1, quarantined = ?2,
+             file_path_norm = ?3, sha256_hex = ?4
+         WHERE id = ?5",
+        params![
+            json,
+            i64::from(alert.quarantined),
+            alert_norm,
+            sha_lower,
+            alert.id
+        ],
+    )
+    .map_err(map_sqlite_err)?;
+    Ok(())
 }
 
 /// 统计当前尚未确认且尚未隔离的活跃实时恶意威胁告警条数。
@@ -402,43 +495,21 @@ fn update_single_alert_flags(
     Ok(rows > 0)
 }
 
-/// 查找同规范目标路径与哈希的最新持久化告警记录（按检出时间倒序）以区分活跃、已忽略与已隔离状态。
+/// 按索引查找同规范目标路径与哈希的最新持久化告警记录（按检出时间倒序）。
 fn find_latest_alert_by_target(
     conn: &Connection,
     file_path: &str,
     sha256_hex: &str,
 ) -> Result<Option<RealtimeMalwareAlert>, DomainError> {
-    let target_norm = normalize_target_path(file_path);
-    let all = list_realtime_alerts(conn, MAX_REALTIME_ALERTS as u32, false)?;
-    Ok(all.into_iter().find(|item| {
-        let item_norm = normalize_target_path(&item.threat.file_path);
+    let target_norm = normalize_reconcile_path(file_path);
+    let sha_lower = sha256_hex.trim().to_ascii_lowercase();
+    let candidates = query_candidate_alerts_by_target(conn, &target_norm, &sha_lower)?;
+    Ok(candidates.into_iter().find(|item| {
+        let item_norm = normalize_reconcile_path(&item.threat.file_path);
         let path_match = (!target_norm.is_empty() && item_norm == target_norm)
             || item.threat.file_path == file_path;
-        path_match && item.threat.sha256_hex.eq_ignore_ascii_case(sha256_hex)
+        path_match && item.threat.sha256_hex.eq_ignore_ascii_case(&sha_lower)
     }))
-}
-
-/// 标准化用于跨前缀匹配的告警文件路径，去除尾部斜杠并收敛 `/private/var` 与 `/private/tmp`。
-fn normalize_target_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let stripped = trimmed.trim_end_matches('/');
-    let base = if stripped.is_empty() { "/" } else { stripped };
-    if let Some(rest) = base.strip_prefix("/private/var/") {
-        return format!("/var/{rest}");
-    }
-    if base == "/private/var" {
-        return "/var".to_string();
-    }
-    if let Some(rest) = base.strip_prefix("/private/tmp/") {
-        return format!("/tmp/{rest}");
-    }
-    if base == "/private/tmp" {
-        return "/tmp".to_string();
-    }
-    base.to_string()
 }
 
 /// 判断给定告警唯一标识符是否已存在于持久化告警表中。

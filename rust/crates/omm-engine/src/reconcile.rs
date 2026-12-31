@@ -328,20 +328,15 @@ impl OhMyMacEngine {
             .space_lens_session
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let should_clear = match session_guard.as_ref() {
-            Some(index) => {
-                if mutated_norm.is_empty() {
-                    true
-                } else {
-                    let root_norm = normalize_reconcile_path(&index.summary().root_path);
-                    root_norm.is_empty()
-                        || mutated_norm == root_norm
-                        || mutated_norm.starts_with(&format!("{root_norm}/"))
-                        || root_norm.starts_with(&format!("{mutated_norm}/"))
-                }
-            }
-            None => false,
-        };
+        let should_clear = session_guard.as_ref().is_some_and(|index| {
+            let root_norm = normalize_reconcile_path(&index.summary().root_path);
+            mutated_norm.is_empty()
+                || root_norm.is_empty()
+                || root_norm == "/"
+                || mutated_norm == root_norm
+                || mutated_norm.starts_with(&format!("{root_norm}/"))
+                || root_norm.starts_with(&format!("{mutated_norm}/"))
+        });
         if should_clear {
             *session_guard = None;
         }
@@ -399,8 +394,15 @@ impl OhMyMacEngine {
             }
         }
 
-        for path in removed_paths {
-            self.resolve_realtime_alert_and_dedup_variants(path, "");
+        let batch_paths: Vec<String> = removed_paths.iter().cloned().collect();
+        let _ = self
+            .persistent_store
+            .mark_realtime_alerts_resolved_for_targets(&batch_paths, false);
+        for path in &batch_paths {
+            self.clear_realtime_dedup_for_target(path, "");
+            if path.starts_with("/tmp/") || path.starts_with("/var/") {
+                self.clear_realtime_dedup_for_target(&format!("/private{path}"), "");
+            }
         }
     }
 

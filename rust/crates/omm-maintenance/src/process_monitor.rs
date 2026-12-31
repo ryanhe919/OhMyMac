@@ -32,11 +32,19 @@ struct RawPsRow {
     command: String,
 }
 
+/// 异步快速采集用于菜单栏 Top-5 汇总的活跃进程列表（跳过高开销保护路径 canonicalize 判定）。
+pub(crate) async fn sample_running_processes_for_metrics_async()
+-> Result<ProcessSnapshot, DomainError> {
+    let stdout = run_ps_command(&ps_all_args()).await?;
+    let ctx = SelfProcessContext::current();
+    Ok(parse_ps_output_with_options(&stdout, &ctx, false))
+}
+
 /// 异步采集当前全机活跃进程快照并完成高负载统计、完整祖先链与保护状态标注。
 pub async fn sample_running_processes_async() -> Result<ProcessSnapshot, DomainError> {
     let stdout = run_ps_command(&ps_all_args()).await?;
     let ctx = SelfProcessContext::current();
-    Ok(parse_ps_output(&stdout, &ctx))
+    Ok(parse_ps_output_with_options(&stdout, &ctx, true))
 }
 
 /// 异步执行完整实时进程表采样，返回带实时祖先链上下文的指定 PID 采样记录。
@@ -53,7 +61,7 @@ pub async fn lookup_live_process_with_context_async(
     let found = raw_rows
         .into_iter()
         .find(|row| row.pid == pid)
-        .map(|row| build_process_sample(row, &enriched_ctx, &mut bundle_cache));
+        .map(|row| build_process_sample(row, &enriched_ctx, &mut bundle_cache, true));
     Ok((found, enriched_ctx))
 }
 
@@ -65,6 +73,15 @@ pub async fn lookup_live_process_async(pid: u32) -> Result<Option<ProcessSample>
 
 /// 解析 ps 命令标准输出文本并构建包含高负载统计与保护标记的进程快照。
 pub fn parse_ps_output(text: &str, ctx: &SelfProcessContext) -> ProcessSnapshot {
+    parse_ps_output_with_options(text, ctx, true)
+}
+
+/// 按是否需要完整安全保护评估的选项解析 ps 输出文本，供指标快速路径复用。
+fn parse_ps_output_with_options(
+    text: &str,
+    ctx: &SelfProcessContext,
+    evaluate_protection: bool,
+) -> ProcessSnapshot {
     let raw_rows: Vec<RawPsRow> = text.lines().filter_map(parse_ps_line).collect();
     let parent_by_pid: HashMap<u32, u32> = raw_rows.iter().map(|r| (r.pid, r.ppid)).collect();
     let self_ancestors = collect_self_ancestor_pids(ctx.current_pid, &parent_by_pid);
@@ -76,7 +93,8 @@ pub fn parse_ps_output(text: &str, ctx: &SelfProcessContext) -> ProcessSnapshot 
     let mut heavy_memory_count: u32 = 0;
 
     for row in raw_rows {
-        let sample = build_process_sample(row, &enriched_ctx, &mut bundle_cache);
+        let sample =
+            build_process_sample(row, &enriched_ctx, &mut bundle_cache, evaluate_protection);
         if sample.cpu_percent_tenths >= HEAVY_CPU_TENTHS_THRESHOLD {
             heavy_cpu_count = heavy_cpu_count.saturating_add(1);
         }
@@ -288,11 +306,12 @@ fn split_next_token(input: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// 将原始 ps 行组装为包含应用包元数据与保护判定的领域进程采样记录。
+/// 将原始 ps 行组装为包含应用包元数据与可选保护判定的领域进程采样记录。
 fn build_process_sample(
     row: RawPsRow,
     ctx: &SelfProcessContext,
     bundle_cache: &mut HashMap<PathBuf, (Option<String>, Option<String>)>,
+    evaluate_protection: bool,
 ) -> ProcessSample {
     let executable_path = if row.command.starts_with('/') {
         Some(row.command.clone())
@@ -318,17 +337,26 @@ fn build_process_sample(
     };
     let name = bundle_display_name.unwrap_or(basename);
 
-    let verdict = evaluate_process_protection(
-        ProcessIdentity {
-            pid: row.pid,
-            uid: Some(row.uid),
-            name: &name,
-            executable_path: executable_path.as_deref(),
-            bundle_id: bundle_id.as_deref(),
-            user_name: &row.user_name,
-        },
-        ctx,
-    );
+    let (is_system_protected, is_self_process, protection_reason) = if evaluate_protection {
+        let verdict = evaluate_process_protection(
+            ProcessIdentity {
+                pid: row.pid,
+                uid: Some(row.uid),
+                name: &name,
+                executable_path: executable_path.as_deref(),
+                bundle_id: bundle_id.as_deref(),
+                user_name: &row.user_name,
+            },
+            ctx,
+        );
+        (
+            verdict.is_system_protected,
+            verdict.is_self_process,
+            verdict.reason,
+        )
+    } else {
+        (false, false, None)
+    };
 
     ProcessSample {
         pid: row.pid,
@@ -341,14 +369,14 @@ fn build_process_sample(
         cpu_percent_tenths: row.cpu_percent_tenths,
         memory_bytes: row.memory_bytes,
         cpu_time_secs: row.cpu_time_secs,
-        is_system_protected: verdict.is_system_protected,
-        is_self_process: verdict.is_self_process,
+        is_system_protected,
+        is_self_process,
         is_gui_app,
-        protection_reason: verdict.reason,
+        protection_reason,
     }
 }
 
-/// 读取并缓存单个 .app 应用包的展示名称与 Bundle ID 避免重复解析 Info.plist。
+/// 按进程级 `(bundle_path, Info.plist mtime)` 持久化缓存展示名与 Bundle ID，避免每 1.5 秒重读 plist 与描述文件。
 fn cached_bundle_identity(
     bundle_path: &Path,
     cache: &mut HashMap<PathBuf, (Option<String>, Option<String>)>,
@@ -356,12 +384,38 @@ fn cached_bundle_identity(
     if let Some(existing) = cache.get(bundle_path) {
         return existing.clone();
     }
-    let meta = omm_scanner::parse_app_bundle_metadata(bundle_path);
+    type GlobalEntry = (Option<i64>, (Option<String>, Option<String>));
+    static GLOBAL_BUNDLE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, GlobalEntry>>,
+    > = std::sync::OnceLock::new();
+
+    let plist_path = bundle_path.join("Contents/Info.plist");
+    let plist_mtime = omm_scanner::mtime_epoch_secs(&plist_path);
+    let global = GLOBAL_BUNDLE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = global.lock()
+        && let Some((cached_mtime, val)) = guard.get(bundle_path)
+        && *cached_mtime == plist_mtime
+    {
+        cache.insert(bundle_path.to_path_buf(), val.clone());
+        return val.clone();
+    }
+    let info = omm_scanner::read_app_bundle_plist_info(bundle_path);
     let fallback_name = bundle_path
         .file_stem()
         .and_then(|s| s.to_str())
         .map(ToOwned::to_owned);
-    let identity = (meta.display_name.or(fallback_name), meta.bundle_id);
+    let identity = (
+        info.as_ref()
+            .and_then(|i| i.display_name.clone())
+            .or(fallback_name),
+        info.and_then(|i| i.bundle_id),
+    );
+    if let Ok(mut guard) = global.lock() {
+        if guard.len() >= 512 {
+            guard.clear();
+        }
+        guard.insert(bundle_path.to_path_buf(), (plist_mtime, identity.clone()));
+    }
     cache.insert(bundle_path.to_path_buf(), identity.clone());
     identity
 }

@@ -94,7 +94,7 @@ impl OhMyMacEngine {
 
         let explicit_clock = now_secs > 0;
         let started_at = resolve_timestamp(now_secs);
-        let result = match kind {
+        let outcome = match kind {
             ScheduledTaskKind::SmartCareSilentScan => {
                 self.run_read_only_smart_care_task(
                     &rule.id,
@@ -102,10 +102,39 @@ impl OhMyMacEngine {
                     explicit_clock,
                     cleanup_config_override,
                 )
-                .await?
+                .await
             }
             ScheduledTaskKind::MalwareRuleDbCheck => {
-                self.run_read_only_malware_rule_check_task(&rule.id, started_at, explicit_clock)?
+                self.run_read_only_malware_rule_check_task(&rule.id, started_at, explicit_clock)
+            }
+        };
+
+        let result = match outcome {
+            Ok(res) => res,
+            Err(err) => {
+                let finished_at = if explicit_clock {
+                    started_at.saturating_add(1)
+                } else {
+                    resolve_timestamp(0).max(started_at)
+                };
+                let failed = ScheduledTaskRunResult {
+                    rule_id: rule.id.clone(),
+                    kind,
+                    started_at_epoch_secs: started_at,
+                    finished_at_epoch_secs: finished_at,
+                    status: "failed".to_string(),
+                    summary: format!("定时只读巡检失败，已退避 15 分钟重试：{err}"),
+                    findings_count: 0,
+                    reclaimable_bytes: 0,
+                    files_deleted_count: 0,
+                };
+                let _ = self.persistent_store.record_scheduled_task_run(&failed);
+                rule.last_run_status = Some("failed".to_string());
+                rule.last_run_summary = Some(failed.summary.clone());
+                rule.read_only_enforced = true;
+                rule.next_run_epoch_secs = Some(finished_at.saturating_add(900));
+                let _ = self.persistent_store.save_scheduled_task_rule(rule);
+                return Err(err);
             }
         };
 
@@ -114,8 +143,11 @@ impl OhMyMacEngine {
         rule.last_run_status = Some(persisted_run.status.clone());
         rule.last_run_summary = Some(persisted_run.summary.clone());
         rule.read_only_enforced = true;
-        rule.next_run_epoch_secs =
-            rule.compute_next_run_epoch_secs(persisted_run.finished_at_epoch_secs);
+        rule.next_run_epoch_secs = if explicit_clock {
+            rule.compute_next_run_epoch_secs(persisted_run.finished_at_epoch_secs)
+        } else {
+            rule.compute_next_run_epoch_secs_local(persisted_run.finished_at_epoch_secs)
+        };
         let _ = self.persistent_store.save_scheduled_task_rule(rule)?;
         Ok(persisted_run)
     }

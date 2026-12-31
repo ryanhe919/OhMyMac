@@ -73,15 +73,6 @@ extension PrivacyStore {
       cleanReport: cleanReport
     )
     if !physicallyRemoved.isEmpty {
-      let coreEngine = engine
-      let pathList = Array(physicallyRemoved)
-      await Task.detached(priority: .utility) {
-        _ = try? coreEngine.reconcileRemovedPaths(
-          removedIDs: [],
-          removedPaths: pathList,
-          trashEmptied: false
-        )
-      }.value
       mutationBus.publish(
         .filesRemoved(
           source: .privacy,

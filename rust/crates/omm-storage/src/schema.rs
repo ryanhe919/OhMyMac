@@ -7,7 +7,7 @@ use std::time::Duration;
 use omm_domain::DomainError;
 use rusqlite::Connection;
 
-pub(crate) const SCHEMA_VERSION: i32 = 6; // 当前 SQLite 数据库结构版本号
+pub(crate) const SCHEMA_VERSION: i32 = 7; // 当前 SQLite 数据库结构版本号
 const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000; // 数据库锁等待超时毫秒数
 const DB_DIR_MODE: u32 = 0o700; // 数据库父目录权限位
 const DB_FILE_MODE: u32 = 0o600; // 数据库文件权限位
@@ -183,6 +183,21 @@ CREATE INDEX IF NOT EXISTS idx_trash_app_leftover_offers_detected
     ON trash_app_leftover_offers (detected_at_epoch_secs DESC, id DESC);
 ";
 
+const MIGRATION_V7_INDEX_SQL: &str =
+    // 版本 7 实时恶意软件告警规范路径与 SHA-256 联合索引建表语句
+    "
+CREATE TABLE IF NOT EXISTS malware_realtime_alerts (
+    id TEXT PRIMARY KEY NOT NULL,
+    alert_json TEXT NOT NULL,
+    detected_at_epoch_secs INTEGER NOT NULL,
+    acknowledged INTEGER NOT NULL DEFAULT 0,
+    quarantined INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_malware_realtime_alerts_detected
+    ON malware_realtime_alerts (detected_at_epoch_secs DESC, id DESC);
+";
+
 /// 返回默认持久化数据库文件路径。
 pub fn default_db_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
@@ -250,11 +265,48 @@ pub fn configure_and_migrate(
         if current_version < 6 {
             tx.execute_batch(MIGRATION_V6_SQL).map_err(map_sqlite_err)?;
         }
+        if current_version < 7 {
+            migrate_v7_realtime_alert_columns(&tx)?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(map_sqlite_err)?;
         tx.commit().map_err(map_sqlite_err)?;
     }
 
+    Ok(())
+}
+
+/// 幂等执行版本 7 迁移：补齐 `malware_realtime_alerts` 规范路径与 SHA-256 索引列并建索引。
+fn migrate_v7_realtime_alert_columns(conn: &Connection) -> Result<(), DomainError> {
+    conn.execute_batch(MIGRATION_V7_INDEX_SQL)
+        .map_err(map_sqlite_err)?;
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(malware_realtime_alerts)")
+        .map_err(map_sqlite_err)?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(map_sqlite_err)?
+        .flatten()
+        .collect();
+    if !cols.iter().any(|c| c == "file_path_norm") {
+        conn.execute(
+            "ALTER TABLE malware_realtime_alerts ADD COLUMN file_path_norm TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+    if !cols.iter().any(|c| c == "sha256_hex") {
+        conn.execute(
+            "ALTER TABLE malware_realtime_alerts ADD COLUMN sha256_hex TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(map_sqlite_err)?;
+    }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_malware_realtime_alerts_target ON malware_realtime_alerts (file_path_norm, sha256_hex)",
+        [],
+    )
+    .map_err(map_sqlite_err)?;
     Ok(())
 }
 

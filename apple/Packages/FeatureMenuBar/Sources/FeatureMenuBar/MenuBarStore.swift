@@ -204,20 +204,20 @@ public final class MenuBarStore {
     )
   }
 
-  /// 供 Memory 详情页展示的 Top 5 进程列表（优先使用实时进程采样，失败或空时回退至快照内置 Top 列表）。
+  /// 供 Memory 详情页展示的 Top 5 进程列表（优先使用实时 1.5s 指标快照，空时回退至详情页按需采样）。
   public var displayedMemoryProcesses: [TopConsumerEntry] {
-    if !topMemoryProcesses.isEmpty {
-      return topMemoryProcesses
+    if let live = snapshot?.memory.topProcesses, !live.isEmpty {
+      return Array(live.prefix(Self.topProcessLimit))
     }
-    return Array((snapshot?.memory.topProcesses ?? []).prefix(Self.topProcessLimit))
+    return topMemoryProcesses
   }
 
-  /// 供 CPU 详情页展示的 Top 5 进程列表（优先使用实时进程采样，失败或空时回退至快照内置 Top 列表）。
+  /// 供 CPU 详情页展示的 Top 5 进程列表（优先使用实时 1.5s 指标快照，空时回退至详情页按需采样）。
   public var displayedCpuProcesses: [TopConsumerEntry] {
-    if !topCpuProcesses.isEmpty {
-      return topCpuProcesses
+    if let live = snapshot?.cpu.topProcesses, !live.isEmpty {
+      return Array(live.prefix(Self.topProcessLimit))
     }
-    return Array((snapshot?.cpu.topProcesses ?? []).prefix(Self.topProcessLimit))
+    return topCpuProcesses
   }
 
   /// 响应菜单栏面板展开事件，切换至 1.5 秒高频采样并立即刷新后台守护告警、废纸篓提议与保护摘要。
@@ -240,10 +240,12 @@ public final class MenuBarStore {
     }
   }
 
-  /// 响应菜单栏面板收起事件，立即取消在途详情拉取任务、清理确认态并切回 15 秒省电模式。
+  /// 响应菜单栏面板收起事件，立即取消在途详情拉取任务、清空旧详情快照并切回 15 秒省电模式。
   public func handlePopoverClose() {
     isPopoverOpen = false
     cancelTransientDetailTasks()
+    topMemoryProcesses = []
+    topCpuProcesses = []
     pendingTrashConfirmation = nil
     selectedCard = nil
     metricsCoordinator.setSamplingMode(.background)

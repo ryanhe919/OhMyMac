@@ -35,8 +35,8 @@ const MAX_CONCURRENT_IPC_CONNS: usize = 16; // 本地套接字同时在途读取
 const MAX_PENDING_IPC_REQUESTS: usize = 64; // 等待扩展回执的未决请求映射表最大容量上限
 const IPC_READ_TIMEOUT: Duration = Duration::from_secs(2); // 读取本地客户端指令帧的超时上限
 const IPC_WRITE_TIMEOUT: Duration = Duration::from_secs(2); // 向本地客户端回写回执帧的超时上限
-const ACTION_REPLY_TIMEOUT: Duration = Duration::from_secs(5); // 等待扩展返回动作结果回执的超时上限
-const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100); // 优雅响应 SIGTERM/SIGINT 的轮询间隔
+const ACTION_REPLY_TIMEOUT: Duration = Duration::from_secs(15); // 等待扩展返回批量动作结果回执的超时上限
+const SIGNAL_POLL_INTERVAL: Duration = Duration::from_secs(1); // 优雅响应 SIGTERM/SIGINT 的低功耗检查间隔
 
 static SHUTDOWN_SIGNALED: AtomicBool = AtomicBool::new(false); // 收到终止信号后触发宿主优雅退出的异步安全标记
 

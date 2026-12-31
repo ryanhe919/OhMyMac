@@ -30,7 +30,7 @@ use crate::metrics_sensors::{
     probe_startup_disk_smart_status, read_cpu_core_ticks, read_detailed_memory_metrics,
     read_system_uptime_secs,
 };
-use crate::process_monitor::sample_running_processes_async;
+use crate::process_monitor::sample_running_processes_for_metrics_async;
 use crate::spotlight_volume::{is_blocked_system_volume_path, resolve_startup_disk_name};
 
 const VOLUMES_ROOT: &str = "/Volumes"; // macOS 外置挂载卷默认根目录
@@ -307,7 +307,7 @@ pub async fn sample_system_metrics_async(
     }
 
     let mut snapshot = base;
-    if let Ok(proc_snap) = sample_running_processes_async().await {
+    if let Ok(proc_snap) = sample_running_processes_for_metrics_async().await {
         let (top_cpu, top_mem) = select_top_consumers(&proc_snap.processes, TOP_PROCESS_LIMIT);
         snapshot.cpu.top_processes = top_cpu;
         snapshot.memory.top_processes = top_mem;

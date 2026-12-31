@@ -282,6 +282,35 @@ unsafe extern "C" {
     ) -> *const libc::c_void;
 }
 
+#[link(name = "objc")]
+unsafe extern "C" {
+    /// 推入新的 Objective-C 自动释放池帧以回收工作线程内框架临时对象。
+    #[link_name = "objc_autoreleasePoolPush"]
+    fn objc_autorelease_pool_push() -> *mut libc::c_void;
+    /// 弹出并回收指定自动释放池帧内所有已注册对象。
+    #[link_name = "objc_autoreleasePoolPop"]
+    fn objc_autorelease_pool_pop(pool: *mut libc::c_void);
+}
+
+/// 持有单次 Objective-C 自动释放池帧并在离开作用域时自动释放的 RAII 守卫。
+struct AutoreleasePoolGuard(*mut libc::c_void);
+
+impl AutoreleasePoolGuard {
+    /// 创建并激活新的自动释放池帧。
+    fn push() -> Self {
+        Self(unsafe { objc_autorelease_pool_push() })
+    }
+}
+
+impl Drop for AutoreleasePoolGuard {
+    /// 销毁当前自动释放池帧避免常驻 Rayon 线程累积内存泄漏。
+    fn drop(&mut self) {
+        unsafe {
+            objc_autorelease_pool_pop(self.0);
+        }
+    }
+}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     /// 创建 8 位设备灰度颜色空间对象。
@@ -316,6 +345,7 @@ unsafe extern "C" {
 
 /// 在 macOS 上通过 ImageIO 解码 64px 缩略图并经由 CGBitmapContext 统一渲染为 32x32 8 位灰度网格。
 pub(crate) fn decode_image_macos(path: &Path) -> Option<DecodedImageMeta> {
+    let _pool = AutoreleasePoolGuard::push();
     let bytes = path.as_os_str().as_bytes();
     let url = CfRef::from_raw(unsafe {
         cf_url_create_from_fs(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0)

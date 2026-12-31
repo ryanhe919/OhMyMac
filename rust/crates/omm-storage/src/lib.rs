@@ -381,6 +381,21 @@ impl SqliteStorage {
         })
     }
 
+    /// 在单事务内批量消解多条已移除规范路径对应的未处置实时告警。
+    pub fn mark_realtime_alerts_resolved_for_targets(
+        &self,
+        normalized_paths: &[String],
+        quarantined: bool,
+    ) -> Result<u32, DomainError> {
+        self.with_conn(|conn| {
+            realtime_protection_store::mark_realtime_alerts_resolved_for_targets(
+                conn,
+                normalized_paths,
+                quarantined,
+            )
+        })
+    }
+
     /// 统计当前未确认且未隔离的活跃实时恶意软件告警条数。
     pub fn count_active_realtime_alerts(&self) -> Result<u32, DomainError> {
         self.with_conn(realtime_protection_store::count_active_realtime_alerts)

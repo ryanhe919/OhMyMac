@@ -15,6 +15,8 @@ const DEFAULT_PAGE_SIZE: u64 = 16_384; // macOS Apple Silicon 默认内存页大
 const BYTES_PER_GB: f64 = 1_000_000_000.0; // 十进制吉字节换算系数
 const BYTES_PER_MB: f64 = 1_000_000.0; // 十进制兆字节换算系数
 const BYTES_PER_KB: f64 = 1_000.0; // 十进制千字节换算系数
+const BYTES_PER_GIB: f64 = 1_073_741_824.0; // 二进制 GiB 内存换算系数（与 macOS 活动监视器一致）
+const BYTES_PER_MIB: f64 = 1_048_576.0; // 二进制 MiB 内存换算系数
 #[cfg(target_os = "macos")]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3); // 采集系统内存与卷信息的有界超时
 #[cfg(target_os = "macos")]
@@ -277,6 +279,20 @@ pub fn format_bytes_compact(bytes: u64) -> String {
     }
 }
 
+/// 将物理内存字节数格式化为与 macOS 活动监视器一致的二进制容量文本（16 GiB 显示为 16.00 GB）。
+pub fn format_memory_bytes_compact(bytes: u64) -> String {
+    let value = bytes as f64;
+    if value >= BYTES_PER_GIB {
+        format!("{:.2} GB", value / BYTES_PER_GIB)
+    } else if value >= BYTES_PER_MIB {
+        format!("{:.1} MB", value / BYTES_PER_MIB)
+    } else if value >= 1024.0 {
+        format!("{:.0} KB", value / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// 格式化内存统计快照为前后对比指标文案。
 pub fn format_memory_metric(snapshot: &MemorySnapshot) -> String {
     if snapshot.total_bytes == 0 {
@@ -284,8 +300,8 @@ pub fn format_memory_metric(snapshot: &MemorySnapshot) -> String {
     }
     format!(
         "可用 {} / 总计 {}",
-        format_bytes_compact(snapshot.available_bytes),
-        format_bytes_compact(snapshot.total_bytes)
+        format_memory_bytes_compact(snapshot.available_bytes),
+        format_memory_bytes_compact(snapshot.total_bytes)
     )
 }
 
@@ -313,9 +329,21 @@ pub fn format_disk_metric(snapshot: Option<&DiskSpaceSnapshot>) -> String {
     }
 }
 
-/// 在 macOS 上结合 sysctl hw.memsize 与 vm_stat 输出读取实时物理内存统计。
+/// 在 macOS 上优先直接调用 Mach `host_statistics64` 零子进程读取与活动监视器对齐的实时物理内存统计。
 #[cfg(target_os = "macos")]
 fn read_macos_memory_snapshot() -> MemorySnapshot {
+    let detailed = crate::metrics_sensors::read_detailed_memory_metrics();
+    if detailed.total_bytes > 0 {
+        return MemorySnapshot {
+            total_bytes: detailed.total_bytes,
+            available_bytes: detailed.total_bytes.saturating_sub(detailed.used_bytes),
+            free_bytes: 0,
+            inactive_bytes: 0,
+            speculative_bytes: 0,
+            purgeable_bytes: 0,
+            page_size: read_unix_page_size(),
+        };
+    }
     let total_bytes = read_macos_total_ram_bytes();
     if let Ok(output) = run_command_output_sync(Path::new(VM_STAT_BIN), &[], PROBE_TIMEOUT)
         && output.status.success()

@@ -212,7 +212,7 @@ pub(crate) fn read_detailed_memory_metrics() -> MemoryMetricsSnapshot {
             .saturating_add(wired)
             .saturating_add(compressed)
             .min(total_bytes);
-        (active, wired, compressed, used)
+        (app_bytes, wired, compressed, used)
     } else {
         (0, 0, 0, 0)
     };

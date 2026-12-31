@@ -389,17 +389,35 @@ impl ScheduledTaskRule {
         }
     }
 
-    /// 按当前规则启用状态、频率、上次执行时间与偏好小时计算下一次预计执行时间戳。
+    /// 按当前规则启用状态、频率、上次执行时间与偏好小时计算下一次预计执行时间戳（默认 UTC 基准供确定性单测）。
     pub fn compute_next_run_epoch_secs(&self, reference_epoch_secs: i64) -> Option<i64> {
+        self.compute_next_run_epoch_secs_with_tz_offset(reference_epoch_secs, 0)
+    }
+
+    /// 按宿主机本地时区偏移对齐偏好小时计算下一次预计执行时间戳（如 `preferred_hour = 3` 对齐本地凌晨 3 点）。
+    pub fn compute_next_run_epoch_secs_local(&self, reference_epoch_secs: i64) -> Option<i64> {
+        let offset = local_utc_offset_secs(reference_epoch_secs);
+        self.compute_next_run_epoch_secs_with_tz_offset(reference_epoch_secs, offset)
+    }
+
+    /// 按指定时区偏移秒数将偏好小时对齐至目标本地午夜并换算回 Unix UTC 时间戳。
+    pub fn compute_next_run_epoch_secs_with_tz_offset(
+        &self,
+        reference_epoch_secs: i64,
+        tz_offset_secs: i64,
+    ) -> Option<i64> {
         if !self.enabled {
             return None;
         }
         let interval = self.frequency.interval_secs()?;
         let hour = i64::from(self.preferred_hour.min(MAX_PREFERRED_HOUR));
         if let Some(last) = self.last_run_epoch_secs {
-            let target = last.saturating_add(interval);
-            let day_start = target.saturating_sub(target.rem_euclid(SECS_PER_DAY));
-            let mut aligned = day_start.saturating_add(hour.saturating_mul(SECS_PER_HOUR));
+            let target_local = last.saturating_add(interval).saturating_add(tz_offset_secs);
+            let day_start_local =
+                target_local.saturating_sub(target_local.rem_euclid(SECS_PER_DAY));
+            let mut aligned = day_start_local
+                .saturating_add(hour.saturating_mul(SECS_PER_HOUR))
+                .saturating_sub(tz_offset_secs);
             if aligned <= last {
                 aligned = aligned.saturating_add(SECS_PER_DAY);
             }
@@ -407,9 +425,11 @@ impl ScheduledTaskRule {
                 return Some(aligned);
             }
         }
-        let day_start =
-            reference_epoch_secs.saturating_sub(reference_epoch_secs.rem_euclid(SECS_PER_DAY));
-        let candidate = day_start.saturating_add(hour.saturating_mul(SECS_PER_HOUR));
+        let ref_local = reference_epoch_secs.saturating_add(tz_offset_secs);
+        let day_start_local = ref_local.saturating_sub(ref_local.rem_euclid(SECS_PER_DAY));
+        let candidate = day_start_local
+            .saturating_add(hour.saturating_mul(SECS_PER_HOUR))
+            .saturating_sub(tz_offset_secs);
         if candidate <= reference_epoch_secs {
             Some(candidate.saturating_add(SECS_PER_DAY))
         } else {
@@ -447,6 +467,27 @@ pub struct ScheduledTaskRunResult {
     pub findings_count: u32,
     pub reclaimable_bytes: u64,
     pub files_deleted_count: u32,
+}
+
+/// 查询宿主机在给定 Unix 秒级时间戳处相对 UTC 的本地时区偏移秒数。
+pub fn local_utc_offset_secs(epoch_secs: i64) -> i64 {
+    #[cfg(unix)]
+    {
+        let raw_time = epoch_secs as libc::time_t;
+        let mut local_tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+        let ptr = unsafe { libc::localtime_r(&raw_time, local_tm.as_mut_ptr()) };
+        if ptr.is_null() {
+            0
+        } else {
+            let tm = unsafe { local_tm.assume_init() };
+            tm.tm_gmtoff
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = epoch_secs;
+        0
+    }
 }
 
 #[cfg(test)]

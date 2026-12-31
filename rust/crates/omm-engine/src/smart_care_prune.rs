@@ -74,7 +74,7 @@ impl OhMyMacEngine {
         }
     }
 
-    /// 结合最新恶意软件状态、系统维护记录与软件更新变更原地刷新智能养护卡片与健康评分。
+    /// 结合最新恶意软件状态、系统维护记录与软件更新变更原地刷新智能养护卡片与健康评分（await 后重读最新快照防并发写覆盖）。
     pub async fn sync_smart_care_live_dimensions(
         &self,
         invalidate_outdated_cache: bool,
@@ -83,21 +83,25 @@ impl OhMyMacEngine {
         if invalidate_outdated_cache {
             self.invalidate_outdated_software_cache();
         }
-        let Some(current) = self.last_smart_care_report()? else {
+        let Some(initial) = self.last_smart_care_report()? else {
             return Ok(None);
         };
 
-        let protect_card = self.rebuild_protect_card_if_enabled(&current.cards);
-        let speed_up_card = if card_is_enabled(&current.cards, SmartCareDimension::SpeedUp) {
+        let speed_up_card = if card_is_enabled(&initial.cards, SmartCareDimension::SpeedUp) {
             let overview = self.maintenance_overview().await;
             Some(build_live_speed_up_card(&overview))
         } else {
             None
         };
-        let update_card =
-            rebuild_update_card_after_resolution(&current.cards, resolved_update_count);
 
-        let cards: Vec<SmartCareCard> = current
+        let Some(latest) = self.last_smart_care_report()? else {
+            return Ok(None);
+        };
+        let protect_card = self.rebuild_protect_card_if_enabled(&latest.cards);
+        let update_card =
+            rebuild_update_card_after_resolution(&latest.cards, resolved_update_count);
+
+        let cards: Vec<SmartCareCard> = latest
             .cards
             .into_iter()
             .map(|card| match card.dimension {
@@ -110,10 +114,10 @@ impl OhMyMacEngine {
 
         let updated = self.rebuild_smart_care_totals(
             cards,
-            current.cleanup_report,
-            current.safe_actionable_item_ids,
-            current.scanned_at_epoch_secs,
-            current.duration_ms,
+            latest.cleanup_report,
+            latest.safe_actionable_item_ids,
+            latest.scanned_at_epoch_secs,
+            latest.duration_ms,
         );
         self.store_smart_care_report(&updated);
         Ok(Some(updated))

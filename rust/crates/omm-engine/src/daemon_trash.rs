@@ -154,14 +154,20 @@ impl OhMyMacEngine {
             .list_trash_app_leftover_offers(active_only)
     }
 
-    /// 对账全部活跃废纸篓应用残留提议与配对告警：裁剪部分残留并刷新告警统计、消解已全清或已重装应用提议及孤立告警。
+    /// 对账全部活跃废纸篓应用残留提议与配对告警：将已装应用盘点提到循环外并按目录 mtime 缓存避免周期性 plist 风暴。
     fn reconcile_active_trash_offers(&self) -> Result<(), DomainError> {
         let offers = self.persistent_store.list_trash_app_leftover_offers(true)?;
+        if offers.is_empty() {
+            return self.sync_trash_leftover_health_alerts(&HashSet::new(), &HashMap::new());
+        }
+        let live_peers = self.collect_cached_reinstall_peers(&offers);
         let mut live_subjects: HashSet<String> = HashSet::with_capacity(offers.len());
         let mut updated_alerts: HashMap<String, (String, usize, u64)> = HashMap::new();
 
         for offer in offers {
-            if self.is_trashed_offer_app_reinstalled(&offer) {
+            if let Some(ref peers) = live_peers
+                && has_reinstalled_peer(&offer, peers)
+            {
                 let _ = self.dismiss_trash_app_leftover_offer(&offer.id)?;
                 continue;
             }
@@ -226,18 +232,25 @@ impl OhMyMacEngine {
         Ok(())
     }
 
-    /// 判断已生成废纸篓残留提议的应用是否已被还原或重新安装回活跃应用目录。
-    fn is_trashed_offer_app_reinstalled(&self, offer: &TrashAppLeftoverOffer) -> bool {
-        if offer.bundle_id.is_none() || self.malware_sandbox.is_some() {
-            return false;
+    /// 针对整批活跃提议仅执行一次（并带目录 mtime 缓存）宿主机存活应用清单收集，将 O(K*A) 降为 O(1) 缓存命中。
+    fn collect_cached_reinstall_peers(
+        &self,
+        offers: &[TrashAppLeftoverOffer],
+    ) -> Option<Vec<SoftwareItem>> {
+        if self.malware_sandbox.is_some() || offers.iter().all(|o| o.bundle_id.is_none()) {
+            return None;
         }
-        let Ok(home_dir) = default_home_dir() else {
-            return false;
-        };
-        self.is_trashed_offer_reinstalled_in_home(offer, &home_dir, true)
+        let home_dir = default_home_dir().ok()?;
+        Some(collect_live_installed_peers(
+            &self.storage,
+            &self.persistent_store,
+            &home_dir,
+            true,
+        ))
     }
 
     /// 在指定用户主目录与宿主机应用目录扫描策略下检测废纸篓应用是否已重装至另一存活路径。
+    #[cfg(test)]
     pub(crate) fn is_trashed_offer_reinstalled_in_home(
         &self,
         offer: &TrashAppLeftoverOffer,
@@ -390,7 +403,29 @@ impl OhMyMacEngine {
     }
 }
 
-/// 聚合内存缓存、SQLite 持久化快照及非沙盒模式下的 `/Applications` 与 `~/Applications` 存活应用清单。
+/// 按目录最近修改时间缓存单个应用目录下的已安装应用元数据列表，避免 3 秒轮询重复解析 plist。
+fn cached_host_apps_for_dir(dir: &Path) -> Vec<SoftwareItem> {
+    type DirCacheEntry = (Option<i64>, Vec<SoftwareItem>);
+    static HOST_APP_DIR_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, DirCacheEntry>>,
+    > = std::sync::OnceLock::new();
+
+    let current_mtime = omm_scanner::mtime_epoch_secs(dir);
+    let cache = HOST_APP_DIR_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_mtime, items)) = guard.get(dir)
+        && *cached_mtime == current_mtime
+    {
+        return items.clone();
+    }
+    let fresh = scan_live_installed_apps_in_dir(dir);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(dir.to_path_buf(), (current_mtime, fresh.clone()));
+    }
+    fresh
+}
+
+/// 聚合内存缓存、SQLite 持久化快照及按目录 mtime 缓存的 `/Applications` 与 `~/Applications` 存活应用清单。
 fn collect_live_installed_peers(
     memory_store: &InMemorySoftwareStore,
     persistent_store: &SqliteStorage,
@@ -405,10 +440,8 @@ fn collect_live_installed_peers(
         peers = persisted;
     }
     if include_host_apps {
-        peers.extend(scan_live_installed_apps_in_dir(Path::new("/Applications")));
-        peers.extend(scan_live_installed_apps_in_dir(
-            &home_dir.join("Applications"),
-        ));
+        peers.extend(cached_host_apps_for_dir(Path::new("/Applications")));
+        peers.extend(cached_host_apps_for_dir(&home_dir.join("Applications")));
     }
     peers
 }

@@ -48,7 +48,9 @@ extension ShredderStore {
     lastItemErrorsByPath = failedMap
 
     if !allRemovedRaw.isEmpty {
-      await reconcileRemovedPathsInBackground(allRemovedRaw)
+      if !alreadyGoneRaw.isEmpty {
+        await reconcileRemovedPathsInBackground(alreadyGoneRaw)
+      }
       mutationBus.publish(
         .filesRemoved(
           source: .shredder,

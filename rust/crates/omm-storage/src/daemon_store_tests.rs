@@ -203,7 +203,7 @@ fn v5_file_database_migrates_idempotently_to_v6() -> Result<(), Box<dyn std::err
         let raw = Connection::open(&db_path)?;
         let version: i32 = raw.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         assert_eq!(version, crate::schema::SCHEMA_VERSION);
-        assert_eq!(version, 6);
+        assert!(version >= 7);
     }
     Ok(())
 }
