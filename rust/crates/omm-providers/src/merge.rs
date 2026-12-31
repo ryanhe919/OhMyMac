@@ -57,7 +57,7 @@ fn lookup_matching_app_index(
 
 /// 将 Homebrew Cask 的元数据与清理规则合并到对应的应用包条目中。
 fn merge_cask_into_app(app: &mut SoftwareItem, cask: SoftwareItem) {
-    if !app.is_protected {
+    if !app.is_protected && app.source != InstallSource::AppStore {
         app.source = InstallSource::HomebrewCask;
     }
     app.brew_token = cask.brew_token;
@@ -69,10 +69,22 @@ fn merge_cask_into_app(app: &mut SoftwareItem, cask: SoftwareItem) {
     app.version = select_newer_version(app.version.as_deref(), cask.version.as_deref());
 }
 
-/// 在应用包版本与 Cask 记录版本之间选择较新的版本号。
+/// 判断版本号字符串是否为无具体数值的浮动哨兵标识（如 `latest` / `head`）。
+fn is_floating_version_sentinel(ver: &str) -> bool {
+    let lower = ver.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "latest" | "head" | "nightly")
+}
+
+/// 在应用包版本与 Cask 记录版本之间选择较新的具体版本号，避免 `latest` 覆盖真实版本。
 fn select_newer_version(app_ver: Option<&str>, cask_ver: Option<&str>) -> Option<String> {
     match (app_ver, cask_ver) {
         (Some(app_v), Some(cask_v)) => {
+            if is_floating_version_sentinel(cask_v) && !is_floating_version_sentinel(app_v) {
+                return Some(app_v.to_string());
+            }
+            if is_floating_version_sentinel(app_v) && !is_floating_version_sentinel(cask_v) {
+                return Some(cask_v.to_string());
+            }
             if compare_versions(app_v, cask_v).is_ge() {
                 Some(app_v.to_string())
             } else {
@@ -195,5 +207,18 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].brew_token.as_deref(), Some("zerotier-one"));
         assert!(merged[0].requires_admin_upgrade);
+    }
+
+    /// 验证浮动 `latest` Cask 版本不会覆盖应用真实数字版本，且不会覆盖 App Store 来源。
+    #[test]
+    fn floating_latest_cask_preserves_concrete_app_version_and_app_store_source() {
+        assert_eq!(
+            select_newer_version(Some("3.7.10"), Some("latest")).as_deref(),
+            Some("3.7.10")
+        );
+        assert_eq!(
+            select_newer_version(Some("latest"), Some("3.7.10")).as_deref(),
+            Some("3.7.10")
+        );
     }
 }

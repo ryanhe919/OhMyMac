@@ -12,26 +12,75 @@ use rayon::prelude::*;
 
 use crate::path_matching::{
     AppMatchContext, CandidateSpec, build_heuristic_keys, classify_path_category, expand_safe_glob,
-    expand_tilde, insert_candidate, is_overly_broad_library_glob, scan_directory_for_app,
+    expand_tilde, insert_candidate, is_overly_broad_library_glob, match_directory_entry,
 };
 
 const MIN_APP_CACHE_SUMMARY_BYTES: u64 = 512 * 1024; // 单应用缓存汇总纳入报告的最小字节阈值
 const MIN_SINGLE_CACHE_ARTIFACT_BYTES: u64 = 64 * 1024; // 单个应用缓存条目纳管的最小字节阈值
 const MIN_QUICK_CLEAN_BYTES: u64 = 512 * 1024; // 独立快捷清理项纳入报告的最小字节阈值
 const SAFE_CACHE_ROOTS: &[(&str, ArtifactCategory)] = &[
-    // 全局应用缓存扫描覆盖的安全缓存与日志根目录
+    // 全局应用缓存扫描覆盖的安全缓存与日志根目录（排除含 Cookie/LocalStorage 的 HTTPStorages 与 WebKit）
     ("Library/Caches", ArtifactCategory::Cache),
-    ("Library/HTTPStorages", ArtifactCategory::Cache),
     ("Library/Logs", ArtifactCategory::Logs),
-    ("Library/WebKit", ArtifactCategory::Cache),
 ];
 
-/// 批量扫描全部已安装应用的可安全清理缓存并去重共享路径。
+/// 表示预先读取一次的用户安全缓存根目录下单个子项记录。
+struct PreloadedCacheEntry {
+    name: String,
+    path: PathBuf,
+    category: ArtifactCategory,
+}
+
+/// 预先读取全部安全缓存根目录子项一次并统计根级权限受限计数，避免按应用数重复 `read_dir`。
+fn preload_safe_cache_entries(home_path: &Path) -> (Vec<PreloadedCacheEntry>, u32) {
+    let mut entries_out = Vec::new();
+    let mut root_restricted = 0u32;
+    for (rel, cat) in SAFE_CACHE_ROOTS {
+        let dir = home_path.join(rel);
+        if !dir.exists() {
+            continue;
+        }
+        let rd = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(err) => {
+                root_restricted = root_restricted.saturating_add(u32::from(
+                    err.kind() == std::io::ErrorKind::PermissionDenied,
+                ));
+                continue;
+            }
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            entries_out.push(PreloadedCacheEntry {
+                name: name.to_string(),
+                path,
+                category: *cat,
+            });
+        }
+    }
+    (entries_out, root_restricted)
+}
+
+/// 批量扫描全部已安装应用的可安全清理缓存、尊重同行应用边界并去重共享路径。
 pub(crate) fn scan_app_caches_batch(
     guard: &dyn SafetyGuard,
     installed: &[SoftwareItem],
     home: Option<&Path>,
 ) -> (Vec<AppCacheSummary>, HashSet<String>, u32) {
+    let Some(home_path) = home else {
+        return (Vec::new(), HashSet::new(), 0);
+    };
+    let (preloaded_entries, root_restricted) = preload_safe_cache_entries(home_path);
+    let all_bundles: HashSet<String> = installed
+        .iter()
+        .filter_map(|p| p.bundle_id.as_deref().map(str::to_ascii_lowercase))
+        .collect();
     let app_targets: Vec<&SoftwareItem> = installed
         .iter()
         .filter(|i| i.source != InstallSource::HomebrewFormula)
@@ -39,12 +88,12 @@ pub(crate) fn scan_app_caches_batch(
 
     let per_app_results: Vec<(Option<AppCacheSummary>, u32)> = app_targets
         .par_iter()
-        .map(|item| scan_app_caches_only(guard, item, home))
+        .map(|item| scan_app_caches_only(guard, item, home_path, &preloaded_entries, &all_bundles))
         .collect();
 
     let mut app_cache_summaries = Vec::new();
     let mut claimed_cache_paths: HashSet<String> = HashSet::new();
-    let mut restricted_dir_count = 0u32;
+    let mut restricted_dir_count = root_restricted;
 
     for (summary_opt, r) in per_app_results {
         restricted_dir_count = restricted_dir_count.saturating_add(r);
@@ -80,11 +129,10 @@ pub(crate) fn scan_app_caches_batch(
 fn scan_app_caches_only(
     guard: &dyn SafetyGuard,
     item: &SoftwareItem,
-    home: Option<&Path>,
+    home_path: &Path,
+    preloaded_entries: &[PreloadedCacheEntry],
+    all_bundles: &HashSet<String>,
 ) -> (Option<AppCacheSummary>, u32) {
-    let Some(home_path) = home else {
-        return (None, 0);
-    };
     let bundle_lower = item.bundle_id.as_deref().map(str::to_ascii_lowercase);
     let group_lowers: Vec<String> = item
         .app_group_ids
@@ -92,29 +140,29 @@ fn scan_app_caches_only(
         .map(|g| g.to_ascii_lowercase())
         .collect();
     let heuristic_keys = build_heuristic_keys(item);
-    let empty_peers = HashSet::new();
+    let empty_groups = HashSet::new();
     let ctx = AppMatchContext {
         bundle_lower: bundle_lower.as_deref(),
         group_lowers: &group_lowers,
         heuristic_keys: &heuristic_keys,
-        peer_bundles: &empty_peers,
+        peer_bundles: all_bundles,
+        peer_group_ids: &empty_groups,
     };
 
     let mut candidates: HashMap<PathBuf, CandidateSpec> = HashMap::new();
-    let mut restricted = 0u32;
-    for (rel, cat) in SAFE_CACHE_ROOTS {
-        let dir = home_path.join(rel);
-        restricted += scan_directory_for_app(&dir, *cat, &ctx, &mut candidates);
+    for entry in preloaded_entries {
+        if let Some(spec) = match_directory_entry(&entry.name, entry.category, &ctx) {
+            insert_candidate(&mut candidates, entry.path.clone(), spec);
+        }
     }
 
     collect_safe_zap_cache_candidates(guard, item, home_path, &mut candidates);
 
     let (mut artifacts, cat_labels, total_bytes, eval_restricted) =
         evaluate_app_cache_candidates(guard, candidates);
-    restricted = restricted.saturating_add(eval_restricted);
 
     if total_bytes < MIN_APP_CACHE_SUMMARY_BYTES || artifacts.is_empty() {
-        return (None, restricted);
+        return (None, eval_restricted);
     }
 
     artifacts.sort_by_key(|a| std::cmp::Reverse(a.size_bytes.unwrap_or(0)));
@@ -132,7 +180,7 @@ fn scan_app_caches_only(
             categories_summary: summary_text,
             artifacts,
         }),
-        restricted,
+        eval_restricted,
     )
 }
 
@@ -167,6 +215,7 @@ fn collect_safe_zap_cache_candidates(
                     confidence: ConfidenceLevel::Exact,
                     reason: "Homebrew Cask 官方缓存清理路径".to_string(),
                     known_size: None,
+                    shared_with_peer: false,
                 },
             );
         }
@@ -180,8 +229,6 @@ fn is_in_user_cache_root(matched: &Path, home_path: &Path) -> bool {
     [
         format!("{home_lower}/library/caches/"),
         format!("{home_lower}/library/logs/"),
-        format!("{home_lower}/library/httpstorages/"),
-        format!("{home_lower}/library/webkit/"),
     ]
     .iter()
     .any(|prefix| lower_path.starts_with(prefix))

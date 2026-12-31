@@ -100,7 +100,7 @@ test("sanitizeTabUrl marks internal browser schemes as protected non-web URLs", 
 test("analyzeTabs preserves canonical duplicate copy by priority (active > pinned > audible > most recent)", () => {
   const now = 1_766_550_000_000;
   const tabs = [
-    // Group 1: active vs older normal copy -> keep active (id 10), close 11
+    // Group 1: active vs older normal copy (tracking param differs only) -> keep active (id 10), close 11
     {
       id: 10,
       url: "https://github.com/ryanhe919/OhMyMac?tab=readme",
@@ -112,7 +112,7 @@ test("analyzeTabs preserves canonical duplicate copy by priority (active > pinne
     },
     {
       id: 11,
-      url: "https://github.com/ryanhe919/OhMyMac/#section",
+      url: "https://github.com/ryanhe919/OhMyMac/?tab=readme&utm_source=digest",
       active: false,
       pinned: false,
       audible: false,
@@ -157,10 +157,10 @@ test("analyzeTabs preserves canonical duplicate copy by priority (active > pinne
       discarded: false,
       lastAccessed: now - 1 * 60_000,
     },
-    // Group 4: two normal tabs -> keep most recently accessed (id 41), close 40
+    // Group 4: two normal tabs (same query with different order/tracking) -> keep most recently accessed (id 41), close 40
     {
       id: 40,
-      url: "https://docs.rs/tokio/latest",
+      url: "https://docs.rs/tokio/latest?search=unix&fbclid=abc123",
       active: false,
       pinned: false,
       audible: false,
@@ -185,6 +185,29 @@ test("analyzeTabs preserves canonical duplicate copy by priority (active > pinne
   assert.equal(analysis.summary.activeTabs, 1);
   assert.equal(analysis.summary.pinnedTabs, 1);
   assert.equal(analysis.summary.audibleTabs, 1);
+});
+
+test("analyzeTabs preserves distinct query params and SPA hash routes without false-positive duplicate closure", () => {
+  const now = 1_766_550_000_000;
+  const tabs = [
+    { id: 101, url: "https://www.youtube.com/watch?v=videoA", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 1_000 },
+    { id: 102, url: "https://www.youtube.com/watch?v=videoB", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 2_000 },
+    { id: 103, url: "https://www.google.com/search?q=rust", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 3_000 },
+    { id: 104, url: "https://www.google.com/search?q=swift", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 4_000 },
+    { id: 105, url: "https://mail.google.com/mail/u/0/#inbox", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 5_000 },
+    { id: 106, url: "https://mail.google.com/mail/u/0/#sent/msg123", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 6_000 },
+    { id: 107, url: "https://www.youtube.com/watch?v=videoA&utm_medium=share&si=xyz", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 7_000 },
+  ];
+
+  const analysis = analyzeTabs(tabs, { nowMs: now, minIdleMinutes: 30 });
+  assert.deepEqual(analysis.duplicateTabIds, [107]);
+  assert.equal(analysis.summary.duplicateTabCount, 1);
+
+  const telemetry = buildTelemetryMessage("chrome", analysis, Math.floor(now / 1000));
+  const serialized = JSON.stringify(telemetry);
+  assert.ok(!serialized.includes("videoA"));
+  assert.ok(!serialized.includes("msg123"));
+  assert.ok(!serialized.includes("?v="));
 });
 
 test("analyzeTabs never marks active, pinned, audible, discarded, or internal tabs as inactive discard candidates", () => {
@@ -424,7 +447,7 @@ test("buildTelemetryMessage clamps 2500-tab browser snapshots to MAX_TELEMETRY_T
     tabs.push({
       id: i,
       url: isHeavy
-        ? "https://heavy.example.com/shared-page?tab=" + i
+        ? "https://heavy.example.com/shared-page?utm_source=" + i
         : `https://site-${i % 20}.example.org/doc/${i % 5}`,
       active: i === 1,
       pinned: i <= 5,

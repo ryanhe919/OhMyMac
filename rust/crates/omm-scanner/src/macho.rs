@@ -147,19 +147,23 @@ pub fn is_legacy_32bit_app(app_path: &Path, executable_name: Option<&str>) -> bo
     detect_app_macho_profile(app_path, executable_name).1
 }
 
-/// 单次读取应用程序包主可执行文件头并同时返回处理器架构与 32 位遗留标记。
+/// 单次读取应用程序包主可执行文件头并同时返回处理器架构与 32 位遗留标记（兼容 iOS `WrappedBundle`）。
 pub fn detect_app_macho_profile(
     app_path: &Path,
     executable_name: Option<&str>,
 ) -> (BinaryArchitecture, bool) {
-    let macos_dir = app_path.join("Contents/MacOS");
+    let exec_dir = match crate::plist_parser::resolve_app_content_root(app_path) {
+        Some((root, true)) => root,
+        Some((root, false)) => root.join("MacOS"),
+        None => app_path.join("Contents/MacOS"),
+    };
     if let Some(exec) = executable_name {
-        let candidate = macos_dir.join(exec);
+        let candidate = exec_dir.join(exec);
         if candidate.is_file() {
             return inspect_macho_profile(&candidate);
         }
     }
-    let Ok(entries) = fs::read_dir(&macos_dir) else {
+    let Ok(entries) = fs::read_dir(&exec_dir) else {
         return (BinaryArchitecture::Unknown, false);
     };
     for entry in entries.flatten() {

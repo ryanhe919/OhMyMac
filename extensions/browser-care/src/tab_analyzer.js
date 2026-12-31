@@ -151,6 +151,71 @@ export function sanitizeTabUrl(rawUrl) {
   };
 }
 
+const TRACKING_QUERY_PARAMS = new Set([
+  "fbclid",
+  "gclid",
+  "dclid",
+  "gbraid",
+  "wbraid",
+  "msclkid",
+  "mc_cid",
+  "mc_eid",
+  "igshid",
+  "spm",
+  "ref_src",
+  "si",
+  "_hsenc",
+  "_hsmi",
+]);
+
+/**
+ * Determine whether a query parameter is a known marketing/tracking parameter
+ * that should be ignored when checking local tab duplication.
+ *
+ * @param {string} key
+ * @returns {boolean}
+ */
+function isTrackingQueryParam(key) {
+  const lower = String(key ?? "").toLowerCase();
+  return lower.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lower);
+}
+
+/**
+ * Build a local-only deduplication key that strips credentials and known tracking
+ * parameters while preserving meaningful query parameters and SPA hash routes.
+ * Never transmitted over Native Messaging telemetry.
+ *
+ * @param {string} rawUrl
+ * @param {{ isWebUrl: boolean, canonicalKey: string }} sanitized
+ * @returns {string}
+ */
+function buildLocalDedupKey(rawUrl, sanitized) {
+  if (!sanitized.isWebUrl || !sanitized.canonicalKey) {
+    return "";
+  }
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl).trim());
+  } catch {
+    return sanitized.canonicalKey;
+  }
+
+  const keptParams = [];
+  for (const [k, v] of parsed.searchParams.entries()) {
+    if (!isTrackingQueryParam(k)) {
+      keptParams.push([k, v]);
+    }
+  }
+  keptParams.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+
+  const queryPart =
+    keptParams.length > 0
+      ? `?${keptParams.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`
+      : "";
+  const hashPart = parsed.hash && parsed.hash.length > 1 ? parsed.hash : "";
+  return `${sanitized.canonicalKey}${queryPart}${hashPart}`;
+}
+
 /**
  * Resolve the best last-active epoch timestamp (ms) for a tab.
  *
@@ -239,7 +304,9 @@ export function analyzeTabs(rawTabs, options = {}) {
     if (audible) audibleTabs += 1;
     if (discarded) discardedTabs += 1;
 
-    const sanitized = sanitizeTabUrl(tab.url ?? tab.pendingUrl ?? "");
+    const rawUrl = tab.url ?? tab.pendingUrl ?? "";
+    const sanitized = sanitizeTabUrl(rawUrl);
+    const localDedupKey = buildLocalDedupKey(rawUrl, sanitized);
     const lastActiveMs = resolveLastActiveMs(tab, lastActiveMap);
     const entry = {
       id: tab.id,
@@ -255,11 +322,11 @@ export function analyzeTabs(rawTabs, options = {}) {
     };
     entries.push(entry);
 
-    if (sanitized.isWebUrl && sanitized.canonicalKey) {
-      let group = byCanonicalKey.get(sanitized.canonicalKey);
+    if (sanitized.isWebUrl && localDedupKey) {
+      let group = byCanonicalKey.get(localDedupKey);
       if (!group) {
         group = [];
-        byCanonicalKey.set(sanitized.canonicalKey, group);
+        byCanonicalKey.set(localDedupKey, group);
       }
       group.push(entry);
     }

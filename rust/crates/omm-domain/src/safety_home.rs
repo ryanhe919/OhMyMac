@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use crate::error::DomainError;
 
 const PROTECTED_HOME_SUBDIRS: &[&str] = &[
-    // 禁止整目录删除的用户主目录与顶层资源库子目录列表
+    // 禁止整目录删除的用户主目录、顶层资源库与系统用户核心数据目录列表
     "",
     "applications",
     "desktop",
@@ -21,8 +21,18 @@ const PROTECTED_HOME_SUBDIRS: &[&str] = &[
     "library",
     "library/application scripts",
     "library/application support",
+    "library/application support/addressbook",
+    "library/application support/callhistorydb",
+    "library/application support/clouddocs",
+    "library/application support/crashreporter",
+    "library/application support/dock",
+    "library/application support/fileprovider",
+    "library/application support/knowledge",
+    "library/application support/mobilesync",
     "library/application support/ohmymac",
+    "library/application support/syncservices",
     "library/caches",
+    "library/calendars",
     "library/containers",
     "library/cookies",
     "library/group containers",
@@ -30,9 +40,12 @@ const PROTECTED_HOME_SUBDIRS: &[&str] = &[
     "library/keychains",
     "library/launchagents",
     "library/logs",
+    "library/mail",
+    "library/messages",
     "library/mobile documents",
     "library/cloudstorage",
     "library/preferences",
+    "library/safari",
     "library/saved application state",
     "library/webkit",
     ".ssh",
@@ -208,20 +221,37 @@ pub(crate) fn check_scan_root_home_protected(
     check_generic_users_sensitive_prefix(candidate, normalized, with_slash)
 }
 
-/// 收集环境变量、系统 passwd 及其规范真实路径对应的去重小写主目录集合。
+/// 收集环境变量、系统 passwd 及其规范真实路径对应的去重小写主目录集合（缓存系统 passwd 规范路径避免热路径重复系统调用）。
 fn collect_home_root_variants() -> Vec<String> {
-    let env_home = std::env::var_os("HOME")
+    let mut variants = cached_passwd_home_variants().to_vec();
+    if let Some(env_home) = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
-    let fallback_home = cached_passwd_home_dir();
-    let mut variants = Vec::new();
-    for home_path in [env_home, fallback_home].into_iter().flatten() {
-        push_home_variant(&mut variants, &home_path);
-        if let Ok(canon) = std::fs::canonicalize(&home_path) {
-            push_home_variant(&mut variants, &canon);
+        .map(PathBuf::from)
+    {
+        let raw_norm = lexical_normalize_lower(&env_home);
+        if !raw_norm.is_empty() && raw_norm != "/" && !variants.iter().any(|v| v == &raw_norm) {
+            variants.push(raw_norm);
+            if let Ok(canon) = std::fs::canonicalize(&env_home) {
+                push_home_variant(&mut variants, &canon);
+            }
         }
     }
     variants
+}
+
+/// 返回永久缓存的系统 passwd 主目录及其规范真实路径小写列表。
+fn cached_passwd_home_variants() -> &'static [String] {
+    static CACHED_VARIANTS: OnceLock<Vec<String>> = OnceLock::new();
+    CACHED_VARIANTS.get_or_init(|| {
+        let mut variants = Vec::new();
+        if let Some(home_path) = cached_passwd_home_dir() {
+            push_home_variant(&mut variants, &home_path);
+            if let Ok(canon) = std::fs::canonicalize(&home_path) {
+                push_home_variant(&mut variants, &canon);
+            }
+        }
+        variants
+    })
 }
 
 /// 将非根、非空的主目录路径规范化并去重加入候选集合。
@@ -251,29 +281,34 @@ fn resolve_env_home_clean() -> Option<String> {
     }
 }
 
-/// 校验单条主目录根路径下的受保护顶层子目录与敏感凭据前缀。
+/// 零分配校验单条主目录根路径下的受保护顶层子目录与敏感凭据前缀。
 fn check_single_home_root(
     candidate: &Path,
     normalized: &str,
     with_slash: &str,
     home_norm: &str,
 ) -> Result<(), DomainError> {
-    for sub in PROTECTED_HOME_SUBDIRS {
-        let protected = if sub.is_empty() {
-            home_norm.to_string()
-        } else {
-            format!("{home_norm}/{sub}")
-        };
-        if normalized == protected {
-            return Err(DomainError::ProtectedPath {
-                path: candidate.to_path_buf(),
-                reason: "protected user root or top-level Library directory".to_string(),
-            });
-        }
+    if normalized == home_norm {
+        return Err(DomainError::ProtectedPath {
+            path: candidate.to_path_buf(),
+            reason: "protected user root or top-level Library directory".to_string(),
+        });
+    }
+    let Some(rel_with_slash) = with_slash
+        .strip_prefix(home_norm)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return Ok(());
+    };
+    let rel = rel_with_slash.trim_end_matches('/');
+    if PROTECTED_HOME_SUBDIRS.contains(&rel) {
+        return Err(DomainError::ProtectedPath {
+            path: candidate.to_path_buf(),
+            reason: "protected user root or top-level Library directory".to_string(),
+        });
     }
     for sub_prefix in PROTECTED_HOME_PREFIXES {
-        let protected_prefix = format!("{home_norm}/{sub_prefix}");
-        if normalized.starts_with(&protected_prefix) || with_slash.starts_with(&protected_prefix) {
+        if rel_with_slash.starts_with(sub_prefix) {
             return Err(DomainError::ProtectedPath {
                 path: candidate.to_path_buf(),
                 reason: format!("protected sensitive user directory ({sub_prefix})"),

@@ -16,11 +16,11 @@ use crate::path_matching::{
 };
 
 const USER_LIBRARY_ROOTS: &[(&str, ArtifactCategory)] = &[
-    // 用户资源库中需要扫描的标准应用关联目录及默认分类
+    // 用户资源库中需要扫描的标准应用关联目录及默认分类（HTTPStorages/WebKit 含登录凭据与离线数据，归入用户数据）
     ("Library/Caches", ArtifactCategory::Cache),
-    ("Library/HTTPStorages", ArtifactCategory::Cache),
+    ("Library/HTTPStorages", ArtifactCategory::UserData),
     ("Library/Logs", ArtifactCategory::Logs),
-    ("Library/WebKit", ArtifactCategory::Cache),
+    ("Library/WebKit", ArtifactCategory::UserData),
     ("Library/Application Support", ArtifactCategory::UserData),
     ("Library/Preferences", ArtifactCategory::Preferences),
     (
@@ -67,6 +67,11 @@ pub(crate) fn inspect_app_storage_with_peers_in_home(
         .filter(|p| p.id != item.id)
         .filter_map(|p| p.bundle_id.as_deref().map(str::to_ascii_lowercase))
         .collect();
+    let peer_group_ids: HashSet<String> = installed_peers
+        .iter()
+        .filter(|p| p.id != item.id)
+        .flat_map(|p| p.app_group_ids.iter().map(|g| g.to_ascii_lowercase()))
+        .collect();
 
     let app_path = PathBuf::from(&item.install_path);
     if app_path.exists() {
@@ -77,6 +82,7 @@ pub(crate) fn inspect_app_storage_with_peers_in_home(
                 confidence: ConfidenceLevel::Exact,
                 reason: "应用本体安装路径".to_string(),
                 known_size: item.disk_bytes,
+                shared_with_peer: false,
             },
         );
     }
@@ -85,7 +91,7 @@ pub(crate) fn inspect_app_storage_with_peers_in_home(
     let mut restricted_dirs = collect_library_candidates(
         item,
         home,
-        &peer_bundles,
+        (&peer_bundles, &peer_group_ids),
         include_system_library,
         &mut candidates,
     );
@@ -128,6 +134,7 @@ fn collect_cask_zap_candidates(
                     confidence: ConfidenceLevel::Exact,
                     reason: "Homebrew Cask 官方 zap 关联清单".to_string(),
                     known_size: None,
+                    shared_with_peer: false,
                 },
             );
         }
@@ -138,7 +145,7 @@ fn collect_cask_zap_candidates(
 fn collect_library_candidates(
     item: &SoftwareItem,
     home: Option<&Path>,
-    peer_bundles: &HashSet<String>,
+    peers: (&HashSet<String>, &HashSet<String>),
     include_system_library: bool,
     candidates: &mut HashMap<PathBuf, CandidateSpec>,
 ) -> u32 {
@@ -146,6 +153,7 @@ fn collect_library_candidates(
         return 0;
     }
 
+    let (peer_bundles, peer_group_ids) = peers;
     let bundle_lower = item.bundle_id.as_deref().map(str::to_ascii_lowercase);
     let group_lowers: Vec<String> = item
         .app_group_ids
@@ -158,6 +166,7 @@ fn collect_library_candidates(
         group_lowers: &group_lowers,
         heuristic_keys: &heuristic_keys,
         peer_bundles,
+        peer_group_ids,
     };
 
     let mut restricted_dirs = 0u32;
@@ -201,10 +210,11 @@ fn build_storage_artifact(
     path: PathBuf,
     spec: CandidateSpec,
 ) -> Option<(AssociatedArtifact, u32)> {
-    let is_protected = guard.validate_removable(&path).is_err();
-    if is_protected && spec.category != ArtifactCategory::AppBinary {
+    let guard_protected = guard.validate_removable(&path).is_err();
+    if guard_protected && spec.category != ArtifactCategory::AppBinary {
         return None;
     }
+    let is_protected = guard_protected || spec.shared_with_peer;
 
     let requires_admin = MacOsSafetyGuard::requires_admin(&path);
     let (size_bytes, extra_restricted) = if let Some(known) = spec.known_size {

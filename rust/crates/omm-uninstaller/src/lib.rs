@@ -61,10 +61,19 @@ impl UninstallerService {
 
     /// 为指定软件生成包含可移除关联文件与受保护跳过项的卸载计划。
     pub fn build_plan(&self, target: SoftwareItem) -> Result<UninstallPlan, DomainError> {
+        self.build_plan_with_peers(target, &[])
+    }
+
+    /// 结合同机已安装应用列表生成安全卸载计划，保护被其他应用共用的共享容器与兄弟应用目录。
+    pub fn build_plan_with_peers(
+        &self,
+        target: SoftwareItem,
+        installed_peers: &[SoftwareItem],
+    ) -> Result<UninstallPlan, DomainError> {
         self.guard
             .validate_removable(Path::new(&target.install_path))?;
 
-        let breakdown = self.inspect_app_storage(&target);
+        let breakdown = self.inspect_app_storage_with_peers(&target, installed_peers);
         let mut skipped_protected_paths = Vec::new();
         let mut artifacts = Vec::new();
         for artifact in breakdown.artifacts {

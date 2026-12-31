@@ -512,3 +512,79 @@ fn scan_global_space_and_orphan_leftovers_enforce_isolation_and_safety() {
     assert!(orphan.total_bytes >= (ORPHAN_BLOB_BYTES as u64) * 2);
     assert_eq!(report.total_orphan_bytes, orphan.total_bytes);
 }
+
+/// 验证共享 App Group 容器在存在其他已安装共用应用时被自动保护，HTTPStorages 归为用户数据且活跃输入法不误报孤儿。
+#[test]
+fn shared_group_container_httpstorages_and_auxiliary_bundles_are_protected() {
+    let home = IsolatedHome::enter();
+    let app_a = home.path().join("Applications/SuiteWord.app");
+    let app_b = home.path().join("Applications/SuiteExcel.app");
+    for rel in [
+        "Applications/SuiteWord.app/Contents/MacOS/SuiteWord",
+        "Applications/SuiteExcel.app/Contents/MacOS/SuiteExcel",
+        "Library/Group Containers/TEAM9.group.com.office.shared/prefs.db",
+        "Library/HTTPStorages/com.office.word/httpstorages.sqlite",
+        "Library/Application Support/AddressBook/addr.db",
+    ] {
+        write_sized_file(&home.path().join(rel), 4_096);
+    }
+    let ime_plist = home
+        .path()
+        .join("Library/Input Methods/DemoIME.app/Contents/Info.plist");
+    fs::create_dir_all(ime_plist.parent().unwrap()).unwrap();
+    fs::write(
+        &ime_plist,
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.demo.ime</string></dict></plist>"#,
+    )
+    .unwrap();
+    write_sized_file(
+        &home.path().join("Library/Containers/com.demo.ime/data.bin"),
+        ORPHAN_BLOB_BYTES,
+    );
+
+    let mut word = make_test_app(
+        "app:word",
+        "AddressBook",
+        Some("com.office.word"),
+        &app_a,
+        InstallSource::AppBundle,
+    );
+    word.app_group_ids = vec!["group.com.office.shared".to_string()];
+    let mut excel = make_test_app(
+        "app:excel",
+        "SuiteExcel",
+        Some("com.office.excel"),
+        &app_b,
+        InstallSource::AppBundle,
+    );
+    excel.app_group_ids = vec!["group.com.office.shared".to_string()];
+
+    let service = UninstallerService::default();
+    let plan = service
+        .build_plan_with_peers(word.clone(), &[word.clone(), excel.clone()])
+        .expect("plan expected");
+    assert!(
+        plan.skipped_protected_paths
+            .iter()
+            .any(|p| p.contains("TEAM9.group.com.office.shared"))
+    );
+    let http_art = plan
+        .artifacts
+        .iter()
+        .find(|a| a.path.contains("HTTPStorages/com.office.word"))
+        .expect("httpstorages");
+    assert_eq!(http_art.category, ArtifactCategory::UserData);
+    assert!(!http_art.safe_to_clean);
+    assert!(
+        plan.artifacts
+            .iter()
+            .all(|a| !a.path.contains("Application Support/AddressBook"))
+    );
+    let space = service.scan_global_space(&[word, excel]);
+    assert!(
+        space
+            .orphan_groups
+            .iter()
+            .all(|g| g.bundle_id.as_deref() != Some("com.demo.ime"))
+    );
+}

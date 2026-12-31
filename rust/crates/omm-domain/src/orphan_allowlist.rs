@@ -13,14 +13,17 @@ const PROTECTED_ORPHAN_EXACT_OR_PREFIX: &[&str] = &[
     "assistant",
     "audiomidisetup",
     "avfoundation",
+    "bazel",
     "biome",
     "bird",
     "black",
+    "bun",
     "caches",
     "calendars",
     "callhistorydb",
     "callhistorytransactions",
     "cargo",
+    "ccache",
     "cef",
     "chatgpt",
     "claude",
@@ -35,6 +38,7 @@ const PROTECTED_ORPHAN_EXACT_OR_PREFIX: &[&str] = &[
     "coreduet",
     "crashreporter",
     "cursor",
+    "deno",
     "developer",
     "differentialprivacy",
     "dock",
@@ -46,10 +50,12 @@ const PROTECTED_ORPHAN_EXACT_OR_PREFIX: &[&str] = &[
     "fileprovider",
     "firefox",
     "fontconfig",
+    "gcloud",
     "geoservices",
     "go-build",
     "google",
     "googleupdater",
+    "gradle",
     "group containers",
     "homebrew",
     "homed",
@@ -61,15 +67,18 @@ const PROTECTED_ORPHAN_EXACT_OR_PREFIX: &[&str] = &[
     "jetbrains",
     "knowledge",
     "larkshell",
+    "lima",
     "mail",
     "mediaremote",
     "messages",
     "metadata",
     "metal",
     "microsoft",
+    "mise",
     "mobilesync",
     "mozilla",
     "ms-playwright",
+    "mypy",
     "network",
     "node-gyp",
     "npm",
@@ -83,6 +92,8 @@ const PROTECTED_ORPHAN_EXACT_OR_PREFIX: &[&str] = &[
     "pip",
     "playwright",
     "pnpm",
+    "podman",
+    "pre-commit",
     "preferences",
     "proactive",
     "pylint",
@@ -92,8 +103,10 @@ const PROTECTED_ORPHAN_EXACT_OR_PREFIX: &[&str] = &[
     "rancher-desktop",
     "raycast",
     "reminders",
+    "ruff",
     "rustup",
     "safari",
+    "sccache",
     "sentrycrash",
     "sharedfilelist",
     "sharing",
@@ -107,6 +120,9 @@ const PROTECTED_ORPHAN_EXACT_OR_PREFIX: &[&str] = &[
     "syncservices",
     "systempreferences",
     "tailscale",
+    "terraform",
+    "torch",
+    "transformers",
     "translation",
     "trial",
     "trivy",
@@ -114,11 +130,13 @@ const PROTECTED_ORPHAN_EXACT_OR_PREFIX: &[&str] = &[
     "unity",
     "uv",
     "voice",
+    "volta",
     "webkit",
     "windsurf",
     "xcode",
     "xctest",
     "yarn",
+    "yt-dlp",
 ];
 
 const PROTECTED_ORPHAN_PREFIXES: &[&str] = &[
@@ -146,8 +164,9 @@ pub fn is_protected_orphan_identifier(name: &str) -> bool {
     if lower.is_empty() {
         return true;
     }
-    if lower.starts_with("apple")
-        || lower.contains("apple.")
+    if lower == "apple"
+        || lower.starts_with("apple.")
+        || lower.contains(".apple.")
         || PROTECTED_ORPHAN_PREFIXES
             .iter()
             .any(|prefix| lower.starts_with(prefix))
@@ -155,9 +174,13 @@ pub fn is_protected_orphan_identifier(name: &str) -> bool {
         return true;
     }
     let norm = normalize_alnum_lower(&lower);
-    PROTECTED_ORPHAN_EXACT_OR_PREFIX
-        .iter()
-        .any(|entry| lower == *entry || lower.starts_with(&format!("{entry}.")) || norm == *entry)
+    PROTECTED_ORPHAN_EXACT_OR_PREFIX.iter().any(|entry| {
+        lower == *entry
+            || lower
+                .strip_prefix(entry)
+                .is_some_and(|rest| rest.starts_with('.'))
+            || norm == *entry
+    })
 }
 
 /// 将标识文本归一化为仅保留 ASCII 小写字母和数字的比对串。

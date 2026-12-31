@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use omm_domain::{ArtifactCategory, ConfidenceLevel, SoftwareItem};
+use omm_domain::{ArtifactCategory, ConfidenceLevel, SoftwareItem, is_protected_orphan_identifier};
 
 const MAX_GLOB_MATCHES: usize = 64; // 单条通配符模式最多展开的匹配路径上限
 const GENERIC_TOKENS: &[&str] = &[
@@ -61,6 +61,7 @@ pub(crate) struct CandidateSpec {
     pub confidence: ConfidenceLevel,
     pub reason: String,
     pub known_size: Option<u64>,
+    pub shared_with_peer: bool,
 }
 
 /// 扫描单个应用关联目录时使用的标识与排除条件上下文。
@@ -69,6 +70,7 @@ pub(crate) struct AppMatchContext<'a> {
     pub group_lowers: &'a [String],
     pub heuristic_keys: &'a [String],
     pub peer_bundles: &'a HashSet<String>,
+    pub peer_group_ids: &'a HashSet<String>,
 }
 
 /// 向候选集合写入条目并确保高置信度精确匹配不被启发式结果覆盖。
@@ -117,8 +119,16 @@ pub(crate) fn scan_directory_for_app(
     0
 }
 
-/// 判断单个目录项名称是否与目标应用匹配并返回候选说明。
-fn match_directory_entry(
+/// 判断给定目录项是否命中指定应用组标识集合（支持精确或 TeamID 前缀形式）。
+fn matches_group_id_entry(lower: &str, group_id: &str) -> bool {
+    lower == group_id
+        || lower
+            .strip_suffix(group_id)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// 判断单个目录项名称是否与目标应用匹配并返回候选说明（含共享容器保护与系统白名单隔离）。
+pub(crate) fn match_directory_entry(
     name: &str,
     default_cat: ArtifactCategory,
     ctx: &AppMatchContext<'_>,
@@ -126,16 +136,26 @@ fn match_directory_entry(
     let lower = name.to_ascii_lowercase();
 
     if default_cat == ArtifactCategory::GroupContainer
-        && ctx
+        && let Some(matched_group) = ctx
             .group_lowers
             .iter()
-            .any(|g| lower == *g || lower.ends_with(&format!(".{g}")))
+            .find(|g| matches_group_id_entry(&lower, g))
     {
+        let shared = ctx
+            .peer_group_ids
+            .iter()
+            .any(|pg| pg == matched_group || matches_group_id_entry(&lower, pg));
+        let reason = if shared {
+            "该 App Group 共享容器仍被本机其他已安装应用共用，已自动保护".to_string()
+        } else {
+            "精确匹配应用 App Group 共享容器".to_string()
+        };
         return Some(CandidateSpec {
             category: ArtifactCategory::GroupContainer,
             confidence: ConfidenceLevel::Exact,
-            reason: "精确匹配应用 App Group 共享容器".to_string(),
+            reason,
             known_size: None,
+            shared_with_peer: shared,
         });
     }
 
@@ -155,6 +175,11 @@ fn match_directory_entry(
         return None;
     }
 
+    let trimmed_lower = lower.trim_end_matches(".plist");
+    if is_protected_orphan_identifier(trimmed_lower) {
+        return None;
+    }
+
     let norm = normalize_name(name.trim_end_matches(".plist"));
     if norm.len() >= 4 && !is_generic_token(&norm) && ctx.heuristic_keys.contains(&norm) {
         return Some(CandidateSpec {
@@ -162,10 +187,39 @@ fn match_directory_entry(
             confidence: ConfidenceLevel::Heuristic,
             reason: "按应用名称启发式匹配（请人工确认）".to_string(),
             known_size: None,
+            shared_with_peer: false,
         });
     }
 
     None
+}
+
+/// 判断目录项是否命中更具体的同源应用标识（兼容常规前缀与共享容器 TeamID 后缀）。
+fn is_owned_by_more_specific_peer(
+    lower: &str,
+    default_cat: ArtifactCategory,
+    bid: &str,
+    peer_bundles: &HashSet<String>,
+) -> bool {
+    if lower == bid {
+        return false;
+    }
+    let trimmed_plist = lower.trim_end_matches(".plist");
+    peer_bundles.iter().any(|peer| {
+        if peer.len() <= bid.len() {
+            return false;
+        }
+        let standard_match = lower == *peer
+            || trimmed_plist == *peer
+            || lower
+                .strip_prefix(peer.as_str())
+                .is_some_and(|rest| rest.starts_with('.'));
+        if standard_match {
+            return true;
+        }
+        default_cat == ArtifactCategory::GroupContainer
+            && (matches_group_id_entry(lower, peer) || lower.contains(&format!(".{peer}.")))
+    })
 }
 
 /// 按应用 Bundle ID 精确匹配目录项并避开归属更具体同源应用的路径。
@@ -176,34 +230,33 @@ fn match_by_bundle_id(
     peer_bundles: &HashSet<String>,
 ) -> Option<CandidateSpec> {
     let is_shipit = default_cat == ArtifactCategory::Cache
-        && (lower == format!("{bid}.shipit") || lower.starts_with(&format!("{bid}.shipit.")));
+        && lower
+            .strip_prefix(bid)
+            .is_some_and(|rest| rest == ".shipit" || rest.starts_with(".shipit."));
     if is_shipit {
         return Some(CandidateSpec {
             category: ArtifactCategory::ShipItUpdater,
             confidence: ConfidenceLevel::Exact,
             reason: "精确匹配应用 ShipIt 更新暂存缓存".to_string(),
             known_size: None,
+            shared_with_peer: false,
         });
     }
 
     let exact_match = lower == bid
-        || lower.starts_with(&format!("{bid}."))
+        || lower
+            .strip_prefix(bid)
+            .is_some_and(|rest| rest.starts_with('.'))
         || (default_cat == ArtifactCategory::GroupContainer
-            && (lower.ends_with(&format!(".{bid}")) || lower.contains(&format!(".{bid}."))));
-    let owned_by_more_specific_peer = lower != bid
-        && peer_bundles.iter().any(|peer| {
-            peer.len() > bid.len()
-                && (lower == *peer
-                    || lower.starts_with(&format!("{peer}."))
-                    || lower.trim_end_matches(".plist") == *peer)
-        });
+            && (matches_group_id_entry(lower, bid) || lower.contains(&format!(".{bid}."))));
 
-    if exact_match && !owned_by_more_specific_peer {
+    if exact_match && !is_owned_by_more_specific_peer(lower, default_cat, bid, peer_bundles) {
         return Some(CandidateSpec {
             category: default_cat,
             confidence: ConfidenceLevel::Exact,
             reason: format!("精确匹配 Bundle ID ({bid})"),
             known_size: None,
+            shared_with_peer: false,
         });
     }
 
@@ -317,7 +370,7 @@ pub(crate) fn classify_path_category(path: &Path, home: Option<&Path>) -> Artifa
         return ArtifactCategory::Cache;
     }
     if lower.contains("/library/httpstorages/") || lower.contains("/library/webkit/") {
-        return ArtifactCategory::Cache;
+        return ArtifactCategory::UserData;
     }
     if lower.contains("/library/logs/") {
         return ArtifactCategory::Logs;

@@ -51,6 +51,25 @@ struct SizedOrphanEntry {
     artifact: AssociatedArtifact,
 }
 
+const AUXILIARY_BUNDLE_SUBDIRS: &[&str] = &[
+    // 孤立残留排除时同步盘点的用户级输入法、偏好面板与音频插件目录
+    "Library/Input Methods",
+    "Library/PreferencePanes",
+    "Library/Audio/Plug-Ins/Components",
+    "Library/Audio/Plug-Ins/VST",
+    "Library/Audio/Plug-Ins/VST3",
+    "Library/Audio/Plug-Ins/CLAP",
+];
+const SYSTEM_AUXILIARY_BUNDLE_DIRS: &[&str] = &[
+    // 孤立残留排除时同步盘点的系统级第三方输入法、偏好面板与音频插件目录
+    "/Library/Input Methods",
+    "/Library/PreferencePanes",
+    "/Library/Audio/Plug-Ins/Components",
+    "/Library/Audio/Plug-Ins/VST",
+    "/Library/Audio/Plug-Ins/VST3",
+    "/Library/Audio/Plug-Ins/CLAP",
+];
+
 /// 扫描并按应用标识分组汇总本机已卸载应用的孤立残留目录。
 pub(crate) fn scan_orphan_leftovers(
     guard: &dyn SafetyGuard,
@@ -62,7 +81,7 @@ pub(crate) fn scan_orphan_leftovers(
         return (Vec::new(), 0);
     };
 
-    let lookup = build_installed_lookup(installed);
+    let lookup = build_installed_lookup(installed, home_path);
     let (raw_candidates, mut restricted) =
         collect_orphan_candidates(home_path, &lookup, claimed_cache_paths);
 
@@ -76,8 +95,8 @@ pub(crate) fn scan_orphan_leftovers(
     (groups, restricted)
 }
 
-/// 为所有已安装软件建立排除误判的 Bundle ID 与关键词索引。
-fn build_installed_lookup(installed: &[SoftwareItem]) -> InstalledLookup {
+/// 为所有已安装软件、输入法、系统面板与音频插件建立排除误判的 Bundle ID 与关键词索引。
+fn build_installed_lookup(installed: &[SoftwareItem], home_path: &Path) -> InstalledLookup {
     let mut lookup = InstalledLookup {
         bundles: HashSet::new(),
         tokens: HashSet::new(),
@@ -85,10 +104,61 @@ fn build_installed_lookup(installed: &[SoftwareItem]) -> InstalledLookup {
     for item in installed {
         index_installed_item(item, &mut lookup);
     }
+    for rel in AUXILIARY_BUNDLE_SUBDIRS {
+        index_auxiliary_bundle_dir(&home_path.join(rel), &mut lookup);
+    }
+    for abs in SYSTEM_AUXILIARY_BUNDLE_DIRS {
+        index_auxiliary_bundle_dir(Path::new(abs), &mut lookup);
+    }
     lookup
 }
 
-/// 提取单个已安装软件的标识与名称词元并写入索引。
+/// 扫描输入法、偏好面板与音频插件目录，将活跃包的 Bundle ID 与名称纳入排除索引避免误报孤儿。
+fn index_auxiliary_bundle_dir(dir: &Path, lookup: &mut InstalledLookup) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        index_single_auxiliary_bundle(&entry.path(), lookup);
+    }
+}
+
+/// 解析单个输入法、面板或插件目录的包标识与名称词元并写入已安装排除索引。
+fn index_single_auxiliary_bundle(path: &Path, lookup: &mut InstalledLookup) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    if let Some(info) = omm_scanner::read_app_bundle_plist_info(path) {
+        if let Some(bid) = info.bundle_id {
+            index_bundle_id_tokens(&bid, lookup);
+        }
+        if let Some(name) = info.display_name {
+            insert_word_tokens(&name, 4, &mut lookup.tokens);
+        }
+    }
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        let norm = normalize_name(stem);
+        if norm.len() >= 4 && !is_generic_token(&norm) {
+            lookup.tokens.insert(norm);
+        }
+    }
+}
+
+/// 将单个 Bundle ID 及其有效分段词元写入已安装排除索引。
+fn index_bundle_id_tokens(bid: &str, lookup: &mut InstalledLookup) {
+    let lower = bid.to_ascii_lowercase();
+    lookup.bundles.insert(lower.clone());
+    for part in lower.split('.') {
+        if part.len() >= 4 && !is_generic_token(part) {
+            lookup.tokens.insert(part.to_string());
+        }
+    }
+}
+
+/// 提取单个已安装软件的标识、共享组与名称词元并写入索引。
 fn index_installed_item(item: &SoftwareItem, lookup: &mut InstalledLookup) {
     if let Some(ref bid) = item.bundle_id {
         let lower = bid.to_ascii_lowercase();
@@ -98,6 +168,10 @@ fn index_installed_item(item: &SoftwareItem, lookup: &mut InstalledLookup) {
                 lookup.tokens.insert(part.to_string());
             }
         }
+    }
+    for group in &item.app_group_ids {
+        let lower = group.to_ascii_lowercase();
+        lookup.bundles.insert(lower);
     }
     for key in build_heuristic_keys(item) {
         lookup.tokens.insert(key);
@@ -339,13 +413,19 @@ fn looks_like_bundle_id(lower: &str) -> bool {
         })
 }
 
-/// 判断目录名称是否与任一当前已安装应用的标识或名称词元存在关联。
+/// 判断目录名称是否与任一当前已安装应用的标识或名称词元存在关联（零临时字符串分配）。
 fn matches_installed(lower: &str, is_rdns: bool, lookup: &InstalledLookup) -> bool {
     if lookup.bundles.contains(lower) {
         return true;
     }
     for bid in &lookup.bundles {
-        if lower.starts_with(&format!("{bid}.")) || bid.starts_with(&format!("{lower}.")) {
+        let matches_prefix = lower
+            .strip_prefix(bid.as_str())
+            .is_some_and(|rest| rest.starts_with('.'))
+            || bid
+                .strip_prefix(lower)
+                .is_some_and(|rest| rest.starts_with('.'));
+        if matches_prefix {
             return true;
         }
     }
