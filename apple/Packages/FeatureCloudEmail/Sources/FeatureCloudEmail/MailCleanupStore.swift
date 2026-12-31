@@ -4,7 +4,7 @@ import Foundation
 import Observation
 import OhMyMacCore
 
-/// 封装发件人聚合行在当前分类与搜索条件下的派生渲染视图模型。
+/// 封装发件人聚合行在当前分类与搜索条件下的派生渲染视图模型（预计算排序聚合字段避免比较器 O(M) 重算）。
 public struct MailSenderGroupRowModel: Identifiable, Equatable, Sendable {
   public let accountID: String
   public let accountEmail: String
@@ -12,22 +12,13 @@ public struct MailSenderGroupRowModel: Identifiable, Equatable, Sendable {
   public let group: MailSenderGroup
   public let visibleMessages: [MailClassifiedMessage]
   public let isUnsubscribed: Bool
+  public let visibleTotalBytes: UInt64
+  public let visibleAttachmentBytes: UInt64
+  public let oldestVisibleAgeDays: UInt32
 
   public var id: String { "\(accountID)::\(group.senderEmail)" }
 
-  public var visibleTotalBytes: UInt64 {
-    visibleMessages.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.sizeBytes) }
-  }
-
-  public var visibleAttachmentBytes: UInt64 {
-    visibleMessages.reduce(UInt64(0)) { MailMath.saturatingAdd($0, $1.attachmentBytes) }
-  }
-
-  public var oldestVisibleAgeDays: UInt32 {
-    visibleMessages.map(\.ageDays).max() ?? group.oldestAgeDays
-  }
-
-  /// 初始化发件人聚合展示行模型。
+  /// 初始化发件人聚合展示行模型并一次性物化派生体积与账龄字段。
   public init(
     accountID: String,
     accountEmail: String,
@@ -42,6 +33,17 @@ public struct MailSenderGroupRowModel: Identifiable, Equatable, Sendable {
     self.group = group
     self.visibleMessages = visibleMessages
     self.isUnsubscribed = isUnsubscribed
+    var totalBytes: UInt64 = 0
+    var attachBytes: UInt64 = 0
+    var maxAge: UInt32 = 0
+    for msg in visibleMessages {
+      totalBytes = MailMath.saturatingAdd(totalBytes, msg.sizeBytes)
+      attachBytes = MailMath.saturatingAdd(attachBytes, msg.attachmentBytes)
+      if msg.ageDays > maxAge { maxAge = msg.ageDays }
+    }
+    self.visibleTotalBytes = totalBytes
+    self.visibleAttachmentBytes = attachBytes
+    self.oldestVisibleAgeDays = visibleMessages.isEmpty ? group.oldestAgeDays : maxAge
   }
 }
 

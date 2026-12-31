@@ -12,6 +12,11 @@ public enum PerformanceFormatting {
     ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 
+  /// 将物理内存字节数格式化为与 macOS 活动监视器及菜单栏一致的二进制容量字符串（16 GiB 显示为 16 GB）。
+  public static func formatMemoryBytes(_ bytes: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory)
+  }
+
   /// 将毫秒耗时格式化为易读的毫秒或秒级文本。
   public static func formatDurationMs(_ ms: UInt64) -> String {
     if ms >= 1_000 {

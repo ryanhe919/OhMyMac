@@ -155,14 +155,17 @@ public enum ProtectionFormatting {
     }
   }
 
-  /// 将 Unix 秒级时间戳格式化为跨时区确定性的紧凑日期时间文本。
-  public static func formatTimestamp(_ epochSecs: Int64) -> String {
+  /// 将 Unix 秒级时间戳按本地时区（可注入覆盖以便单测）格式化为紧凑日期时间文本。
+  public static func formatTimestamp(_ epochSecs: Int64, timeZone: TimeZone = .current) -> String {
     guard epochSecs > 0 else { return "—" }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochSecs)))
+    let style = Date.VerbatimFormatStyle(
+      format:
+        "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+      locale: Locale(identifier: "en_US_POSIX"),
+      timeZone: timeZone,
+      calendar: Calendar(identifier: .gregorian)
+    )
+    return style.format(Date(timeIntervalSince1970: TimeInterval(epochSecs)))
   }
 
   /// 返回用户级与系统级 TCC 权限作用域对应的语义胶囊着色。
@@ -176,9 +179,9 @@ public enum ProtectionFormatting {
   /// 将字节数格式化为稳定的可读体积文本，零字节始终输出 `0 B`。
   public static func formatBytes(_ bytes: UInt64) -> String {
     guard bytes > 0 else { return "0 B" }
-    let formatter = ByteCountFormatter()
-    formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB]
-    formatter.countStyle = .file
-    return formatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))))
+    return ByteCountFormatter.string(
+      fromByteCount: Int64(min(bytes, UInt64(Int64.max))),
+      countStyle: .file
+    )
   }
 }

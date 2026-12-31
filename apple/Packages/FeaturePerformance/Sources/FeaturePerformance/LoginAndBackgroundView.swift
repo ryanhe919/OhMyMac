@@ -366,7 +366,7 @@ private struct StartupItemRowView: View {
         }
         if item.isRunning {
           Text(
-            "\(PerformanceFormatting.formatCPUTenths(item.cpuPercentTenths)) · \(PerformanceFormatting.formatBytes(item.memoryBytes))"
+            "\(PerformanceFormatting.formatCPUTenths(item.cpuPercentTenths)) · \(PerformanceFormatting.formatMemoryBytes(item.memoryBytes))"
           )
           .font(.system(size: 11, weight: .medium).monospacedDigit())
           .foregroundStyle(Theme.safeEmerald)

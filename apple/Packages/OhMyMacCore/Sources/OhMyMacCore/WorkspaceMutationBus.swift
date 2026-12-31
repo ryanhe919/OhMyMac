@@ -102,7 +102,7 @@ public enum WorkspacePathMatcher {
     return result
   }
 
-  /// 判断候选路径是否与任一已移除规范路径相等或位于已移除目录的子路径下。
+  /// 按祖先路径分段 O(depth) 判断候选路径是否与任一已移除规范路径相等或为其子路径。
   public static func matches(_ candidatePath: String, against removedNormalizedPaths: Set<String>)
     -> Bool
   {
@@ -112,9 +112,16 @@ public enum WorkspacePathMatcher {
     if removedNormalizedPaths.contains(candidate) {
       return true
     }
-    return removedNormalizedPaths.contains { removed in
-      removed != "/" && candidate.hasPrefix(removed + "/")
+    var idx = candidate.startIndex
+    while idx < candidate.endIndex {
+      if candidate[idx] == "/" && idx > candidate.startIndex {
+        if removedNormalizedPaths.contains(String(candidate[..<idx])) {
+          return true
+        }
+      }
+      idx = candidate.index(after: idx)
     }
+    return false
   }
 
   /// 判断候选项路径或标识是否命中新增忽略规则集合。
@@ -130,6 +137,20 @@ public enum WorkspacePathMatcher {
     }
     let normalizedTargets = normalizeSet(targets)
     return matches(path, against: normalizedTargets)
+  }
+
+  /// 复用已预标准化的忽略路径集合执行 O(depth) 匹配，消除循环内重复 `normalizeSet` 开销。
+  public static func matchesIgnored(
+    path: String,
+    itemID: String,
+    resourceID: String,
+    rawTargets: Set<String>,
+    normalizedPathTargets: Set<String>
+  ) -> Bool {
+    if rawTargets.contains(itemID) || rawTargets.contains(resourceID) {
+      return true
+    }
+    return matches(path, against: normalizedPathTargets)
   }
 }
 

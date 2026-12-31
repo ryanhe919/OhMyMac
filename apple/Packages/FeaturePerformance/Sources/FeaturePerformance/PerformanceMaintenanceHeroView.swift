@@ -123,10 +123,10 @@ struct PerformanceMaintenanceWorkspaceView: View {
     HStack(spacing: layout.narrow ? 12 : 18) {
       heroMetricBadge(
         title: L10n.tr("perf.metric.ramAvailable"),
-        value: PerformanceFormatting.formatBytes(store.overview.ramAvailableBytes),
+        value: PerformanceFormatting.formatMemoryBytes(store.overview.ramAvailableBytes),
         subtitle: L10n.tr(
           "perf.metric.ramTotal",
-          PerformanceFormatting.formatBytes(store.overview.ramTotalBytes)
+          PerformanceFormatting.formatMemoryBytes(store.overview.ramTotalBytes)
         ),
         tint: Theme.safeEmerald
       )

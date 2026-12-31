@@ -238,7 +238,7 @@ public struct ProtectionDashboardView: View {
           store.openSystemSettings(url: url)
         },
         onConfirm: {
-          Task { await store.confirmBatchRevoke() }
+          Task { await store.confirmBatchRevoke(request: request) }
         },
         onCancel: {
           store.cancelBatchRevoke()

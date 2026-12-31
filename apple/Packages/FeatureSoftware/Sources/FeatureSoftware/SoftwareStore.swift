@@ -97,7 +97,26 @@ public final class SoftwareStore {
   public var manifestInitialTab: ManifestSheet.Tab = .export
   public internal(set) var importedManifestPlan: ManifestRestorePlan?
 
-  public internal(set) var spaceReport: GlobalSpaceReport?
+  public internal(set) var spaceReport: GlobalSpaceReport? {
+    didSet {
+      rebuildCacheBytesIndex()
+    }
+  }
+  @ObservationIgnored var cacheBytesByAppID: [SoftwareItem.ID: UInt64] = [:]
+
+  /// 根据全局空间缓存报告预建 O(1) 应用缓存字节索引避免排序比较器线性检索。
+  func rebuildCacheBytesIndex() {
+    guard let summaries = spaceReport?.appCacheSummaries else {
+      cacheBytesByAppID = [:]
+      return
+    }
+    var index: [SoftwareItem.ID: UInt64] = [:]
+    index.reserveCapacity(summaries.count)
+    for summary in summaries {
+      index[summary.appID] = summary.cacheBytes
+    }
+    cacheBytesByAppID = index
+  }
   public internal(set) var isScanningSpace = false
   public var includeSystemAppCaches = true
   public var selectedSpaceArtifactIDs: Set<String> = []

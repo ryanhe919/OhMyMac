@@ -9,7 +9,11 @@ import OhMyMacCore
 @Observable
 public final class CleanupStore {
   public internal(set) var config: CleanupConfig
-  public internal(set) var report: CleanupScanReport?
+  public internal(set) var report: CleanupScanReport? {
+    didSet {
+      rebuildGroupMemberIndex()
+    }
+  }
   public internal(set) var selectedIDs: Set<String> = []
   public private(set) var isScanning = false
   public private(set) var progress: ScanProgressEvent?
@@ -36,6 +40,7 @@ public final class CleanupStore {
   var pendingEmptiedTrashVolumes: Set<String> = []
   var pendingTrashEmptiedAllVolumes = false
   var pendingBackgroundScanReload = false
+  @ObservationIgnored private var groupMemberIDsByKey: [String: [CleanupItem.ID]] = [:]
 
   /// 使用引擎实例与可选初始状态构建深度清理状态管理器。
   public init(
@@ -63,7 +68,27 @@ public final class CleanupStore {
     if let resolvedReport {
       self.selectedIDs = Self.defaultSelection(for: resolvedReport.items)
     }
+    rebuildGroupMemberIndex()
     subscribeToWorkspaceMutations()
+  }
+
+  /// 在深度清理报告更新时一次性按分类与分组标识预建成员索引，消除 `canSelect` 线性扫描。
+  private func rebuildGroupMemberIndex() {
+    guard let items = report?.items else {
+      groupMemberIDsByKey = [:]
+      return
+    }
+    var index: [String: [CleanupItem.ID]] = [:]
+    for item in items
+    where (item.category == .duplicateFiles || item.category == .oldInstallers)
+      && !(item.groupID ?? "").isEmpty
+    {
+      if let groupID = item.groupID {
+        let key = "\(item.category.rawValue)::\(groupID)"
+        index[key, default: []].append(item.id)
+      }
+    }
+    groupMemberIDsByKey = index
   }
 
   public var allItems: [CleanupItem] {
@@ -200,7 +225,7 @@ public final class CleanupStore {
     return allItems.filter { $0.groupID == groupID }
   }
 
-  /// 校验条目是否允许勾选并保障重复文件与旧安装包分组至少保留一份未选副本。
+  /// 校验条目是否允许勾选并保障重复文件与旧安装包分组至少保留一份未选副本（O(组内成员数) 索引查询）。
   public func canSelect(_ item: CleanupItem) -> Bool {
     guard item.isSelectable else { return false }
     if selectedIDs.contains(item.id) { return true }
@@ -208,14 +233,13 @@ public final class CleanupStore {
     if item.category == .duplicateFiles || item.category == .oldInstallers,
       let groupID = item.groupID, !groupID.isEmpty
     {
-      let groupMembers = allItems.filter {
-        $0.category == item.category && $0.groupID == groupID
-      }
-      if groupMembers.count >= 2 {
-        let remainingUnselectedAfterSelect = groupMembers.filter {
-          $0.id != item.id && !selectedIDs.contains($0.id)
+      let key = "\(item.category.rawValue)::\(groupID)"
+      let memberIDs = groupMemberIDsByKey[key] ?? []
+      if memberIDs.count >= 2 {
+        let hasUnselectedSibling = memberIDs.contains { id in
+          id != item.id && !selectedIDs.contains(id)
         }
-        if remainingUnselectedAfterSelect.isEmpty {
+        if !hasUnselectedSibling {
           return false
         }
       }

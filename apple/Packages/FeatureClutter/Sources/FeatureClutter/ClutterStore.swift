@@ -14,7 +14,7 @@ public final class ClutterStore {
   public var availableVolumes: [ClutterVolumeOption]
   public var report: ClutterScanReport? {
     didSet {
-      cachedLockedPrimaryPaths = Self.buildLockedPrimaryPaths(from: report)
+      rebuildCachedReportMetrics()
     }
   }
   public var isScanning = false
@@ -38,6 +38,8 @@ public final class ClutterStore {
   let mutationBus: WorkspaceMutationBus
   var thumbnailCache: ClutterSimilarThumbnailCache = .shared
   var cachedLockedPrimaryPaths: Set<String>
+  @ObservationIgnored private var cachedMainReclaimableBytes: UInt64 = 0
+  @ObservationIgnored private var cachedTotalActionableCount: Int = 0
   private var appliedDuplicatePolicy: DuplicateRetentionPolicy
   private var scanGeneration: UInt64 = 0
   private var activeScanTask: Task<Void, Never>?
@@ -66,7 +68,23 @@ public final class ClutterStore {
     self.selectedIDs = Self.defaultSelectedIDs(from: initialReport)
     self.trashExecutor = trashExecutor
     self.similarState = SimilarImagesState(initialReport: initialSimilarReport)
+    rebuildCachedReportMetrics()
     subscribeToWorkspaceMutations()
+  }
+
+  /// 在杂乱扫描报告更新时一次性物化锁定主副本集合、去重总可回收字节与可清理条目计数，避免渲染期重复排序。
+  private func rebuildCachedReportMetrics() {
+    let locked = Self.buildLockedPrimaryPaths(from: report)
+    cachedLockedPrimaryPaths = locked
+    guard let report else {
+      cachedMainReclaimableBytes = 0
+      cachedTotalActionableCount = 0
+      return
+    }
+    let targets = Self.collectActionableTargets(in: report, locked: locked)
+    let deduped = Self.deduplicateTrashTargets(targets)
+    cachedMainReclaimableBytes = deduped.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+    cachedTotalActionableCount = deduped.count
   }
 
   /// 返回是否存在正在进行中的扫描或移入废纸篓操作。
@@ -81,14 +99,12 @@ public final class ClutterStore {
 
   /// 返回下载、重复、大旧与 AI 杂乱四个主标签页按规范路径去重后的可安全回收字节总数。
   var mainReclaimableBytes: UInt64 {
-    guard let report else { return 0 }
-    return Self.computeReclaimableBytes(for: report)
+    cachedMainReclaimableBytes
   }
 
   /// 返回当前四个子维度按规范路径去重后的可移入废纸篓条目总数。
   public var totalActionableCount: Int {
-    guard let report else { return 0 }
-    return Self.deduplicateTrashTargets(allActionableTargets(in: report)).count
+    cachedTotalActionableCount
   }
 
   /// 返回当前已发现的下载来源种类集合（按数量降序排列）。

@@ -119,8 +119,9 @@ extension ProtectionStore {
   }
 
   /// 保持确认弹窗开启执行冻结快照对应的批量权限撤销并在完成后关闭弹窗。
-  public func confirmBatchRevoke() async {
-    guard !isRevoking, let request = pendingBatchRevoke else { return }
+  public func confirmBatchRevoke(request explicitRequest: PermissionBatchRevokeRequest? = nil) async
+  {
+    guard !isRevoking, let request = explicitRequest ?? pendingBatchRevoke else { return }
     _ = await executeBatchRevocation(
       app: request.app,
       frozenTargets: request.revokableEntries,
@@ -227,6 +228,7 @@ extension ProtectionStore {
       revokingEntryIDs.remove(entry.id)
     }
 
+    await refreshReportDirect()
     finalizeBatchRevoke(
       app: app,
       succeeded: succeededCount,
@@ -234,7 +236,6 @@ extension ProtectionStore {
       settingsOnlyCount: settingsOnlyCount,
       errorReasons: errorReasons
     )
-    await refreshReportDirect()
     return succeededCount
   }
 

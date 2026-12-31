@@ -52,13 +52,22 @@ extension CleanupStore {
     return summary
   }
 
-  /// 依次执行待清理条目队列并分类收集实际成功、已不存在与卷清倒结果。
+  /// 依次执行待清理条目队列并将文件废纸篓移入离主线程执行以杜绝大批量清理阻塞界面。
   private func executeTargetBatch(_ targets: [CleanupItem]) async -> CleanupBatchResult {
     var batch = CleanupBatchResult()
+    let coreEngine = engine
     for (idx, item) in targets.enumerated() {
       executionStatusText = L10n.tr("cleanup.exec.item", idx + 1, targets.count, item.title)
       if item.action == .moveToTrash {
-        recordTrashExecutionResult(for: item, into: &batch)
+        let (outcome, alreadyGone) = await Task.detached(priority: .userInitiated) {
+          Self.executeTrashItemOffMain(item, engine: coreEngine)
+        }.value
+        recordTrashExecutionOutcome(
+          for: item,
+          outcome: outcome,
+          alreadyGone: alreadyGone,
+          into: &batch
+        )
       } else if item.action.isIrreversibleCLI {
         let outcome = await executeCLIItem(item)
         recordCLIExecutionResult(for: item, outcome: outcome, into: &batch)
@@ -67,12 +76,13 @@ extension CleanupStore {
     return batch
   }
 
-  /// 执行单项移入废纸篓操作并将实际移入或已不存在结果归并至批次统计。
-  private func recordTrashExecutionResult(
+  /// 将单项离主线程废纸篓执行结果归并至批次统计集合。
+  private func recordTrashExecutionOutcome(
     for item: CleanupItem,
+    outcome: CleanupActionOutcome,
+    alreadyGone: Bool,
     into batch: inout CleanupBatchResult
   ) {
-    let (outcome, alreadyGone) = executeTrashItem(item)
     if alreadyGone {
       batch.alreadyGoneIDs.insert(item.id)
       batch.nonTrashEmptyPrunedIDs.insert(item.id)
@@ -247,8 +257,11 @@ extension CleanupStore {
     return ("deep_cleanup", L10n.tr("cleanup.title"))
   }
 
-  /// 将单个文件系统清理条目移入废纸篓并返回执行结果与是否此前已不存在标志。
-  private func executeTrashItem(_ item: CleanupItem) -> (
+  /// 在后台工作线程将单个文件系统清理条目移入废纸篓并返回执行结果与是否此前已不存在标志。
+  private nonisolated static func executeTrashItemOffMain(
+    _ item: CleanupItem,
+    engine: any OhMyMacEngineProtocol
+  ) -> (
     outcome: CleanupActionOutcome, alreadyGone: Bool
   ) {
     do {

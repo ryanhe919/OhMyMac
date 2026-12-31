@@ -161,22 +161,19 @@ public struct RootSplitView: View {
         ? softwareStore.selectedItem
         : nil
       let showingOverlayDrawer = drawer != nil || smartCareStore.isAssistantPresented
+      let cleanupBytes = cleanupStore.totalReclaimableBytes
+      let clutterBytes = clutterStore.totalReclaimableBytes
+      let cloudBytes = cloudStore.totalLocalPhysicalBytes
       ZStack(alignment: .trailing) {
         HStack(spacing: 0) {
           MacSidebarView(
             selected: $selectedSection,
             smartCareStore: smartCareStore,
             updateBadgeCount: softwareStore.outdatedCount,
-            cleanupBadgeText: cleanupStore.totalReclaimableBytes > 0
-              ? Self.compactBytesBadge(cleanupStore.totalReclaimableBytes)
-              : nil,
-            clutterBadgeText: clutterStore.totalReclaimableBytes > 0
-              ? Self.compactBytesBadge(clutterStore.totalReclaimableBytes)
-              : nil,
+            cleanupBadgeText: cleanupBytes > 0 ? Self.compactBytesBadge(cleanupBytes) : nil,
+            clutterBadgeText: clutterBytes > 0 ? Self.compactBytesBadge(clutterBytes) : nil,
             spaceLensQueueCount: spaceLensStore.cleanQueue.count,
-            cloudBadgeText: cloudStore.totalLocalPhysicalBytes > 0
-              ? Self.compactBytesBadge(cloudStore.totalLocalPhysicalBytes)
-              : nil,
+            cloudBadgeText: cloudBytes > 0 ? Self.compactBytesBadge(cloudBytes) : nil,
             performanceBadgeCount: performanceStore.recommendedSafeCount,
             protectionBadgeCount: protectionStore.totalProtectionBadgeCount,
             isAIConfigured: aiReviewCoordinator.isActiveProviderConfigured,

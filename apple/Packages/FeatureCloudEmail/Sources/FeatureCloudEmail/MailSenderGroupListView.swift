@@ -24,7 +24,7 @@ struct MailSenderGroupListView: View {
   @Environment(\.aiConfigActions) private var aiConfigActions
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    LazyVStack(alignment: .leading, spacing: 10) {
       ForEach(rows) { row in
         senderGroupCard(row)
       }

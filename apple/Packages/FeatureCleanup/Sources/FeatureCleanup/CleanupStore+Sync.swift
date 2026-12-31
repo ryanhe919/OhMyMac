@@ -112,9 +112,10 @@ extension CleanupStore {
     )
   }
 
-  /// 收集当前本地报告中命中新增忽略规则集合的全部条目标识。
+  /// 收集当前本地报告中命中新增忽略规则集合的全部条目标识（预标准化忽略路径避免循环内重复构 URL）。
   func matchingItemIDs(forIgnoredTargets targets: Set<String>) -> Set<String> {
     guard !targets.isEmpty else { return [] }
+    let normalizedTargets = WorkspacePathMatcher.normalizeSet(targets)
     return Set(
       allItems
         .filter {
@@ -122,7 +123,8 @@ extension CleanupStore {
             path: $0.targetPath,
             itemID: $0.id,
             resourceID: $0.resourceID,
-            targets: targets
+            rawTargets: targets,
+            normalizedPathTargets: normalizedTargets
           )
         }
         .map(\.id)

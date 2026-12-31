@@ -369,7 +369,7 @@ private struct ProcessConsumerRowView: View {
       )
       metricColumn(
         title: L10n.tr("perf.process.col.memory"),
-        value: PerformanceFormatting.formatBytes(process.memoryBytes),
+        value: PerformanceFormatting.formatMemoryBytes(process.memoryBytes),
         tint: PerformanceFormatting.memoryLoadTint(process.memoryBytes),
         width: 72
       )

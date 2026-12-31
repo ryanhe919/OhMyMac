@@ -113,12 +113,12 @@ extension SoftwareStore {
     return item.diskBytes
   }
 
-  /// 查询指定应用已扫描到的可清理缓存字节数。
+  /// 以 O(1) 索引查询指定应用已扫描到的可清理缓存字节数。
   public func cacheBytesForApp(_ appID: SoftwareItem.ID) -> UInt64? {
     if let breakdown = breakdowns[appID] {
       return breakdown.cacheBytes
     }
-    return spaceReport?.appCacheSummaries.first(where: { $0.appID == appID })?.cacheBytes
+    return cacheBytesByAppID[appID]
   }
 
   /// 查询指定软件当前的更新检测状态。

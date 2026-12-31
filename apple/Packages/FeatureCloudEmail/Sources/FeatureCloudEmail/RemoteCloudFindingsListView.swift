@@ -51,7 +51,7 @@ struct RemoteCloudFindingsListView: View {
   }
 
   private var duplicateGroupsList: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    LazyVStack(alignment: .leading, spacing: 10) {
       ForEach(duplicateGroups) { group in
         duplicateGroupCard(group)
       }

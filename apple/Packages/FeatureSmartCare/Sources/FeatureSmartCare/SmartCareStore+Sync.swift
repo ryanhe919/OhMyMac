@@ -350,12 +350,14 @@ extension SmartCareStore {
     return matched
   }
 
-  /// 匹配智能养护内嵌清理报告中命中忽略目标集合的条目（支持仅限定杂乱整理分类）。
+  /// 匹配智能养护内嵌清理报告中命中忽略目标集合的条目（预标准化路径避免循环内重复构造 URL）。
   private func collectMatchingIgnoredIDs(
     in current: SmartCareReport,
     targets: Set<String>,
     declutterOnly: Bool
   ) -> Set<String> {
+    guard !targets.isEmpty else { return [] }
+    let normalizedTargets = WorkspacePathMatcher.normalizeSet(targets)
     var matched = Set<String>()
     for item in current.cleanupReport?.items ?? [] {
       if declutterOnly && !item.category.isDeclutterCategory {
@@ -365,7 +367,8 @@ extension SmartCareStore {
         path: item.targetPath,
         itemID: item.id,
         resourceID: item.resourceID,
-        targets: targets
+        rawTargets: targets,
+        normalizedPathTargets: normalizedTargets
       ) {
         matched.insert(item.id)
       }

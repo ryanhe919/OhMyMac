@@ -376,7 +376,7 @@ extension PerformanceStore {
         : 0
       let summary =
         output.succeeded
-        ? "已通过特权助手释放磁盘缓存，可用内存增加 \(PerformanceFormatting.formatBytes(delta))"
+        ? "已通过特权助手释放磁盘缓存，可用内存增加 \(PerformanceFormatting.formatMemoryBytes(delta))"
         : "通过特权助手执行内存释放失败"
       return MaintenanceTaskResult(
         taskID: .freeUpRam,
@@ -495,8 +495,8 @@ extension PerformanceStore {
 
   /// 将内存概览字节数格式化为紧凑的可读前后指标字符串。
   private static func formatRamMetric(overview: MaintenanceOverview) -> String {
-    let avail = PerformanceFormatting.formatBytes(overview.ramAvailableBytes)
-    let total = PerformanceFormatting.formatBytes(overview.ramTotalBytes)
+    let avail = PerformanceFormatting.formatMemoryBytes(overview.ramAvailableBytes)
+    let total = PerformanceFormatting.formatMemoryBytes(overview.ramTotalBytes)
     return "可用 \(avail) / 总计 \(total)"
   }
 

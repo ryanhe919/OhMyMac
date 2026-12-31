@@ -209,10 +209,13 @@ extension SpaceLensStore {
   /// 订阅全局跨模块状态变更总线以同步外部文件移除、云盘驱逐、清空废纸篓与外置卷弹出。
   func subscribeToWorkspaceMutations() {
     mutationBus.subscribe(owner: self) { [weak self] event in
-      guard let self, !self.isMovingToTrash else { return }
-      switch event {
-      case .volumeEjected(_, let mountPaths):
+      guard let self else { return }
+      if case .volumeEjected(_, let mountPaths) = event {
         self.handleVolumeEjected(mountPaths: mountPaths)
+        return
+      }
+      guard !self.isMovingToTrash else { return }
+      switch event {
       case .filesRemoved(let source, _, let paths, _):
         guard !self.isScanning, source != .spaceLens, !paths.isEmpty else { return }
         self.applyExternalRemovedPaths(paths)
