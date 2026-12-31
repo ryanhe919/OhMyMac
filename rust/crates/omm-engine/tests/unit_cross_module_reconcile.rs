@@ -8,6 +8,7 @@ use omm_cleanup::prune_report_by_ids_and_paths;
 use omm_domain::{
     CategorySummary, CleanupActionKind, CleanupCategory, CleanupItem, CleanupRiskLevel,
     CleanupScanReport, IgnoreMatchKind, IgnoreScope, MalwareSeverity, NewIgnoreRule,
+    SmartCarePreferences,
 };
 use omm_engine::OhMyMacEngine;
 
@@ -221,7 +222,17 @@ async fn engine_reconcile_removed_paths_syncs_space_lens_and_smart_care()
 async fn engine_sync_live_dimensions_and_ignore_rule_prune_cached_state()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let report = engine.run_smart_care_scan(None, None, |_| {}).await?;
+    let prefs = SmartCarePreferences {
+        include_cleanup: false,
+        include_protection: true,
+        include_performance: true,
+        include_updates: false,
+        include_clutter: false,
+        deep_scan_enabled: false,
+    };
+    let report = engine
+        .run_smart_care_scan(None, Some(prefs), |_| {})
+        .await?;
     assert!(!report.cards.is_empty());
 
     let _ = engine.add_ignore_rule(NewIgnoreRule {
