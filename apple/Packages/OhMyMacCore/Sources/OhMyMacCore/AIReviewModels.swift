@@ -182,9 +182,12 @@ public struct AIReviewVerdict: Identifiable, Codable, Equatable, Hashable, Senda
     )
   }
 
-  /// 将原始置信度安全钳制至 0...1，遇到非有限浮点数时回退 0.5。
+  /// 将原始置信度安全归一至 0...1（兼容模型返回百分制置信度，非有限浮点数回退 0.5）。
   public static func clampConfidence(_ value: Double) -> Double {
     guard value.isFinite else { return 0.5 }
+    if value > 2.0 && value <= 100.0 {
+      return min(max(value / 100.0, 0.0), 1.0)
+    }
     return min(max(value, 0.0), 1.0)
   }
 }

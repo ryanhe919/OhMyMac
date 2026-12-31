@@ -117,9 +117,13 @@ fn build_unused_image_item(
         size_bytes,
         last_modified_epoch_secs: created_epoch,
         inactive_days: inactive,
-        risk: CleanupRiskLevel::Safe,
+        risk: if is_dangling {
+            CleanupRiskLevel::Safe
+        } else {
+            CleanupRiskLevel::ReviewRequired
+        },
         action: CleanupActionKind::DockerImageRemove,
-        recommended_selected: true,
+        recommended_selected: is_dangling,
         reason,
         rebuild_hint: Some(
             "若后续需要，可通过 `docker pull` 或重新 `docker build` 恢复（清理不可移入废纸篓）"

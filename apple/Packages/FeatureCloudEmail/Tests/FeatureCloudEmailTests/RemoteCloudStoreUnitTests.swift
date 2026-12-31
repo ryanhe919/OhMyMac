@@ -135,9 +135,10 @@ private final class ControlledRemoteCloudService: RemoteCloudServicing, @uncheck
 @MainActor
 @Suite("Unit: RemoteCloudStore")
 struct RemoteCloudStoreUnitTests {
-  /// 验证重复文件“勾选冗余副本（保留最新）”永远不选中首位最新副本且准确选中全部冗余副本。
+  /// 验证重复文件“勾选冗余副本（保留最新）”永远不选中首位最新副本与仅凭同名同大小匹配的启发式分组，仅选中已核验内容哈希的冗余副本。
   @Test(
-    "Smart duplicate selection keeps newest primary copy unselected and selects redundant copies")
+    "Smart duplicate selection keeps newest primary copy unselected and selects verified redundant copies"
+  )
   func smartDuplicateSelectionKeepsNewestUnselected() async {
     let engine = MockOhMyMacEngine(simulatedDelayMs: 0)
     let service = MockRemoteCloudService(engine: engine, initiallyConnected: true)
@@ -159,10 +160,14 @@ struct RemoteCloudStoreUnitTests {
         #expect(!store.selectedFileIDs.contains(newest.id))
       }
       for redundant in group.redundantFiles {
-        #expect(store.selectedFileIDs.contains(redundant.id))
+        if group.matchKind == .contentHash {
+          #expect(store.selectedFileIDs.contains(redundant.id))
+        } else {
+          #expect(!store.selectedFileIDs.contains(redundant.id))
+        }
       }
     }
-    #expect(store.selectedActiveFiles.count == 3)
+    #expect(store.selectedActiveFiles.count == 2)
   }
 
   /// 验证高频切换重扫时较早发出的过期扫描结果因代际号失效而被丢弃，绝不覆写最新结果。

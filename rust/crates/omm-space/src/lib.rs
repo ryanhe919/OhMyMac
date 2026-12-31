@@ -32,7 +32,8 @@ pub use similar_images_guard::validate_similar_scan_root;
 pub use similar_images_hash::{
     DHASH_HEIGHT, DHASH_WIDTH, PHASH_GRID_SIZE, PHASH_LOW_FREQ_SIZE, canonical_image_format,
     compute_dhash_and_phash, compute_dhash_from_9x8_luma, compute_phash_from_32x32_luma,
-    downsample_32x32_to_9x8, hamming_distance, parse_exif_datetime_to_epoch, stable_candidate_id,
+    downsample_32x32_to_9x8, hamming_distance, parse_exif_datetime_to_epoch,
+    parse_exif_datetime_to_local_epoch, stable_candidate_id,
 };
 pub use tree_index::{DEFAULT_LEVEL_LIMIT, MAX_LEVEL_LIMIT, SpaceTreeIndex};
 pub use volume_stats::{ScannedVolumeHints, compute_volume_breakdown};

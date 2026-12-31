@@ -125,6 +125,20 @@ fn scan_derived_data(
         .collect()
 }
 
+/// 综合检查 DerivedData 内部构建日志清单、编译中间目录与顶层元数据计算项目真实最近活跃时间。
+fn latest_derived_data_activity(dir: &Path) -> Option<i64> {
+    let probes = [
+        dir.join("Logs/Build/LogStoreManifest.plist"),
+        dir.join("Logs/Build"),
+        dir.join("Build/Intermediates.noindex"),
+        dir.join("Build/Products"),
+        dir.join("Index.noindex"),
+        dir.join("info.plist"),
+        dir.to_path_buf(),
+    ];
+    probes.iter().filter_map(|p| mtime_epoch_secs(p)).max()
+}
+
 /// 为单个工程的 DerivedData 目录构造清理项。
 fn build_derived_data_item(
     dir: PathBuf,
@@ -145,7 +159,7 @@ fn build_derived_data_item(
         .and_then(|n| n.to_str())
         .unwrap_or("DerivedData")
         .to_string();
-    let mtime = mtime_epoch_secs(&dir);
+    let mtime = latest_derived_data_activity(&dir);
     let inactive = mtime.map(|ts| days_since(ts, now));
     let is_stale = inactive.unwrap_or(0) >= config.xcode_derived_data_days;
 

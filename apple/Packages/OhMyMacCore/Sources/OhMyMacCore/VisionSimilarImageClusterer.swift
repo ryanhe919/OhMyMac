@@ -297,6 +297,7 @@ public struct VisionSimilarImageClusterer: Sendable {
 
       let sharpness = computeLaplacianSharpness(cgImage: cgImage)
       let request = VNGenerateImageFeaturePrintRequest()
+      request.revision = VNGenerateImageFeaturePrintRequestRevision2
       let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
       do {
         try handler.perform([request])
@@ -335,6 +336,8 @@ public struct VisionSimilarImageClusterer: Sendable {
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
       kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+      kCGImageSourceShouldCache: false,
+      kCGImageSourceShouldCacheImmediately: false,
     ]
     return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
   }
@@ -364,14 +367,19 @@ public struct VisionSimilarImageClusterer: Sendable {
       guard !matchedIndices.isEmpty else { continue }
 
       assigned[anchorIdx] = true
-      var members: [(feature: ExtractedPhotoFeature, quality: Double, distance: Float)] = [
-        (anchor.feature, anchor.quality, 0.0)
-      ]
+      var clusterFeatures: [ExtractedPhotoFeature] = [anchor.feature]
       for match in matchedIndices {
         assigned[match.index] = true
-        let entry = ranked[match.index]
-        members.append((entry.feature, entry.quality, match.distance))
+        clusterFeatures.append(ranked[match.index].feature)
       }
+      let localRanked = rankMembersByQuality(clusterFeatures)
+      guard let localPrimary = localRanked.first else { continue }
+      let members: [(feature: ExtractedPhotoFeature, quality: Double, distance: Float)] =
+        localRanked.enumerated().map { idx, entry in
+          let dist: Float =
+            idx == 0 ? 0.0 : Self.featureDistance(localPrimary.feature, entry.feature)
+          return (entry.feature, entry.quality, dist)
+        }
       startIndex += 1
       groups.append(buildLockedGroup(anchoredMembers: members, groupNumber: startIndex))
     }

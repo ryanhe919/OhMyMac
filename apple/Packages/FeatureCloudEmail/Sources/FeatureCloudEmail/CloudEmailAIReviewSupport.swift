@@ -36,7 +36,7 @@ public struct CloudEmailAIReviewCounts: Equatable, Sendable {
 /// 封装第三方云盘直连、本地云盘与邮箱智能清理的严格元数据 AI 复核辅助工具。
 public enum CloudEmailAIReviewSupport {
   public static let maxBatchItems = 35  // 单次批量提交 AI 审核的最大条目数量上限
-  private static let maxSampleSubjects = 5  // 发件人分组摘要中附带的最大邮件主题样本数
+  static let maxSampleSubjects = 5  // 发件人分组摘要中附带的最大邮件主题样本数
 
   /// 将核心审阅结论等级映射为界面展示语义档位。
   public static func verdictTone(for kind: AIReviewVerdictKind) -> AIVerdictTone {

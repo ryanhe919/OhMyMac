@@ -15,7 +15,7 @@ use rayon::prelude::*;
 use crate::system_cache_scan::requires_admin_or_readonly;
 
 const RECENT_WRITE_GRACE_SECS: i64 = 300; // 避开活跃写入者的最近修改保护窗口秒数
-const MIN_BINARY_OR_XML_PLIST_LEN: usize = 8; // 常规 XML 或二进制 Plist 最小字节长度阈值
+const MAX_PREF_PLIST_READ_BYTES: u64 = 4 * 1024 * 1024; // 损坏偏好设置读取的最大字节上限（4 MiB）
 
 const PROTECTED_PREF_PREFIXES: &[&str] = &[
     // 严格跳过的苹果系统与自身应用偏好设置前缀列表
@@ -105,6 +105,9 @@ fn evaluate_pref_plist(
         return None;
     }
     let meta = fs::symlink_metadata(path).ok()?;
+    if meta.len() > MAX_PREF_PLIST_READ_BYTES {
+        return None;
+    }
     let mtime = mtime_epoch_secs(path)?;
     if now.saturating_sub(mtime) < RECENT_WRITE_GRACE_SECS {
         return None;
@@ -117,7 +120,7 @@ fn evaluate_pref_plist(
             "文件内容为空（0 字节）".to_string(),
         )
     } else {
-        if bytes.len() < MIN_BINARY_OR_XML_PLIST_LEN && is_minimal_openstep_plist(&bytes) {
+        if is_valid_openstep_ascii_plist(&bytes) {
             return None;
         }
         let Err(parse_err) = plist::Value::from_reader(Cursor::new(&bytes)) else {
@@ -156,13 +159,28 @@ fn evaluate_pref_plist(
     })
 }
 
-/// 判断不足 8 字节的短文件是否属于合法的极简 OpenStep ASCII Plist 语法。
-fn is_minimal_openstep_plist(bytes: &[u8]) -> bool {
+/// 判断文件是否属于合法的 OpenStep / NeXTSTEP ASCII Plist 语法，避免误删旧版合法偏好文件。
+fn is_valid_openstep_ascii_plist(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
-    let compact: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    matches!(compact.as_str(), "{}" | "()" | "{;}")
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let compact: String = trimmed
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if matches!(compact.as_str(), "{}" | "()" | "{;}") {
+        return true;
+    }
+    let is_dict = trimmed.starts_with('{')
+        && trimmed.ends_with('}')
+        && trimmed.contains('=')
+        && trimmed.contains(';');
+    let is_array = trimmed.starts_with('(') && trimmed.ends_with(')');
+    is_dict || is_array
 }
 
 /// 判断偏好设置文件名是否属于必须跳过的苹果或自身应用配置文件。

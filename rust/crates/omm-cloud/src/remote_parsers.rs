@@ -13,8 +13,15 @@ use crate::remote_parsers_dto::{
 
 pub const MAX_REMOTE_JSON_BYTES: usize = 16 * 1024 * 1024; // 单页第三方云盘 JSON 响应允许的最大字节上限（16 MiB）
 const GOOGLE_FOLDER_MIME: &str = "application/vnd.google-apps.folder"; // Google Drive 文件夹专用 MIME 类型
-const ONEDRIVE_NEXT_LINK_V1_PREFIX: &str = "https://graph.microsoft.com/v1.0/me/drive/"; // OneDrive v1 分页链接允许前缀
-const ONEDRIVE_NEXT_LINK_BETA_PREFIX: &str = "https://graph.microsoft.com/beta/me/drive/"; // OneDrive beta 分页链接允许前缀
+const ONEDRIVE_NEXT_LINK_PREFIXES: &[&str] = &[
+    // Microsoft Graph OneDrive 分页 @odata.nextLink 允许的官方 Drive API 路径前缀集合
+    "https://graph.microsoft.com/v1.0/me/drive/",
+    "https://graph.microsoft.com/beta/me/drive/",
+    "https://graph.microsoft.com/v1.0/drives/",
+    "https://graph.microsoft.com/beta/drives/",
+    "https://graph.microsoft.com/v1.0/users(",
+    "https://graph.microsoft.com/beta/users(",
+];
 
 /// 解析任意受支持第三方云盘提供方的账号配额 JSON 响应。
 pub fn parse_remote_cloud_quota_json(
@@ -382,11 +389,12 @@ fn parse_dropbox_page(
 /// 校验 OneDrive `@odata.nextLink` 既命中白名单又严格锁定于 Microsoft Graph Drive API 路径前缀。
 fn validate_onedrive_next_link(raw_url: &str) -> Result<String, DomainError> {
     let validated = validate_provider_endpoint_url(RemoteCloudProvider::OneDrive, raw_url)?;
-    if !validated.starts_with(ONEDRIVE_NEXT_LINK_V1_PREFIX)
-        && !validated.starts_with(ONEDRIVE_NEXT_LINK_BETA_PREFIX)
+    if !ONEDRIVE_NEXT_LINK_PREFIXES
+        .iter()
+        .any(|prefix| validated.starts_with(prefix))
     {
         return Err(DomainError::InvalidArgument(
-            "OneDrive @odata.nextLink must stay under graph.microsoft.com /v1.0/me/drive/ or /beta/me/drive/"
+            "OneDrive @odata.nextLink must stay under graph.microsoft.com Drive API paths"
                 .to_string(),
         ));
     }

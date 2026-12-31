@@ -49,9 +49,22 @@ pub struct HealthScoreSignals {
     pub has_permission_warnings: bool,
 }
 
-/// 读取根卷可用字节数与总容量字节数，失败时安全返回空值。
+/// 读取根卷可用字节数（在 macOS 上包含 APFS 可清除空间以与访达口径一致）与总容量字节数。
 pub fn read_root_volume_space() -> Option<(u64, u64)> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(snap) = omm_maintenance::read_volume_space_snapshot(std::path::Path::new("/")) {
+            let effective_free = snap
+                .available_bytes
+                .saturating_add(snap.purgeable_bytes.unwrap_or(0))
+                .min(snap.total_bytes);
+            if snap.total_bytes > 0 {
+                return Some((effective_free, snap.total_bytes));
+            }
+        }
+        read_unix_statvfs("/")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         read_unix_statvfs("/")
     }

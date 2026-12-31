@@ -57,7 +57,20 @@ pub fn verify_expected_identity(
             .as_deref()
             .and_then(|p| Path::new(p).file_name().and_then(|s| s.to_str()))
             .is_some_and(|leaf| leaf.eq_ignore_ascii_case(exp_name));
-        if !matches_name && !matches_leaf {
+        let matches_bundle_stem = live
+            .executable_path
+            .as_deref()
+            .and_then(|p| {
+                Path::new(p).ancestors().find_map(|anc| {
+                    anc.extension()
+                        .and_then(|e| e.to_str())
+                        .filter(|e| e.eq_ignore_ascii_case("app"))
+                        .and_then(|_| anc.file_stem())
+                        .and_then(|s| s.to_str())
+                })
+            })
+            .is_some_and(|stem| stem.eq_ignore_ascii_case(exp_name));
+        if !matches_name && !matches_leaf && !matches_bundle_stem {
             return Err(DomainError::InvalidArgument(format!(
                 "目标进程 PID {} 身份已变化（疑似 PID 复用：预期 {}，当前 {}），已安全中止",
                 live.pid, exp_name, live.name

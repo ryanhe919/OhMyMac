@@ -62,14 +62,19 @@ pub async fn scan_docker(config: &CleanupConfig, scan_cleanup_items: bool) -> Do
     let containers = list_containers(&binary).await;
     let container_ids: Vec<String> = containers.iter().map(|c| c.id.clone()).collect();
     let inspected = inspect_containers(&binary, &container_ids).await;
+    let inspect_failed = !containers.is_empty() && inspected.is_empty();
     let usage = collect_usage_refs(&containers, &inspected);
 
-    if !scan_cleanup_items {
+    if !scan_cleanup_items || inspect_failed {
+        let note = inspect_failed.then(|| {
+            "docker inspect 探测超时或失败，为防止误删挂载数据卷与在用镜像已自动跳过 Docker 瘦身扫描"
+                .to_string()
+        });
         return DockerDiscovery {
             binary: Some(binary),
             available: true,
             runtime_name: Some(runtime_name),
-            status_note: None,
+            status_note: note,
             bind_mounts: usage.bind_mounts,
             items: Vec::new(),
         };

@@ -195,7 +195,7 @@ public final class GoogleAIStudioClient: Sendable {
     }
   }
 
-  /// 从 Gemini `generateContent` JSON 响应中提取首个候选内容文本。
+  /// 从 Gemini `generateContent` JSON 响应中提取首个候选内容文本（自动过滤 Gemini 2.5 thinking 思考分片）。
   static func extractResponseText(from data: Data) throws -> String {
     guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let candidates = root["candidates"] as? [[String: Any]],
@@ -205,7 +205,8 @@ public final class GoogleAIStudioClient: Sendable {
     else {
       throw AIReviewError.invalidResponse("Gemini response missing candidates text payload")
     }
-    let combined = parts.compactMap { $0["text"] as? String }.joined()
+    let answerParts = parts.filter { ($0["thought"] as? Bool) != true }
+    let combined = answerParts.compactMap { $0["text"] as? String }.joined()
     guard !combined.isEmpty else {
       throw AIReviewError.invalidResponse("Gemini candidate text payload was empty")
     }

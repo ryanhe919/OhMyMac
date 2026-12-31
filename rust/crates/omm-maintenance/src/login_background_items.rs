@@ -413,7 +413,11 @@ fn detect_orphan_status(
         let any_installed = assoc_bundles
             .iter()
             .any(|bid| installed_apps.by_bundle_id.contains_key(bid));
-        if !any_installed {
+        let program_still_exists = program_path.is_some_and(|exe| {
+            let norm = normalize_lower_path(Path::new(exe));
+            exe.starts_with('/') && !is_generic_interpreter(&norm) && Path::new(exe).exists()
+        });
+        if !any_installed && !program_still_exists {
             return (
                 true,
                 Some(format!(

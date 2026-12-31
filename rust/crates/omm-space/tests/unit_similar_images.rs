@@ -11,7 +11,7 @@ use omm_domain::SimilarImageCandidate;
 use omm_space::{
     SimilarImagesScanOptions, SimilarImagesService, canonical_image_format,
     compute_dhash_and_phash, decode_image_for_hashing, hamming_distance,
-    parse_exif_datetime_to_epoch,
+    parse_exif_datetime_to_epoch, parse_exif_datetime_to_local_epoch,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -410,7 +410,7 @@ fn macos_imageio_decodes_16bit_png_jpeg_tiff_and_extracts_exif() -> TestResult {
     assert_eq!(meta_jpg.height, BASE_IMG_DIM as u32);
     assert_eq!(
         meta_jpg.captured_epoch_secs,
-        parse_exif_datetime_to_epoch("2025:06:15 14:30:00")
+        parse_exif_datetime_to_local_epoch("2025:06:15 14:30:00")
     );
     assert!(meta_jpg.exif_score >= 45);
     Ok(())

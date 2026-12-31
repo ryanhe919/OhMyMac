@@ -222,24 +222,26 @@ impl BtmRecordBuilder {
     }
 }
 
-/// 判断文本行是否为 sfltool dumpbtm 中编号条目起始头（例如 #1:）。
+/// 判断文本行是否为 sfltool dumpbtm 中编号条目起始头（兼容 `#1:` 与无冒号 `#1` 格式）。
 fn is_btm_item_header(trimmed: &str) -> bool {
     let Some(rest) = trimmed.strip_prefix('#') else {
         return false;
     };
-    let Some(digits) = rest.strip_suffix(':') else {
-        return false;
-    };
+    let digits = rest.strip_suffix(':').unwrap_or(rest);
     !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
 }
 
-/// 从 BTM Disposition 文本中判定该条目当前是否处于启用状态。
+/// 从 BTM Disposition 文本中判定该条目当前是否处于启用状态（正确排除 `not enabled` / `not allowed`）。
 fn parse_btm_disposition_enabled(raw: Option<&str>) -> bool {
     let Some(text) = raw else {
         return false;
     };
     let lower = text.to_ascii_lowercase();
-    if lower.contains("disabled") || lower.contains("disallowed") {
+    if lower.contains("disabled")
+        || lower.contains("disallowed")
+        || lower.contains("not enabled")
+        || lower.contains("not allowed")
+    {
         return false;
     }
     lower.contains("enabled") || lower.contains("allowed")

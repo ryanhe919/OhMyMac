@@ -331,10 +331,10 @@ public final class RemoteCloudStore {
     }
   }
 
-  /// 智能勾选当前全部重复分组中的冗余副本，严格取消勾选并保留每组首位最新文件。
+  /// 智能勾选当前经内容哈希精确验证的重复分组冗余副本（跳过未经哈希核验的仅同名同大小分组），严格保留首位最新文件。
   public func selectRedundantDuplicatesKeepNewest() {
     guard !isMutationLocked else { return }
-    for group in filteredDuplicateGroups {
+    for group in filteredDuplicateGroups where group.matchKind == .contentHash {
       if let newest = group.primaryFile {
         selectedFileIDs.remove(newest.id)
       }

@@ -267,12 +267,16 @@ extension BackgroundDaemonCoordinator {
   @discardableResult
   public func forceQuitHungApp(alert: HealthAlertEvent) async -> Bool {
     guard let target = alert.parsedHungAppTarget else { return false }
+    let resolvedIdentity = MacOSHostServices.resolveLiveGuiAppTerminationIdentity(
+      pid: target.pid,
+      expectedLocalizedName: target.name
+    )
     do {
       let result = try await engine.terminateProcess(
         pid: target.pid,
         signal: .forceKill,
-        expectedName: target.name,
-        expectedExecutablePath: nil
+        expectedName: resolvedIdentity?.expectedName ?? target.name,
+        expectedExecutablePath: resolvedIdentity?.expectedExecutablePath
       )
       if result.succeeded {
         lastFeedbackMessage = L10n.tr(

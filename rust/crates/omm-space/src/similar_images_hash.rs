@@ -146,7 +146,35 @@ pub fn canonical_image_format(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// 解析 EXIF 标准拍摄日期时间字符串（YYYY:MM:DD HH:MM:SS）为 Unix 秒级时间戳。
+/// 按本地墙钟时区解析真实相机 EXIF 拍摄时间（`YYYY:MM:DD HH:MM:SS`）为 Unix UTC 秒级时间戳。
+pub fn parse_exif_datetime_to_local_epoch(raw: &str) -> Option<i64> {
+    let utc_wall = parse_exif_datetime_to_epoch(raw)?;
+    #[cfg(unix)]
+    {
+        let trimmed = raw.trim();
+        let year: i32 = trimmed.get(0..4)?.parse().ok()?;
+        let month: i32 = trimmed.get(5..7)?.parse().ok()?;
+        let day: i32 = trimmed.get(8..10)?.parse().ok()?;
+        let hour: i32 = trimmed.get(11..13)?.parse().ok()?;
+        let minute: i32 = trimmed.get(14..16)?.parse().ok()?;
+        let second: i32 = trimmed.get(17..19)?.parse().ok()?;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        tm.tm_year = year - 1900;
+        tm.tm_mon = month - 1;
+        tm.tm_mday = day;
+        tm.tm_hour = hour;
+        tm.tm_min = minute;
+        tm.tm_sec = second;
+        tm.tm_isdst = -1;
+        let local_epoch = unsafe { libc::mktime(&mut tm) };
+        if local_epoch != -1 {
+            return Some(local_epoch);
+        }
+    }
+    Some(utc_wall)
+}
+
+/// 解析 EXIF 标准拍摄日期时间字符串（YYYY:MM:DD HH:MM:SS）为确定性 UTC Unix 秒级时间戳。
 pub fn parse_exif_datetime_to_epoch(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     if trimmed.len() < 19 {

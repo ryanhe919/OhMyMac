@@ -255,38 +255,51 @@ public final class NetworkFrameworkIMAPSClient: MailIMAPWireTransporting, Sendab
     guard !cleanHost.isEmpty, !cleanHost.utf8.contains(where: { $0 <= 0x20 || $0 >= 0x7F }) else {
       throw MailCleanupError.invalidConfig("Invalid IMAPS hostname.")
     }
-    let pinnedIP = try await resolveAndValidatePinnedIP(for: cleanHost)
-    let tlsOptions = NWProtocolTLS.Options()
-    sec_protocol_options_set_min_tls_protocol_version(
-      tlsOptions.securityProtocolOptions,
-      .TLSv12
-    )
-    sec_protocol_options_set_tls_server_name(
-      tlsOptions.securityProtocolOptions,
-      cleanHost
-    )
-    let parameters = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
-    let connection = NWConnection(
-      host: NWEndpoint.Host(pinnedIP),
-      port: nwPort,
-      using: parameters
-    )
+    let pinnedIPs = try await resolveAndValidatePinnedIPs(for: cleanHost)
     let effectiveTimeout = max(timeoutSeconds, 1)
-    let queue = DispatchQueue(label: "dev.ohmymac.mail.imaps.\(UUID().uuidString.prefix(8))")
-    try await waitUntilReady(
-      connection: connection,
-      queue: queue,
-      timeoutSeconds: effectiveTimeout
+    let perAttemptTimeout = max(effectiveTimeout / Double(min(pinnedIPs.count, 4)), 3)
+    var lastError: Error = MailCleanupError.imapConnectionFailed(
+      "Failed to connect to IMAPS host '\(cleanHost)'."
     )
-    return NetworkFrameworkIMAPSession(
-      connection: connection,
-      queue: queue,
-      timeoutSeconds: effectiveTimeout
-    )
+
+    for pinnedIP in pinnedIPs.prefix(4) {
+      let tlsOptions = NWProtocolTLS.Options()
+      sec_protocol_options_set_min_tls_protocol_version(
+        tlsOptions.securityProtocolOptions,
+        .TLSv12
+      )
+      sec_protocol_options_set_tls_server_name(
+        tlsOptions.securityProtocolOptions,
+        cleanHost
+      )
+      let parameters = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+      let connection = NWConnection(
+        host: NWEndpoint.Host(pinnedIP),
+        port: nwPort,
+        using: parameters
+      )
+      let queue = DispatchQueue(label: "dev.ohmymac.mail.imaps.\(UUID().uuidString.prefix(8))")
+      do {
+        try await waitUntilReady(
+          connection: connection,
+          queue: queue,
+          timeoutSeconds: perAttemptTimeout
+        )
+        return NetworkFrameworkIMAPSession(
+          connection: connection,
+          queue: queue,
+          timeoutSeconds: effectiveTimeout
+        )
+      } catch {
+        connection.cancel()
+        lastError = error
+      }
+    }
+    throw lastError
   }
 
-  /// 异步解析目标域名并通过 Rust SSRF 校验全部 IP，返回用于连接钉扎的首个公网 IP。
-  private func resolveAndValidatePinnedIP(for host: String) async throws -> String {
+  /// 异步解析目标域名并通过 Rust SSRF 校验全部 IP，返回按 IPv4/IPv6 回退排序的公网钉扎 IP 列表。
+  private func resolveAndValidatePinnedIPs(for host: String) async throws -> [String] {
     let resolvedIPs = try await dnsResolver.resolveIPAddresses(for: host)
     guard !resolvedIPs.isEmpty else {
       throw MailCleanupError.imapConnectionFailed("DNS returned no IP addresses for '\(host)'.")
@@ -304,7 +317,9 @@ public final class NetworkFrameworkIMAPSClient: MailIMAPWireTransporting, Sendab
         "IMAPS host '\(host)' resolved to a blocked IP address."
       )
     }
-    return resolvedIPs[0]
+    let ipv4 = resolvedIPs.filter { !$0.contains(":") }
+    let ipv6 = resolvedIPs.filter { $0.contains(":") }
+    return ipv4.isEmpty ? resolvedIPs : (ipv4 + ipv6)
   }
 
   /// 等待 `NWConnection` 完成 TLS 握手进入 `.ready` 状态，并在超时或任务取消时干净中止连接。

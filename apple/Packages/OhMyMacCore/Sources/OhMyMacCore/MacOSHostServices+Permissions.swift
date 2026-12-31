@@ -191,6 +191,33 @@ extension MacOSHostServices {
     return overlays
   }
 
+  /// 依据 PID 与预期本地化显示名查询存活桌面应用的真实可执行路径与进程名，避免中文/多语言显示名触发 PID 复用误报。
+  @MainActor
+  public static func resolveLiveGuiAppTerminationIdentity(
+    pid: UInt32,
+    expectedLocalizedName: String
+  ) -> (expectedName: String, expectedExecutablePath: String)? {
+    guard pid > 1, pid <= UInt32(Int32.max),
+      let app = NSRunningApplication(processIdentifier: pid_t(pid)),
+      !app.isTerminated,
+      let executableURL = app.executableURL,
+      isLiveKernelProcess(pid: pid_t(pid), expectedExecutableURL: executableURL)
+    else {
+      return nil
+    }
+    let normalizedTarget = expectedLocalizedName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let appLocalized = (app.localizedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let execLeaf = executableURL.lastPathComponent
+    guard
+      !normalizedTarget.isEmpty,
+      appLocalized.caseInsensitiveCompare(normalizedTarget) == .orderedSame
+        || execLeaf.caseInsensitiveCompare(normalizedTarget) == .orderedSame
+    else {
+      return nil
+    }
+    return (expectedName: execLeaf, expectedExecutablePath: executableURL.path)
+  }
+
   private static let gracefulExitPollIntervalMs: Int = 50  // 优雅退出后轮询目标进程存活状态的间隔毫秒数
   private static let gracefulSigtermPollAttempts: Int = 5  // 发送 SIGTERM 后等待进程自行退出的轮询次数
   private static let gracefulAppTerminatePollAttempts: Int = 8  // 补发标准应用退出事件后等待退出的轮询次数

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::similar_images_decoder::DecodedImageMeta;
-use crate::similar_images_hash::{PHASH_GRID_SIZE, parse_exif_datetime_to_epoch};
+use crate::similar_images_hash::{PHASH_GRID_SIZE, parse_exif_datetime_to_local_epoch};
 
 const THUMBNAIL_MAX_PIXEL_SIZE: i32 = 64; // macOS ImageIO 缩略图解码长边像素上限
 const CF_NUMBER_SINT32_TYPE: isize = 3; // CoreFoundation 32 位有符号整数类型常量
@@ -377,7 +377,7 @@ pub(crate) fn decode_image_macos(path: &Path) -> Option<DecodedImageMeta> {
 fn render_cg_image_to_32x32_luma(image: &CgImageRef) -> Option<[u8; 1024]> {
     let create_ctx = resolve_cg_bitmap_context_create()?;
     let color_space = CgColorSpaceRef::from_raw(unsafe { cg_color_space_create_device_gray() })?;
-    let mut luma = [0u8; 1024];
+    let mut luma = [255u8; 1024];
     let ctx = CgContextRef::from_raw(unsafe {
         create_ctx(
             luma.as_mut_ptr().cast::<libc::c_void>(),
@@ -535,7 +535,7 @@ fn extract_capture_timestamp(
             continue;
         }
         if let Some(text) = dict_get_string(dict, key)
-            && let Some(epoch) = parse_exif_datetime_to_epoch(&text)
+            && let Some(epoch) = parse_exif_datetime_to_local_epoch(&text)
         {
             return Some(epoch);
         }

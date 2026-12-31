@@ -94,12 +94,13 @@ extension CloudEmailAIReviewSupport {
     }
   }
 
-  /// 严格筛选邮箱清理中符合 AI 安全建议的邮件勾选键，强排除建议保留或可疑发件人及单封告警邮件。
+  /// 严格筛选邮箱清理中符合 AI 安全建议与 0.75 置信度阈值的邮件勾选键，避免低置信度与未审阅邮件级联误选。
   @MainActor
   public static func safeSelectableMailMessageKeys(
     from rows: [MailSenderGroupRowModel],
     coordinator: AIReviewCoordinator
   ) -> Set<String> {
+    let minConfidence = AIReviewCoordinator.minimumSafeAutoSelectionConfidence
     var safeKeys: Set<String> = []
     for row in rows {
       let senderVerdict = coordinator.verdict(
@@ -109,6 +110,10 @@ extension CloudEmailAIReviewSupport {
       if let kind = senderVerdict?.verdict, kind == .recommendKeep || kind == .suspicious {
         continue
       }
+      let senderSafeQualified =
+        senderVerdict.map {
+          $0.verdict.isSafeForAutoSelection && $0.confidence >= minConfidence
+        } == true && row.visibleMessages.count <= CloudEmailAIReviewSupport.maxSampleSubjects
       for message in row.visibleMessages {
         let msgSelectionKey = MailCleanupStore.messageSelectionKey(
           accountID: row.accountID,
@@ -119,10 +124,10 @@ extension CloudEmailAIReviewSupport {
           in: .cloudAndEmail
         )
         if let msgVerdict {
-          if msgVerdict.verdict.isSafeForAutoSelection {
+          if msgVerdict.verdict.isSafeForAutoSelection && msgVerdict.confidence >= minConfidence {
             safeKeys.insert(msgSelectionKey)
           }
-        } else if senderVerdict?.verdict.isSafeForAutoSelection == true {
+        } else if senderSafeQualified {
           safeKeys.insert(msgSelectionKey)
         }
       }

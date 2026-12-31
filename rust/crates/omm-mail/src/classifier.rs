@@ -62,35 +62,24 @@ const AUTOMATED_SENDER_MARKERS: &[&str] = &[
     "notification@",
     "alerts@",
     "alert@",
-    "billing@",
-    "receipt@",
-    "receipts@",
-    "invoice@",
-    "security@",
     "verify@",
     "bot@",
     "automated@",
     "system@",
-]; // 系统自动通知类发件人特征关键字集合
+]; // 系统自动通知类发件人特征关键字集合（排除账单/发票/安全重要事务发件人）
 
 const AUTOMATED_SUBJECT_MARKERS: &[&str] = &[
     "verification code",
     "one-time passcode",
     "login alert",
-    "security alert",
-    "order confirmation",
-    "payment receipt",
-    "invoice #",
-    "monthly statement",
     "build failed",
     "ci pipeline",
     "验证码",
     "登录提醒",
-    "安全提醒",
-    "电子发票",
-    "账单",
     "系统通知",
-]; // 系统自动通知类主题特征关键字集合
+]; // 系统自动通知类主题特征关键字集合（保护发票/账单/收据/安全告警）
+
+const MIN_DRAFT_AGE_DAYS: u32 = 7; // 仅将超过 7 天未更新的草稿纳入草稿与废纸篓清理，保护正在编辑的活跃草稿
 
 const AUTOMATED_PRECEDENCE_VALUES: &[&str] = &["bulk", "list", "auto_reply", "junk"]; // 指示群发或自动回复的 Precedence 邮件头取值集合
 
@@ -222,9 +211,9 @@ fn determine_category(
     attachment_bytes: u64,
     config: &MailScanConfig,
 ) -> Option<(MailCategory, String)> {
-    if env.is_draft || env.is_in_trash {
+    if env.is_in_trash || (env.is_draft && age_days >= MIN_DRAFT_AGE_DAYS) {
         let reason = if env.is_draft {
-            "Unfinished draft message".to_string()
+            format!("Unfinished draft message ({age_days} days old)")
         } else {
             "Message already sitting in Mail Trash".to_string()
         };
@@ -260,7 +249,7 @@ fn determine_category(
     None
 }
 
-/// 判断邮件是否具备订阅退订头或促销营销特征信号。
+/// 判断邮件是否具备订阅退订头或促销营销特征信号（避免误将企业 Exchange `X-Auto-Response-Suppress` 判为促销）。
 fn is_promotional_email(env: &MailHeaderEnvelope) -> bool {
     if env
         .list_unsubscribe_raw
@@ -268,12 +257,6 @@ fn is_promotional_email(env: &MailHeaderEnvelope) -> bool {
         .is_some_and(|raw| !raw.trim().is_empty())
     {
         return true;
-    }
-    if let Some(ref suppress) = env.x_auto_response_suppress {
-        let trimmed = suppress.trim().to_ascii_lowercase();
-        if !trimmed.is_empty() && trimmed != "none" {
-            return true;
-        }
     }
     let sender_lower = env.sender_email.to_ascii_lowercase();
     if PROMO_SENDER_MARKERS
