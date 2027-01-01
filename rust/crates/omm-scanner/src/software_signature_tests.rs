@@ -357,3 +357,176 @@ async fn signature_inspection_blocks_shell_metacharacter_injection() -> TestResu
     );
     Ok(())
 }
+
+/// 验证 codesign -dvv 密封资源数解析与大包自适应验签超时预算的边界行为。
+#[test]
+fn sealed_resources_parsing_and_adaptive_probe_timeout_scale_for_large_bundles() -> TestResult {
+    let xcode_dvv = "\
+Executable=/Applications/Xcode.app/Contents/MacOS/Xcode
+Identifier=com.apple.dt.Xcode
+CodeDirectory v=20400 size=470 flags=0x2000(library-validation) hashes=4+7 location=embedded
+Authority=Apple Mac OS Application Signing
+Authority=Apple Worldwide Developer Relations Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=59GAB85EFG
+Sealed Resources version=2 rules=13 files=129092
+";
+    let parsed = parse_codesign_dvv_output(xcode_dvv, true)?;
+    assert_eq!(parsed.sealed_resources_count, Some(129_092));
+    assert_eq!(
+        compute_signature_probe_timeout(None),
+        Duration::from_secs(12)
+    );
+    assert_eq!(
+        compute_signature_probe_timeout(Some(4_500)),
+        Duration::from_secs(12)
+    );
+    assert_eq!(
+        compute_signature_probe_timeout(Some(30_023)),
+        Duration::from_secs(23)
+    );
+    assert_eq!(
+        compute_signature_probe_timeout(parsed.sealed_resources_count),
+        Duration::from_secs(62)
+    );
+    assert_eq!(
+        compute_signature_probe_timeout(Some(500_000)),
+        Duration::from_secs(90)
+    );
+    Ok(())
+}
+
+/// 验证 Mac App Store 签名链在 spctl 不可用时的收据门控回退，且不覆盖损坏、未验证或被拒结果。
+#[test]
+fn notarization_fallback_covers_mas_receipt_and_rejects_broken_or_unverified() -> TestResult {
+    let mas_dvv = "\
+Executable=/Applications/Xcode.app/Contents/MacOS/Xcode
+Identifier=com.apple.dt.Xcode
+CodeDirectory v=20400 size=470 flags=0x2000(library-validation) hashes=4+7 location=embedded
+Authority=Apple Mac OS Application Signing
+Authority=Apple Worldwide Developer Relations Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=59GAB85EFG
+Sealed Resources version=2 rules=13 files=129092
+";
+    let (mas_status, mas_team, mas_parsed) =
+        classify_codesign_status(mas_dvv, true, Some(("", true)));
+    assert_eq!(mas_status, CodeSignStatus::SignedValid);
+    assert_eq!(mas_team.as_deref(), Some("59GAB85EFG"));
+
+    assert_eq!(
+        classify_notarization_status_with_receipt(
+            false,
+            mas_status,
+            mas_parsed.as_ref(),
+            Some(("/Applications/Xcode.app: assessments disabled\n", false)),
+            true,
+        ),
+        NotarizationStatus::Notarized
+    );
+    assert_eq!(
+        classify_notarization_status_with_receipt(
+            false,
+            mas_status,
+            mas_parsed.as_ref(),
+            None,
+            false,
+        ),
+        NotarizationStatus::Unknown
+    );
+    assert_eq!(
+        classify_notarization_status_with_receipt(
+            false,
+            mas_status,
+            mas_parsed.as_ref(),
+            Some(("/Applications/Xcode.app: rejected\n", false)),
+            true,
+        ),
+        NotarizationStatus::NotNotarized
+    );
+    assert_eq!(
+        classify_notarization_status_with_receipt(
+            false,
+            CodeSignStatus::BrokenSignature,
+            mas_parsed.as_ref(),
+            None,
+            true,
+        ),
+        NotarizationStatus::NotNotarized
+    );
+    assert_eq!(
+        classify_notarization_status_with_receipt(
+            false,
+            CodeSignStatus::Unknown,
+            mas_parsed.as_ref(),
+            None,
+            true,
+        ),
+        NotarizationStatus::Unknown
+    );
+    Ok(())
+}
+
+/// 验证 Apple 官方软件签名链回退生效，而未公证第三方 Developer ID 即使附带伪造收据仍不被误判。
+#[test]
+fn notarization_fallback_covers_apple_software_and_rejects_unnotarized_dev_id() -> TestResult {
+    let apple_sw_dvv = "\
+Executable=/Applications/AppleTool.app/Contents/MacOS/AppleTool
+Identifier=com.apple.dt.AppleTool
+CodeDirectory v=20400 size=470 flags=0x2000(library-validation) hashes=4+7 location=embedded
+Authority=Software Signing
+Authority=Apple Code Signing Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=59GAB85EFG
+";
+    let (sw_status, _, sw_parsed) = classify_codesign_status(apple_sw_dvv, true, Some(("", true)));
+    assert_eq!(
+        classify_notarization_status_with_receipt(
+            false,
+            sw_status,
+            sw_parsed.as_ref(),
+            None,
+            false
+        ),
+        NotarizationStatus::Notarized
+    );
+
+    let unnotarized_dev_dvv = "\
+Executable=/Applications/ThirdParty.app/Contents/MacOS/ThirdParty
+Identifier=com.example.thirdparty
+CodeDirectory v=20500 size=1024 flags=0x10000(runtime) hashes=12+7 location=embedded
+Authority=Developer ID Application: Example LLC (TEAM123456)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=TEAM123456
+";
+    let (dev_status, _, dev_parsed) =
+        classify_codesign_status(unnotarized_dev_dvv, true, Some(("", true)));
+    assert_eq!(
+        classify_notarization_status_with_receipt(
+            false,
+            dev_status,
+            dev_parsed.as_ref(),
+            None,
+            true,
+        ),
+        NotarizationStatus::Unknown
+    );
+    Ok(())
+}
+
+/// 在本机存在大型 Xcode 应用包时实测完整异步签名与公证检测不会因超时退化为未知状态。
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "需要本机完整扫描大型 /Applications/Xcode.app 应用包"]
+async fn macos_live_xcode_signature_inspection_returns_valid_and_notarized() {
+    let xcode = Path::new("/Applications/Xcode.app");
+    if !xcode.exists() {
+        return;
+    }
+    let meta = inspect_software_signature_metadata_async(xcode).await;
+    assert_eq!(meta.code_sign_status, CodeSignStatus::SignedValid);
+    assert_eq!(meta.signing_team_id.as_deref(), Some("59GAB85EFG"));
+    assert_ne!(meta.notarization_status, NotarizationStatus::Unknown);
+    assert_ne!(meta.notarization_status, NotarizationStatus::NotNotarized);
+}

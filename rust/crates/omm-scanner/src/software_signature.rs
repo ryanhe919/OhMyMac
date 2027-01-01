@@ -3,7 +3,6 @@
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::process::Output;
-#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use omm_domain::{CodeSignStatus, NotarizationStatus};
@@ -16,9 +15,16 @@ use crate::process_runner::run_command_output_async;
 const CODESIGN_BIN: &str = "/usr/bin/codesign"; // macOS 代码签名验证工具绝对路径
 #[cfg(target_os = "macos")]
 const SPCTL_BIN: &str = "/usr/sbin/spctl"; // macOS Gatekeeper 与公证评估工具绝对路径
-#[cfg(target_os = "macos")]
-const SIGNATURE_PROBE_TIMEOUT: Duration = Duration::from_secs(8); // 单次签名与公证外部校验子进程超时上限
+const SIGNATURE_PROBE_TIMEOUT: Duration = Duration::from_secs(12); // 默认签名与公证外部校验子进程超时上限
+const LARGE_BUNDLE_SEALED_FILE_THRESHOLD: u64 = 5_000; // 触发大包自适应超时扩展的密封资源文件数阈值
+const SEALED_FILES_PER_EXTRA_SEC: u64 = 2_500; // 超出阈值后每增加该数量密封资源追加一秒超时预算
+const MAX_SIGNATURE_PROBE_TIMEOUT: Duration = Duration::from_secs(90); // 超大应用包单次验签与公证探测的超时上限
 const SYSTEM_APP_PREFIX: &str = "/System/"; // macOS 系统内置应用路径前缀
+const MAS_RECEIPT_REL_PATH: &str = "Contents/_MASReceipt/receipt"; // Mac App Store 收据文件在应用包内的相对路径
+const APPLE_ROOT_CA_AUTHORITY: &str = "Apple Root CA"; // Apple 根证书颁发机构名称
+const MAS_LEAF_AUTHORITY: &str = "Apple Mac OS Application Signing"; // Mac App Store 官方应用签名叶证书名称
+const APPLE_WWDR_AUTHORITY: &str = "Apple Worldwide Developer Relations Certification Authority"; // Apple 开发者关系中间证书名称
+const APPLE_SOFTWARE_INTERMEDIATE_AUTHORITY: &str = "Apple Code Signing Certification Authority"; // Apple 官方软件签名中间证书名称
 
 const NON_SIGNATURE_ERROR_MARKERS: &[&str] = &[
     // 指示校验命令因权限受限、文件缺失或系统子系统异常失败而非签名损坏的特征
@@ -114,6 +120,28 @@ pub fn is_system_builtin_app_path(app_path: &Path) -> bool {
         .is_some_and(|resolved| resolved.to_string_lossy().starts_with(SYSTEM_APP_PREFIX))
 }
 
+/// 按应用包密封资源文件数自适应计算单次 codesign 验签与 spctl 评估超时预算。
+pub(crate) fn compute_signature_probe_timeout(sealed_resources_count: Option<u64>) -> Duration {
+    let Some(count) = sealed_resources_count else {
+        return SIGNATURE_PROBE_TIMEOUT;
+    };
+    if count <= LARGE_BUNDLE_SEALED_FILE_THRESHOLD {
+        return SIGNATURE_PROBE_TIMEOUT;
+    }
+    let extra_secs =
+        (count - LARGE_BUNDLE_SEALED_FILE_THRESHOLD).div_ceil(SEALED_FILES_PER_EXTRA_SEC);
+    let total_secs = SIGNATURE_PROBE_TIMEOUT
+        .as_secs()
+        .saturating_add(extra_secs)
+        .min(MAX_SIGNATURE_PROBE_TIMEOUT.as_secs());
+    Duration::from_secs(total_secs)
+}
+
+/// 判断应用包内是否存在 Mac App Store 收据文件。
+pub(crate) fn has_mas_receipt(app_path: &Path) -> bool {
+    app_path.join(MAS_RECEIPT_REL_PATH).is_file()
+}
+
 /// 解析 codesign -dvv 与 codesign --verify --strict 的诊断结果并归类代码签名状态。
 pub fn classify_codesign_status(
     dvv_output: &str,
@@ -169,6 +197,23 @@ pub fn classify_notarization_status(
     parsed_dvv: Option<&ParsedCodesignInfo>,
     spctl_result: Option<(&str, bool)>,
 ) -> NotarizationStatus {
+    classify_notarization_status_with_receipt(
+        is_system_path,
+        code_sign_status,
+        parsed_dvv,
+        spctl_result,
+        true,
+    )
+}
+
+/// 结合路径归属、签名校验结果、spctl 评估输出与商店收据状态解析客观公证状态。
+pub(crate) fn classify_notarization_status_with_receipt(
+    is_system_path: bool,
+    code_sign_status: CodeSignStatus,
+    parsed_dvv: Option<&ParsedCodesignInfo>,
+    spctl_result: Option<(&str, bool)>,
+    has_receipt: bool,
+) -> NotarizationStatus {
     if is_system_path || parsed_dvv.is_some_and(|info| info.has_platform_id) {
         return NotarizationStatus::SystemBuiltIn;
     }
@@ -180,16 +225,55 @@ pub fn classify_notarization_status(
         return NotarizationStatus::NotNotarized;
     }
 
+    if code_sign_status != CodeSignStatus::SignedValid {
+        return NotarizationStatus::Unknown;
+    }
+
     if let Some((spctl_output, spctl_ok)) = spctl_result
         && let Some(resolved) = classify_spctl_output(spctl_output, spctl_ok)
     {
         return resolved;
     }
 
-    if parsed_dvv.is_some_and(|info| info.is_notarized) {
+    if parsed_dvv.is_some_and(|info| {
+        info.is_notarized
+            || is_apple_software_authority_chain(info)
+            || (has_receipt && is_mac_app_store_authority_chain(info))
+    }) {
         return NotarizationStatus::Notarized;
     }
     NotarizationStatus::Unknown
+}
+
+/// 判断签名证书链是否完整匹配 Mac App Store 官方应用签名信任链。
+fn is_mac_app_store_authority_chain(info: &ParsedCodesignInfo) -> bool {
+    if info.authorities.len() < 3 {
+        return false;
+    }
+    let matches_leaf = info.authorities[0].eq_ignore_ascii_case(MAS_LEAF_AUTHORITY);
+    let matches_intermediate = info.authorities[1].eq_ignore_ascii_case(APPLE_WWDR_AUTHORITY);
+    let matches_root = info
+        .authorities
+        .last()
+        .is_some_and(|root| root.eq_ignore_ascii_case(APPLE_ROOT_CA_AUTHORITY));
+    matches_leaf && matches_intermediate && matches_root
+}
+
+/// 判断签名证书链是否完整匹配 Apple 官方软件签名信任链。
+fn is_apple_software_authority_chain(info: &ParsedCodesignInfo) -> bool {
+    if info.authorities.len() < 3 {
+        return false;
+    }
+    let leaf = info.authorities[0].as_str();
+    let matches_leaf = leaf.eq_ignore_ascii_case("Software Signing")
+        || leaf.eq_ignore_ascii_case("macOS Software Signing");
+    let matches_intermediate =
+        info.authorities[1].eq_ignore_ascii_case(APPLE_SOFTWARE_INTERMEDIATE_AUTHORITY);
+    let matches_root = info
+        .authorities
+        .last()
+        .is_some_and(|root| root.eq_ignore_ascii_case(APPLE_ROOT_CA_AUTHORITY));
+    matches_leaf && matches_intermediate && matches_root
 }
 
 /// 区分 codesign --verify 失败是权限或环境错误还是真实的签名密封损坏。
@@ -288,10 +372,17 @@ async fn inspect_software_signature_macos_async(app_path: &Path) -> SoftwareSign
         };
     }
 
+    let pre_parsed = parse_codesign_dvv_output(&dvv_text, dvv_out.status.success()).ok();
+    let probe_timeout = compute_signature_probe_timeout(
+        pre_parsed
+            .as_ref()
+            .and_then(|info| info.sealed_resources_count),
+    );
+
     let verify_output = run_command_output_async(
         Path::new(CODESIGN_BIN),
         &["--verify", "--strict", "--", path_arg],
-        SIGNATURE_PROBE_TIMEOUT,
+        probe_timeout,
     )
     .await
     .ok();
@@ -313,7 +404,7 @@ async fn inspect_software_signature_macos_async(app_path: &Path) -> SoftwareSign
         run_command_output_async(
             Path::new(SPCTL_BIN),
             &["--assess", "-vv", "--type", "execute", "--", path_arg],
-            SIGNATURE_PROBE_TIMEOUT,
+            probe_timeout,
         )
         .await
         .ok()
@@ -324,11 +415,12 @@ async fn inspect_software_signature_macos_async(app_path: &Path) -> SoftwareSign
         .as_ref()
         .map(|out| (merge_output_streams(out), out.status.success()));
 
-    let notarization_status = classify_notarization_status(
+    let notarization_status = classify_notarization_status_with_receipt(
         is_system,
         code_sign_status,
         parsed_dvv.as_ref(),
         spctl_pair.as_ref().map(|(text, ok)| (text.as_str(), *ok)),
+        has_mas_receipt(app_path),
     );
 
     SoftwareSignatureMetadata {
