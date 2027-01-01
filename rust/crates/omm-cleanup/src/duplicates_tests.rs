@@ -1,8 +1,9 @@
 //! 重复文件扫描器与四种主副本保留策略（含亚秒级创建时间与文稿目录边界）的单元测试套件。
 
 use super::*;
+use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -157,5 +158,124 @@ fn prefer_documents_rejects_false_positive_names_and_filenames() -> TestResult {
             .target_path
             .contains("/Documents/nested/deep/budget.pdf")
     );
+    Ok(())
+}
+
+/// 验证重复文件扫描跳过高噪音缓存与开发目录，并确保小文件单次全量与大文件抽样碰撞均零误判。
+#[test]
+fn skips_noise_caches_and_verifies_small_inline_and_large_collision_accuracy() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let docs = root.join("Documents");
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&docs)?;
+    fs::create_dir_all(&downloads)?;
+
+    let noise_payload = vec![0xEEu8; 40_960];
+    for noise_dir in [
+        ".cargo/registry",
+        ".cache/pip",
+        ".conda/pkgs",
+        ".vscode/extensions",
+        ".claude/projects",
+        "project/site-packages/pkg",
+        "project/CMakeFiles/obj",
+    ] {
+        let dir = root.join(noise_dir);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("dup_a.bin"), &noise_payload)?;
+        fs::write(dir.join("dup_b.bin"), &noise_payload)?;
+    }
+
+    let small_payload = vec![0x11u8; 16_384];
+    fs::write(docs.join("small.dat"), &small_payload)?;
+    fs::write(downloads.join("small_copy.dat"), &small_payload)?;
+
+    let large_len: usize = 96 * 1024;
+    let large_payload = vec![0x22u8; large_len];
+    let mut collision_payload = large_payload.clone();
+    collision_payload[16_384] = 0x99;
+
+    fs::write(docs.join("large_match.bin"), &large_payload)?;
+    fs::write(downloads.join("large_match_copy.bin"), &large_payload)?;
+    fs::write(
+        downloads.join("large_near_collision.bin"),
+        &collision_payload,
+    )?;
+
+    let mut cfg = CleanupConfig::default_macos();
+    cfg.duplicate_min_bytes = 1024;
+
+    let items = scan_duplicate_files(std::slice::from_ref(&root), &cfg);
+    assert_eq!(items.len(), 4);
+    assert!(!items.iter().any(|i| i.title.starts_with("dup_")));
+    assert!(!items.iter().any(|i| i.title == "large_near_collision.bin"));
+    assert_eq!(items.iter().filter(|i| i.is_group_primary).count(), 2);
+    assert!(
+        items
+            .iter()
+            .any(|i| i.title == "small.dat" && i.is_group_primary)
+    );
+    assert!(
+        items
+            .iter()
+            .any(|i| i.title == "large_match.bin" && i.is_group_primary)
+    );
+    Ok(())
+}
+
+/// 验证并行扫描在多目录重叠根路径下去重准确、耗时有界且立即响应取消令牌。
+#[test]
+fn parallel_scan_handles_overlapping_roots_fast_and_respects_cancel_flag() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let docs = root.join("Documents");
+    let downloads = root.join("Downloads");
+    fs::create_dir_all(&docs)?;
+    fs::create_dir_all(&downloads)?;
+
+    for dir_idx in 0..40usize {
+        let sub_a = docs.join(format!("dir_{dir_idx:02}"));
+        let sub_b = downloads.join(format!("dir_{dir_idx:02}"));
+        fs::create_dir_all(&sub_a)?;
+        fs::create_dir_all(&sub_b)?;
+        for noise_idx in 0..30usize {
+            fs::write(
+                sub_a.join(format!("tiny_{noise_idx:02}.txt")),
+                vec![noise_idx as u8; 128],
+            )?;
+        }
+        let payload = vec![(dir_idx as u8).wrapping_add(1); 40_960 + dir_idx * 17];
+        fs::write(sub_a.join(format!("doc_{dir_idx:02}.bin")), &payload)?;
+        fs::write(sub_b.join(format!("doc_{dir_idx:02} (1).bin")), &payload)?;
+    }
+
+    let mut cfg = CleanupConfig::default_macos();
+    cfg.duplicate_min_bytes = 4096;
+
+    let started = Instant::now();
+    let items = scan_duplicate_files_with_policy_and_cancel(
+        &[root.clone(), docs.clone()],
+        &cfg,
+        DuplicateRetentionPolicy::PreferDocuments,
+        None,
+    );
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "parallel duplicate scan took too long: {elapsed:?}"
+    );
+    assert_eq!(items.len(), 80);
+    assert_eq!(items.iter().filter(|i| i.is_group_primary).count(), 40);
+
+    let cancel = AtomicBool::new(true);
+    let cancelled = scan_duplicate_files_with_policy_and_cancel(
+        &[root],
+        &cfg,
+        DuplicateRetentionPolicy::PreferDocuments,
+        Some(&cancel),
+    );
+    assert!(cancelled.is_empty());
     Ok(())
 }

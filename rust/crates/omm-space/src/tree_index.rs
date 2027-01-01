@@ -1,5 +1,6 @@
 //! 提供紧凑连续数组（Arena）目录树索引与单层 Top-N 懒加载查询能力。
 
+use std::mem::size_of;
 use std::path::{Component, Path, PathBuf};
 
 use omm_domain::{
@@ -7,92 +8,58 @@ use omm_domain::{
     SpaceLensSessionSummary, SpaceNodeKind,
 };
 
+use crate::arena_builder::{FoldedLeafStats, ScannedSubtree, flatten_scanned_tree};
 use crate::prune::{build_breadcrumbs, normalize_clean_path, validate_clean_absolute_path};
 
 pub const DEFAULT_LEVEL_LIMIT: usize = 40; // 单层懒加载默认返回的最大子节点数
 pub const MAX_LEVEL_LIMIT: usize = 200; // 单层懒加载允许返回的最大子节点上限
 pub(crate) const NO_NODE: u32 = u32::MAX; // 缺失父级或兄弟节点时的哨兵索引值
-const NO_MTIME_SENTINEL: i64 = i64::MIN; // 缺失修改时间戳时的紧凑哨兵值
-const FLAG_RESTRICTED: u8 = 0x01; // 节点存在权限受限子目录的位标志
-const FLAG_REMOVED: u8 = 0x02; // 节点已被剪枝移除的位标志
-
-/// 表示并行扫描阶段产出的临时子树节点结构，随后将扁平化写入紧凑连续数组。
-#[derive(Debug)]
-pub(crate) struct RawSubtree {
-    pub(crate) name: Box<str>,
-    pub(crate) kind: SpaceNodeKind,
-    pub(crate) size_bytes: u64,
-    pub(crate) apparent_size_bytes: u64,
-    pub(crate) item_count: u64,
-    pub(crate) is_restricted: bool,
-    pub(crate) modified_epoch_secs: Option<i64>,
-    pub(crate) children: Vec<RawSubtree>,
-}
+pub(crate) const NO_MTIME_SENTINEL: i64 = i64::MIN; // 缺失修改时间戳时的紧凑哨兵值
+pub(crate) const FLAG_RESTRICTED: u8 = 0x01; // 节点存在权限受限子目录的位标志
+pub(crate) const FLAG_REMOVED: u8 = 0x02; // 节点已被剪枝移除的位标志
+pub(crate) const FLAG_HAS_FOLDED: u8 = 0x04; // 目录节点存在折叠尾部极小叶子文件的位标志
 
 /// 存储于连续内存数组中的紧凑目录树索引槽位，节点名称统一切片引用扁平字符串缓冲区以消除百万级堆分配。
 #[derive(Debug)]
-struct IndexedNode {
-    parent: u32,
-    first_child: u32,
-    next_sibling: u32,
-    name_offset: u32,
-    name_len: u16,
-    kind: SpaceNodeKind,
-    flags: u8,
-    size_bytes: u64,
-    apparent_size_bytes: u64,
-    item_count: u64,
-    modified_epoch_secs: i64,
+pub(crate) struct IndexedNode {
+    pub(crate) parent: u32,
+    pub(crate) first_child: u32,
+    pub(crate) next_sibling: u32,
+    pub(crate) name_offset: u32,
+    pub(crate) name_len: u16,
+    pub(crate) kind: SpaceNodeKind,
+    pub(crate) flags: u8,
+    pub(crate) size_bytes: u64,
+    pub(crate) apparent_size_bytes: u64,
+    pub(crate) item_count: u64,
+    pub(crate) modified_epoch_secs: i64,
 }
 
-/// 持有扁平连续数组目录树索引、统一字符串池与会话摘要的空间透镜核心数据结构。
+/// 持有扁平连续数组目录树索引、统一字符串池、稀疏折叠统计与会话摘要的空间透镜核心数据结构。
 #[derive(Debug)]
 pub struct SpaceTreeIndex {
     session_id: String,
     root_path: PathBuf,
     nodes: Vec<IndexedNode>,
     names_arena: String,
+    folded_leaves: Vec<(u32, FoldedLeafStats)>,
     summary: SpaceLensSessionSummary,
 }
 
 impl SpaceTreeIndex {
-    /// 将扫描产出的临时子树迭代扁平化为紧凑连续数组目录树索引与扁平字符串池，彻底消除每节点独立堆分配。
-    pub(crate) fn from_raw_tree(
+    /// 将并行扫描产出的紧凑子树一次性精确预分配合并为最终连续数组索引并收缩尾部冗余容量。
+    pub(crate) fn from_scanned_tree(
         root_path: PathBuf,
-        raw_root: RawSubtree,
+        scanned_root: ScannedSubtree,
         summary: SpaceLensSessionSummary,
     ) -> Self {
-        let estimated = (summary.total_files + summary.total_directories + 1) as usize;
-        let capped = estimated.min(2_000_000);
-        let mut nodes = Vec::with_capacity(capped);
-        let mut names_arena =
-            String::with_capacity(capped.saturating_mul(20).min(64 * 1024 * 1024));
-        let (root_idx, root_children) =
-            push_indexed_node(&mut nodes, &mut names_arena, NO_NODE, raw_root);
-        let mut stack: Vec<(u32, Vec<RawSubtree>)> = vec![(root_idx, root_children)];
-
-        while let Some((parent_idx, children)) = stack.pop() {
-            let mut prev_sibling = NO_NODE;
-            for child in children {
-                let (child_idx, grand_children) =
-                    push_indexed_node(&mut nodes, &mut names_arena, parent_idx, child);
-                if prev_sibling == NO_NODE {
-                    nodes[parent_idx as usize].first_child = child_idx;
-                } else {
-                    nodes[prev_sibling as usize].next_sibling = child_idx;
-                }
-                prev_sibling = child_idx;
-                if !grand_children.is_empty() {
-                    stack.push((child_idx, grand_children));
-                }
-            }
-        }
-
+        let (nodes, names_arena, folded_leaves) = flatten_scanned_tree(scanned_root);
         Self {
             session_id: summary.session_id.clone(),
             root_path,
             nodes,
             names_arena,
+            folded_leaves,
             summary,
         }
     }
@@ -112,12 +79,34 @@ impl SpaceTreeIndex {
         &self.summary
     }
 
-    /// 返回连续数组索引中保存的节点总数。
+    /// 返回连续数组索引中保存的显式节点总数。
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    /// 按目标目录路径懒加载单层 Top-N 子节点与面包屑链，并在超出上限时生成聚合尾部节点。
+    /// 返回当前活跃目录树中被折叠合并的尾部叶子文件总数。
+    pub fn folded_file_count(&self) -> u64 {
+        self.folded_leaves
+            .iter()
+            .filter(|&&(idx, _)| (self.nodes[idx as usize].flags & FLAG_REMOVED) == 0)
+            .map(|&(_, stats)| stats.file_count)
+            .sum()
+    }
+
+    /// 估算当前连续数组索引、名称字符串池与折叠统计表的堆内存占用字节数。
+    pub fn estimated_memory_bytes(&self) -> usize {
+        self.nodes
+            .capacity()
+            .saturating_mul(size_of::<IndexedNode>())
+            .saturating_add(self.names_arena.capacity())
+            .saturating_add(
+                self.folded_leaves
+                    .capacity()
+                    .saturating_mul(size_of::<(u32, FoldedLeafStats)>()),
+            )
+    }
+
+    /// 按目标目录路径懒加载单层 Top-N 子节点与面包屑链，并在存在尾部或折叠文件时生成聚合节点。
     pub fn query_level(
         &self,
         target_path: &Path,
@@ -168,11 +157,11 @@ impl SpaceTreeIndex {
         };
         let breadcrumbs = build_breadcrumbs(&self.root_path, &normalized_target);
         let nodes = self.materialize_level_nodes(
+            node_idx,
             &current_path_str,
             &normalized_target,
             &active_children,
             effective_limit,
-            total_bytes,
         );
 
         Ok(SpaceLensLevelView {
@@ -209,6 +198,20 @@ impl SpaceTreeIndex {
     pub(crate) fn node_metrics(&self, idx: u32) -> (u64, u64, u64) {
         let node = &self.nodes[idx as usize];
         (node.size_bytes, node.apparent_size_bytes, node.item_count)
+    }
+
+    /// 供同 crate 剪枝与查询模块按节点索引检索稀疏存储的折叠尾部叶子统计。
+    pub(crate) fn folded_stats_for_node(&self, idx: u32) -> FoldedLeafStats {
+        if (self.nodes[idx as usize].flags & FLAG_HAS_FOLDED) == 0 {
+            return FoldedLeafStats::default();
+        }
+        match self
+            .folded_leaves
+            .binary_search_by_key(&idx, |&(node_idx, _)| node_idx)
+        {
+            Ok(pos) => self.folded_leaves[pos].1,
+            Err(_) => FoldedLeafStats::default(),
+        }
     }
 
     /// 供同 crate 剪枝模块将单个节点置为已移除并返回其分类、大小及首子节点索引。
@@ -303,16 +306,18 @@ impl SpaceTreeIndex {
         self.names_arena.get(start..end).unwrap_or("")
     }
 
-    /// 将排序后的直接子节点列表实例化为 Top-N 领域节点与可选尾部聚合节点。
+    /// 将排序后的直接子节点列表实例化为 Top-N 领域节点与合并折叠叶子的尾部聚合节点。
     fn materialize_level_nodes(
         &self,
+        node_idx: u32,
         current_path_str: &str,
         current_path: &Path,
         sorted_children: &[u32],
         limit: usize,
-        total_bytes: u64,
     ) -> Vec<SpaceLensNode> {
         let guard = MacOsSafetyGuard;
+        let total_bytes = self.nodes[node_idx as usize].size_bytes;
+        let folded = self.folded_stats_for_node(node_idx);
         let visible_count = sorted_children.len().min(limit);
         let mut out = Vec::with_capacity(visible_count + 1);
 
@@ -345,25 +350,28 @@ impl SpaceTreeIndex {
             });
         }
 
-        if sorted_children.len() > visible_count {
+        let tail_indices = &sorted_children[visible_count..];
+        if !tail_indices.is_empty() || !folded.is_empty() {
             out.push(self.build_other_aggregated_node(
                 current_path_str,
-                &sorted_children[visible_count..],
+                tail_indices,
+                folded,
                 total_bytes,
             ));
         }
         out
     }
 
-    /// 将超出单层展示上限的尾部子节点汇总为“其他较小项目”虚拟聚合节点。
+    /// 将超出单层展示上限的尾部显式节点与目录折叠叶子合并为虚拟聚合节点。
     fn build_other_aggregated_node(
         &self,
         current_path_str: &str,
         tail_indices: &[u32],
+        folded: FoldedLeafStats,
         total_bytes: u64,
     ) -> SpaceLensNode {
-        let mut tail_size: u64 = 0;
-        let mut tail_apparent: u64 = 0;
+        let mut tail_size: u64 = folded.size_bytes;
+        let mut tail_apparent: u64 = folded.apparent_size_bytes;
         let mut any_restricted = false;
         for &idx in tail_indices {
             let node = &self.nodes[idx as usize];
@@ -371,7 +379,7 @@ impl SpaceTreeIndex {
             tail_apparent = tail_apparent.saturating_add(node.apparent_size_bytes);
             any_restricted |= (node.flags & FLAG_RESTRICTED) != 0;
         }
-        let tail_count = tail_indices.len() as u64;
+        let tail_count = (tail_indices.len() as u64).saturating_add(folded.file_count);
         SpaceLensNode {
             id: format!("other:{current_path_str}"),
             name: format!("Other ({tail_count} items)"),
@@ -390,8 +398,11 @@ impl SpaceTreeIndex {
         }
     }
 
-    /// 判断目标节点是否至少包含一个未被移除的直接子节点。
+    /// 判断目标节点是否包含活跃显式子节点或非空折叠叶子统计。
     fn has_active_children(&self, node_idx: u32) -> bool {
+        if (self.nodes[node_idx as usize].flags & FLAG_HAS_FOLDED) != 0 {
+            return true;
+        }
         let mut cursor = self.nodes[node_idx as usize].first_child;
         while cursor != NO_NODE {
             let child = &self.nodes[cursor as usize];
@@ -444,44 +455,8 @@ fn evaluate_node_protection(guard: &MacOsSafetyGuard, path: &Path) -> (bool, Opt
     }
 }
 
-/// 将单个临时子树节点的名称追加至扁平字符串池并写入紧凑索引槽位，返回新索引与子节点列表。
-fn push_indexed_node(
-    nodes: &mut Vec<IndexedNode>,
-    names_arena: &mut String,
-    parent: u32,
-    raw: RawSubtree,
-) -> (u32, Vec<RawSubtree>) {
-    let idx = nodes.len() as u32;
-    let RawSubtree {
-        name,
-        kind,
-        size_bytes,
-        apparent_size_bytes,
-        item_count,
-        is_restricted,
-        modified_epoch_secs,
-        children,
-    } = raw;
-    let (name_offset, name_len) = append_arena_name(names_arena, &name);
-    let flags = if is_restricted { FLAG_RESTRICTED } else { 0 };
-    nodes.push(IndexedNode {
-        parent,
-        first_child: NO_NODE,
-        next_sibling: NO_NODE,
-        name_offset,
-        name_len,
-        kind,
-        flags,
-        size_bytes,
-        apparent_size_bytes,
-        item_count,
-        modified_epoch_secs: modified_epoch_secs.unwrap_or(NO_MTIME_SENTINEL),
-    });
-    (idx, children)
-}
-
 /// 向扁平字符串池追加 UTF-8 节点短名称并返回安全的 `(offset, len)` 切片坐标。
-fn append_arena_name(arena: &mut String, name: &str) -> (u32, u16) {
+pub(crate) fn append_arena_name(arena: &mut String, name: &str) -> (u32, u16) {
     let truncated = if name.len() <= usize::from(u16::MAX) {
         name
     } else {

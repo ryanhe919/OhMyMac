@@ -1,5 +1,6 @@
 //! 提供面向空间透镜的高速并行 APFS 目录树索引、硬链接去重、卷容量统计与懒加载查询能力。
 
+mod arena_builder;
 mod prune;
 mod scanner;
 mod shredder;
@@ -19,6 +20,7 @@ mod tree_index;
 mod volume_stats;
 mod walk_helpers;
 
+pub use arena_builder::MAX_RETAINED_FILES_PER_DIR;
 pub use prune::{PruneOutcome, validate_clean_absolute_path};
 pub use scanner::{SpaceLensScanOptions, SpaceLensService};
 pub use shredder::{
