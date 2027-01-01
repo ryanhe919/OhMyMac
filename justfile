@@ -55,11 +55,11 @@ test-rust:
 test-unit: test-extension build-core
     cd rust && cargo test --workspace --lib && cargo test --workspace --test 'unit_*'
     cd apple/Packages/OhMyMacUI && swift test
-    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RealtimeProtectionUnitTests|BackgroundDaemonUnitTests|RemoteCloudAPIClientTests|MailCleanupUnitTests|AIReviewCoreTests|OhMyMacCoreTests\.OhMyMacCoreTests"
-    cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests|SoftwareAIReviewUnitTests"
+    cd apple/Packages/OhMyMacCore && swift test --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RealtimeProtectionUnitTests|BackgroundDaemonUnitTests|RemoteCloudAPIClientTests|MailCleanupUnitTests|AIReviewCoreTests|WorkspaceMutationSyncTests|OhMyMacCoreTests\.OhMyMacCoreTests"
+    cd apple/Packages/FeatureSoftware && swift test --filter "SoftwareStoreUnitTests|SoftwareAIReviewUnitTests|SoftwareStoreUpdateSyncTests"
     cd apple/Packages/FeatureCleanup && swift test --filter "CleanupStoreUnitTests|CleanupAIReviewUnitTests"
     cd apple/Packages/FeatureClutter && swift test --filter "ClutterStoreUnitTests|SimilarImagesUnitTests|ClutterAIReviewUnitTests"
-    cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests|SmartCareAIReviewUnitTests"
+    cd apple/Packages/FeatureSmartCare && swift test --filter "SmartCareStoreUnitTests|SmartCareAIReviewUnitTests|SmartCareUpdateSyncTests"
     cd apple/Packages/FeaturePerformance && swift test --filter "PerformanceStoreUnitTests|PerformanceAIReviewUnitTests"
     cd apple/Packages/FeatureProtection && swift test --filter "PermissionsAuditUnitTests|PrivacyTracesUnitTests|MalwareUnitTests|RealtimeProtectionStoreTests|ProtectionAIReviewUnitTests"
     cd apple/Packages/FeatureSpaceLens && swift test --filter "SpaceLensUnitTests|ShredderUnitTests|SpaceLensAIReviewUnitTests"
