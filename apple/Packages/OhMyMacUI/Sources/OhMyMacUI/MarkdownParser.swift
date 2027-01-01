@@ -415,7 +415,7 @@ public enum MarkdownParser {
   /// 解析行首无序列表、有序列表或任务复选框标记。
   private static func parseListMarker(_ line: String) -> ListLineMarker? {
     let indent = leadingSpaceCount(line)
-    let trimmed = String(line.dropFirst(indent))
+    let trimmed = String(line.drop(while: { $0 == " " || $0 == "\t" }))
     if let bullet = parseUnorderedListMarker(trimmed, indent: indent) {
       return bullet
     }
