@@ -439,13 +439,7 @@ extension SoftwareStore {
 
     case .openTerminalUpgrade(
       _, let token, let isCask, let isAdoptCask, let forceOverwrite, let appdir, _):
-      let ok = MacOSHostServices.openBrewUpgradeInTerminal(
-        token: token,
-        isCask: isCask,
-        isAdoptCask: isAdoptCask,
-        forceOverwrite: forceOverwrite,
-        appdir: appdir
-      )
+      let ok = terminalUpgradeOpener(token, isCask, isAdoptCask, forceOverwrite, appdir)
       if !ok {
         lastError = L10n.tr("store.error.terminalFailed")
       }
