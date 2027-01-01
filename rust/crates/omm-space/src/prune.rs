@@ -119,9 +119,13 @@ impl SpaceTreeIndex {
             let next_inside_app = inside_app || kind == SpaceNodeKind::AppBundle;
             match kind {
                 SpaceNodeKind::File => files = files.saturating_add(1),
-                SpaceNodeKind::Directory => dirs = dirs.saturating_add(1),
+                SpaceNodeKind::Directory => {
+                    dirs = dirs.saturating_add(1);
+                    files = files.saturating_add(self.folded_stats_for_node(idx).file_count);
+                }
                 SpaceNodeKind::AppBundle => {
                     dirs = dirs.saturating_add(1);
+                    files = files.saturating_add(self.folded_stats_for_node(idx).file_count);
                     if !inside_app {
                         app_bytes = app_bytes.saturating_add(size_bytes);
                     }

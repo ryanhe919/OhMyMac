@@ -44,6 +44,15 @@ impl OhMyMacEngine {
         .await?;
 
         let summary = index.summary().clone();
+        tracing::debug!(
+            session_id = %summary.session_id,
+            total_files = summary.total_files,
+            total_directories = summary.total_directories,
+            node_count = index.node_count(),
+            folded_files = index.folded_file_count(),
+            estimated_memory_bytes = index.estimated_memory_bytes(),
+            "space lens index built"
+        );
         let previous = {
             let mut session_guard = self
                 .space_lens_session
@@ -53,6 +62,18 @@ impl OhMyMacEngine {
         };
         drop(previous);
         Ok(summary)
+    }
+
+    /// 主动释放当前缓存的空间透镜内存目录树索引以回收常驻内存。
+    pub fn clear_space_lens_session(&self) {
+        let previous = {
+            let mut session_guard = self
+                .space_lens_session
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            session_guard.take()
+        };
+        drop(previous);
     }
 
     /// 返回当前活跃空间透镜会话的最新统计摘要副本，无活跃会话时返回空值。

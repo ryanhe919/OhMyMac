@@ -11,7 +11,8 @@ use std::time::Instant;
 use omm_domain::{DomainError, ScanProgressEvent, SpaceLensSessionSummary, SpaceNodeKind};
 use omm_scanner::{file_disk_bytes, now_epoch_secs};
 
-use crate::tree_index::RawSubtree;
+use crate::arena_builder::ScannedSubtree;
+use crate::tree_index::NO_MTIME_SENTINEL;
 use crate::volume_stats::{ScannedVolumeHints, compute_volume_breakdown};
 
 const PROGRESS_THROTTLE_MS: u64 = 75; // 实时进度回调的最小节流间隔毫秒数
@@ -61,6 +62,7 @@ pub(crate) struct ScanContext<F: Fn(ScanProgressEvent) + Send + Sync> {
     seen_hardlinks: ShardedInodeSet,
     seen_dirs: ShardedInodeSet,
     pub(crate) files_scanned: AtomicU64,
+    pub(crate) retained_leaf_files: AtomicU64,
     pub(crate) dirs_scanned: AtomicU64,
     pub(crate) app_bytes_scanned: AtomicU64,
     pub(crate) restricted_dirs: AtomicU32,
@@ -88,6 +90,7 @@ impl<F: Fn(ScanProgressEvent) + Send + Sync> ScanContext<F> {
             seen_hardlinks: ShardedInodeSet::new(),
             seen_dirs,
             files_scanned: AtomicU64::new(0),
+            retained_leaf_files: AtomicU64::new(0),
             dirs_scanned: AtomicU64::new(0),
             app_bytes_scanned: AtomicU64::new(0),
             restricted_dirs: AtomicU32::new(0),
@@ -170,96 +173,44 @@ pub(crate) fn should_enter_subdirectory<F: Fn(ScanProgressEvent) + Send + Sync>(
     ctx.claim_directory_visit(cmeta.dev(), cmeta.ino())
 }
 
-/// 构造符号链接叶子节点而不跟随其指向目标。
-pub(crate) fn build_symlink_leaf<F: Fn(ScanProgressEvent) + Send + Sync>(
-    path: &Path,
+/// 计算符号链接的物理与逻辑占用字节数并递增扫描文件总数。
+pub(crate) fn measure_symlink_file<F: Fn(ScanProgressEvent) + Send + Sync>(
     meta: &fs::Metadata,
     ctx: &ScanContext<F>,
-) -> RawSubtree {
+) -> (u64, u64) {
     ctx.files_scanned.fetch_add(1, Ordering::Relaxed);
-    RawSubtree {
-        name: display_short_name_boxed(path),
-        kind: SpaceNodeKind::File,
-        size_bytes: 0,
-        apparent_size_bytes: meta.len(),
-        item_count: 1,
-        is_restricted: false,
-        modified_epoch_secs: metadata_mtime_epoch(meta),
-        children: Vec::new(),
-    }
+    (0, meta.len())
 }
 
-/// 构造常规文件叶子节点，按真实 APFS 块分配计费（排除稀疏与 iCloud 无本地块文件）并去重硬链接。
-pub(crate) fn build_regular_file_leaf<F: Fn(ScanProgressEvent) + Send + Sync>(
-    path: &Path,
+/// 计算常规文件的真实 APFS 块分配占用与逻辑大小，执行硬链接去重并递增扫描文件总数。
+pub(crate) fn measure_regular_file<F: Fn(ScanProgressEvent) + Send + Sync>(
     meta: &fs::Metadata,
     ctx: &ScanContext<F>,
-) -> RawSubtree {
+) -> (u64, u64) {
     let apparent = meta.len();
     let is_first = if meta.nlink() > 1 {
         ctx.claim_hardlink_first_occurrence(meta.dev(), meta.ino())
     } else {
         true
     };
-    let size_bytes = if is_first {
-        allocated_file_bytes(meta)
-    } else {
-        0
-    };
+    let size_bytes = if is_first { file_disk_bytes(meta) } else { 0 };
     ctx.files_scanned.fetch_add(1, Ordering::Relaxed);
-
-    RawSubtree {
-        name: display_short_name_boxed(path),
-        kind: SpaceNodeKind::File,
-        size_bytes,
-        apparent_size_bytes: apparent,
-        item_count: 1,
-        is_restricted: false,
-        modified_epoch_secs: metadata_mtime_epoch(meta),
-        children: Vec::new(),
-    }
-}
-
-/// 计算常规文件的真实物理分配字节数，统一复用 `omm_scanner::file_disk_bytes` 排除仅云端与稀疏空洞。
-fn allocated_file_bytes(meta: &fs::Metadata) -> u64 {
-    file_disk_bytes(meta)
-}
-
-/// 汇总所有直接子节点的物理占用、逻辑大小、条目计数与受限标志。
-pub(crate) fn rollup_children_metrics(children: &[RawSubtree]) -> (u64, u64, u64, bool) {
-    let mut size: u64 = 0;
-    let mut apparent: u64 = 0;
-    let mut items: u64 = 0;
-    let mut restricted = false;
-    for child in children {
-        size = size.saturating_add(child.size_bytes);
-        apparent = apparent.saturating_add(child.apparent_size_bytes);
-        items = items.saturating_add(child.item_count);
-        restricted |= child.is_restricted;
-    }
-    (size, apparent, items, restricted)
+    (size_bytes, apparent)
 }
 
 /// 汇总扫描计数器与卷空间统计构造完整会话摘要对象。
 pub(crate) fn build_session_summary<F: Fn(ScanProgressEvent) + Send + Sync>(
     session_id: &str,
     canonical_root: &Path,
-    raw_root: &RawSubtree,
+    scanned_root: &ScannedSubtree,
     ctx: &ScanContext<F>,
 ) -> SpaceLensSessionSummary {
-    let root_users_bytes = raw_root
-        .children
-        .iter()
-        .find(|child| child.name.as_ref() == "Users")
-        .map(|child| child.size_bytes);
-    let root_applications_bytes = raw_root
-        .children
-        .iter()
-        .find(|child| child.name.as_ref() == "Applications")
-        .map(|child| child.size_bytes);
+    let total_scanned_bytes = scanned_root.metrics().0;
+    let root_users_bytes = scanned_root.find_direct_child_size("Users");
+    let root_applications_bytes = scanned_root.find_direct_child_size("Applications");
 
     let hints = ScannedVolumeHints {
-        total_scanned_bytes: raw_root.size_bytes,
+        total_scanned_bytes,
         scanned_app_bytes: ctx.app_bytes_scanned.load(Ordering::Relaxed),
         root_users_bytes,
         root_applications_bytes,
@@ -269,7 +220,7 @@ pub(crate) fn build_session_summary<F: Fn(ScanProgressEvent) + Send + Sync>(
     SpaceLensSessionSummary {
         session_id: session_id.to_string(),
         root_path: canonical_root.to_string_lossy().to_string(),
-        total_scanned_bytes: raw_root.size_bytes,
+        total_scanned_bytes,
         total_files: ctx.files_scanned.load(Ordering::Relaxed),
         total_directories: ctx.dirs_scanned.load(Ordering::Relaxed),
         restricted_dir_count: ctx.restricted_dirs.load(Ordering::Relaxed),
@@ -293,10 +244,10 @@ pub(crate) fn classify_directory_kind(path: &Path) -> SpaceNodeKind {
     }
 }
 
-/// 从文件元信息中直接读取最近修改时间的 Unix 秒级时间戳（避免构造 SystemTime 开销）。
-pub(crate) fn metadata_mtime_epoch(meta: &fs::Metadata) -> Option<i64> {
+/// 从文件元信息中直接读取修改时间 Unix 秒级时间戳，缺失时返回紧凑哨兵值。
+pub(crate) fn metadata_mtime_sentinel(meta: &fs::Metadata) -> i64 {
     let mtime = meta.mtime();
-    (mtime >= 0).then_some(mtime)
+    if mtime >= 0 { mtime } else { NO_MTIME_SENTINEL }
 }
 
 /// 提取路径末尾文件名用于进度展示，根目录回退为 `/`。
@@ -307,9 +258,20 @@ pub(crate) fn display_short_name(path: &Path) -> &str {
         .unwrap_or("/")
 }
 
-/// 以单次堆分配提取路径末尾文件名用于目录树节点存储。
+/// 以单次堆分配提取路径末尾文件名用于浅层目录分支存储。
 pub(crate) fn display_short_name_boxed(path: &Path) -> Box<str> {
     Box::from(display_short_name(path))
+}
+
+/// 直接从目录项提取短文件名并分配单次紧凑字符串，避免构造完整路径开销。
+pub(crate) fn display_entry_name_boxed(entry: &fs::DirEntry) -> Box<str> {
+    let raw = entry.file_name();
+    let text = raw.to_string_lossy();
+    if text.is_empty() {
+        Box::from("/")
+    } else {
+        Box::from(text.as_ref())
+    }
 }
 
 /// 构造空间透镜扫描被用户主动取消时返回的领域错误。

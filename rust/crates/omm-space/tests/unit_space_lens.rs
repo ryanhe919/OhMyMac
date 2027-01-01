@@ -9,7 +9,8 @@ use std::sync::atomic::AtomicBool;
 
 use omm_domain::SpaceNodeKind;
 use omm_space::{
-    ScannedVolumeHints, SpaceLensScanOptions, SpaceLensService, compute_volume_breakdown,
+    MAX_RETAINED_FILES_PER_DIR, ScannedVolumeHints, SpaceLensScanOptions, SpaceLensService,
+    compute_volume_breakdown,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -394,5 +395,73 @@ fn compute_volume_breakdown_classifies_scopes_honestly_and_conserves_totals() ->
     );
     assert_eq!(root_breakdown.apps_bytes, 250_000);
     assert_eq!(root_breakdown.user_bytes, 500_000);
+    Ok(())
+}
+
+/// 验证超出单目录上限的密集文件目录在折叠后保持精确总字节、准确 Top-N 聚合与完整剪枝扣减。
+#[tokio::test]
+async fn folded_dense_directory_preserves_exact_totals_query_and_prune_semantics() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = fs::canonicalize(tmp.path())?;
+    let dense = root.join("dense");
+    fs::create_dir_all(&dense)?;
+
+    let keep_size = write_payload_file(&root.join("keep.bin"), 8_192)?;
+    let mut dense_total: u64 = 0;
+    let mut top_file_size: u64 = 0;
+    for idx in 1..=10usize {
+        let sz = write_payload_file(&dense.join(format!("big_{idx:02}.bin")), idx * 8_192)?;
+        dense_total = dense_total.saturating_add(sz);
+        if idx == 10 {
+            top_file_size = sz;
+        }
+    }
+    let small_count = MAX_RETAINED_FILES_PER_DIR + 110;
+    for idx in 0..small_count {
+        let sz = write_payload_file(&dense.join(format!("small_{idx:03}.txt")), 512)?;
+        dense_total = dense_total.saturating_add(sz);
+    }
+
+    let dense_file_count = (10 + small_count) as u64;
+    let mut index = SpaceLensService::scan_directory_async(
+        SpaceLensScanOptions {
+            root_path: root.clone(),
+            session_id: "unit-folded-dense".to_string(),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        },
+        |_| {},
+    )
+    .await?;
+
+    assert_eq!(index.summary().total_files, dense_file_count + 1);
+    assert_eq!(index.summary().total_directories, 2);
+    assert_eq!(index.summary().total_scanned_bytes, dense_total + keep_size);
+    assert_eq!(index.node_count(), 3 + MAX_RETAINED_FILES_PER_DIR);
+    assert_eq!(
+        index.folded_file_count(),
+        dense_file_count - MAX_RETAINED_FILES_PER_DIR as u64
+    );
+
+    let dense_view = index.query_level(&dense, 15)?;
+    assert_eq!(dense_view.total_bytes, dense_total);
+    assert_eq!(dense_view.nodes.len(), 16);
+    assert_eq!(dense_view.nodes[0].name, "big_10.bin");
+    assert_eq!(dense_view.nodes[9].name, "big_01.bin");
+    let other = &dense_view.nodes[15];
+    assert_eq!(other.kind, SpaceNodeKind::OtherAggregated);
+    assert_eq!(other.item_count, dense_file_count - 15);
+    let view_sum: u64 = dense_view.nodes.iter().map(|n| n.size_bytes).sum();
+    assert_eq!(view_sum, dense_total);
+
+    let prune_top = index.prune_paths(&[dense.join("big_10.bin").to_string_lossy().to_string()])?;
+    assert_eq!(prune_top.pruned_bytes, top_file_size);
+    assert_eq!(prune_top.summary.total_files, dense_file_count);
+
+    let prune_dir = index.prune_paths(&[dense.to_string_lossy().to_string()])?;
+    assert_eq!(prune_dir.pruned_bytes, dense_total - top_file_size);
+    assert_eq!(prune_dir.summary.total_files, 1);
+    assert_eq!(prune_dir.summary.total_directories, 1);
+    assert_eq!(prune_dir.summary.total_scanned_bytes, keep_size);
+    assert_eq!(index.folded_file_count(), 0);
     Ok(())
 }
