@@ -40,6 +40,7 @@ final class PendingAsyncResolution<Value: Sendable>: @unchecked Sendable {
     switch action {
     case .resumeNow(let result):
       timer?.cancel()
+      timer?.resume()
       continuation.resume(with: result)
     case .startTimer:
       timer?.resume()
@@ -179,6 +180,7 @@ public final class MailUnsubscribeClient: MailUnsubscribeExecuting, Sendable {
   private let engine: any OhMyMacEngineProtocol
   private let dnsResolver: any MailDNSResolving
   private let customTransport: (any CloudHTTPTransporting)?
+  private let pinnedPostSender: @Sendable (PinnedIPHTTPSPostTransport.Request) async throws -> Int
 
   /// 初始化 RFC 8058 一键安全退订客户端；默认启用 IP 钉扎 TLS 传输，支持测试注入 URLProtocol 传输层。
   public init(
@@ -189,6 +191,9 @@ public final class MailUnsubscribeClient: MailUnsubscribeExecuting, Sendable {
   ) {
     self.engine = engine
     self.dnsResolver = dnsResolver
+    self.pinnedPostSender = { req in
+      try await PinnedIPHTTPSPostTransport.sendOneClickPost(req)
+    }
     if let transport {
       self.customTransport = transport
     } else if let protocolClasses, !protocolClasses.isEmpty {
@@ -200,6 +205,18 @@ public final class MailUnsubscribeClient: MailUnsubscribeExecuting, Sendable {
     } else {
       self.customTransport = nil
     }
+  }
+
+  /// 内部测试构造器，支持注入可控 IP 钉扎发送闭包以验证默认钉扎路径与错误脱敏映射。
+  init(
+    engine: any OhMyMacEngineProtocol,
+    dnsResolver: any MailDNSResolving = POSIXMailDNSResolver(),
+    pinnedPostSender: @escaping @Sendable (PinnedIPHTTPSPostTransport.Request) async throws -> Int
+  ) {
+    self.engine = engine
+    self.dnsResolver = dnsResolver
+    self.customTransport = nil
+    self.pinnedPostSender = pinnedPostSender
   }
 
   /// 校验 RFC 8058 声明、HTTPS URL 与全部解析 IP 后发送无重定向的一键退订 HTTPS POST 请求。
@@ -250,7 +267,7 @@ public final class MailUnsubscribeClient: MailUnsubscribeExecuting, Sendable {
       statusCode = response.statusCode
     } else {
       do {
-        statusCode = try await PinnedIPHTTPSPostTransport.sendOneClickPost(
+        statusCode = try await pinnedPostSender(
           PinnedIPHTTPSPostTransport.Request(
             url: url,
             host: host,

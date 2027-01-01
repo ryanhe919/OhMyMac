@@ -28,7 +28,10 @@ enum PinnedIPHTTPSPostTransport {
   }
 
   /// 向已通过 SSRF 校验的公网 IP 列表发起 TLS 1.2+ IP 钉扎 HTTPS POST 请求并返回状态码。
-  static func sendOneClickPost(_ request: Request) async throws -> Int {
+  static func sendOneClickPost(
+    _ request: Request,
+    parametersFactory: (@Sendable (String) -> NWParameters)? = nil
+  ) async throws -> Int {
     guard !request.resolvedIPs.isEmpty else {
       throw MailCleanupError.unsubscribeSSRFBlocked("No validated public IP addresses available")
     }
@@ -48,10 +51,13 @@ enum PinnedIPHTTPSPostTransport {
     var lastError: any Error = MailCleanupError.imapConnectionFailed("Unsubscribe request failed")
     for ip in request.resolvedIPs {
       do {
+        let params =
+          parametersFactory?(request.host)
+          ?? makeProductionTLSParameters(serverName: request.host)
         let rawResponse = try await exchangeOnce(
           pinnedIP: ip,
           port: nwPort,
-          tlsServerName: request.host,
+          parameters: params,
           requestData: wireRequest,
           deadline: deadline,
           maxTotalBytes: maxHeaderBytes + request.maxResponseBytes
@@ -162,15 +168,8 @@ enum PinnedIPHTTPSPostTransport {
     return ParsedHTTPResponse(statusCode: statusCode, locationHeader: locationHeader)
   }
 
-  /// 建立单个 IP 钉扎 TLS 1.2+ 连接并完成请求发送与受上限约束的响应读取。
-  private static func exchangeOnce(
-    pinnedIP: String,
-    port: NWEndpoint.Port,
-    tlsServerName: String,
-    requestData: Data,
-    deadline: Date,
-    maxTotalBytes: Int
-  ) async throws -> Data {
+  /// 构造生产环境强制 TLS 1.2+ 并显式绑定 SNI 主机名的退订传输参数。
+  private static func makeProductionTLSParameters(serverName: String) -> NWParameters {
     let tlsOptions = NWProtocolTLS.Options()
     sec_protocol_options_set_min_tls_protocol_version(
       tlsOptions.securityProtocolOptions,
@@ -178,13 +177,24 @@ enum PinnedIPHTTPSPostTransport {
     )
     sec_protocol_options_set_tls_server_name(
       tlsOptions.securityProtocolOptions,
-      tlsServerName
+      serverName
     )
-    let params = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+    return NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+  }
+
+  /// 建立单个 IP 钉扎 TLS 1.2+ 连接并完成请求发送与受上限约束的响应读取。
+  private static func exchangeOnce(
+    pinnedIP: String,
+    port: NWEndpoint.Port,
+    parameters: NWParameters,
+    requestData: Data,
+    deadline: Date,
+    maxTotalBytes: Int
+  ) async throws -> Data {
     let connection = NWConnection(
       host: NWEndpoint.Host(pinnedIP),
       port: port,
-      using: params
+      using: parameters
     )
     let queue = DispatchQueue(label: "dev.ohmymac.mail.unsub.\(UUID().uuidString.prefix(8))")
     defer { connection.cancel() }
