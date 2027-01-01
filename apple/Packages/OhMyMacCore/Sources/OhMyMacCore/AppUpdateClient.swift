@@ -28,7 +28,7 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
   private let maxDownloadBytes: Int64
 
   /// 创建带指定请求超时时间、重定向白名单与响应体上限的网络传输实例。
-  public init(
+  public convenience init(
     timeoutInterval: TimeInterval = 30,
     allowedDomainSuffixes: [String] = UpdaterNetworkGuard.githubAllowedDomainSuffixes,
     maxDataBytes: Int = UpdaterNetworkGuard.defaultMetadataMaxBytes,
@@ -41,12 +41,31 @@ public final class URLSessionUpdateTransport: AppUpdateTransport, Sendable {
     config.urlCache = nil
     config.httpCookieStorage = nil
     config.httpShouldSetCookies = false
+    self.init(
+      sessionConfiguration: config,
+      allowedDomainSuffixes: allowedDomainSuffixes,
+      maxDataBytes: maxDataBytes,
+      maxDownloadBytes: maxDownloadBytes
+    )
+  }
+
+  /// 使用自定义会话配置创建更新传输实例以便单元测试注入离线协议桩。
+  internal init(
+    sessionConfiguration: URLSessionConfiguration,
+    allowedDomainSuffixes: [String] = UpdaterNetworkGuard.githubAllowedDomainSuffixes,
+    maxDataBytes: Int = UpdaterNetworkGuard.defaultMetadataMaxBytes,
+    maxDownloadBytes: Int64 = UpdaterNetworkGuard.defaultSelfUpdateDMGMaxBytes
+  ) {
     let redirectDelegate = UpdaterRedirectSecurityDelegate(
       allowHTTP: false,
       allowedDomainSuffixes: allowedDomainSuffixes
     )
     self.redirectDelegate = redirectDelegate
-    self.session = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
+    self.session = URLSession(
+      configuration: sessionConfiguration,
+      delegate: redirectDelegate,
+      delegateQueue: nil
+    )
     self.allowedDomainSuffixes = allowedDomainSuffixes
     self.maxDataBytes = maxDataBytes
     self.maxDownloadBytes = maxDownloadBytes
