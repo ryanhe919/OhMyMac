@@ -35,7 +35,8 @@ public struct AppUpdateSheetView: View {
             }
             statusCard
             if let release = displayedRelease {
-              releaseNotesCard(release: release)
+              AppUpdateReleaseNotesCard(release: release)
+                .equatable()
             }
           }
           .padding(.horizontal, 20)
@@ -534,31 +535,6 @@ public struct AppUpdateSheetView: View {
             updateManager.openReleasePage()
           }
         }
-      }
-    }
-  }
-
-  /// 渲染目标发行版本的更新说明卡片。
-  private func releaseNotesCard(release: UpdateReleaseInfo) -> some View {
-    GlassSurfaceCard(padding: 15, cornerRadius: 16) {
-      VStack(alignment: .leading, spacing: 9) {
-        HStack {
-          Text(L10n.tr("updater.notes.title", release.tagName))
-            .font(.system(size: 13.5, weight: .semibold))
-          Spacer()
-          if let publishedAt = release.publishedAt {
-            Text(ShellDateFormatting.formatLocalTimestamp(publishedAt))
-              .font(.system(size: 11))
-              .foregroundStyle(.secondary)
-          }
-        }
-
-        let notes = release.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines)
-        Text(notes.isEmpty ? L10n.tr("updater.notes.empty") : notes)
-          .font(.system(size: 12))
-          .foregroundStyle(.secondary)
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
   }

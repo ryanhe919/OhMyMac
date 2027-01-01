@@ -142,8 +142,10 @@
 "updater.notify.installed.title" = "OhMyMac Updated to v%@";
 "updater.notify.installed.body" = "The new version has been installed and relaunched automatically.";
 "updater.failed.title" = "Update Failed";
-"updater.notes.title" = "Release Notes (%@)";
+"updater.notes.title" = "Release Notes";
 "updater.notes.empty" = "No release notes provided.";
+"updater.notes.copy" = "Copy Release Notes";
+"updater.notes.copied" = "Copied";
 "updater.footer.autoOn" = "Auto-check: %@";
 "updater.footer.autoOff" = "Auto-check off";
 "updater.interval.onLaunchOnly" = "On Launch";

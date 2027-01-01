@@ -142,8 +142,10 @@
 "updater.notify.installed.title" = "OhMyMac 已更新至 v%@";
 "updater.notify.installed.body" = "新版本已完成自动替换并重新启动，可以继续使用。";
 "updater.failed.title" = "更新失败";
-"updater.notes.title" = "更新日志 (%@)";
+"updater.notes.title" = "更新日志";
 "updater.notes.empty" = "暂无更新说明。";
+"updater.notes.copy" = "复制更新日志";
+"updater.notes.copied" = "已复制";
 "updater.footer.autoOn" = "自动检查：%@";
 "updater.footer.autoOff" = "已关闭自动检查";
 "updater.interval.onLaunchOnly" = "仅启动时";

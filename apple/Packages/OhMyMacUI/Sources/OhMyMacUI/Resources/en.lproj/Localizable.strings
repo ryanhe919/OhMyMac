@@ -5,3 +5,11 @@
 "ui.search.focus" = "Focus search";
 "ui.search.clear" = "Clear search";
 "ui.search.tooltip" = "%@ (⌘F)";
+"ui.markdown.codeLabel" = "CODE";
+"ui.markdown.copyCode" = "Copy";
+"ui.markdown.copied" = "Copied";
+"ui.markdown.callout.note" = "Note";
+"ui.markdown.callout.tip" = "Tip";
+"ui.markdown.callout.important" = "Important";
+"ui.markdown.callout.warning" = "Warning";
+"ui.markdown.callout.caution" = "Caution";
