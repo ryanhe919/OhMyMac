@@ -67,7 +67,24 @@ impl OhMyMacEngine {
             Some(INSTALLER_BASE_PROGRESS),
         );
 
-        let mut cmd = build_pkg_installer_command(&canonical_pkg, Some(&askpass_bridge));
+        let cmd = build_pkg_installer_command(&canonical_pkg, Some(&askpass_bridge));
+        let succeeded = self
+            .run_installer_command_flow(operation_id, cmd, on_log, cancel_signal, true)
+            .await?;
+        drop(askpass_bridge);
+        invalidate_sudo_timestamp().await;
+        Ok(succeeded)
+    }
+
+    /// 启动安装器子进程、流式解析百分比进度并在取消时回收整个进程组。
+    pub(crate) async fn run_installer_command_flow(
+        &self,
+        operation_id: String,
+        mut cmd: Command,
+        on_log: LogCallback,
+        cancel_signal: Arc<crate::cancellation::CancellationSignal>,
+        invalidate_cache_on_success: bool,
+    ) -> Result<bool, DomainError> {
         let mut child = cmd.spawn().map_err(|err| {
             self.cleanup_cancellation(&operation_id);
             DomainError::ProviderFailure {
@@ -101,10 +118,8 @@ impl OhMyMacEngine {
         };
 
         finish_pipe_tasks(cancelled, out_task, err_task).await;
-        drop(askpass_bridge);
-        invalidate_sudo_timestamp().await;
         self.cleanup_cancellation(&operation_id);
-        if succeeded {
+        if succeeded && invalidate_cache_on_success {
             self.invalidate_outdated_software_cache();
         }
 
@@ -115,7 +130,7 @@ impl OhMyMacEngine {
 }
 
 /// 校验本地安装包路径为非符号链接常规文件、绝对路径、无目录穿越且扩展名合法。
-fn validate_pkg_path(pkg_path: &Path) -> Result<PathBuf, DomainError> {
+pub(crate) fn validate_pkg_path(pkg_path: &Path) -> Result<PathBuf, DomainError> {
     if !pkg_path.is_absolute()
         || pkg_path
             .components()
@@ -210,7 +225,10 @@ async fn invalidate_sudo_timestamp() {
 }
 
 /// 构造带授权环境与进程组隔离的系统安装器命令。
-fn build_pkg_installer_command(pkg_path: &Path, askpass_bridge: Option<&AskpassBridge>) -> Command {
+pub(crate) fn build_pkg_installer_command(
+    pkg_path: &Path,
+    askpass_bridge: Option<&AskpassBridge>,
+) -> Command {
     let mut cmd = Command::new("/usr/bin/sudo");
     cmd.env_remove("SUDO_ASKPASS")
         .arg("-k")
@@ -235,7 +253,7 @@ fn build_pkg_installer_command(pkg_path: &Path, askpass_bridge: Option<&AskpassB
 }
 
 /// 根据安装器终止原因生成最终状态文案。
-fn format_installer_final_message(
+pub(crate) fn format_installer_final_message(
     succeeded: bool,
     cancelled: bool,
     root_kill_denied: bool,

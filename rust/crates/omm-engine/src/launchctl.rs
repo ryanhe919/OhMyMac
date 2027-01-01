@@ -66,7 +66,28 @@ impl OhMyMacEngine {
         F: Fn(OperationLogEvent) + Send + Sync + 'static,
     {
         let canonical_plist = validate_launch_toggle_request(&request)?;
+        self.execute_launch_toggle_with_bin(
+            Path::new("/bin/launchctl"),
+            request,
+            &canonical_plist,
+            on_log,
+            askpass,
+        )
+        .await
+    }
 
+    /// 使用指定 launchctl 可执行文件顺序执行后台启动项启停步骤并记录活动历史。
+    pub(crate) async fn execute_launch_toggle_with_bin<F>(
+        &self,
+        launchctl_bin: &Path,
+        request: LaunchItemToggleRequest,
+        canonical_plist: &Path,
+        on_log: F,
+        askpass: Option<SudoAskpassCallback>,
+    ) -> Result<bool, DomainError>
+    where
+        F: Fn(OperationLogEvent) + Send + Sync + 'static,
+    {
         let needs_sudo = matches!(
             request.scope,
             LaunchItemScope::GlobalAgent | LaunchItemScope::GlobalDaemon
@@ -89,8 +110,13 @@ impl OhMyMacEngine {
                 Some(if idx == 0 { 0.4 } else { 0.8 }),
             );
 
-            let out =
-                execute_launchctl_step(step_args, needs_sudo, askpass_bridge.as_ref()).await?;
+            let out = execute_launchctl_step(
+                launchctl_bin,
+                step_args,
+                needs_sudo,
+                askpass_bridge.as_ref(),
+            )
+            .await?;
             emit_launchctl_stderr(&on_log, &request.operation_id, &out);
 
             if idx == 0 && !out.status.success() {
@@ -108,7 +134,7 @@ impl OhMyMacEngine {
     }
 
     /// 将后台启动项启停操作结果持久化记录至性能治理活动历史。
-    fn record_launch_toggle_activity(
+    pub(crate) fn record_launch_toggle_activity(
         &self,
         request: &LaunchItemToggleRequest,
         succeeded: bool,
@@ -160,26 +186,7 @@ impl OhMyMacEngine {
             });
         }
 
-        let mut cmd = Command::new("/usr/bin/tccutil");
-        cmd.args(["reset", service, bundle_id]).kill_on_drop(true);
-        let out = tokio::time::timeout(Duration::from_secs(TCCUTIL_TIMEOUT_SECS), cmd.output())
-            .await
-            .map_err(|_| DomainError::ProviderFailure {
-                provider: "tccutil".to_string(),
-                message: "tccutil 执行超时".to_string(),
-            })?
-            .map_err(|e| DomainError::ProviderFailure {
-                provider: "tccutil".to_string(),
-                message: format!("无法运行 tccutil: {e}"),
-            })?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(DomainError::ProviderFailure {
-                provider: "tccutil".to_string(),
-                message: format!("tccutil reset 失败: {}", stderr.trim()),
-            });
-        }
-        Ok(())
+        execute_tccutil_reset_with_bin(Path::new("/usr/bin/tccutil"), service, bundle_id).await
     }
 
     /// 清除指定应用缓存在系统中的偏好设置数据。
@@ -216,7 +223,7 @@ fn validate_launch_toggle_request(
 }
 
 /// 根据启动项作用域解析唯一允许加载属性列表文件的系统或用户规范目录。
-fn resolve_expected_scope_dir(scope: LaunchItemScope) -> Result<PathBuf, DomainError> {
+pub(crate) fn resolve_expected_scope_dir(scope: LaunchItemScope) -> Result<PathBuf, DomainError> {
     match scope {
         LaunchItemScope::LoginItem => Err(DomainError::InvalidArgument(
             "应用内嵌 LoginItem 请在「系统设置 › 通用 › 登录项与扩展」中管理".to_string(),
@@ -359,7 +366,7 @@ fn validate_global_launch_ownership(
 }
 
 /// 校验候选 plist 路径为绝对路径、不含 . 或 .. 穿越段且扩展名为 .plist。
-fn validate_plist_path_syntax(path: &Path) -> Result<(), DomainError> {
+pub(crate) fn validate_plist_path_syntax(path: &Path) -> Result<(), DomainError> {
     let raw = path.to_string_lossy();
     if !path.is_absolute()
         || raw.split('/').any(|seg| seg == "." || seg == "..")
@@ -382,7 +389,7 @@ fn validate_plist_path_syntax(path: &Path) -> Result<(), DomainError> {
 }
 
 /// 根据后台服务作用域解析对应的系统服务域名称。
-fn resolve_launch_domain(scope: LaunchItemScope) -> String {
+pub(crate) fn resolve_launch_domain(scope: LaunchItemScope) -> String {
     if scope == LaunchItemScope::GlobalDaemon {
         "system".to_string()
     } else {
@@ -392,7 +399,7 @@ fn resolve_launch_domain(scope: LaunchItemScope) -> String {
 }
 
 /// 生成启用或禁用后台服务所需的命令参数步骤列表。
-fn build_launchctl_steps(
+pub(crate) fn build_launchctl_steps(
     domain: &str,
     label: &str,
     plist_str: &str,
@@ -413,7 +420,7 @@ fn build_launchctl_steps(
 }
 
 /// 按需为系统级后台服务操作启动管理员授权桥接器。
-fn start_launchctl_askpass(
+pub(crate) fn start_launchctl_askpass(
     needs_sudo: bool,
     operation_id: &str,
     on_log: &LogCallback,
@@ -439,7 +446,7 @@ fn start_launchctl_askpass(
 }
 
 /// 格式化用于日志展示的后台服务控制命令行。
-fn format_launchctl_display_cmd(needs_sudo: bool, step_args: &[String]) -> String {
+pub(crate) fn format_launchctl_display_cmd(needs_sudo: bool, step_args: &[String]) -> String {
     if needs_sudo {
         format!("$ sudo -A /bin/launchctl {}", step_args.join(" "))
     } else {
@@ -447,21 +454,50 @@ fn format_launchctl_display_cmd(needs_sudo: bool, step_args: &[String]) -> Strin
     }
 }
 
+/// 使用指定 tccutil 可执行文件执行单次应用隐私授权重置命令。
+pub(crate) async fn execute_tccutil_reset_with_bin(
+    tccutil_bin: &Path,
+    service: &str,
+    bundle_id: &str,
+) -> Result<(), DomainError> {
+    let mut cmd = Command::new(tccutil_bin);
+    cmd.args(["reset", service, bundle_id]).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(TCCUTIL_TIMEOUT_SECS), cmd.output())
+        .await
+        .map_err(|_| DomainError::ProviderFailure {
+            provider: "tccutil".to_string(),
+            message: "tccutil 执行超时".to_string(),
+        })?
+        .map_err(|e| DomainError::ProviderFailure {
+            provider: "tccutil".to_string(),
+            message: format!("无法运行 tccutil: {e}"),
+        })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(DomainError::ProviderFailure {
+            provider: "tccutil".to_string(),
+            message: format!("tccutil reset 失败: {}", stderr.trim()),
+        });
+    }
+    Ok(())
+}
+
 /// 执行单步后台服务控制命令并返回进程输出。
 async fn execute_launchctl_step(
+    launchctl_bin: &Path,
     step_args: &[String],
     needs_sudo: bool,
     askpass_bridge: Option<&AskpassBridge>,
 ) -> Result<Output, DomainError> {
     let mut cmd = if needs_sudo {
         let mut c = Command::new("/usr/bin/sudo");
-        c.arg("-A").arg("/bin/launchctl").args(step_args);
+        c.arg("-A").arg(launchctl_bin).args(step_args);
         if let Some(bridge) = askpass_bridge {
             c.env("SUDO_ASKPASS", bridge.script_path());
         }
         c
     } else {
-        let mut c = Command::new("/bin/launchctl");
+        let mut c = Command::new(launchctl_bin);
         c.args(step_args);
         c
     };
@@ -480,7 +516,7 @@ async fn execute_launchctl_step(
 }
 
 /// 将非空的后台服务控制错误输出转发到操作日志流。
-fn emit_launchctl_stderr(on_log: &LogCallback, operation_id: &str, output: &Output) {
+pub(crate) fn emit_launchctl_stderr(on_log: &LogCallback, operation_id: &str, output: &Output) {
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if stderr.is_empty() {
         return;
@@ -496,7 +532,11 @@ fn emit_launchctl_stderr(on_log: &LogCallback, operation_id: &str, output: &Outp
 }
 
 /// 根据执行结果生成后台服务切换的最终提示文案。
-fn format_launchctl_final_message(label: &str, enabled: bool, primary_ok: bool) -> String {
+pub(crate) fn format_launchctl_final_message(
+    label: &str,
+    enabled: bool,
+    primary_ok: bool,
+) -> String {
     if !primary_ok {
         return format!("修改后台服务 {label} 状态失败");
     }
@@ -508,7 +548,7 @@ fn format_launchctl_final_message(label: &str, enabled: bool, primary_ok: bool) 
 }
 
 /// 校验后台启动项服务标签格式是否安全有效。
-fn is_valid_launch_label(label: &str) -> bool {
+pub(crate) fn is_valid_launch_label(label: &str) -> bool {
     !label.is_empty()
         && !label.starts_with('-')
         && label.len() <= MAX_IDENTIFIER_LEN
@@ -518,7 +558,7 @@ fn is_valid_launch_label(label: &str) -> bool {
 }
 
 /// 校验应用包标识符格式是否安全有效。
-fn is_valid_bundle_id(bundle_id: &str) -> bool {
+pub(crate) fn is_valid_bundle_id(bundle_id: &str) -> bool {
     !bundle_id.is_empty()
         && bundle_id.len() <= MAX_IDENTIFIER_LEN
         && bundle_id.contains('.')

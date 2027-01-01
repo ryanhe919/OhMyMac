@@ -1,6 +1,7 @@
 //! Homebrew 过期检查、版本固定与定向缓存清理。
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 
 use omm_domain::{BrewOutdatedEntry, DomainError, InstallSource, OperationLogEvent, SoftwareItem};
@@ -27,8 +28,16 @@ impl OhMyMacEngine {
         let Some(brew_bin) = HomebrewProvider::find_brew_binary() else {
             return Ok(Vec::new());
         };
+        self.check_brew_outdated_with_bin(&brew_bin, greedy).await
+    }
 
-        let mut cmd = Command::new(&brew_bin);
+    /// 使用指定 Homebrew 可执行文件查询过期软件包并解析 JSON 输出。
+    pub(crate) async fn check_brew_outdated_with_bin(
+        &self,
+        brew_bin: &Path,
+        greedy: bool,
+    ) -> Result<Vec<BrewOutdatedEntry>, DomainError> {
+        let mut cmd = Command::new(brew_bin);
         cmd.arg("outdated").arg("--json=v2").kill_on_drop(true);
         if greedy {
             cmd.arg("--greedy");
@@ -84,8 +93,19 @@ impl OhMyMacEngine {
                 message: "未检测到 Homebrew 可执行文件".to_string(),
             });
         };
+        self.run_brew_pin_with_bin(&brew_bin, token, is_cask, pin)
+            .await
+    }
 
-        let mut cmd = Command::new(&brew_bin);
+    /// 使用指定 Homebrew 可执行文件执行版本固定或取消固定命令。
+    pub(crate) async fn run_brew_pin_with_bin(
+        &self,
+        brew_bin: &Path,
+        token: &str,
+        is_cask: bool,
+        pin: bool,
+    ) -> Result<(), DomainError> {
+        let mut cmd = Command::new(brew_bin);
         cmd.arg(if pin { "pin" } else { "unpin" })
             .arg(if is_cask { "--cask" } else { "--formula" })
             .arg(token)
@@ -141,6 +161,21 @@ impl OhMyMacEngine {
         let Some(brew_bin) = HomebrewProvider::find_brew_binary() else {
             return Ok(false);
         };
+        self.run_brew_cleanup_tokens_with_bin(&brew_bin, operation_id, tokens, on_log)
+            .await
+    }
+
+    /// 使用指定 Homebrew 可执行文件定向清理软件包缓存并流式上报输出。
+    pub(crate) async fn run_brew_cleanup_tokens_with_bin<F>(
+        &self,
+        brew_bin: &Path,
+        operation_id: String,
+        tokens: Vec<String>,
+        on_log: F,
+    ) -> Result<bool, DomainError>
+    where
+        F: Fn(OperationLogEvent) + Send + Sync + 'static,
+    {
         let mut args = vec!["cleanup".to_string(), "-s".to_string()];
         args.extend(tokens.iter().cloned());
 
@@ -153,7 +188,7 @@ impl OhMyMacEngine {
             succeeded: None,
         });
 
-        let mut cmd = Command::new(&brew_bin);
+        let mut cmd = Command::new(brew_bin);
         cmd.args(&args).kill_on_drop(true);
         apply_homebrew_env(&mut cmd);
 
@@ -212,7 +247,7 @@ impl OhMyMacEngine {
 }
 
 /// 收集缓存软件清单中由用户主动安装的 Formula 名称集合。
-fn collect_requested_formulae(items: Vec<SoftwareItem>) -> HashSet<String> {
+pub(crate) fn collect_requested_formulae(items: Vec<SoftwareItem>) -> HashSet<String> {
     items
         .into_iter()
         .filter(|i| {
@@ -223,7 +258,7 @@ fn collect_requested_formulae(items: Vec<SoftwareItem>) -> HashSet<String> {
 }
 
 /// 解析 Homebrew 过期检查结果中的 Formula 与 Cask 条目列表。
-fn parse_brew_outdated_json(
+pub(crate) fn parse_brew_outdated_json(
     stdout: &str,
     requested_formulae: &HashSet<String>,
 ) -> Result<Vec<BrewOutdatedEntry>, DomainError> {

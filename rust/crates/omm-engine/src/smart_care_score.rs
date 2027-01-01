@@ -80,7 +80,7 @@ pub fn read_root_volume_space() -> Option<(u64, u64)> {
 
 /// 在 Unix 平台上通过 statvfs 系统调用读取指定挂载点的可用与总容量字节数。
 #[cfg(unix)]
-fn read_unix_statvfs(path: &str) -> Option<(u64, u64)> {
+pub(crate) fn read_unix_statvfs(path: &str) -> Option<(u64, u64)> {
     let c_path = CString::new(path).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };

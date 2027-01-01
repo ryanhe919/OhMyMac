@@ -165,7 +165,7 @@ fn print_level_node_row(node: &SpaceLensNode, indent: &str) {
 }
 
 /// 生成单条节点的紧凑类型与只读/受限状态标志文本。
-fn format_node_kind_flag(node: &SpaceLensNode) -> &'static str {
+pub(crate) fn format_node_kind_flag(node: &SpaceLensNode) -> &'static str {
     if node.is_protected {
         "PROTECTED"
     } else if node.is_restricted {

@@ -1,5 +1,28 @@
 //! 引擎核心流程、进度解析与命令校验单元测试。
 
+#[path = "wave_a_packages_tests.rs"]
+mod wave_a_packages_tests;
+#[path = "wave_a_process_tests.rs"]
+mod wave_a_process_tests;
+#[path = "wave_b_browser_care_tests.rs"]
+mod wave_b_browser_care_tests;
+#[path = "wave_b_browser_host_tests.rs"]
+mod wave_b_browser_host_tests;
+#[path = "wave_c_modules_tests.rs"]
+mod wave_c_modules_tests;
+#[path = "wave_c_reconcile_smart_care_tests.rs"]
+mod wave_c_reconcile_smart_care_tests;
+#[path = "wave_d_edges_tests.rs"]
+mod wave_d_edges_tests;
+#[path = "wave_d_exec_tests.rs"]
+mod wave_d_exec_tests;
+#[path = "wave_e_final_coverage_tests.rs"]
+mod wave_e_final_coverage_tests;
+#[path = "wave_f_boost_tests.rs"]
+mod wave_f_boost_tests;
+#[path = "wave_g_margin_tests.rs"]
+mod wave_g_margin_tests;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

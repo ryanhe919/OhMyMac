@@ -43,16 +43,16 @@ pub(crate) struct DownloadMonitorConfig {
 }
 
 /// 维护后台下载监控循环中的跨周期采样状态。
-struct MonitorLoopState {
-    started_at: Instant,
-    started_sys: SystemTime,
-    downloads_dir: Option<PathBuf>,
-    baseline_sizes: HashMap<PathBuf, u64>,
-    prev_total_bytes: u64,
-    prev_sample_at: Instant,
-    saw_downloads_dir: bool,
-    warned_missing_dir: bool,
-    slow_streak_secs: u64,
+pub(crate) struct MonitorLoopState {
+    pub(crate) started_at: Instant,
+    pub(crate) started_sys: SystemTime,
+    pub(crate) downloads_dir: Option<PathBuf>,
+    pub(crate) baseline_sizes: HashMap<PathBuf, u64>,
+    pub(crate) prev_total_bytes: u64,
+    pub(crate) prev_sample_at: Instant,
+    pub(crate) saw_downloads_dir: bool,
+    pub(crate) warned_missing_dir: bool,
+    pub(crate) slow_streak_secs: u64,
 }
 
 impl BrewProgressTracker {
@@ -246,7 +246,7 @@ pub(crate) fn spawn_download_monitor(config: DownloadMonitorConfig) -> JoinHandl
 }
 
 /// 执行单次下载缓存采样并按需推送进度或异常警告。
-fn tick_download_monitor(
+pub(crate) fn tick_download_monitor(
     state: &mut MonitorLoopState,
     operation_id: &str,
     tokens: &[String],
@@ -362,7 +362,7 @@ fn format_active_download_line(
 }
 
 /// 记录任务启动前下载目录内已存在的未完成文件大小快照。
-fn snapshot_incomplete_sizes(downloads_dir: &Path) -> HashMap<PathBuf, u64> {
+pub(crate) fn snapshot_incomplete_sizes(downloads_dir: &Path) -> HashMap<PathBuf, u64> {
     let mut map = HashMap::new();
     let Ok(entries) = fs::read_dir(downloads_dir) else {
         return map;
@@ -424,7 +424,7 @@ fn scan_active_incomplete_downloads(
 }
 
 /// 从未完成下载文件名中提取可读的软件包名称。
-fn parse_incomplete_package_name(filename: &str) -> String {
+pub(crate) fn parse_incomplete_package_name(filename: &str) -> String {
     let trimmed = filename.trim_end_matches(".incomplete");
     let mut parts = trimmed.split("--");
     let first = parts.next().unwrap_or(trimmed);
@@ -437,7 +437,7 @@ fn parse_incomplete_package_name(filename: &str) -> String {
 }
 
 /// 将字节数量格式化为人类可读的容量字符串。
-fn format_bytes_human(bytes: u64) -> String {
+pub(crate) fn format_bytes_human(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= BYTES_PER_GB {
         format!("{:.2} GB", b / BYTES_PER_GB)
@@ -451,7 +451,7 @@ fn format_bytes_human(bytes: u64) -> String {
 }
 
 /// 将每秒字节数格式化为人类可读的传输速率字符串。
-fn format_speed_human(bytes_per_sec: f64) -> String {
+pub(crate) fn format_speed_human(bytes_per_sec: f64) -> String {
     if bytes_per_sec >= BYTES_PER_MB {
         format!("{:.1} MB/s", bytes_per_sec / BYTES_PER_MB)
     } else if bytes_per_sec >= BYTES_PER_KB {

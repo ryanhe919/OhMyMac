@@ -4,6 +4,16 @@ mod args;
 mod args_daemon;
 mod args_mail;
 mod args_protect;
+#[cfg(test)]
+mod cli_core_tests;
+#[cfg(test)]
+mod cli_daemon_protect_tests;
+#[cfg(test)]
+mod cli_formatters_tests;
+#[cfg(test)]
+mod cli_modules_tests;
+#[cfg(test)]
+mod cli_protect_formatters_tests;
 mod commands_browser_care;
 mod commands_cleanup;
 mod commands_cloud;

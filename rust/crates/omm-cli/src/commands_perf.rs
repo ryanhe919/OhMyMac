@@ -123,7 +123,7 @@ fn print_overview_table(overview: &MaintenanceOverview) {
 }
 
 /// 以汇总与明细表形式打印批量系统维护执行回执。
-fn print_run_report(report: &MaintenanceRunReport) {
+pub(crate) fn print_run_report(report: &MaintenanceRunReport) {
     println!(
         "\nMaintenance completed in {} ms — succeeded: {}, blocked/cancelled: {}, failed: {}, reclaimed: {}",
         report.duration_ms,
