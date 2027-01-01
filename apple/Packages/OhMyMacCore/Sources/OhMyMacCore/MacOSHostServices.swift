@@ -24,22 +24,34 @@ public enum MacOSHostServices {
   @MainActor
   public static func revealInFinder(path: String) {
     let url = URL(fileURLWithPath: path)
+    if let activator = testHooks.activateFileViewerSelecting {
+      activator([url])
+      return
+    }
     NSWorkspace.shared.activateFileViewerSelecting([url])
   }
 
   public static var currentAppBundleURL: URL {
-    Bundle.main.bundleURL
+    testHooks.currentAppBundleURL?() ?? Bundle.main.bundleURL
   }
 
   /// 在访达中显示当前运行的应用包位置
   @MainActor
   public static func revealCurrentAppInFinder() {
+    if let activator = testHooks.activateFileViewerSelecting {
+      activator([currentAppBundleURL])
+      return
+    }
     NSWorkspace.shared.activateFileViewerSelecting([currentAppBundleURL])
   }
 
   /// 将当前运行应用包的绝对路径复制到系统剪贴板
   @MainActor
   public static func copyCurrentAppPathToClipboard() {
+    if let copyHandler = testHooks.copyStringToPasteboard {
+      copyHandler(currentAppBundleURL.path)
+      return
+    }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(currentAppBundleURL.path, forType: .string)
   }
@@ -85,8 +97,12 @@ public enum MacOSHostServices {
       return .alreadyGone
     }
     let sourceURL = URL(fileURLWithPath: path)
-    var trashedURL: NSURL?
     do {
+      if let trashHook = testHooks.trashItem {
+        let trashed = try trashHook(sourceURL)
+        return .moved(trashed ?? sourceURL)
+      }
+      var trashedURL: NSURL?
       try FileManager.default.trashItem(at: sourceURL, resultingItemURL: &trashedURL)
       return .moved((trashedURL as URL?) ?? sourceURL)
     } catch {
@@ -104,6 +120,9 @@ public enum MacOSHostServices {
   ) throws -> URL {
     _ = try engine.validateRemovablePath(path)
     let sourceURL = URL(fileURLWithPath: path)
+    if let trashHook = testHooks.trashItem {
+      return (try trashHook(sourceURL)) ?? sourceURL
+    }
     var trashedURL: NSURL?
     try FileManager.default.trashItem(at: sourceURL, resultingItemURL: &trashedURL)
     return (trashedURL as URL?) ?? sourceURL
@@ -114,33 +133,36 @@ public enum MacOSHostServices {
     _ artifacts: [AssociatedArtifact],
     validatedBy engine: any OhMyMacEngineProtocol
   ) async -> TrashExecutionReport {
-    await Task.detached(priority: .userInitiated) {
-      var movedPaths: [String] = []
-      var alreadyGonePaths: [String] = []
-      var freedBytes: UInt64 = 0
-      var failures: [TrashFailure] = []
+    let hooks = testHooks
+    return await Task.detached(priority: .userInitiated) {
+      $testHooks.withValue(hooks) {
+        var movedPaths: [String] = []
+        var alreadyGonePaths: [String] = []
+        var freedBytes: UInt64 = 0
+        var failures: [TrashFailure] = []
 
-      for artifact in artifacts {
-        do {
-          switch try moveToTrashReconcilingMissing(path: artifact.path, validatedBy: engine) {
-          case .moved:
-            movedPaths.append(artifact.path)
-            freedBytes = freedBytes &+ (artifact.sizeBytes ?? 0)
-          case .alreadyGone:
-            alreadyGonePaths.append(artifact.path)
+        for artifact in artifacts {
+          do {
+            switch try moveToTrashReconcilingMissing(path: artifact.path, validatedBy: engine) {
+            case .moved:
+              movedPaths.append(artifact.path)
+              freedBytes = freedBytes &+ (artifact.sizeBytes ?? 0)
+            case .alreadyGone:
+              alreadyGonePaths.append(artifact.path)
+            }
+          } catch {
+            failures.append(TrashFailure(path: artifact.path, reason: error.localizedDescription))
           }
-        } catch {
-          failures.append(TrashFailure(path: artifact.path, reason: error.localizedDescription))
         }
+        return TrashExecutionReport(
+          movedCount: movedPaths.count,
+          freedBytes: freedBytes,
+          movedPaths: movedPaths,
+          failures: failures,
+          alreadyGoneCount: alreadyGonePaths.count,
+          alreadyGonePaths: alreadyGonePaths
+        )
       }
-      return TrashExecutionReport(
-        movedCount: movedPaths.count,
-        freedBytes: freedBytes,
-        movedPaths: movedPaths,
-        failures: failures,
-        alreadyGoneCount: alreadyGonePaths.count,
-        alreadyGonePaths: alreadyGonePaths
-      )
     }.value
   }
 
@@ -148,7 +170,7 @@ public enum MacOSHostServices {
   @MainActor
   public static func openTrashInFinder() {
     let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
-    NSWorkspace.shared.open(trashURL)
+    _ = openWorkspaceURL(trashURL)
   }
 
   /// 仅允许安全协议地打开外部链接
@@ -160,7 +182,25 @@ public enum MacOSHostServices {
     else {
       return false
     }
+    return openWorkspaceURL(url)
+  }
+
+  /// 路由至注入钩子或原生 NSWorkspace 打开指定 URL。
+  @MainActor
+  static func openWorkspaceURL(_ url: URL) -> Bool {
+    if let opener = testHooks.openURL {
+      return opener(url)
+    }
     return NSWorkspace.shared.open(url)
+  }
+
+  /// 获取当前运行中应用句柄列表（支持测试注入零副作用运行态）。
+  @MainActor
+  static func currentRunningApplications() -> [MacOSRunningAppHandle] {
+    if let provider = testHooks.runningAppsProvider {
+      return provider()
+    }
+    return NSWorkspace.shared.runningApplications.map(MacOSRunningAppHandle.init(app:))
   }
 
   /// 获取当前运行中应用的包标识符与安装路径快照
@@ -168,7 +208,7 @@ public enum MacOSHostServices {
   public static func runningApplicationSnapshot() -> (bundleIDs: Set<String>, paths: Set<String>) {
     var ids = Set<String>()
     var paths = Set<String>()
-    for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+    for app in currentRunningApplications() where !app.isTerminatedCheck() {
       if let bid = app.bundleIdentifier?.lowercased() {
         ids.insert(bid)
       }
@@ -193,8 +233,8 @@ public enum MacOSHostServices {
   @MainActor
   public static func terminateApplication(bundleID: String?, installPath: String) async -> Bool {
     let normalizedPath = URL(fileURLWithPath: installPath).standardizedFileURL.path
-    let matches = NSWorkspace.shared.runningApplications.filter { app in
-      if app.isTerminated { return false }
+    let matches = currentRunningApplications().filter { app in
+      if app.isTerminatedCheck() { return false }
       if let bid = bundleID, app.bundleIdentifier?.caseInsensitiveCompare(bid) == .orderedSame {
         return true
       }
@@ -203,26 +243,31 @@ public enum MacOSHostServices {
     guard !matches.isEmpty else { return true }
 
     for app in matches {
-      app.terminate()
+      _ = app.terminateAction()
     }
 
+    let pollMs = testHooks.pollIntervalMs ?? 100
     for _ in 0..<80 {
-      if matches.allSatisfy(\.isTerminated) {
+      if matches.allSatisfy({ $0.isTerminatedCheck() }) {
         return true
       }
-      try? await Task.sleep(for: .milliseconds(100))
+      try? await Task.sleep(for: .milliseconds(pollMs))
     }
-    return matches.allSatisfy(\.isTerminated)
+    return matches.allSatisfy { $0.isTerminatedCheck() }
   }
 
   /// 检测本机是否安装了 mas 命令行工具
   public static func isMasCLIInstalled() -> Bool {
-    FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/mas")
-      || FileManager.default.isExecutableFile(atPath: "/usr/local/bin/mas")
+    let check = testHooks.isExecutableFile ?? { FileManager.default.isExecutableFile(atPath: $0) }
+    return check("/opt/homebrew/bin/mas") || check("/usr/local/bin/mas")
   }
 
   /// 同步检测系统当前是否存在正在执行的 Homebrew 进程
   public static func isHomebrewProcessRunning() -> Bool {
+    if let runner = testHooks.runProcess {
+      let result = try? runner("/usr/bin/pgrep", ["-f", "Homebrew/brew\\.rb"], nil)
+      return result?.exitCode == 0
+    }
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
     proc.arguments = ["-f", "Homebrew/brew\\.rb"]
@@ -239,8 +284,11 @@ public enum MacOSHostServices {
 
   /// 异步检测系统当前是否存在正在执行的 Homebrew 进程
   public static func isHomebrewProcessRunningAsync() async -> Bool {
-    await Task.detached(priority: .utility) {
-      isHomebrewProcessRunning()
+    let hooks = testHooks
+    return await Task.detached(priority: .utility) {
+      $testHooks.withValue(hooks) {
+        isHomebrewProcessRunning()
+      }
     }.value
   }
 
@@ -249,39 +297,24 @@ public enum MacOSHostServices {
     -> AdminPasswordValidationResult
   {
     guard !password.isEmpty else { return .incorrectPassword }
+    let hooks = testHooks
     return await Task.detached(priority: .userInitiated) {
-      let proc = Process()
-      proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-      proc.arguments = ["-S", "-k", "-v"]
-      var env = ProcessInfo.processInfo.environment
-      env["LC_ALL"] = "C"
-      proc.environment = env
-
-      let stdinPipe = Pipe()
-      let stderrPipe = Pipe()
-      proc.standardInput = stdinPipe
-      proc.standardOutput = FileHandle.nullDevice
-      proc.standardError = stderrPipe
-
-      do {
-        try proc.run()
-      } catch {
-        return .failed(L10n.tr("host.sudo.launchFailed", error.localizedDescription))
+      $testHooks.withValue(hooks) {
+        var payload = Array((password + "\n").utf8)
+        let payloadData = Data(payload)
+        for idx in payload.indices { payload[idx] = 0 }
+        let outcome: (exitCode: Int32, stderr: Data)
+        do {
+          outcome = try runSudoValidation(stdinData: payloadData)
+        } catch {
+          return .failed(L10n.tr("host.sudo.launchFailed", error.localizedDescription))
+        }
+        if outcome.exitCode == 0 {
+          clearSudoTimestamp()
+          return .valid
+        }
+        return classifySudoFailure(stderrData: outcome.stderr, exitCode: outcome.exitCode)
       }
-
-      var payload = Array((password + "\n").utf8)
-      stdinPipe.fileHandleForWriting.write(Data(payload))
-      for idx in payload.indices { payload[idx] = 0 }
-      try? stdinPipe.fileHandleForWriting.close()
-
-      let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-      proc.waitUntilExit()
-
-      if proc.terminationStatus == 0 {
-        clearSudoTimestamp()
-        return .valid
-      }
-      return classifySudoFailure(stderrData: stderrData, exitCode: proc.terminationStatus)
     }.value
   }
 
@@ -365,14 +398,44 @@ public enum MacOSHostServices {
         Darwin.write(fd, buf.baseAddress, buf.count)
       }
       guard written == bytes.count else { return false }
-      return NSWorkspace.shared.open(scriptURL)
+      return openWorkspaceURL(scriptURL)
     } catch {
       return false
     }
   }
 
+  /// 执行 sudo 密码验证子进程并返回退出码与错误输出。
+  private static func runSudoValidation(
+    stdinData: Data
+  ) throws -> (exitCode: Int32, stderr: Data) {
+    if let runner = testHooks.runProcess {
+      return try runner("/usr/bin/sudo", ["-S", "-k", "-v"], stdinData)
+    }
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+    proc.arguments = ["-S", "-k", "-v"]
+    var env = ProcessInfo.processInfo.environment
+    env["LC_ALL"] = "C"
+    proc.environment = env
+    let stdinPipe = Pipe()
+    let stderrPipe = Pipe()
+    proc.standardInput = stdinPipe
+    proc.standardOutput = FileHandle.nullDevice
+    proc.standardError = stderrPipe
+    try proc.run()
+    stdinPipe.fileHandleForWriting.write(stdinData)
+    try? stdinPipe.fileHandleForWriting.close()
+    let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+    proc.waitUntilExit()
+    return (proc.terminationStatus, stderrData)
+  }
+
   /// 清除当前进程关联的管理员验证凭据缓存
   private static func clearSudoTimestamp() {
+    if let runner = testHooks.runProcess {
+      _ = try? runner("/usr/bin/sudo", ["-k"], nil)
+      return
+    }
     let clearProc = Process()
     clearProc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
     clearProc.arguments = ["-k"]
@@ -401,7 +464,8 @@ public enum MacOSHostServices {
 
   /// 解析当前宿主机可用的 Homebrew 可执行文件路径
   private static func resolveBrewExecutablePath() -> String {
-    FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
+    let check = testHooks.isExecutableFile ?? { FileManager.default.isExecutableFile(atPath: $0) }
+    return check("/opt/homebrew/bin/brew")
       ? "/opt/homebrew/bin/brew"
       : "/usr/local/bin/brew"
   }

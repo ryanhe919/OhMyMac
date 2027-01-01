@@ -187,14 +187,19 @@ private final class EventTapCallbackBridge: @unchecked Sendable {
   private let lock = NSLock()
   private var state: State
   private weak var owner: CGEventTapInputInterceptor?
+  private let tapEnableAction: @Sendable (CFMachPort, Bool) -> Void
 
-  /// 使用宿主拦截器与事件回调闭包初始化 C 回调安全桥接上下文。
+  /// 使用宿主拦截器、事件回调闭包与端口启用钩子初始化 C 回调安全桥接上下文。
   init(
     owner: CGEventTapInputInterceptor,
     onEscapeHoldStateChanged: @escaping @Sendable (Bool) -> Void,
-    onTapInterrupted: @escaping @Sendable (ScreenCleaningEndReason) -> Void
+    onTapInterrupted: @escaping @Sendable (ScreenCleaningEndReason) -> Void,
+    tapEnableAction: @escaping @Sendable (CFMachPort, Bool) -> Void = {
+      CGEvent.tapEnable(tap: $0, enable: $1)
+    }
   ) {
     self.owner = owner
+    self.tapEnableAction = tapEnableAction
     self.state = State(
       onEscapeHoldStateChanged: onEscapeHoldStateChanged,
       onTapInterrupted: onTapInterrupted
@@ -260,7 +265,7 @@ private final class EventTapCallbackBridge: @unchecked Sendable {
       }
 
     if let port = outcome.portToDisable {
-      CGEvent.tapEnable(tap: port, enable: false)
+      tapEnableAction(port, false)
     }
 
     if let escapeCallback = outcome.escapeCallback, let held = outcome.escapeHeld {
@@ -347,9 +352,37 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
 
   private let lock = NSLock()
   private var runtime = RuntimeState()
+  private let portFactory: @Sendable (UnsafeMutableRawPointer) -> CFMachPort?
+  private let sourceFactory: @Sendable (CFMachPort) -> CFRunLoopSource?
+  private let tapEnableAction: @Sendable (CFMachPort, Bool) -> Void
+  private let notificationCenter: NotificationCenter
 
   /// 初始化防死锁 CGEventTap 输入拦截器实例。
-  public init() {}
+  public convenience init() {
+    self.init(
+      portFactory: Self.createEventTapPort(userInfo:),
+      sourceFactory: { CFMachPortCreateRunLoopSource(kCFAllocatorDefault, $0, 0) },
+      tapEnableAction: { CGEvent.tapEnable(tap: $0, enable: $1) },
+      notificationCenter: .default
+    )
+  }
+
+  /// 供内部测试注入模拟端口、运行循环源、启用钩子与通知中心的拦截器构造器。
+  init(
+    portFactory: @escaping @Sendable (UnsafeMutableRawPointer) -> CFMachPort?,
+    sourceFactory: @escaping @Sendable (CFMachPort) -> CFRunLoopSource? = {
+      CFMachPortCreateRunLoopSource(kCFAllocatorDefault, $0, 0)
+    },
+    tapEnableAction: @escaping @Sendable (CFMachPort, Bool) -> Void = {
+      CGEvent.tapEnable(tap: $0, enable: $1)
+    },
+    notificationCenter: NotificationCenter = .default
+  ) {
+    self.portFactory = portFactory
+    self.sourceFactory = sourceFactory
+    self.tapEnableAction = tapEnableAction
+    self.notificationCenter = notificationCenter
+  }
 
   deinit {
     stop()
@@ -377,19 +410,20 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
     let bridge = EventTapCallbackBridge(
       owner: self,
       onEscapeHoldStateChanged: onEscapeHoldStateChanged,
-      onTapInterrupted: onTapInterrupted
+      onTapInterrupted: onTapInterrupted,
+      tapEnableAction: tapEnableAction
     )
     let userInfo = Unmanaged.passRetained(bridge).toOpaque()
 
-    guard let port = Self.createEventTapPort(userInfo: userInfo) else {
+    guard let port = portFactory(userInfo) else {
       clearStartingFlag()
       Unmanaged<EventTapCallbackBridge>.fromOpaque(userInfo).release()
       throw ScreenCleaningError.eventTapCreationFailed
     }
 
-    guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+    guard let source = sourceFactory(port) else {
       clearStartingFlag()
-      CGEvent.tapEnable(tap: port, enable: false)
+      tapEnableAction(port, false)
       CFMachPortInvalidate(port)
       Unmanaged<EventTapCallbackBridge>.fromOpaque(userInfo).release()
       throw ScreenCleaningError.eventTapCreationFailed
@@ -397,10 +431,10 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
 
     bridge.attach(port: port)
     CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-    CGEvent.tapEnable(tap: port, enable: true)
+    tapEnableAction(port, true)
     CFRunLoopWakeUp(CFRunLoopGetMain())
 
-    let terminationObserver = NotificationCenter.default.addObserver(
+    let terminationObserver = notificationCenter.addObserver(
       forName: NSApplication.willTerminateNotification,
       object: nil,
       queue: nil
@@ -472,6 +506,13 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
     }
   }
 
+  /// 供内部测试通过当前活跃回调桥接器派发合成事件并返回是否放行（true 表示放行）。
+  func dispatchSyntheticEvent(type: CGEventType, event: CGEvent) -> Bool {
+    let activeBridge = lock.withLock { runtime.bridge }
+    guard let activeBridge else { return true }
+    return activeBridge.handle(type: type, event: event) != nil
+  }
+
   /// 清除启动中的占位标记以允许后续重试启动。
   private func clearStartingFlag() {
     lock.withLock {
@@ -485,7 +526,7 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
     tornDown.bridge?.invalidate()
 
     if let port = tornDown.machPort {
-      CGEvent.tapEnable(tap: port, enable: false)
+      tapEnableAction(port, false)
     }
 
     if let source = tornDown.runLoopSource {
@@ -499,7 +540,7 @@ public final class CGEventTapInputInterceptor: ScreenCleaningInputInterceptor, @
     }
 
     if let observer = tornDown.terminationObserver {
-      NotificationCenter.default.removeObserver(observer)
+      notificationCenter.removeObserver(observer)
     }
 
     if let registryID = tornDown.emergencyRegistryID {
