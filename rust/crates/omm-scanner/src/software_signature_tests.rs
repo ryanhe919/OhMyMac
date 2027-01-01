@@ -1,6 +1,5 @@
 //! 应用静态代码签名状态、公证状态解析器及 macOS 实测与命令注入安全防护测试。
 
-#[cfg(target_os = "macos")]
 use std::fs;
 #[cfg(target_os = "macos")]
 use std::path::Path;
