@@ -31,12 +31,12 @@ mod imp {
     const FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER: u32 = 0x0000_0002; // 立即派发首条事件不等待批量延迟
     const FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF: u32 = 0x0000_0008; // 忽略当前进程自身触发的废纸篓移入事件
     const FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS: u32 = 0x0000_0010; // 启用文件及子目录级精细事件
-    const FS_EVENT_FLAG_MUST_SCAN_SUBDIRS: u32 = 0x0000_0001; // 内核提示重扫受影响目录子项标志
+    pub(super) const FS_EVENT_FLAG_MUST_SCAN_SUBDIRS: u32 = 0x0000_0001; // 内核提示重扫受影响目录子项标志
     const FS_EVENT_FLAG_USER_DROPPED: u32 = 0x0000_0002; // 用户态缓冲区溢出丢弃事件标志
     const FS_EVENT_FLAG_KERNEL_DROPPED: u32 = 0x0000_0004; // 内核事件队列溢出丢弃事件标志
-    const FS_EVENT_FLAG_ITEM_CREATED: u32 = 0x0000_0100; // 文件或目录创建标志
-    const FS_EVENT_FLAG_ITEM_REMOVED: u32 = 0x0000_0200; // 文件或目录移除标志
-    const FS_EVENT_FLAG_ITEM_RENAMED: u32 = 0x0000_0800; // 文件或目录重命名标志
+    pub(super) const FS_EVENT_FLAG_ITEM_CREATED: u32 = 0x0000_0100; // 文件或目录创建标志
+    pub(super) const FS_EVENT_FLAG_ITEM_REMOVED: u32 = 0x0000_0200; // 文件或目录移除标志
+    pub(super) const FS_EVENT_FLAG_ITEM_RENAMED: u32 = 0x0000_0800; // 文件或目录重命名标志
     const FS_EVENT_FLAG_ITEM_MODIFIED: u32 = 0x0000_1000; // 文件或目录修改标志
     const QOS_CLASS_UTILITY: u32 = 0x11; // 后台低能耗串行 GCD 队列 QoS 等级
     const FSEVENTS_LATENCY_SECS: c_double = 0.15; // FSEvents 内核事件合并延迟秒数
@@ -163,9 +163,9 @@ mod imp {
     }
 
     /// 供 CoreServices 通过 `Arc` 引用计数安全托管的回调载荷。
-    struct CallbackContext {
-        trash_dir: PathBuf,
-        on_paths: RawTrashPathsCallback,
+    pub(super) struct CallbackContext {
+        pub(super) trash_dir: PathBuf,
+        pub(super) on_paths: RawTrashPathsCallback,
     }
 
     /// 持有原生 macOS 废纸篓 FSEvents 流与串行 GCD 队列的安全封装。
@@ -285,7 +285,7 @@ mod imp {
     }
 
     /// CoreServices 持有回调上下文时递增 `Arc` 强引用计数。
-    unsafe extern "C" fn retain_callback_context(info: *const c_void) -> *const c_void {
+    pub(super) unsafe extern "C" fn retain_callback_context(info: *const c_void) -> *const c_void {
         if !info.is_null() {
             unsafe { Arc::increment_strong_count(info.cast::<CallbackContext>()) };
         }
@@ -293,7 +293,7 @@ mod imp {
     }
 
     /// CoreServices 释放流对象时递减 `Arc` 强引用计数安全回收上下文。
-    unsafe extern "C" fn release_callback_context(info: *const c_void) {
+    pub(super) unsafe extern "C" fn release_callback_context(info: *const c_void) {
         if !info.is_null() {
             unsafe { Arc::decrement_strong_count(info.cast::<CallbackContext>()) };
         }
@@ -355,7 +355,7 @@ mod imp {
     }
 
     /// 接收 macOS 内核派发的废纸篓目录及子项事件批次，过滤纯删除并处理队列溢出浅扫。
-    unsafe extern "C" fn trash_fsevents_trampoline(
+    pub(super) unsafe extern "C" fn trash_fsevents_trampoline(
         _stream_ref: FsEventStreamRef,
         client_info: *mut c_void,
         num_events: usize,
@@ -412,7 +412,7 @@ mod imp {
     }
 
     /// 在内核事件队列溢出时对废纸篓顶层条目执行有界单层扫描以防漏报新增应用。
-    fn collect_trash_top_level_entries(trash_dir: &Path, out: &mut Vec<PathBuf>) {
+    pub(super) fn collect_trash_top_level_entries(trash_dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(trash_dir) else {
             return;
         };
@@ -453,3 +453,7 @@ mod imp {
 }
 
 pub(crate) use imp::TrashFsEventsBackend;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "trash_fsevents_macos_tests.rs"]
+mod tests;

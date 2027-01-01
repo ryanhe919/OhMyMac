@@ -563,3 +563,7 @@ mod tests {
         assert_eq!(outcome.reclaimed_bytes, 0);
     }
 }
+
+#[cfg(test)]
+#[path = "xcode_simctl_cov_tests.rs"]
+mod cov_tests;

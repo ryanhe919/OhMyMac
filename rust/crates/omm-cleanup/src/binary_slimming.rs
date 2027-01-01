@@ -583,3 +583,7 @@ fn format_preview_list(items: &[&str], limit: usize) -> String {
     let head = items[..limit].join("、");
     format!("{head} 等共 {} 项", items.len())
 }
+
+#[cfg(test)]
+#[path = "binary_slimming_cov_tests.rs"]
+mod cov_tests;

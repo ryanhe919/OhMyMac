@@ -510,3 +510,7 @@ pub async fn execute_ollama_remove(request: &CleanupActionRequest) -> CleanupAct
         },
     }
 }
+
+#[cfg(test)]
+#[path = "ai_caches_tests.rs"]
+mod tests;

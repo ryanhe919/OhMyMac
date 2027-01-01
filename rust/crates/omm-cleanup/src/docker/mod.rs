@@ -288,3 +288,7 @@ fn record_inspected_mounts(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "docker_tests.rs"]
+mod tests;

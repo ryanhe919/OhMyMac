@@ -421,3 +421,7 @@ pub(crate) fn category_sort_rank(cat: ArtifactCategory) -> u8 {
 pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
+
+#[cfg(test)]
+#[path = "path_matching_tests.rs"]
+mod tests;

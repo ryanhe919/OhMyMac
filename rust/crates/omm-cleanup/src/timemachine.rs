@@ -317,7 +317,7 @@ fn build_delete_snapshot_item(
 }
 
 /// 根据校验后的快照指令构造传给 tmutil 的严格参数列表。
-fn build_tmutil_args(command: &TimeMachineCommand) -> Vec<&str> {
+pub(crate) fn build_tmutil_args(command: &TimeMachineCommand) -> Vec<&str> {
     match command {
         TimeMachineCommand::ThinAllDefault => vec![
             "thinlocalsnapshots",
@@ -436,7 +436,7 @@ fn validate_calendar_components(token: &str) -> bool {
 }
 
 /// 将标准快照日期标识估算转换为 Unix 秒级时间戳。
-fn parse_snapshot_epoch_secs(token: &str) -> Option<i64> {
+pub(crate) fn parse_snapshot_epoch_secs(token: &str) -> Option<i64> {
     if !is_valid_snapshot_date(token) {
         return None;
     }
