@@ -16,6 +16,9 @@ extension SmartCareStore {
     switch event {
     case .filesRemoved(let source, let itemIDs, let paths, _):
       guard source != .smartCare else { return }
+      if !paths.isEmpty {
+        hasSyncedAuthoritativeSoftwareUpdates = false
+      }
       syncOrDeferExternalRemoval(itemIDs: itemIDs, paths: paths)
     case .cloudFilesEvicted(let paths):
       guard !paths.isEmpty else { return }
@@ -24,24 +27,39 @@ extension SmartCareStore {
       guard source != .smartCare else { return }
       syncOrDeferTrashEmptied(volumePaths: volumePaths)
     case .ignoreRulesChanged(let addedTargets):
-      handleIgnoreRulesUpdate(scope: nil, addedTargets: addedTargets, removedTargets: [])
+      hasSyncedAuthoritativeSoftwareUpdates = false
+      handleIgnoreRulesUpdate(
+        source: nil,
+        scope: nil,
+        addedTargets: addedTargets,
+        removedTargets: []
+      )
     case .ignoreRulesUpdated(let source, let scope, let addedTargets, let removedTargets):
       guard source != .smartCare else { return }
       handleIgnoreRulesUpdate(
+        source: source,
         scope: scope,
         addedTargets: addedTargets,
         removedTargets: removedTargets
       )
     case .maintenanceCompleted, .malwareStateChanged:
       refreshLiveDimensionsInBackground(invalidateOutdated: false, resolvedUpdates: 0)
-    case .softwareChanged(_, let removedPaths, let resolvedUpdateCount):
+    case .softwareUpdatesSynced:
+      handleSoftwareUpdatesSynced()
+    case .softwareChanged(let uninstalledBundleIDs, let removedPaths, let resolvedUpdateCount):
       if !removedPaths.isEmpty {
         syncOrDeferExternalRemoval(itemIDs: [], paths: removedPaths)
       }
-      refreshLiveDimensionsInBackground(
-        invalidateOutdated: true,
-        resolvedUpdates: UInt32(max(0, resolvedUpdateCount))
-      )
+      let hadBinaryRemoval = !uninstalledBundleIDs.isEmpty || !removedPaths.isEmpty
+      if hadBinaryRemoval || !hasSyncedAuthoritativeSoftwareUpdates {
+        hasSyncedAuthoritativeSoftwareUpdates = false
+        refreshLiveDimensionsInBackground(
+          invalidateOutdated: true,
+          resolvedUpdates: UInt32(max(0, resolvedUpdateCount))
+        )
+      } else {
+        refreshLiveDimensionsInBackground(invalidateOutdated: false, resolvedUpdates: 0)
+      }
     case .activityRecorded(let source):
       guard source != .smartCare else { return }
       refreshActivities(refreshHealthScore: Self.sourceCanAffectHealthScore(source))
@@ -120,8 +138,30 @@ extension SmartCareStore {
     startCoalescedLiveDimensionSync()
   }
 
+  /// 响应应用管理完成多渠道权威更新同步事件，即时重载报告与评分或排队合并刷新。
+  private func handleSoftwareUpdatesSynced() {
+    hasSyncedAuthoritativeSoftwareUpdates = true
+    if isScanning || isExecutingSafeCleanup {
+      hasPendingLiveDimensionSync = true
+      return
+    }
+    if liveDimensionSyncTask != nil {
+      liveDimensionSyncTask?.cancel()
+      liveDimensionSyncTask = nil
+      pendingInvalidateOutdated = false
+      pendingResolvedUpdates = 0
+      inFlightInvalidateOutdated = false
+      inFlightResolvedUpdates = 0
+      reloadCachedReportAndScore()
+      refreshLiveDimensionsInBackground(invalidateOutdated: false, resolvedUpdates: 0)
+      return
+    }
+    reloadCachedReportAndScore()
+  }
+
   /// 按忽略规则作用域分别触发清理/杂乱维度裁剪与应用更新维度的实时缓存刷新。
   private func handleIgnoreRulesUpdate(
+    source: WorkspaceMutationSource?,
     scope: IgnoreScope?,
     addedTargets: Set<String>,
     removedTargets: Set<String>
@@ -133,9 +173,12 @@ extension SmartCareStore {
     }
 
     let affectsUpdates = scope == .applications || scope == .global
-    if affectsUpdates && (!addedTargets.isEmpty || !removedTargets.isEmpty) {
-      refreshLiveDimensionsInBackground(invalidateOutdated: true, resolvedUpdates: 0)
+    guard affectsUpdates && (!addedTargets.isEmpty || !removedTargets.isEmpty) else { return }
+    if source == .software && hasSyncedAuthoritativeSoftwareUpdates {
+      return
     }
+    hasSyncedAuthoritativeSoftwareUpdates = false
+    refreshLiveDimensionsInBackground(invalidateOutdated: true, resolvedUpdates: 0)
   }
 
   /// 立即同步或暂存外部模块的文件物理删除与云盘本地副本驱逐事件。

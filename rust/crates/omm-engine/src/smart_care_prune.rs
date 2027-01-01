@@ -20,6 +20,10 @@ use crate::smart_care_score::{
     HealthScoreSignals, build_recommendations, compute_health_score_from_signals,
     read_root_volume_space,
 };
+use crate::smart_care_update_cache::{
+    count_non_ignored_update_ids, dedup_non_empty_ids, load_fresh_outdated_cache,
+    save_authoritative_outdated_cache,
+};
 
 pub(crate) const SNAPSHOT_KEY_SMART_CARE: &str = "smart_care_latest"; // 最新智能养护报告持久化快照键名
 const SECS_PER_DAY: i64 = 86_400; // 每日秒数换算基准值
@@ -98,8 +102,13 @@ impl OhMyMacEngine {
             return Ok(None);
         };
         let protect_card = self.rebuild_protect_card_if_enabled(&latest.cards);
-        let update_card =
-            rebuild_update_card_after_resolution(&latest.cards, resolved_update_count);
+        let update_card = if resolved_update_count > 0 {
+            rebuild_update_card_after_resolution(&latest.cards, resolved_update_count)
+        } else if !invalidate_outdated_cache {
+            self.rebuild_update_card_from_authoritative_cache(&latest.cards)
+        } else {
+            None
+        };
 
         let cards: Vec<SmartCareCard> = latest
             .cards
@@ -121,6 +130,73 @@ impl OhMyMacEngine {
         );
         self.store_smart_care_report(&updated);
         Ok(Some(updated))
+    }
+
+    /// 接收应用管理多渠道检查产出的权威软件总数与待更新标识，写入缓存并同步刷新智能养护报告与评分。
+    pub fn sync_smart_care_software_updates(
+        &self,
+        installed_count: u32,
+        outdated_ids: Vec<String>,
+    ) -> Result<Option<SmartCareReport>, DomainError> {
+        let deduped = dedup_non_empty_ids(outdated_ids);
+        save_authoritative_outdated_cache(self, installed_count as usize, &deduped);
+
+        let Some(current) = self.last_smart_care_report()? else {
+            return Ok(None);
+        };
+        if !card_is_enabled(&current.cards, SmartCareDimension::Update) {
+            return Ok(Some(current));
+        }
+
+        let outcome = UpdateCheckOutcome {
+            installed_count: installed_count as usize,
+            outdated_count: deduped.len() as u32,
+            unavailable_reason: None,
+        };
+        let update_card = build_update_card(true, &outcome);
+        let cards: Vec<SmartCareCard> = current
+            .cards
+            .into_iter()
+            .map(|card| {
+                if card.dimension == SmartCareDimension::Update {
+                    update_card.clone()
+                } else {
+                    card
+                }
+            })
+            .collect();
+        let updated = self.rebuild_smart_care_totals(
+            cards,
+            current.cleanup_report,
+            current.safe_actionable_item_ids,
+            current.scanned_at_epoch_secs,
+            current.duration_ms,
+        );
+        self.store_smart_care_report(&updated);
+        Ok(Some(updated))
+    }
+
+    /// 若存在来自应用管理的有效权威更新缓存且更新维度已启用，则按权威数据重建更新卡片。
+    fn rebuild_update_card_from_authoritative_cache(
+        &self,
+        cards: &[SmartCareCard],
+    ) -> Option<SmartCareCard> {
+        if !card_is_enabled(cards, SmartCareDimension::Update) {
+            return None;
+        }
+        let cached = load_fresh_outdated_cache(self)?;
+        if !cached.authoritative {
+            return None;
+        }
+        let installed_count = cached.installed_count.unwrap_or_else(|| {
+            crate::smart_care::count_primary_software_items(&self.cached_software())
+        });
+        let outcome = UpdateCheckOutcome {
+            installed_count,
+            outdated_count: count_non_ignored_update_ids(self, &cached.ids),
+            unavailable_reason: None,
+        };
+        Some(build_update_card(true, &outcome))
     }
 
     /// 仅基于最新恶意软件缓存与活跃实时告警同步刷新智能养护中的安全防护卡片与健康评分。
@@ -422,37 +498,6 @@ pub(crate) fn now_epoch_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
-}
-
-const OUTDATED_CACHE_TTL_SECS: i64 = 600; // 轻量更新检查缓存有效秒数（10 分钟）
-
-/// 读取仍在有效期内的更新检查缓存标识列表。
-pub(crate) fn load_fresh_outdated_cache(engine: &OhMyMacEngine) -> Option<Vec<String>> {
-    let snapshot = engine
-        .persistent_store
-        .load_scan_snapshot(crate::smart_care::SNAPSHOT_KEY_OUTDATED_CACHE)
-        .ok()??;
-    let age = now_epoch_secs().saturating_sub(snapshot.updated_at_epoch_secs);
-    if !(0..=OUTDATED_CACHE_TTL_SECS).contains(&age) {
-        return None;
-    }
-    let parsed: serde_json::Value = serde_json::from_str(&snapshot.payload_json).ok()?;
-    let arr = parsed.get("ids")?.as_array()?;
-    Some(
-        arr.iter()
-            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-            .collect(),
-    )
-}
-
-/// 将完整无异常探测到的待更新标识列表写入轻量快照缓存。
-pub(crate) fn save_outdated_cache(engine: &OhMyMacEngine, ids: &[String]) {
-    let payload = serde_json::json!({ "ids": ids });
-    if let Ok(serialized) = serde_json::to_string(&payload) {
-        let _ = engine
-            .persistent_store
-            .save_scan_snapshot(crate::smart_care::SNAPSHOT_KEY_OUTDATED_CACHE, &serialized);
-    }
 }
 
 /// 判断单条杂乱清理项是否命中任意 Clutter 作用域忽略规则。

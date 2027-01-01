@@ -16,6 +16,7 @@ final class Wave2SoftwareEngine: OhMyMacEngineProtocol, @unchecked Sendable {
   private var reconciledPathsStorage: [[String]] = []
   private var brewCleanupCallsStorage: [[String]] = []
   private var enrichAppIDsCallsStorage: [[String]?] = []
+  private var softwareUpdateSyncCallsStorage: [(installedCount: UInt32, outdatedIDs: [String])] = []
   private var launchToggleResult = true
   private var tccResetResult = true
   private var brewCleanupResult = true
@@ -40,6 +41,9 @@ final class Wave2SoftwareEngine: OhMyMacEngineProtocol, @unchecked Sendable {
   var reconciledPaths: [[String]] { lock.withLock { reconciledPathsStorage } }
   var brewCleanupCalls: [[String]] { lock.withLock { brewCleanupCallsStorage } }
   var enrichAppIDsCalls: [[String]?] { lock.withLock { enrichAppIDsCallsStorage } }
+  var softwareUpdateSyncCalls: [(installedCount: UInt32, outdatedIDs: [String])] {
+    lock.withLock { softwareUpdateSyncCallsStorage }
+  }
 
   /// 更新模拟扫描返回的软件清单。
   func setItems(_ items: [SoftwareItem]) {
@@ -250,6 +254,20 @@ final class Wave2SoftwareEngine: OhMyMacEngineProtocol, @unchecked Sendable {
     lock.withLock {
       reconciledPathsStorage.append(removedPaths)
       orderLogStorage.append("reconcileRemovedPaths")
+      return nil
+    }
+  }
+
+  /// 记录应用管理向核心引擎同步权威软件更新状态的调用顺序与参数。
+  func syncSmartCareSoftwareUpdates(
+    installedCount: UInt32,
+    outdatedIDs: [String]
+  ) async throws -> SmartCareReport? {
+    lock.withLock {
+      softwareUpdateSyncCallsStorage.append(
+        (installedCount: installedCount, outdatedIDs: outdatedIDs)
+      )
+      orderLogStorage.append("syncSmartCareSoftwareUpdates:\(installedCount):\(outdatedIDs.count)")
       return nil
     }
   }

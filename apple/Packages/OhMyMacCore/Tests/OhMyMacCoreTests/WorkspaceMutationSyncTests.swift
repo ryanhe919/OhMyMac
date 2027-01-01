@@ -113,6 +113,7 @@ struct WorkspaceMutationSyncTests {
         processName: "Demo"
       ),
       .remoteCloudChanged(source: .cloud, provider: .googleDrive, trashedCount: 3),
+      .softwareUpdatesSynced(installedCount: 143, outdatedCount: 3),
     ]
     for event in expected {
       bus.publish(event)
@@ -162,5 +163,31 @@ struct WorkspaceMutationSyncTests {
     #expect(!appBinary.isSelectableForLeftoverRemoval)
     #expect(!protectedLeftover.isSelectableForLeftoverRemoval)
     #expect(!adminLeftover.isSelectableForLeftoverRemoval)
+  }
+
+  /// 验证模拟引擎同步权威软件更新数后同时更新报告卡片、健康评分因子与智能助手建议。
+  @Test(
+    "MockOhMyMacEngine syncSmartCareSoftwareUpdates updates report card, score, and recommendations"
+  )
+  func mockEngineSyncsAuthoritativeSoftwareUpdates() async throws {
+    let engine = MockOhMyMacEngine()
+    let updated = try #require(
+      try await engine.syncSmartCareSoftwareUpdates(
+        installedCount: 143,
+        outdatedIDs: ["brew:cask:orbstack", "app:/Applications/Cursor.app", "mas:497799835"]
+      )
+    )
+    let card = try #require(updated.cards.first { $0.dimension == .update })
+    #expect(card.issueCount == 3)
+    #expect(card.detail.contains("已盘点 143 项软件资产"))
+    #expect(updated.recommendations.contains { $0.id == "rec:software_updates" })
+
+    let cleared = try #require(
+      try await engine.syncSmartCareSoftwareUpdates(installedCount: 143, outdatedIDs: [])
+    )
+    let cleanCard = try #require(cleared.cards.first { $0.dimension == .update })
+    #expect(cleanCard.status == .clean)
+    #expect(cleanCard.issueCount == 0)
+    #expect(!cleared.recommendations.contains { $0.id == "rec:software_updates" })
   }
 }

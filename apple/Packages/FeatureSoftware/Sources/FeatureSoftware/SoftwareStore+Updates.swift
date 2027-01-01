@@ -236,7 +236,27 @@ extension SoftwareStore {
       } else if focusedUpdateAppID == nil {
         self.focusedUpdateAppID = outdatedItems.first?.id
       }
+
+      if !needsFollowUpUpdateCheck {
+        await syncAuthoritativeUpdatesToEngine()
+      }
     } while needsFollowUpUpdateCheck
+  }
+
+  /// 将多渠道检测产出的权威软件总数与待更新标识先对账写入核心引擎，再通过总线广播通知关联模块。
+  private func syncAuthoritativeUpdatesToEngine() async {
+    let installedCount = visibleUniverse.count
+    let outdatedIDs = outdatedItems.map(\.id)
+    _ = try? await engine.syncSmartCareSoftwareUpdates(
+      installedCount: UInt32(clamping: installedCount),
+      outdatedIDs: outdatedIDs
+    )
+    mutationBus.publish(
+      .softwareUpdatesSynced(
+        installedCount: installedCount,
+        outdatedCount: outdatedIDs.count
+      )
+    )
   }
 
   /// 切换指定 Homebrew 软件的版本固定状态并重新检测更新。

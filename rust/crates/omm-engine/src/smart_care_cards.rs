@@ -13,6 +13,7 @@ use omm_domain::{
 use crate::maintenance::build_live_speed_up_card;
 use crate::smart_care_protect::{ProtectCheckOutcome, build_live_protect_card};
 use crate::smart_care_score::format_compact_bytes;
+use crate::smart_care_update_cache::{count_non_ignored_update_ids, load_fresh_outdated_cache};
 
 const DEEP_SCAN_STALE_DAYS_CAP: u32 = 14; // 深度扫描模式下休眠项目天数上限
 const DEEP_SCAN_LARGE_DAYS_CAP: u32 = 30; // 深度扫描模式下大文件未修改天数上限
@@ -454,7 +455,10 @@ pub(crate) fn extract_score_inputs(
         .map(|r| r.safe_reclaimable_bytes)
         .unwrap_or(0);
     let perm = cleanup.as_ref().is_some_and(report_has_permission_warnings);
-    (reclaim, safe, 0, 0, perm)
+    let outdated = load_fresh_outdated_cache(engine)
+        .map(|cached| count_non_ignored_update_ids(engine, &cached.ids))
+        .unwrap_or(0);
+    (reclaim, safe, outdated, 0, perm)
 }
 
 /// 处理带超时的 Homebrew 过期检查结果并写入待更新列表或降级提示。

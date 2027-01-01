@@ -159,6 +159,11 @@ public protocol OhMyMacEngineProtocol: Sendable {
     invalidateOutdatedCache: Bool,
     resolvedUpdateCount: UInt32
   ) async throws -> SmartCareReport?
+  /// 将应用管理实时盘点得到的权威软件总数与待更新标识同步写入核心引擎并刷新智能养护状态
+  func syncSmartCareSoftwareUpdates(
+    installedCount: UInt32,
+    outdatedIDs: [String]
+  ) async throws -> SmartCareReport?
   /// 计算并返回当前透明可解释的 Mac 综合健康评分
   func macHealthScore() throws -> MacHealthScore
   /// 异步采集系统性能维护任务目录、可选 Spotlight 挂载卷与宿主机实时内存概览

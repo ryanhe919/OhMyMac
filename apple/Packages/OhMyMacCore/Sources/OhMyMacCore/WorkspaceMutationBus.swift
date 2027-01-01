@@ -35,6 +35,7 @@ public enum WorkspaceMutationEvent: Sendable, Equatable {
     removedPaths: Set<String>,
     resolvedUpdateCount: Int
   )
+  case softwareUpdatesSynced(installedCount: Int, outdatedCount: Int)
   case tccPermissionsChanged(source: WorkspaceMutationSource, bundleID: String?)
   case launchItemsChanged(source: WorkspaceMutationSource, plistPaths: Set<String>)
   case maintenanceCompleted(source: WorkspaceMutationSource)
