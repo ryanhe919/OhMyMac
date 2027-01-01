@@ -51,10 +51,29 @@ public protocol AppCodeSigningProbing: Sendable {
 /// 基于 Security 框架与 Bundle 布局的生产级应用代码签名探测器。
 public struct AppCodeSigningProbe: AppCodeSigningProbing, Sendable {
   private let bundleURL: URL
+  private let signingInfoProvider:
+    @Sendable () -> (code: SecCode, info: CurrentProcessCodeSigningInfo)?
+  private let validityChecker: @Sendable (SecCode, SecRequirement) -> Bool
 
   /// 使用指定应用包路径初始化代码签名探测器（默认使用当前主应用包）。
   public init(bundleURL: URL = Bundle.main.bundleURL) {
+    self.init(
+      bundleURL: bundleURL,
+      signingInfoProvider: { PrivilegedHelperAuditValidator.copyCurrentProcessSigningInfo() },
+      validityChecker: { SecCodeCheckValidity($0, [], $1) == errSecSuccess }
+    )
+  }
+
+  /// 供内部测试注入签名元数据与有效性判定钩子的代码签名探测器构造器。
+  init(
+    bundleURL: URL,
+    signingInfoProvider:
+      @escaping @Sendable () -> (code: SecCode, info: CurrentProcessCodeSigningInfo)?,
+    validityChecker: @escaping @Sendable (SecCode, SecRequirement) -> Bool
+  ) {
     self.bundleURL = bundleURL
+    self.signingInfoProvider = signingInfoProvider
+    self.validityChecker = validityChecker
   }
 
   /// 复用共享 SecCodeCopySelf 能力检测当前应用是否具备合规 Developer ID 与内置特权助手资源。
@@ -68,8 +87,7 @@ public struct AppCodeSigningProbe: AppCodeSigningProbing, Sendable {
     let hasDaemonPlist = FileManager.default.fileExists(atPath: daemonPlistURL.path)
     let hasHelperBinary = FileManager.default.isExecutableFile(atPath: helperBinaryURL.path)
 
-    guard let (selfCode, info) = PrivilegedHelperAuditValidator.copyCurrentProcessSigningInfo()
-    else {
+    guard let (selfCode, info) = signingInfoProvider() else {
       return AppCodeSigningSnapshot(
         isSignedWithDeveloperID: false,
         isAdHocSigned: false,
@@ -117,7 +135,7 @@ public struct AppCodeSigningProbe: AppCodeSigningProbing, Sendable {
     else {
       return false
     }
-    return SecCodeCheckValidity(code, [], resolvedRequirement) == errSecSuccess
+    return validityChecker(code, resolvedRequirement)
   }
 }
 
@@ -144,32 +162,53 @@ public protocol PrivilegedDaemonServiceControlling: Sendable {
 
 /// 基于 ServiceManagement.SMAppService.daemon 的生产级守护进程控制器。
 public struct SMAppServicePrivilegedDaemonController: PrivilegedDaemonServiceControlling, Sendable {
-  private let plistName: String
+  private let statusProvider: @Sendable () -> SMAppService.Status
+  private let registerAction: @Sendable () throws -> Void
+  private let unregisterAction: @Sendable () throws -> Void
+  private let openSettingsAction: @MainActor @Sendable () -> Void
 
   /// 使用指定 LaunchDaemon plist 文件名初始化 SMAppService 控制器。
   public init(plistName: String = PrivilegedHelperConstants.daemonPlistName) {
-    self.plistName = plistName
+    self.init(
+      statusProvider: { SMAppService.daemon(plistName: plistName).status },
+      registerAction: { try SMAppService.daemon(plistName: plistName).register() },
+      unregisterAction: { try SMAppService.daemon(plistName: plistName).unregister() },
+      openSettingsAction: { SMAppService.openSystemSettingsLoginItems() }
+    )
+  }
+
+  /// 供内部测试注入无副作用 SMAppService 行为闭包的控制器构造器。
+  init(
+    statusProvider: @escaping @Sendable () -> SMAppService.Status,
+    registerAction: @escaping @Sendable () throws -> Void,
+    unregisterAction: @escaping @Sendable () throws -> Void,
+    openSettingsAction: @escaping @MainActor @Sendable () -> Void
+  ) {
+    self.statusProvider = statusProvider
+    self.registerAction = registerAction
+    self.unregisterAction = unregisterAction
+    self.openSettingsAction = openSettingsAction
   }
 
   /// 读取 SMAppService.daemon(plistName:) 的当前注册状态并映射为领域枚举。
   public func currentStatus() -> PrivilegedDaemonServiceStatus {
-    Self.mapServiceStatus(SMAppService.daemon(plistName: plistName).status)
+    Self.mapServiceStatus(statusProvider())
   }
 
   /// 调用 SMAppService.daemon(plistName:).register() 注册特权守护进程。
   public func register() throws {
-    try SMAppService.daemon(plistName: plistName).register()
+    try registerAction()
   }
 
   /// 调用 SMAppService.daemon(plistName:).unregister() 卸载特权守护进程。
   public func unregister() throws {
-    try SMAppService.daemon(plistName: plistName).unregister()
+    try unregisterAction()
   }
 
   /// 调用官方 SMAppService.openSystemSettingsLoginItems 打开系统登录项审批页面。
   @MainActor
   public func openLoginItemsSettings() {
-    SMAppService.openSystemSettingsLoginItems()
+    openSettingsAction()
   }
 
   /// 将 ServiceManagement 原生状态映射为可测试领域状态枚举。

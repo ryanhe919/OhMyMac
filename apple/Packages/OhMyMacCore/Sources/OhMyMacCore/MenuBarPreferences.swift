@@ -64,29 +64,54 @@ public struct SMAppServiceLaunchAtLoginController: LaunchAtLoginControlling, Sen
   private static let loginItemsSettingsURLString =  // 系统设置登录项面板深度链接地址
     "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
 
+  private let statusProvider: @Sendable () -> SMAppService.Status
+  private let registerAction: @Sendable () throws -> Void
+  private let unregisterAction: @Sendable () throws -> Void
+  private let openURLAction: @MainActor @Sendable (URL) -> Bool
+
   /// 初始化基于系统 SMAppService 的开机自启控制器。
-  public init() {}
+  public init() {
+    self.init(
+      statusProvider: { SMAppService.mainApp.status },
+      registerAction: { try SMAppService.mainApp.register() },
+      unregisterAction: { try SMAppService.mainApp.unregister() },
+      openURLAction: { MacOSHostServices.openExternalURL($0) }
+    )
+  }
+
+  /// 供内部测试注入无副作用 SMAppService 闭包的开机自启控制器构造器。
+  init(
+    statusProvider: @escaping @Sendable () -> SMAppService.Status,
+    registerAction: @escaping @Sendable () throws -> Void,
+    unregisterAction: @escaping @Sendable () throws -> Void,
+    openURLAction: @escaping @MainActor @Sendable (URL) -> Bool
+  ) {
+    self.statusProvider = statusProvider
+    self.registerAction = registerAction
+    self.unregisterAction = unregisterAction
+    self.openURLAction = openURLAction
+  }
 
   /// 查询当前主应用在 SMAppService 中的实时注册状态。
   public func currentStatus() -> LaunchAtLoginStatus {
-    Self.mapServiceStatus(SMAppService.mainApp.status)
+    Self.mapServiceStatus(statusProvider())
   }
 
   /// 调用 SMAppService.mainApp.register() 启用开机自启。
   public func register() throws {
-    try SMAppService.mainApp.register()
+    try registerAction()
   }
 
   /// 调用 SMAppService.mainApp.unregister() 关闭开机自启。
   public func unregister() throws {
-    try SMAppService.mainApp.unregister()
+    try unregisterAction()
   }
 
   /// 打开 macOS 系统设置中的“登录项与扩展”审批页面。
   @MainActor
   public func openLoginItemsSettings() {
     guard let url = URL(string: Self.loginItemsSettingsURLString) else { return }
-    _ = MacOSHostServices.openExternalURL(url)
+    _ = openURLAction(url)
   }
 
   /// 将 ServiceManagement 原生状态映射为可测试的领域枚举值。

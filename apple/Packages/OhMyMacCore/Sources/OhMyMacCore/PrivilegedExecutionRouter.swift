@@ -148,16 +148,37 @@ public final class NSXPCPrivilegedHelperTransport: PrivilegedHelperXPCTransporti
   private let machServiceName: String
   private let timeoutSeconds: Double
   private let expectedTeamIdentifier: String?
+  private let connectionFactory: @Sendable (String) -> NSXPCConnection
+  private let requirementApplier: @Sendable (NSXPCConnection, String) -> Void
 
   /// 使用目标 Mach 服务名、超时秒数与反向认证服务端所需的预期 Team ID 初始化传输器。
-  public init(
+  public convenience init(
     machServiceName: String = PrivilegedHelperConstants.machServiceName,
     timeoutSeconds: Double = NSXPCPrivilegedHelperTransport.defaultTimeoutSeconds,
     expectedTeamIdentifier: String? = PrivilegedHelperAuditValidator.currentProcessTeamIdentifier()
   ) {
+    self.init(
+      machServiceName: machServiceName,
+      timeoutSeconds: timeoutSeconds,
+      expectedTeamIdentifier: expectedTeamIdentifier,
+      connectionFactory: { NSXPCConnection(machServiceName: $0, options: .privileged) },
+      requirementApplier: { $0.setCodeSigningRequirement($1) }
+    )
+  }
+
+  /// 供内部测试注入自定义 XPC 连接工厂与签名需求应用钩子的构造器。
+  init(
+    machServiceName: String,
+    timeoutSeconds: Double,
+    expectedTeamIdentifier: String?,
+    connectionFactory: @escaping @Sendable (String) -> NSXPCConnection,
+    requirementApplier: @escaping @Sendable (NSXPCConnection, String) -> Void
+  ) {
     self.machServiceName = machServiceName
     self.timeoutSeconds = timeoutSeconds
     self.expectedTeamIdentifier = expectedTeamIdentifier
+    self.connectionFactory = connectionFactory
+    self.requirementApplier = requirementApplier
   }
 
   /// 经由双向签名认证的 NSXPCConnection 向特权助手派发五项白名单命令之一。
@@ -237,11 +258,9 @@ public final class NSXPCPrivilegedHelperTransport: PrivilegedHelperXPCTransporti
       )
     }
 
-    let box = SendableXPCConnectionBox(
-      NSXPCConnection(machServiceName: machServiceName, options: .privileged)
-    )
+    let box = SendableXPCConnectionBox(connectionFactory(machServiceName))
     box.connection.remoteObjectInterface = PrivilegedHelperXPCInterfaceFactory.makeInterface()
-    box.connection.setCodeSigningRequirement(helperRequirement)
+    requirementApplier(box.connection, helperRequirement)
     let timeout = timeoutOverride ?? timeoutSeconds
     let settled = Mutex(false)
     let continuationHolder = Mutex<CheckedContinuation<ResultValue, Error>?>(nil)

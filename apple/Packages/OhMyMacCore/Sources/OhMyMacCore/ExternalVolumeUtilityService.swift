@@ -129,9 +129,17 @@ public protocol ExternalVolumeControlling: Sendable {
 /// 基于 URLResourceValues、DiskArbitration 与 NSWorkspace 的原生 macOS 外置卷控制器。
 public struct MacOSExternalVolumeController: ExternalVolumeControlling, Sendable {
   private static let diskImageMarker = "disk image"  // 识别虚拟磁盘镜像并拒绝将其视为物理外置盘的关键字
+  private let ejectAction: @Sendable (URL) throws -> Void
 
   /// 初始化原生 macOS 外置卷控制器。
-  public init() {}
+  public init() {
+    self.init(ejectAction: { try NSWorkspace.shared.unmountAndEjectDevice(at: $0) })
+  }
+
+  /// 供内部测试注入无副作用弹出闭包的控制器构造器。
+  init(ejectAction: @escaping @Sendable (URL) throws -> Void) {
+    self.ejectAction = ejectAction
+  }
 
   /// 读取目标挂载卷的内部盘标识、只读状态、本地性与 DiskArbitration 可推出及镜像标志。
   public func inspectVolume(at url: URL) throws -> VolumeInspectionInfo {
@@ -162,8 +170,9 @@ public struct MacOSExternalVolumeController: ExternalVolumeControlling, Sendable
 
   /// 在后台线程通过 NSWorkspace 安全卸载并弹出指定外置存储卷。
   public func unmountAndEject(at url: URL) async throws {
+    let action = ejectAction
     try await Task.detached(priority: .userInitiated) {
-      try NSWorkspace.shared.unmountAndEjectDevice(at: url)
+      try action(url)
     }.value
   }
 

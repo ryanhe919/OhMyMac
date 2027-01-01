@@ -39,6 +39,18 @@ public protocol UserNotificationPosting: Sendable {
   func postTrashLeftoverOffer(_ offer: TrashAppLeftoverOffer) async
 }
 
+/// 抽象底层 UNUserNotificationCenter 操作以便单元测试无需 `.app` 包即可完整验证真实通知构造逻辑。
+protocol DaemonNotificationCenterBackend: Sendable {
+  /// 注册交互式通知分类集合。
+  func setNotificationCategories(_ categories: Set<UNNotificationCategory>)
+  /// 向系统请求指定选项的通知授权。
+  func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
+  /// 提交单条本地通知派发请求。
+  func add(_ request: UNNotificationRequest) async throws
+  /// 绑定通知中心前台呈现与动作响应代理。
+  @MainActor func setDelegate(_ delegate: (any UNUserNotificationCenterDelegate)?)
+}
+
 /// 生产环境 `UNUserNotificationCenter` 实现，在 XCTest 运行环境下自动静默避免触发无头 CI 崩溃或弹窗。
 public final class SystemUserNotificationPoster: UserNotificationPosting, Sendable {
   public static let trashLeftoversCategoryID = "OHMYMAC_TRASH_LEFTOVERS"  // 废纸篓残留通知分类标识
@@ -54,12 +66,29 @@ public final class SystemUserNotificationPoster: UserNotificationPosting, Sendab
   public static let defaultTapActionID = UNNotificationDefaultActionIdentifier  // 点击通知主体默认动作标识
 
   private let isRunningUnderTests: Bool
+  private let isAppBundle: @Sendable () -> Bool
+  private let centerBackend: (any DaemonNotificationCenterBackend)?
 
   /// 初始化系统通知派发器并自动识别当前是否运行于 XCTest 测试进程中。
-  public init(isRunningUnderTests: Bool? = nil) {
+  public convenience init(isRunningUnderTests: Bool? = nil) {
+    self.init(
+      isRunningUnderTests: isRunningUnderTests,
+      isAppBundle: { Bundle.main.bundleURL.pathExtension == "app" },
+      centerBackend: nil
+    )
+  }
+
+  /// 供内部测试注入模拟通知中心后端与 `.app` 包上下文判定的构造器。
+  init(
+    isRunningUnderTests: Bool? = nil,
+    isAppBundle: @escaping @Sendable () -> Bool,
+    centerBackend: (any DaemonNotificationCenterBackend)?
+  ) {
     self.isRunningUnderTests =
       isRunningUnderTests
       ?? (ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil)
+    self.isAppBundle = isAppBundle
+    self.centerBackend = centerBackend
   }
 
   /// 将健康告警类别映射为独立的系统交互通知分类标识。
@@ -76,7 +105,7 @@ public final class SystemUserNotificationPoster: UserNotificationPosting, Sendab
 
   /// 在非测试且合法 `.app` 包上下文中注册覆盖全部守护告警类别的交互式通知分类与快捷按钮。
   public func registerCategories() {
-    guard !isRunningUnderTests, Bundle.main.bundleURL.pathExtension == "app" else { return }
+    guard !isRunningUnderTests, isAppBundle() else { return }
     let cleanAction = UNNotificationAction(
       identifier: Self.cleanLeftoversActionID,
       title: L10n.tr("daemon.notify.action.cleanLeftovers"),
@@ -130,20 +159,28 @@ public final class SystemUserNotificationPoster: UserNotificationPosting, Sendab
       ),
       SystemAppUpdateNotificationPoster.makeReadyNotificationCategory(),
     ]
-    UNUserNotificationCenter.current().setNotificationCategories(categories)
+    if let centerBackend {
+      centerBackend.setNotificationCategories(categories)
+    } else {
+      UNUserNotificationCenter.current().setNotificationCategories(categories)
+    }
   }
 
   /// 在非测试且具备合法 `.app` 包上下文时向系统请求通知权限。
   public func requestAuthorizationIfNeeded() async {
-    guard !isRunningUnderTests, Bundle.main.bundleURL.pathExtension == "app" else { return }
-    _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [
-      .alert, .sound,
-    ])
+    guard !isRunningUnderTests, isAppBundle() else { return }
+    if let centerBackend {
+      _ = try? await centerBackend.requestAuthorization(options: [.alert, .sound])
+    } else {
+      _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [
+        .alert, .sound,
+      ])
+    }
   }
 
   /// 将单条健康告警事件以本地化文案和对应交互分类投递至系统通知中心。
   public func postHealthAlert(_ alert: HealthAlertEvent) async {
-    guard !isRunningUnderTests, Bundle.main.bundleURL.pathExtension == "app" else { return }
+    guard !isRunningUnderTests, isAppBundle() else { return }
     let content = UNMutableNotificationContent()
     content.title = alert.localizedTitle
     content.body = alert.localizedDetail
@@ -156,12 +193,16 @@ public final class SystemUserNotificationPoster: UserNotificationPosting, Sendab
       "targetSection": alert.targetSection,
     ]
     let request = UNNotificationRequest(identifier: alert.id, content: content, trigger: nil)
-    try? await UNUserNotificationCenter.current().add(request)
+    if let centerBackend {
+      try? await centerBackend.add(request)
+    } else {
+      try? await UNUserNotificationCenter.current().add(request)
+    }
   }
 
   /// 将单条废纸篓 `.app` 卸载残留提议投递至系统通知中心。
   public func postTrashLeftoverOffer(_ offer: TrashAppLeftoverOffer) async {
-    guard !isRunningUnderTests, Bundle.main.bundleURL.pathExtension == "app" else { return }
+    guard !isRunningUnderTests, isAppBundle() else { return }
     let content = UNMutableNotificationContent()
     content.title = L10n.tr("daemon.notify.trashOffer.title", offer.appName)
     let sizeText = ByteCountFormatter.string(
@@ -181,7 +222,11 @@ public final class SystemUserNotificationPoster: UserNotificationPosting, Sendab
       "targetSection": AppNavigationTarget.applications.rawValue,
     ]
     let request = UNNotificationRequest(identifier: offer.id, content: content, trigger: nil)
-    try? await UNUserNotificationCenter.current().add(request)
+    if let centerBackend {
+      try? await centerBackend.add(request)
+    } else {
+      try? await UNUserNotificationCenter.current().add(request)
+    }
   }
 }
 
@@ -205,13 +250,38 @@ public final class DaemonNotificationCenterDelegate: NSObject, UNUserNotificatio
     responseHandler: @escaping ResponseHandler,
     isRunningUnderTests: Bool? = nil
   ) -> DaemonNotificationCenterDelegate? {
+    installIfAllowed(
+      responseHandler: responseHandler,
+      isRunningUnderTests: isRunningUnderTests,
+      isAppBundle: { Bundle.main.bundleURL.pathExtension == "app" },
+      centerBackend: nil
+    )
+  }
+
+  /// 供内部测试注入模拟通知中心后端与 `.app` 判定的代理安装入口。
+  @MainActor
+  static func installIfAllowed(
+    responseHandler: @escaping ResponseHandler,
+    isRunningUnderTests: Bool?,
+    isAppBundle: () -> Bool,
+    centerBackend: (any DaemonNotificationCenterBackend)?
+  ) -> DaemonNotificationCenterDelegate? {
     let underTests =
       isRunningUnderTests
       ?? (ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil)
-    guard !underTests, Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+    guard !underTests, isAppBundle() else { return nil }
     let delegate = DaemonNotificationCenterDelegate(responseHandler: responseHandler)
-    UNUserNotificationCenter.current().delegate = delegate
+    if let centerBackend {
+      centerBackend.setDelegate(delegate)
+    } else {
+      UNUserNotificationCenter.current().delegate = delegate
+    }
     return delegate
+  }
+
+  /// 返回前台收到系统健康告警或残留通知时的默认呈现选项集合。
+  static func foregroundPresentationOptions() -> UNNotificationPresentationOptions {
+    [.banner, .list, .sound]
   }
 
   /// 确保应用位于前台时系统健康告警与残留通知仍以横幅与提示音展示。
@@ -221,7 +291,7 @@ public final class DaemonNotificationCenterDelegate: NSObject, UNUserNotificatio
     withCompletionHandler completionHandler:
       @escaping @Sendable (UNNotificationPresentationOptions) -> Void
   ) {
-    completionHandler([.banner, .list, .sound])
+    completionHandler(Self.foregroundPresentationOptions())
   }
 
   /// 提取用户点击的通知动作标识与字符串载荷并安全派发至主线程守护协调器路由。
@@ -230,8 +300,19 @@ public final class DaemonNotificationCenterDelegate: NSObject, UNUserNotificatio
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping @Sendable () -> Void
   ) {
-    let actionID = response.actionIdentifier
-    let rawUserInfo = response.notification.request.content.userInfo
+    dispatchResponse(
+      actionIdentifier: response.actionIdentifier,
+      rawUserInfo: response.notification.request.content.userInfo,
+      completionHandler: completionHandler
+    )
+  }
+
+  /// 过滤通知载荷中的字符串键值并异步派发至主线程响应处理器，供系统回调与单测复用。
+  func dispatchResponse(
+    actionIdentifier: String,
+    rawUserInfo: [AnyHashable: Any],
+    completionHandler: @escaping @Sendable () -> Void
+  ) {
     var stringUserInfo: [String: String] = [:]
     for (key, value) in rawUserInfo {
       if let keyStr = key as? String, let valStr = value as? String {
@@ -241,7 +322,7 @@ public final class DaemonNotificationCenterDelegate: NSObject, UNUserNotificatio
     let handler = responseHandler
     let payload = stringUserInfo
     Task { @MainActor in
-      await handler(actionID, payload)
+      await handler(actionIdentifier, payload)
       completionHandler()
     }
   }

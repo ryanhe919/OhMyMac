@@ -123,16 +123,32 @@ public final class MacOSScreenCleaningDisplayProvider: ScreenCleaningDisplayProv
 /// 监听 macOS 休眠、快速切换用户会话与锁屏广播的原生生命周期中断观察器。
 @MainActor
 public final class MacOSScreenCleaningLifecycleObserver: ScreenCleaningSystemLifecycleObserving {
-  private static let screenLockedNotification =  // 屏幕锁定分布式通知名
+  static let screenLockedNotification =  // 屏幕锁定分布式通知名
     Notification.Name("com.apple.screenIsLocked")
 
+  private let workspaceCenter: NotificationCenter
+  private let distributedCenter: NotificationCenter
+
   /// 初始化原生 macOS 系统休眠与锁屏中断观察器。
-  public init() {}
+  public convenience init() {
+    self.init(
+      workspaceCenter: NSWorkspace.shared.notificationCenter,
+      distributedCenter: DistributedNotificationCenter.default()
+    )
+  }
+
+  /// 供内部测试注入隔离通知中心的系统休眠与锁屏观察器构造器。
+  init(
+    workspaceCenter: NotificationCenter,
+    distributedCenter: NotificationCenter
+  ) {
+    self.workspaceCenter = workspaceCenter
+    self.distributedCenter = distributedCenter
+  }
 
   /// 订阅休眠、会话切出与屏幕锁定通知并在主线程触发安全释放输入锁回调。
   public func observeSystemInterruptions(_ handler: @escaping @MainActor () -> Void) -> [AnyObject]
   {
-    let workspaceCenter = NSWorkspace.shared.notificationCenter
     let sleepToken = workspaceCenter.addObserver(
       forName: NSWorkspace.willSleepNotification,
       object: nil,
@@ -151,7 +167,7 @@ public final class MacOSScreenCleaningLifecycleObserver: ScreenCleaningSystemLif
         handler()
       }
     }
-    let lockToken = DistributedNotificationCenter.default().addObserver(
+    let lockToken = distributedCenter.addObserver(
       forName: Self.screenLockedNotification,
       object: nil,
       queue: .main
@@ -165,8 +181,6 @@ public final class MacOSScreenCleaningLifecycleObserver: ScreenCleaningSystemLif
 
   /// 从工作区与分布式通知中心安全注销已注册的全部系统中断观察者令牌。
   public func stopObserving(_ tokens: [AnyObject]) {
-    let workspaceCenter = NSWorkspace.shared.notificationCenter
-    let distributedCenter = DistributedNotificationCenter.default()
     for token in tokens {
       workspaceCenter.removeObserver(token)
       distributedCenter.removeObserver(token)
@@ -178,39 +192,68 @@ public final class MacOSScreenCleaningLifecycleObserver: ScreenCleaningSystemLif
 public struct MacOSScreenCleaningPermissionProvider: ScreenCleaningPermissionChecking {
   private static let accessibilityPromptOptionKey = "AXTrustedCheckOptionPrompt"  // 触发辅助功能弹窗的选项键名
 
+  private let checkAccessibility: @Sendable () -> Bool
+  private let checkInputMonitoring: @Sendable () -> Bool
+  private let promptAccessibility: @Sendable (CFDictionary) -> Void
+  private let requestInputMonitoring: @Sendable () -> Bool
+  private let openSettingsURL: @MainActor @Sendable (URL) -> Bool
+
   /// 初始化原生 macOS 屏幕清洁权限探测实现。
-  public init() {}
+  public init() {
+    self.init(
+      checkAccessibility: { AXIsProcessTrusted() },
+      checkInputMonitoring: { CGPreflightListenEventAccess() },
+      promptAccessibility: { _ = AXIsProcessTrustedWithOptions($0) },
+      requestInputMonitoring: { CGRequestListenEventAccess() },
+      openSettingsURL: { NSWorkspace.shared.open($0) }
+    )
+  }
+
+  /// 供内部测试注入权限检查与系统设置深链打开闭包的构造器。
+  init(
+    checkAccessibility: @escaping @Sendable () -> Bool,
+    checkInputMonitoring: @escaping @Sendable () -> Bool,
+    promptAccessibility: @escaping @Sendable (CFDictionary) -> Void,
+    requestInputMonitoring: @escaping @Sendable () -> Bool,
+    openSettingsURL: @escaping @MainActor @Sendable (URL) -> Bool
+  ) {
+    self.checkAccessibility = checkAccessibility
+    self.checkInputMonitoring = checkInputMonitoring
+    self.promptAccessibility = promptAccessibility
+    self.requestInputMonitoring = requestInputMonitoring
+    self.openSettingsURL = openSettingsURL
+  }
 
   /// 无弹窗检查当前进程的辅助功能与输入监控授权状态。
   public func currentStatus() -> ScreenCleaningPermissionStatus {
     ScreenCleaningPermissionStatus(
-      accessibilityGranted: AXIsProcessTrusted(),
-      inputMonitoringGranted: CGPreflightListenEventAccess()
+      accessibilityGranted: checkAccessibility(),
+      inputMonitoringGranted: checkInputMonitoring()
     )
   }
 
   /// 触发系统辅助功能授权引导对话框。
   public func requestAccessibilityPermission() {
     let options = [Self.accessibilityPromptOptionKey: true] as CFDictionary
-    _ = AXIsProcessTrustedWithOptions(options)
+    promptAccessibility(options)
   }
 
   /// 请求系统输入监控权限并返回当前授权结果。
   @discardableResult
   public func requestInputMonitoringPermission() -> Bool {
-    CGRequestListenEventAccess()
+    requestInputMonitoring()
   }
 
   /// 打开系统设置的辅助功能隐私权限界面。
   @MainActor
   public func openAccessibilitySettings() {
     if let primary = ScreenCleaningPermissionStatus.accessibilitySettingsURL,
-      NSWorkspace.shared.open(primary)
+      openSettingsURL(primary)
     {
       return
     }
     if let fallback = ScreenCleaningPermissionStatus.accessibilityLegacySettingsURL {
-      NSWorkspace.shared.open(fallback)
+      _ = openSettingsURL(fallback)
     }
   }
 
@@ -218,12 +261,12 @@ public struct MacOSScreenCleaningPermissionProvider: ScreenCleaningPermissionChe
   @MainActor
   public func openInputMonitoringSettings() {
     if let primary = ScreenCleaningPermissionStatus.inputMonitoringSettingsURL,
-      NSWorkspace.shared.open(primary)
+      openSettingsURL(primary)
     {
       return
     }
     if let fallback = ScreenCleaningPermissionStatus.inputMonitoringLegacySettingsURL {
-      NSWorkspace.shared.open(fallback)
+      _ = openSettingsURL(fallback)
     }
   }
 }

@@ -56,6 +56,60 @@ public protocol HardwareMetricsOverlayCollecting: Sendable {
   func collect(mode: MetricsSamplingMode) -> MacOSHardwareOverlay
 }
 
+/// 封装单个已挂载卷的 URLResourceValues 摘要以支持原生硬件采集器单元测试。
+struct MountedVolumeResourceSnapshot: Sendable {
+  let volumeName: String?
+  let isInternal: Bool?
+  let isEjectable: Bool?
+  let isRemovable: Bool?
+  let isLocal: Bool?
+  let isReadOnly: Bool?
+  let totalCapacity: Int?
+  let availableCapacity: Int?
+
+  /// 初始化已挂载卷资源属性快照。
+  init(
+    volumeName: String? = nil,
+    isInternal: Bool? = nil,
+    isEjectable: Bool? = nil,
+    isRemovable: Bool? = nil,
+    isLocal: Bool? = nil,
+    isReadOnly: Bool? = nil,
+    totalCapacity: Int? = nil,
+    availableCapacity: Int? = nil
+  ) {
+    self.volumeName = volumeName
+    self.isInternal = isInternal
+    self.isEjectable = isEjectable
+    self.isRemovable = isRemovable
+    self.isLocal = isLocal
+    self.isReadOnly = isReadOnly
+    self.totalCapacity = totalCapacity
+    self.availableCapacity = availableCapacity
+  }
+}
+
+/// 封装 DiskArbitration 返回的单卷描述属性以支持确定性过滤测试。
+struct DiskArbitrationSnapshot: Sendable {
+  let volumeName: String?
+  let isEjectable: Bool?
+  let isInternal: Bool?
+  let isDiskImage: Bool
+
+  /// 初始化 DiskArbitration 单卷描述快照。
+  init(
+    volumeName: String? = nil,
+    isEjectable: Bool? = nil,
+    isInternal: Bool? = nil,
+    isDiskImage: Bool = false
+  ) {
+    self.volumeName = volumeName
+    self.isEjectable = isEjectable
+    self.isInternal = isInternal
+    self.isDiskImage = isDiskImage
+  }
+}
+
 /// 基于 CoreWLAN、IOKit HID 与 DiskArbitration 的原生 macOS 硬件指标增量采集器。
 public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, Sendable {
   private static let bluetoothServiceClasses = [  // IORegistry 中承载蓝牙 HID 外设电量属性的服务类名集合
@@ -64,12 +118,39 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
   ]
   private static let diskImageMarker = "disk image"  // 用于识别并过滤虚拟只读磁盘镜像的协议/型号关键字
 
+  private let wifiReader: (@Sendable () -> WifiTelemetryOverlay?)?
+  private let mountedVolumesProvider: (@Sendable () -> [URL]?)?
+  private let resourceReader: (@Sendable (URL) -> MountedVolumeResourceSnapshot?)?
+  private let diskArbitrationReader: (@Sendable (URL) -> DiskArbitrationSnapshot)?
+  private let bluetoothReader: (@Sendable () -> [ExternalDeviceMetric])?
+
   /// 初始化原生 macOS 硬件增量采集器。
-  public init() {}
+  public init() {
+    self.wifiReader = nil
+    self.mountedVolumesProvider = nil
+    self.resourceReader = nil
+    self.diskArbitrationReader = nil
+    self.bluetoothReader = nil
+  }
+
+  /// 供内部测试注入确定性 Wi-Fi、外置卷、DiskArbitration 与蓝牙采集闭包的构造器。
+  init(
+    wifiReader: (@Sendable () -> WifiTelemetryOverlay?)? = nil,
+    mountedVolumesProvider: (@Sendable () -> [URL]?)? = nil,
+    resourceReader: (@Sendable (URL) -> MountedVolumeResourceSnapshot?)? = nil,
+    diskArbitrationReader: (@Sendable (URL) -> DiskArbitrationSnapshot)? = nil,
+    bluetoothReader: (@Sendable () -> [ExternalDeviceMetric])? = nil
+  ) {
+    self.wifiReader = wifiReader
+    self.mountedVolumesProvider = mountedVolumesProvider
+    self.resourceReader = resourceReader
+    self.diskArbitrationReader = diskArbitrationReader
+    self.bluetoothReader = bluetoothReader
+  }
 
   /// 按采样模式采集当前 Wi-Fi 信号与 SSID 状态、可推出外置存储卷及蓝牙外设电量。
   public func collect(mode: MetricsSamplingMode) -> MacOSHardwareOverlay {
-    let wifi = collectWifiOverlay()
+    let wifi = wifiReader?() ?? collectWifiOverlay()
     guard mode == .activePopover else {
       return MacOSHardwareOverlay(
         wifi: wifi,
@@ -79,7 +160,7 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
       )
     }
     let externalDisks = collectExternalDisks()
-    let bluetoothDevices = collectBluetoothBatteryDevices()
+    let bluetoothDevices = bluetoothReader?() ?? collectBluetoothBatteryDevices()
     return MacOSHardwareOverlay(
       wifi: wifi,
       externalDisks: externalDisks,
@@ -207,15 +288,17 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
       .volumeTotalCapacityKey,
       .volumeAvailableCapacityKey,
     ]
-    guard
-      let urls = FileManager.default.mountedVolumeURLs(
+    let urls: [URL]?
+    if let provider = mountedVolumesProvider {
+      urls = provider()
+    } else {
+      urls = FileManager.default.mountedVolumeURLs(
         includingResourceValuesForKeys: keys,
         options: [.skipHiddenVolumes]
       )
-    else {
-      return []
     }
-    let session = DASessionCreate(kCFAllocatorDefault)
+    guard let urls else { return [] }
+    let session = diskArbitrationReader == nil ? DASessionCreate(kCFAllocatorDefault) : nil
     var results: [ExternalDeviceMetric] = []
     for url in urls where url.path != "/" {
       if let metric = inspectMountedExternalVolume(url: url, keys: Set(keys), session: session) {
@@ -231,27 +314,43 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
     keys: Set<URLResourceKey>,
     session: DASession?
   ) -> ExternalDeviceMetric? {
-    guard let values = try? url.resourceValues(forKeys: keys) else {
+    let values: MountedVolumeResourceSnapshot?
+    if let reader = resourceReader {
+      values = reader(url)
+    } else if let rawValues = try? url.resourceValues(forKeys: keys) {
+      values = MountedVolumeResourceSnapshot(
+        volumeName: rawValues.volumeName,
+        isInternal: rawValues.volumeIsInternal,
+        isEjectable: rawValues.volumeIsEjectable,
+        isRemovable: rawValues.volumeIsRemovable,
+        isLocal: rawValues.volumeIsLocal,
+        isReadOnly: rawValues.volumeIsReadOnly,
+        totalCapacity: rawValues.volumeTotalCapacity,
+        availableCapacity: rawValues.volumeAvailableCapacity
+      )
+    } else {
+      values = nil
+    }
+    guard let values else { return nil }
+    if values.isInternal == true {
       return nil
     }
-    if values.volumeIsInternal == true {
-      return nil
-    }
-    let daInfo = readDiskArbitrationInfo(url: url, session: session)
+    let daInfo =
+      diskArbitrationReader?(url) ?? readDiskArbitrationInfo(url: url, session: session)
     if daInfo.isDiskImage || daInfo.isInternal == true {
       return nil
     }
     let isEjectable =
-      daInfo.isEjectable ?? values.volumeIsEjectable ?? values.volumeIsRemovable ?? false
-    if values.volumeIsReadOnly == true && !isEjectable {
+      daInfo.isEjectable ?? values.isEjectable ?? values.isRemovable ?? false
+    if values.isReadOnly == true && !isEjectable {
       return nil
     }
-    guard values.volumeIsLocal != false else {
+    guard values.isLocal != false else {
       return nil
     }
     let name = daInfo.volumeName ?? values.volumeName ?? url.lastPathComponent
-    let totalBytes = values.volumeTotalCapacity.flatMap { $0 > 0 ? UInt64($0) : nil }
-    let availableBytes = values.volumeAvailableCapacity.flatMap { $0 >= 0 ? UInt64($0) : nil }
+    let totalBytes = values.totalCapacity.flatMap { $0 > 0 ? UInt64($0) : nil }
+    let availableBytes = values.availableCapacity.flatMap { $0 >= 0 ? UInt64($0) : nil }
     return ExternalDeviceMetric(
       id: "disk:\(url.path)",
       name: name,
@@ -268,12 +367,12 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
   private func readDiskArbitrationInfo(
     url: URL,
     session: DASession?
-  ) -> (volumeName: String?, isEjectable: Bool?, isInternal: Bool?, isDiskImage: Bool) {
+  ) -> DiskArbitrationSnapshot {
     guard let session,
       let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, url as CFURL),
       let desc = DADiskCopyDescription(disk) as? [String: Any]
     else {
-      return (nil, nil, nil, false)
+      return DiskArbitrationSnapshot()
     }
     let protocolName = (desc[kDADiskDescriptionDeviceProtocolKey as String] as? String)?
       .lowercased()
@@ -286,7 +385,12 @@ public struct MacOSHardwareMetricsCollector: HardwareMetricsOverlayCollecting, S
       (desc[kDADiskDescriptionMediaEjectableKey as String] as? Bool)
       ?? (desc[kDADiskDescriptionMediaRemovableKey as String] as? Bool)
     let isInternal = desc[kDADiskDescriptionDeviceInternalKey as String] as? Bool
-    return (volumeName, ejectable, isInternal, isDiskImage)
+    return DiskArbitrationSnapshot(
+      volumeName: volumeName,
+      isEjectable: ejectable,
+      isInternal: isInternal,
+      isDiskImage: isDiskImage
+    )
   }
 
   /// 遍历 IORegistry 中蓝牙外设 HID 节点采集电量并在每项结束后严格释放 IOKit 句柄。

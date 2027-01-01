@@ -74,9 +74,11 @@ extension MacOSHostServices {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/").path
       )
 
-    let systemTCC = "/Library/Application Support/com.apple.TCC/TCC.db"
-    if FileManager.default.fileExists(atPath: systemTCC) {
-      let granted = canReadFileUnderTCC(path: systemTCC)
+    let hooks = testHooks
+    let existsCheck = hooks.fileExists ?? { FileManager.default.fileExists(atPath: $0) }
+    let systemTCC = hooks.systemTCCPath ?? "/Library/Application Support/com.apple.TCC/TCC.db"
+    if existsCheck(systemTCC) {
+      let granted = (hooks.canReadTCCFile ?? Self.canReadFileUnderTCC(path:))(systemTCC)
       return FullDiskAccessStatus(
         isGranted: granted,
         checkedProbePath: systemTCC,
@@ -86,12 +88,14 @@ extension MacOSHostServices {
     }
 
     let home = FileManager.default.homeDirectoryForCurrentUser
-    let fallbackDirs = [
-      home.appendingPathComponent("Library/Safari").path,
-      home.appendingPathComponent("Library/Mail").path,
-    ]
-    for dir in fallbackDirs where FileManager.default.fileExists(atPath: dir) {
-      let granted = canReadDirectoryUnderTCC(path: dir)
+    let fallbackDirs =
+      hooks.fallbackTCCDirs
+      ?? [
+        home.appendingPathComponent("Library/Safari").path,
+        home.appendingPathComponent("Library/Mail").path,
+      ]
+    for dir in fallbackDirs where existsCheck(dir) {
+      let granted = (hooks.canReadTCCDirectory ?? Self.canReadDirectoryUnderTCC(path:))(dir)
       return FullDiskAccessStatus(
         isGranted: granted,
         checkedProbePath: dir,
@@ -114,7 +118,10 @@ extension MacOSHostServices {
   }
 
   public static var requiresManualFullDiskAccessDrillDown: Bool {
-    ProcessInfo.processInfo.isOperatingSystemAtLeast(
+    if let override = testHooks.forceManualFDADrillDown {
+      return override
+    }
+    return ProcessInfo.processInfo.isOperatingSystemAtLeast(
       OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
     )
   }
@@ -130,17 +137,18 @@ extension MacOSHostServices {
     let legacyURL = URL(
       string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
 
-    if let modernURL, NSWorkspace.shared.open(modernURL) {
+    if let modernURL, openWorkspaceURL(modernURL) {
       if !requiresManualFullDiskAccessDrillDown {
+        let retryMs = testHooks.fdaRetryDelayMs ?? 450
         Task { @MainActor in
-          try? await Task.sleep(for: .milliseconds(450))
-          NSWorkspace.shared.open(modernURL)
+          try? await Task.sleep(for: .milliseconds(retryMs))
+          _ = openWorkspaceURL(modernURL)
         }
       }
       return
     }
     if let legacyURL {
-      NSWorkspace.shared.open(legacyURL)
+      _ = openWorkspaceURL(legacyURL)
     }
   }
 
@@ -151,12 +159,12 @@ extension MacOSHostServices {
     let modernURL = URL(
       string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
     )
-    if let modernURL, NSWorkspace.shared.open(modernURL) {
+    if let modernURL, openWorkspaceURL(modernURL) {
       return true
     }
     let fallbackURL = URL(string: "x-apple.systempreferences:com.apple.preference.users")
     if let fallbackURL {
-      return NSWorkspace.shared.open(fallbackURL)
+      return openWorkspaceURL(fallbackURL)
     }
     return false
   }
@@ -168,14 +176,16 @@ extension MacOSHostServices {
     isLiveProcess: ((pid_t, URL?) -> Bool)? = nil
   ) -> [UInt32: RunningAppProcessOverlay] {
     let hangLaunchThresholdSecs: TimeInterval = 15
-    let livenessCheck = isLiveProcess ?? Self.isLiveKernelProcess(pid:expectedExecutableURL:)
+    let livenessCheck =
+      isLiveProcess ?? testHooks.liveKernelProcessChecker
+      ?? Self.isLiveKernelProcess(pid:expectedExecutableURL:)
     var overlays: [UInt32: RunningAppProcessOverlay] = [:]
-    for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
-      let rawPID = app.processIdentifier
+    for app in currentRunningApplications() where !app.isTerminatedCheck() {
+      let rawPID = app.pid
       guard rawPID > 0 else { continue }
       guard livenessCheck(rawPID, app.executableURL) else { continue }
       let pid = UInt32(rawPID)
-      let isRegular = app.activationPolicy == .regular
+      let isRegular = app.isRegularActivation
       let stalledLaunch =
         isRegular && !app.isFinishedLaunching
         && (app.launchDate.map { referenceDate.timeIntervalSince($0) > hangLaunchThresholdSecs }
@@ -197,11 +207,13 @@ extension MacOSHostServices {
     pid: UInt32,
     expectedLocalizedName: String
   ) -> (expectedName: String, expectedExecutablePath: String)? {
+    let livenessCheck =
+      testHooks.liveKernelProcessChecker ?? Self.isLiveKernelProcess(pid:expectedExecutableURL:)
     guard pid > 1, pid <= UInt32(Int32.max),
-      let app = NSRunningApplication(processIdentifier: pid_t(pid)),
-      !app.isTerminated,
+      let app = runningAppHandle(forPID: pid_t(pid)),
+      !app.isTerminatedCheck(),
       let executableURL = app.executableURL,
-      isLiveKernelProcess(pid: pid_t(pid), expectedExecutableURL: executableURL)
+      livenessCheck(pid_t(pid), executableURL)
     else {
       return nil
     }
@@ -266,14 +278,16 @@ extension MacOSHostServices {
       return true
     }
     guard isGuiApp, let expectedURL,
-      let app = NSRunningApplication(processIdentifier: rawPID),
-      !app.isTerminated,
+      let app = runningAppHandle(forPID: rawPID),
+      !app.isTerminatedCheck(),
       let appExecPath = app.executableURL?.path,
       executablePathMatches(appExecPath, expectedURL: expectedURL)
     else {
-      return !isLiveKernelProcess(pid: rawPID, expectedExecutableURL: expectedURL)
+      let livenessCheck =
+        testHooks.liveKernelProcessChecker ?? Self.isLiveKernelProcess(pid:expectedExecutableURL:)
+      return !livenessCheck(rawPID, expectedURL)
     }
-    _ = app.terminate()
+    _ = app.terminateAction()
     return await pollUntilProcessExits(
       pid: rawPID,
       expectedURL: expectedURL,
@@ -287,15 +301,27 @@ extension MacOSHostServices {
     expectedURL: URL?,
     maxAttempts: Int
   ) async -> Bool {
+    let livenessCheck =
+      testHooks.liveKernelProcessChecker ?? Self.isLiveKernelProcess(pid:expectedExecutableURL:)
+    let intervalMs = testHooks.pollIntervalMs ?? gracefulExitPollIntervalMs
     for attempt in 0...maxAttempts {
-      if !isLiveKernelProcess(pid: pid, expectedExecutableURL: expectedURL) {
+      if !livenessCheck(pid, expectedURL) {
         return true
       }
       if attempt < maxAttempts {
-        try? await Task.sleep(for: .milliseconds(gracefulExitPollIntervalMs))
+        try? await Task.sleep(for: .milliseconds(intervalMs))
       }
     }
     return false
+  }
+
+  /// 根据进程号查询受注入钩子或系统运行时托管的运行应用句柄。
+  @MainActor
+  private static func runningAppHandle(forPID pid: pid_t) -> MacOSRunningAppHandle? {
+    if let lookup = testHooks.runningAppByPID {
+      return lookup(pid)
+    }
+    return NSRunningApplication(processIdentifier: pid).map(MacOSRunningAppHandle.init(app:))
   }
 
   /// 规范化并比对实时可执行文件路径与预期路径是否指向同一二进制文件。
@@ -314,12 +340,22 @@ extension MacOSHostServices {
     let bundleURL = currentAppBundleURL
     guard bundleURL.pathExtension == "app" else { return }
 
+    let terminateHandler = testHooks.terminateCurrentApp ?? { NSApp.terminate(nil) }
+    if let openHandler = testHooks.openApplication {
+      openHandler(bundleURL) { error in
+        guard error == nil else { return }
+        Task { @MainActor in
+          terminateHandler()
+        }
+      }
+      return
+    }
     let config = NSWorkspace.OpenConfiguration()
     config.createsNewApplicationInstance = true
     NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
       guard error == nil else { return }
       Task { @MainActor in
-        NSApp.terminate(nil)
+        terminateHandler()
       }
     }
   }
@@ -328,47 +364,78 @@ extension MacOSHostServices {
   @MainActor
   public static func systemSettingsWindowInfo() -> SystemSettingsWindowInfo? {
     let bundleID = "com.apple.systempreferences"
-    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
-      !app.isTerminated,
-      !app.isHidden
-    else {
+    let matchingApp: MacOSRunningAppHandle?
+    if let provider = testHooks.runningAppsProvider {
+      matchingApp = provider().first { $0.bundleIdentifier == bundleID }
+    } else {
+      matchingApp = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+        .map(MacOSRunningAppHandle.init(app:))
+    }
+    guard let app = matchingApp, !app.isTerminatedCheck(), !app.isHidden else {
       return nil
     }
 
-    let targetPID = app.processIdentifier
+    let targetPID = app.pid
+    guard let windowSnapshot = currentOnScreenWindows() else {
+      return nil
+    }
+
+    let mainScreenHeight = windowSnapshot.screenHeight
+    var bestFrame: CGRect?
+    var bestArea: CGFloat = 0
+
+    for entry in windowSnapshot.entries {
+      guard entry.ownerPID == targetPID,
+        entry.layer == 0,
+        entry.bounds.width >= 380,
+        entry.bounds.height >= 260
+      else {
+        continue
+      }
+
+      let area = entry.bounds.width * entry.bounds.height
+      if area > bestArea {
+        bestArea = area
+        let appKitY = mainScreenHeight - entry.bounds.origin.y - entry.bounds.height
+        bestFrame = CGRect(
+          x: entry.bounds.origin.x,
+          y: appKitY,
+          width: entry.bounds.width,
+          height: entry.bounds.height
+        )
+      }
+    }
+
+    guard let frame = bestFrame else { return nil }
+    let frontBundle =
+      testHooks.frontmostBundleID?() ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    let isFrontmost = (frontBundle == bundleID || frontBundle == Bundle.main.bundleIdentifier)
+    return SystemSettingsWindowInfo(frame: frame, isFrontmost: isFrontmost)
+  }
+
+  /// 读取屏幕可见窗口列表与主屏高度（支持测试注入零窗口服务器依赖）。
+  private static func currentOnScreenWindows() -> (
+    entries: [MacOSWindowEntry], screenHeight: CGFloat
+  )? {
+    if let provider = testHooks.windowListProvider {
+      return provider()
+    }
     let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
     guard let rawList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]]
     else {
       return nil
     }
-
-    let mainScreenHeight = CGDisplayBounds(CGMainDisplayID()).height
-    var bestFrame: CGRect?
-    var bestArea: CGFloat = 0
-
-    for entry in rawList {
-      guard let pid = entry[kCGWindowOwnerPID as String] as? Int32, pid == targetPID,
-        let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
+    let entries: [MacOSWindowEntry] = rawList.compactMap { entry in
+      guard let pid = entry[kCGWindowOwnerPID as String] as? Int32,
+        let layer = entry[kCGWindowLayer as String] as? Int,
         let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
-        let cgRect = CGRect(dictionaryRepresentation: boundsDict),
-        cgRect.width >= 380, cgRect.height >= 260
+        let cgRect = CGRect(dictionaryRepresentation: boundsDict)
       else {
-        continue
+        return nil
       }
-
-      let area = cgRect.width * cgRect.height
-      if area > bestArea {
-        bestArea = area
-        let appKitY = mainScreenHeight - cgRect.origin.y - cgRect.height
-        bestFrame = CGRect(
-          x: cgRect.origin.x, y: appKitY, width: cgRect.width, height: cgRect.height)
-      }
+      return MacOSWindowEntry(ownerPID: pid, layer: layer, bounds: cgRect)
     }
-
-    guard let frame = bestFrame else { return nil }
-    let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-    let isFrontmost = (frontBundle == bundleID || frontBundle == Bundle.main.bundleIdentifier)
-    return SystemSettingsWindowInfo(frame: frame, isFrontmost: isFrontmost)
+    return (entries, CGDisplayBounds(CGMainDisplayID()).height)
   }
 
   /// 计算紧邻目标窗口停靠且受限于可见屏幕边界的引导浮窗位置
