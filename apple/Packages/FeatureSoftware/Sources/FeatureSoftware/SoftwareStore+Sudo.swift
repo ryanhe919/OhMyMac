@@ -130,18 +130,21 @@ extension SoftwareStore {
   public func openUpgradeInTerminal(for item: SoftwareItem) -> Bool {
     if case .brewCaskAdopt(let token, _, let force) = updateStatus(for: item).executionPlan {
       let parentDir = URL(fileURLWithPath: item.installPath).deletingLastPathComponent().path
-      return MacOSHostServices.openBrewUpgradeInTerminal(
-        token: token,
-        isCask: true,
-        isAdoptCask: true,
-        forceOverwrite: force,
-        appdir: parentDir == "/Applications" ? nil : parentDir
+      return terminalUpgradeOpener(
+        token,
+        true,
+        true,
+        force,
+        parentDir == "/Applications" ? nil : parentDir
       )
     }
     guard let token = item.brewToken, !token.isEmpty else { return false }
-    return MacOSHostServices.openBrewUpgradeInTerminal(
-      token: token,
-      isCask: item.source == .homebrewCask
+    return terminalUpgradeOpener(
+      token,
+      item.source == .homebrewCask,
+      false,
+      true,
+      nil
     )
   }
 

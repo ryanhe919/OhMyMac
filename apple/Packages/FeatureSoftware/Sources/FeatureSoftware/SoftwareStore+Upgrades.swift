@@ -394,8 +394,7 @@ extension SoftwareStore {
   ) async -> Bool {
     let item = context.job.item
     if forceOverwrite,
-      MacOSHostServices.isApplicationRunning(
-        bundleID: item.bundleID, installPath: item.installPath)
+      isApplicationRunningCheck(item.bundleID, item.installPath)
     {
       appendTerminalLog(
         OperationLogEvent(
@@ -405,8 +404,7 @@ extension SoftwareStore {
           progress: 0.06
         )
       )
-      let closed = await MacOSHostServices.terminateApplication(
-        bundleID: item.bundleID, installPath: item.installPath)
+      let closed = await applicationTerminator(item.bundleID, item.installPath)
       if !closed {
         appendUpgradeFailureLog(
           operationID: context.operationID,

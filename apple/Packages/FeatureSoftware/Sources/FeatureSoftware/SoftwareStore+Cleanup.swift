@@ -151,7 +151,7 @@ extension SoftwareStore {
     relatedApps: [SoftwareItem]
   ) async {
     refreshRunningApplications()
-    let externalBrew = await MacOSHostServices.isHomebrewProcessRunningAsync()
+    let externalBrew = await homebrewProcessRunningCheck()
     let brewActive = isUpgrading || externalBrew
     let filteredArtifacts =
       brewActive
@@ -238,8 +238,7 @@ extension SoftwareStore {
     let (allowedArtifacts, blockedBrewFailures) = await filterArtifactsForActiveBrew(
       afterResetGuard)
 
-    let rawReport = await MacOSHostServices.moveArtifactsToTrash(
-      allowedArtifacts, validatedBy: engine)
+    let rawReport = await artifactsTrashMover(allowedArtifacts, engine)
 
     await flushDefaultsCacheIfNeeded(
       artifacts: allowedArtifacts,
@@ -415,10 +414,7 @@ extension SoftwareStore {
     var refusedApps: [SoftwareItem] = []
     var quitFailures: [TrashFailure] = []
     for app in apps {
-      let closed = await MacOSHostServices.terminateApplication(
-        bundleID: app.bundleID,
-        installPath: app.installPath
-      )
+      let closed = await applicationTerminator(app.bundleID, app.installPath)
       if !closed {
         refusedApps.append(app)
         quitFailures.append(
@@ -460,7 +456,7 @@ extension SoftwareStore {
   private func filterArtifactsForActiveBrew(
     _ artifacts: [AssociatedArtifact]
   ) async -> (allowed: [AssociatedArtifact], failures: [TrashFailure]) {
-    let externalBrew = await MacOSHostServices.isHomebrewProcessRunningAsync()
+    let externalBrew = await homebrewProcessRunningCheck()
     let brewActive = isUpgrading || externalBrew
     guard brewActive else { return (artifacts, []) }
     let allowed = artifacts.filter { $0.category != .homebrewCache }

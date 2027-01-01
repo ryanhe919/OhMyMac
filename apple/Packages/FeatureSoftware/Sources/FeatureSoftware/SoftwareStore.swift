@@ -92,6 +92,18 @@ public final class SoftwareStore {
   @ObservationIgnored public var sudoPasswordValidator:
     @Sendable (String) async -> MacOSHostServices.AdminPasswordValidationResult = MacOSHostServices
       .validateAdminPassword
+  @ObservationIgnored var terminalUpgradeOpener:
+    @MainActor (String, Bool, Bool, Bool, String?) -> Bool = MacOSHostServices
+      .openBrewUpgradeInTerminal
+  @ObservationIgnored var isApplicationRunningCheck: @MainActor (String?, String) -> Bool =
+    MacOSHostServices.isApplicationRunning
+  @ObservationIgnored var applicationTerminator: @MainActor (String?, String) async -> Bool =
+    MacOSHostServices.terminateApplication
+  @ObservationIgnored var homebrewProcessRunningCheck: @Sendable () async -> Bool =
+    MacOSHostServices.isHomebrewProcessRunningAsync
+  @ObservationIgnored var artifactsTrashMover:
+    @Sendable ([AssociatedArtifact], any OhMyMacEngineProtocol) async -> TrashExecutionReport =
+      MacOSHostServices.moveArtifactsToTrash
 
   public var isManifestSheetPresented = false
   public var manifestInitialTab: ManifestSheet.Tab = .export
