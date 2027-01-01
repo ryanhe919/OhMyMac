@@ -153,4 +153,34 @@ struct LocalizationTests {
         && !enProtected.localizedCaseInsensitiveContains("system app")
     )
   }
+
+  /// 验证高并发任务同时使用共享实例临时切换语言时相互严格隔离不串扰。
+  @Test("Concurrent withTemporaryLanguage calls on shared store stay isolated")
+  func concurrentTemporaryLanguageOverridesStayIsolated() async {
+    let mismatches = await withTaskGroup(of: Int.self) { group in
+      for worker in 0..<16 {
+        let useEnglish = worker.isMultiple(of: 2)
+        group.addTask {
+          var errors = 0
+          for _ in 0..<50 {
+            let lang: AppLanguage = useEnglish ? .english : .chineseSimplified
+            let expected = useEnglish ? "Daily" : "每日"
+            let actual = LocalizationStore.shared.withTemporaryLanguage(lang) {
+              PeriodicScanFrequency.daily.displayName
+            }
+            if actual != expected {
+              errors += 1
+            }
+          }
+          return errors
+        }
+      }
+      var total = 0
+      for await count in group {
+        total += count
+      }
+      return total
+    }
+    #expect(mismatches == 0)
+  }
 }

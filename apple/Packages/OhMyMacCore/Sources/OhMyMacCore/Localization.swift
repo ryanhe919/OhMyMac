@@ -44,6 +44,12 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
   }
 }
 
+/// 绑定到当前任务作用域的临时语言覆盖存储，避免并发调用间互相串扰。
+private enum ScopedLanguageOverrides {
+  /// 按存储实例索引的任务局部临时语言覆盖表。
+  @TaskLocal static var byStore: [ObjectIdentifier: AppLanguage] = [:]
+}
+
 /// 跨模块共享的可观测界面语言状态管理器
 public final class LocalizationStore: Observable, @unchecked Sendable {
   public static let shared = LocalizationStore()  // 全局共享的语言状态实例
@@ -52,7 +58,6 @@ public final class LocalizationStore: Observable, @unchecked Sendable {
   /// 语言状态的内部可变存储结构
   private struct State: Sendable {
     var language: AppLanguage
-    var temporaryOverride: AppLanguage?
   }
 
   private let registrar = ObservationRegistrar()
@@ -72,7 +77,7 @@ public final class LocalizationStore: Observable, @unchecked Sendable {
       initialLanguage
       ?? userDefaults.string(forKey: persistenceKey).flatMap(AppLanguage.init(rawValue:))
       ?? .system
-    self.state = Mutex(State(language: stored, temporaryOverride: nil))
+    self.state = Mutex(State(language: stored))
   }
 
   public var language: AppLanguage {
@@ -90,7 +95,8 @@ public final class LocalizationStore: Observable, @unchecked Sendable {
 
   public var resolvedLanguageCode: String {
     registrar.access(self, keyPath: \.language)
-    let active = state.withLock { $0.temporaryOverride ?? $0.language }
+    let active =
+      ScopedLanguageOverrides.byStore[ObjectIdentifier(self)] ?? state.withLock { $0.language }
     return active.resolvedCode
   }
 
@@ -102,17 +108,9 @@ public final class LocalizationStore: Observable, @unchecked Sendable {
   public func withTemporaryLanguage<T>(_ language: AppLanguage, perform body: () throws -> T)
     rethrows -> T
   {
-    let previous = state.withLock { current -> AppLanguage? in
-      let old = current.temporaryOverride
-      current.temporaryOverride = language
-      return old
-    }
-    registrar.withMutation(of: self, keyPath: \.language) {}
-    defer {
-      state.withLock { $0.temporaryOverride = previous }
-      registrar.withMutation(of: self, keyPath: \.language) {}
-    }
-    return try body()
+    var next = ScopedLanguageOverrides.byStore
+    next[ObjectIdentifier(self)] = language
+    return try ScopedLanguageOverrides.$byStore.withValue(next, operation: body)
   }
 }
 
