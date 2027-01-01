@@ -325,7 +325,7 @@ struct SmartCareStoreWave2RegressionTests {
     "Coalesced refreshLiveDimensionsInBackground preserves invalidateOutdated and resolvedUpdates across cancellations"
   )
   func coalescedLiveDimensionSyncNeverDropsUpdatesOrInvalidations() async {
-    let spy = SpySmartCareEngine(liveSyncDelayMs: 30)
+    let spy = SpySmartCareEngine(liveSyncDelayMs: 80)
     let bus = WorkspaceMutationBus()
     let store = SmartCareStore(
       engine: spy,
@@ -337,7 +337,7 @@ struct SmartCareStoreWave2RegressionTests {
     bus.publish(
       .softwareChanged(uninstalledBundleIDs: [], removedPaths: [], resolvedUpdateCount: 2))
     bus.publish(.maintenanceCompleted(source: .performance))
-    try? await Task.sleep(for: .milliseconds(80))
+    await store.liveDimensionSyncTask?.value
 
     #expect(
       spy.liveSyncCalls.last
@@ -346,10 +346,10 @@ struct SmartCareStoreWave2RegressionTests {
 
     bus.publish(
       .softwareChanged(uninstalledBundleIDs: [], removedPaths: [], resolvedUpdateCount: 1))
-    try? await Task.sleep(for: .milliseconds(10))
+    await Task.yield()
     bus.publish(
       .softwareChanged(uninstalledBundleIDs: [], removedPaths: [], resolvedUpdateCount: 3))
-    try? await Task.sleep(for: .milliseconds(90))
+    await store.liveDimensionSyncTask?.value
 
     #expect(
       spy.liveSyncCalls.last
@@ -465,7 +465,7 @@ struct SmartCareStoreWave2RegressionTests {
         removedTargets: []
       )
     )
-    try? await Task.sleep(for: .milliseconds(25))
+    await store.liveDimensionSyncTask?.value
     #expect(
       spy.liveSyncCalls.last
         == SpySmartCareEngine.LiveSyncCall(invalidateOutdatedCache: true, resolvedUpdateCount: 0)
