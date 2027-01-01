@@ -8,10 +8,12 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use omm_domain::SimilarImageCandidate;
+#[cfg(target_os = "macos")]
+use omm_space::parse_exif_datetime_to_local_epoch;
 use omm_space::{
     SimilarImagesScanOptions, SimilarImagesService, canonical_image_format,
     compute_dhash_and_phash, decode_image_for_hashing, hamming_distance,
-    parse_exif_datetime_to_epoch, parse_exif_datetime_to_local_epoch,
+    parse_exif_datetime_to_epoch,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
