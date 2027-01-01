@@ -111,6 +111,52 @@ private final class ConfigurableDaemonController: PrivilegedDaemonServiceControl
   func openLoginItemsSettings() {}
 }
 
+/// 拦截真实 RedirectBlockingAIHTTPTransport 请求并返回 200 空列表的轻量测试 URLProtocol。
+private final class StubPassThroughAIProtocol: URLProtocol {
+  private static let hitCount = Mutex(0)  // 记录成功穿透到 URLSession 层的请求次数
+
+  /// 重置并返回上次记录的请求命中计数。
+  static func resetCount() -> Int {
+    hitCount.withLock { value in
+      let current = value
+      value = 0
+      return current
+    }
+  }
+
+  /// 拦截全部测试请求。
+  override class func canInit(with request: URLRequest) -> Bool {
+    true
+  }
+
+  /// 原样返回规范化请求。
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+    request
+  }
+
+  /// 返回状态码 200 的最小 JSON 响应并累加命中计数。
+  override func startLoading() {
+    Self.hitCount.withLock { $0 += 1 }
+    guard let url = request.url,
+      let http = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: ["Content-Type": "application/json"]
+      )
+    else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+      return
+    }
+    client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data("{\"data\":[]}".utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  /// 响应 URLSession 取消回调。
+  override func stopLoading() {}
+}
+
 /// 覆盖安全校验器整合（Issue #85）与核心冗余调用消除（Issue #87）的回归与安全测试套件。
 @Suite("CoreConsolidationRegressionTests", .serialized)
 struct CoreConsolidationRegressionTests {
@@ -197,6 +243,134 @@ struct CoreConsolidationRegressionTests {
     await #expect(throws: AIReviewError.self) {
       _ = try await blockingTransport.send(req)
     }
+  }
+
+  /// 验证透明代理 Fake-IP（198.18.0.0/15）解析放行公网域名，同时继续拦截字面量、内网与混合私网解析结果。
+  @Test(
+    "PublicEndpointNetworkGuard permits RFC 2544 Fake-IP DNS while still blocking literal and private IPs"
+  )
+  func publicGuardPermitsProxyFakeIPResolutionAndBlocksUnsafeTargets() async throws {
+    let fakeIPResolver = StubPublicGuardDNSResolver { _ in ["198.18.82.165"] }
+    let mixedResolver = StubPublicGuardDNSResolver { _ in ["198.18.82.165", "127.0.0.1"] }
+    let privateLANResolver = StubPublicGuardDNSResolver { _ in ["10.0.0.8"] }
+
+    let geminiURL = try #require(
+      URL(
+        string:
+          "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+      )
+    )
+    try await AIEndpointValidator.verifyResolvedIPsArePublic(
+      for: geminiURL,
+      resolver: fakeIPResolver
+    )
+
+    let customGatewayURL = try await AIEndpointValidator.validateAndVerifyCustomOpenAIBaseURL(
+      "https://openrouter.ai/api",
+      resolver: fakeIPResolver
+    )
+    #expect(customGatewayURL.host == "openrouter.ai")
+
+    await #expect(throws: AIReviewError.self) {
+      _ = try await AIEndpointValidator.validateAndVerifyCustomOpenAIBaseURL(
+        "https://mixed-rebind.example.com",
+        resolver: mixedResolver
+      )
+    }
+    await #expect(throws: AIReviewError.self) {
+      _ = try await AIEndpointValidator.validateAndVerifyCustomOpenAIBaseURL(
+        "https://lan-rebind.example.com",
+        resolver: privateLANResolver
+      )
+    }
+    await #expect(throws: AIReviewError.self) {
+      _ = try await AIEndpointValidator.validateAndVerifyCustomOpenAIBaseURL(
+        "https://198.18.0.1",
+        resolver: fakeIPResolver
+      )
+    }
+    await #expect(throws: AIReviewError.self) {
+      _ = try await AIEndpointValidator.validateAndVerifyCustomOpenAIBaseURL(
+        "https://metadata.google.internal",
+        resolver: fakeIPResolver
+      )
+    }
+
+    #expect(!PublicEndpointNetworkGuard.isPublicIPAddress("198.18.0.1"))
+    #expect(PublicEndpointNetworkGuard.isTransparentProxyFakeIPAddress("198.18.82.165"))
+    #expect(PublicEndpointNetworkGuard.isTransparentProxyFakeIPAddress("198.19.255.254"))
+    #expect(!PublicEndpointNetworkGuard.isTransparentProxyFakeIPAddress("198.20.0.1"))
+    #expect(!PublicEndpointNetworkGuard.isTransparentProxyFakeIPAddress("127.0.0.1"))
+
+    let sparkleFeedURL = try #require(URL(string: "https://sparkle-project.org/appcast.xml"))
+    try await UpdaterNetworkGuard.verifyResolvedIPsArePublic(
+      for: sparkleFeedURL,
+      resolver: fakeIPResolver
+    )
+    await #expect(throws: AppUpdateError.self) {
+      try await UpdaterNetworkGuard.verifyResolvedIPsArePublic(
+        for: sparkleFeedURL,
+        resolver: privateLANResolver
+      )
+    }
+  }
+
+  /// 验证官方 AI 端点跳过本地 DNS 预解析，系统代理下自定义公网域名放行且静态不安全主机仍被严格阻断。
+  @Test(
+    "Official AI hosts and system-proxied custom endpoints bypass local DNS while blocking unsafe hosts"
+  )
+  func officialAIHostsAndSystemProxyBypassLocalDNSWhileBlockingUnsafeHosts() async throws {
+    let failingResolver = StubPublicGuardDNSResolver { _ in ["fc00::1"] }
+    _ = StubPassThroughAIProtocol.resetCount()
+    let transport = RedirectBlockingAIHTTPTransport(
+      timeoutInterval: 5,
+      protocolClasses: [StubPassThroughAIProtocol.self],
+      dnsResolver: failingResolver
+    )
+    let officialURLs = [
+      "https://generativelanguage.googleapis.com/v1beta/models",
+      "https://api.openai.com/v1/responses",
+      "https://chatgpt.com/backend-api/codex/responses",
+      "https://auth.openai.com/oauth/token",
+    ]
+    for raw in officialURLs {
+      let url = try #require(URL(string: raw))
+      #expect(AIEndpointValidator.isOfficialAIHTTPSURL(url))
+      let (_, http) = try await transport.send(URLRequest(url: url))
+      #expect(http.statusCode == 200)
+    }
+    #expect(failingResolver.resolvedHosts().isEmpty)
+    #expect(StubPassThroughAIProtocol.resetCount() == officialURLs.count)
+
+    let badOfficialPort = try #require(URL(string: "https://api.openai.com:8443/v1/responses"))
+    let badOfficialScheme = try #require(URL(string: "http://api.openai.com/v1/responses"))
+    #expect(!AIEndpointValidator.isOfficialAIHTTPSURL(badOfficialPort))
+    #expect(!AIEndpointValidator.isOfficialAIHTTPSURL(badOfficialScheme))
+
+    let proxiedTransport = RedirectBlockingAIHTTPTransport(
+      timeoutInterval: 5,
+      protocolClasses: [StubPassThroughAIProtocol.self],
+      dnsResolver: failingResolver,
+      usesSystemProxy: { _ in true }
+    )
+    let customURL = try #require(URL(string: "https://openrouter.ai/api/v1/models"))
+    let (_, proxiedHTTP) = try await proxiedTransport.send(URLRequest(url: customURL))
+    #expect(proxiedHTTP.statusCode == 200)
+    #expect(failingResolver.resolvedHosts().isEmpty)
+    #expect(StubPassThroughAIProtocol.resetCount() == 1)
+
+    for unsafeRaw in [
+      "https://198.18.0.1/v1/models",
+      "https://127.0.0.1/v1/models",
+      "https://metadata.google.internal/computeMetadata/v1/",
+      "https://localhost/v1/models",
+    ] {
+      let unsafeURL = try #require(URL(string: unsafeRaw))
+      await #expect(throws: AIReviewError.self) {
+        _ = try await proxiedTransport.send(URLRequest(url: unsafeURL))
+      }
+    }
+    #expect(StubPassThroughAIProtocol.resetCount() == 0)
   }
 
   /// 验证共享 BundleIdentifierValidator 在 TCC 与特权助手鉴权器间保持完全一致的严格反向域名规则。

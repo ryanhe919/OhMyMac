@@ -239,13 +239,13 @@ public final class OpenAIAPIClient: Sendable {
     return parts
   }
 
-  /// 静态校验并拼接目标接口 URL，并在显式注入 DNS 校验器时提前执行异步公网 IP 预解析。
+  /// 静态校验并拼接目标接口 URL，并在显式注入 DNS 校验器时对非内置官方主机提前执行异步公网 IP 预解析。
   private func resolveEndpointURL(baseURL: String, endpointPath: String) async throws -> URL {
     let endpointURL = try AIEndpointValidator.buildOpenAIAPIURL(
       baseURL: baseURL,
       endpointPath: endpointPath
     )
-    if let dnsResolver {
+    if let dnsResolver, !AIEndpointValidator.isOfficialAIHTTPSURL(endpointURL) {
       try await AIEndpointValidator.verifyResolvedIPsArePublic(
         for: endpointURL,
         resolver: dnsResolver
