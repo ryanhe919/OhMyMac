@@ -308,7 +308,7 @@ fn run_quarantine_whitelist(
 }
 
 /// 以表格格式输出恶意软件扫描摘要与检出威胁明细。
-fn print_malware_scan_table(report: &MalwareScanReport) {
+pub(crate) fn print_malware_scan_table(report: &MalwareScanReport) {
     println!(
         "Malware Scan [{}] — {} threat(s), {} files, {} archive members, {} whitelisted skipped, {} ms (Rule DB v{})",
         report.mode.id(),
@@ -337,7 +337,7 @@ fn print_malware_scan_table(report: &MalwareScanReport) {
 }
 
 /// 打印恶意软件防护规则库、隔离区与白名单状态总览。
-fn print_status_summary(overview: &MalwareStatusOverview) {
+pub(crate) fn print_status_summary(overview: &MalwareStatusOverview) {
     println!(
         "Malware Protection Status — Rule DB v{} ({}, {} rules, {} hashes)",
         overview.rule_db.version,
@@ -360,7 +360,7 @@ fn print_status_summary(overview: &MalwareStatusOverview) {
 }
 
 /// 以表格格式输出 0700 安全隔离区中的全部已隔离文件条目。
-fn print_quarantine_table(entries: &[QuarantineEntry]) {
+pub(crate) fn print_quarantine_table(entries: &[QuarantineEntry]) {
     if entries.is_empty() {
         println!("Quarantine vault is empty.");
         return;

@@ -60,7 +60,7 @@ async fn run_cloud_scan(engine: &OhMyMacEngine, args: CloudScanArgs, json: bool)
 }
 
 /// 以清晰表格格式打印云盘挂载卷汇总与按本地物理占用排序的文件明细。
-fn print_cloud_table(report: &CloudScanReport) {
+pub(crate) fn print_cloud_table(report: &CloudScanReport) {
     println!(
         "Cloud Storage Scan (metadata-only, zero hydration) — {} provider(s), {} local ({} files), {} cloud-only ({} placeholders), {} ms",
         report.providers.len(),

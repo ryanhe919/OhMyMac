@@ -141,7 +141,7 @@ fn run_mail_validate_unsubscribe(
 }
 
 /// 使用 `O_NOFOLLOW | O_NONBLOCK` 拒绝符号链接与 FIFO 并以 16 MiB 上限读取常规 JSON 文件。
-fn read_bounded_no_follow(path: &Path) -> Result<String, String> {
+pub(crate) fn read_bounded_no_follow(path: &Path) -> Result<String, String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -198,7 +198,7 @@ fn print_mail_presets_table(presets: &[MailServerPreset]) {
 }
 
 /// 以清晰汇总表格打印本地零正文邮箱清理分析结果与发件人分组列表。
-fn print_mail_analysis_table(report: &MailAnalysisReport) {
+pub(crate) fn print_mail_analysis_table(report: &MailAnalysisReport) {
     println!(
         "{} ({}) — scanned {} headers, reclaimable {}, attachments {}, 1-click senders {}, {} ms",
         report.provider.display_name(),

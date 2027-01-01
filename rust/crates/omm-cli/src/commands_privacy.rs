@@ -106,7 +106,7 @@ fn run_privacy_whitelist(
 }
 
 /// 以清晰表格格式打印隐私扫描汇总、运行中浏览器告警及明细条目。
-fn print_scan_table(report: &PrivacyScanReport) {
+pub(crate) fn print_scan_table(report: &PrivacyScanReport) {
     println!(
         "Privacy Traces Scan — {} finding(s), {} items, {}, {} ms",
         report.findings.len(),
@@ -154,7 +154,7 @@ fn print_scan_table(report: &PrivacyScanReport) {
 }
 
 /// 以简洁表格格式打印隐私清理或预演执行的汇总及逐项回执。
-fn print_clean_table(report: &PrivacyCleanReport) {
+pub(crate) fn print_clean_table(report: &PrivacyCleanReport) {
     let mode = if report.dry_run { "DRY-RUN" } else { "CLEAN" };
     println!(
         "Privacy Cleanup [{mode}] — cleaned: {}, skipped: {}, failed: {}, reclaimed: {}, {} ms",

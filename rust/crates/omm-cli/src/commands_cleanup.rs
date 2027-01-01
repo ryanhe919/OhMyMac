@@ -123,7 +123,7 @@ fn build_cleanup_config(
 }
 
 /// 打印深度清理扫描汇总、分类统计与候选明细表。
-fn print_cleanup_report(report: &CleanupScanReport, limit: usize) {
+pub(crate) fn print_cleanup_report(report: &CleanupScanReport, limit: usize) {
     println!(
         "\nDeep Cleanup Scan completed in {} ms — {} items found",
         report.duration_ms,

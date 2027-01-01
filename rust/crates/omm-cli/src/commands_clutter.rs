@@ -54,7 +54,7 @@ pub async fn run_clutter(engine: &OhMyMacEngine, args: ClutterArgs, json: bool) 
 }
 
 /// 以表格形式打印下载归类、重复文件、大旧文件与 AI 杂乱的四维扫描摘要。
-fn print_clutter_report(
+pub(crate) fn print_clutter_report(
     report: &ClutterScanReport,
     policy: DuplicateRetentionPolicy,
     limit: usize,

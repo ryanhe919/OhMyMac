@@ -99,7 +99,7 @@ struct RemoteFixtureEnvelope {
 }
 
 /// 以 `O_NOFOLLOW | O_NONBLOCK` 拒绝符号链接与阻塞 FIFO 并按 16 MiB 上限读取常规 JSON 文件文本。
-fn read_bounded_no_follow(path: &Path) -> Result<String, String> {
+pub(crate) fn read_bounded_no_follow(path: &Path) -> Result<String, String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -131,7 +131,7 @@ fn read_bounded_no_follow(path: &Path) -> Result<String, String> {
 }
 
 /// 解析离线夹具封装 JSON 或原始提供方分页 JSON 并组装配额与文件列表。
-fn decode_remote_fixture(
+pub(crate) fn decode_remote_fixture(
     engine: &OhMyMacEngine,
     provider: RemoteCloudProvider,
     raw_json: &str,
@@ -258,7 +258,7 @@ fn print_oauth_providers_table(descriptors: &[OAuthProviderDescriptor]) {
 }
 
 /// 以清晰汇总格式打印第三方云盘离线分析报告。
-fn print_remote_analysis_table(report: &RemoteCloudAnalysisReport) {
+pub(crate) fn print_remote_analysis_table(report: &RemoteCloudAnalysisReport) {
     println!(
         "{} Remote Analysis — {} files ({}), large: {} ({}), stale: {} ({}), dup groups: {} ({}), trash: {} ({}), {} ms",
         report.provider.display_name(),

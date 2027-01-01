@@ -106,6 +106,12 @@ impl AskpassBridge {
         })
     }
 
+    /// 返回当前授权桥接监听套接字的文件路径供测试直接发起协议边界验证。
+    #[cfg(test)]
+    pub(crate) fn socket_path(&self) -> PathBuf {
+        self.dir.join("s")
+    }
+
     /// 返回当前授权桥接辅助脚本的文件路径。
     pub(crate) fn script_path(&self) -> &Path {
         &self.script_path
@@ -328,7 +334,7 @@ async fn read_bounded_http_request(stream: &mut UnixStream, max_bytes: usize) ->
 }
 
 /// 从请求头字节片段中提取内容长度字段。
-fn extract_content_length(header_bytes: &[u8]) -> Option<usize> {
+pub(crate) fn extract_content_length(header_bytes: &[u8]) -> Option<usize> {
     let headers_str = String::from_utf8_lossy(header_bytes);
     for line in headers_str.lines() {
         if let Some((k, v)) = line.split_once(':')
@@ -341,7 +347,7 @@ fn extract_content_length(header_bytes: &[u8]) -> Option<usize> {
 }
 
 /// 从授权请求报文中解析令牌与提示文本。
-fn parse_askpass_http_request(raw: &str) -> Option<(String, String)> {
+pub(crate) fn parse_askpass_http_request(raw: &str) -> Option<(String, String)> {
     let (headers, body) = raw.split_once("\r\n\r\n")?;
     let mut token: Option<String> = None;
     for line in headers.lines().skip(1) {
@@ -395,7 +401,7 @@ fn generate_random_hex_token(num_bytes: usize) -> std::io::Result<String> {
 }
 
 /// 按常量时间比较两段字节切片是否相等。
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

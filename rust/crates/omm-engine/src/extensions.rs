@@ -34,7 +34,7 @@ impl OhMyMacEngine {
     }
 
     /// 将扩展启停切换执行结果记录至持久化活动历史数据库。
-    fn record_extension_toggle_activity(&self, result: &ExtensionToggleResult) {
+    pub(crate) fn record_extension_toggle_activity(&self, result: &ExtensionToggleResult) {
         let action = if result.enabled {
             "enable_extension"
         } else {

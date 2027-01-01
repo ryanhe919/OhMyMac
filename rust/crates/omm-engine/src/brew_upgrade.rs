@@ -281,7 +281,7 @@ fn require_brew_binary() -> Result<PathBuf, DomainError> {
 }
 
 /// 校验待操作的 Homebrew 软件包标识符列表是否非空且全部合法。
-fn validate_brew_tokens(tokens: &[String]) -> Result<(), DomainError> {
+pub(crate) fn validate_brew_tokens(tokens: &[String]) -> Result<(), DomainError> {
     if tokens.is_empty() {
         return Err(DomainError::InvalidArgument(
             "at least one brew token is required".to_string(),
@@ -298,7 +298,7 @@ fn validate_brew_tokens(tokens: &[String]) -> Result<(), DomainError> {
 }
 
 /// 按命令模式与目标软件包列表组装 Homebrew 命令行参数。
-fn build_brew_command_args(mode: &BrewCommandMode, tokens: &[String]) -> Vec<String> {
+pub(crate) fn build_brew_command_args(mode: &BrewCommandMode, tokens: &[String]) -> Vec<String> {
     let mut args = match mode {
         BrewCommandMode::Upgrade { is_cask } => {
             let mut v = vec!["upgrade".to_string()];
@@ -375,7 +375,11 @@ fn build_brew_command(
 }
 
 /// 根据命令模式与终止状态生成最终结果提示文案。
-fn format_brew_final_message(mode: &BrewCommandMode, succeeded: bool, cancelled: bool) -> String {
+pub(crate) fn format_brew_final_message(
+    mode: &BrewCommandMode,
+    succeeded: bool,
+    cancelled: bool,
+) -> String {
     if cancelled {
         return "任务已由用户取消".to_string();
     }
@@ -416,7 +420,7 @@ pub(crate) fn is_valid_brew_token(token: &str) -> bool {
 }
 
 /// 校验自定义应用安装目录是否位于允许的应用程序根目录内。
-fn validate_brew_appdir(dir: &Path) -> Result<(), DomainError> {
+pub(crate) fn validate_brew_appdir(dir: &Path) -> Result<(), DomainError> {
     if !dir.is_absolute()
         || dir
             .components()

@@ -35,7 +35,7 @@ pub async fn run_metrics(engine: &OhMyMacEngine, args: MetricsArgs, json: bool) 
 }
 
 /// 将命令行采样模式字符串解析为对应的领域采样模式枚举。
-fn parse_sampling_mode(raw: &str) -> Option<MetricsSamplingMode> {
+pub(crate) fn parse_sampling_mode(raw: &str) -> Option<MetricsSamplingMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "background" => Some(MetricsSamplingMode::Background),
         "active" | "active_popover" => Some(MetricsSamplingMode::ActivePopover),
@@ -61,7 +61,7 @@ async fn run_speed_test_command(engine: &OhMyMacEngine, json: bool) -> ExitCode 
 }
 
 /// 以人类可读表格形式打印网络测速结果。
-fn print_speed_test_result(result: &NetworkSpeedTestResult) {
+pub(crate) fn print_speed_test_result(result: &NetworkSpeedTestResult) {
     println!("Network Speed Test ({} ms)", result.duration_ms);
     println!("{}", "-".repeat(METRICS_TABLE_WIDTH));
     println!("  Download       : {:.2} Mbps", result.download_mbps);
@@ -76,7 +76,7 @@ fn print_speed_test_result(result: &NetworkSpeedTestResult) {
 }
 
 /// 以结构化摘要与表格形式打印全机实时硬件指标快照。
-fn print_metrics_snapshot(snapshot: &SystemMetricsSnapshot) {
+pub(crate) fn print_metrics_snapshot(snapshot: &SystemMetricsSnapshot) {
     println!(
         "System Metrics Snapshot (mode={:?}, epoch={})",
         snapshot.mode, snapshot.sampled_at_epoch_secs

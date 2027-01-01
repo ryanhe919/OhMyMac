@@ -184,7 +184,7 @@ async fn run_action(engine: &OhMyMacEngine, args: BrowserCareActionArgs, json: b
 }
 
 /// 按是否显式指定目录覆写来查询浏览器管家实时总览。
-fn resolve_overview(
+pub(crate) fn resolve_overview(
     engine: &OhMyMacEngine,
     bridge_dir: Option<PathBuf>,
     app_support_dir: Option<PathBuf>,
@@ -217,7 +217,7 @@ fn resolve_overview(
 }
 
 /// 解析目标浏览器参数列表（支持 `all` 展开为四款受支持 Chromium 浏览器）。
-fn parse_browser_list(values: &[String]) -> Result<Vec<ChromiumBrowserKind>, String> {
+pub(crate) fn parse_browser_list(values: &[String]) -> Result<Vec<ChromiumBrowserKind>, String> {
     let mut parsed = Vec::new();
     for raw in values {
         let trimmed = raw.trim().to_ascii_lowercase();
@@ -240,7 +240,7 @@ fn parse_browser_list(values: &[String]) -> Result<Vec<ChromiumBrowserKind>, Str
 }
 
 /// 以表格形式打印浏览器管家总览与宿主注册明细。
-fn print_overview_table(overview: &BrowserCareOverview) {
+pub(crate) fn print_overview_table(overview: &BrowserCareOverview) {
     println!(
         "Browser Care: {} connected | {} tabs | {} duplicates | {} inactive | {} discarded",
         overview.connected_browser_count,

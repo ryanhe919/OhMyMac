@@ -84,6 +84,14 @@ pub fn verify_unix_peer_uid(stream: &UnixStream) -> Result<(), DomainError> {
     Ok(())
 }
 
+/// 构造浏览器管家本地 IPC 提供方失败错误封装。
+fn ipc_provider_err(message: impl Into<String>) -> IpcDispatchError {
+    IpcDispatchError::Failed(DomainError::ProviderFailure {
+        provider: "browser_care".to_string(),
+        message: message.into(),
+    })
+}
+
 /// 通过同 UID 本地 Unix 套接字向单个浏览器宿主发送帧化动作请求并严格校验回执载荷与请求编号。
 pub(crate) async fn dispatch_ipc_action(
     sock_path: &Path,
@@ -101,46 +109,30 @@ pub(crate) async fn dispatch_ipc_action(
         write_async_native_frame(&mut stream, &encoded),
     )
     .await
-    .map_err(|_| {
-        IpcDispatchError::Failed(DomainError::ProviderFailure {
-            provider: "browser_care".to_string(),
-            message: "timed out writing action to Browser Care native host".to_string(),
-        })
-    })?
+    .map_err(|_| ipc_provider_err("timed out writing action to Browser Care native host"))?
     .map_err(|err| IpcDispatchError::Failed(err.into()))?;
 
     let response_bytes =
         tokio::time::timeout(ACTION_REPLY_TIMEOUT, read_async_native_frame(&mut stream))
             .await
             .map_err(|_| {
-                IpcDispatchError::Failed(DomainError::ProviderFailure {
-                    provider: "browser_care".to_string(),
-                    message: "timed out waiting for Browser Care extension action result"
-                        .to_string(),
-                })
+                ipc_provider_err("timed out waiting for Browser Care extension action result")
             })?
             .map_err(|err| IpcDispatchError::Failed(err.into()))?
             .ok_or_else(|| {
-                IpcDispatchError::Failed(DomainError::ProviderFailure {
-                    provider: "browser_care".to_string(),
-                    message: "Browser Care native host closed socket before replying".to_string(),
-                })
+                ipc_provider_err("Browser Care native host closed socket before replying")
             })?;
 
     let mut reply: NativeActionResultPayload =
         serde_json::from_slice(&response_bytes).map_err(|err| {
-            IpcDispatchError::Failed(DomainError::ProviderFailure {
-                provider: "browser_care".to_string(),
-                message: format!("invalid action result from native host: {err}"),
-            })
+            ipc_provider_err(format!("invalid action result from native host: {err}"))
         })?;
     validate_action_result_payload(&mut reply)
         .map_err(|err| IpcDispatchError::Failed(err.into()))?;
     if reply.request_id != request.request_id {
-        return Err(IpcDispatchError::Failed(DomainError::ProviderFailure {
-            provider: "browser_care".to_string(),
-            message: "mismatched request_id in native host action result".to_string(),
-        }));
+        return Err(ipc_provider_err(
+            "mismatched request_id in native host action result",
+        ));
     }
     Ok(reply)
 }
@@ -191,13 +183,13 @@ struct BoundBrowserListener {
 }
 
 /// 封装来自本地桌面端或 CLI 套接字连接的单次已校验待转发动作请求与回传通道。
-struct PendingSocketCommand {
-    request: BrowserCareIpcRequest,
-    stream: UnixStream,
+pub(crate) struct PendingSocketCommand {
+    pub(crate) request: BrowserCareIpcRequest,
+    pub(crate) stream: UnixStream,
 }
 
 /// 聚合 Native Messaging 宿主循环所需的桥接目录、权威浏览器、监听句柄、等待表与非阻塞输出发送器。
-struct NativeHostRuntime {
+pub(crate) struct NativeHostRuntime {
     bridge_dir: PathBuf,
     authoritative_browser: Option<ChromiumBrowserKind>,
     ipc_tx: mpsc::Sender<PendingSocketCommand>,
@@ -209,7 +201,7 @@ struct NativeHostRuntime {
 
 impl NativeHostRuntime {
     /// 初始化宿主运行时状态容器。
-    fn new(
+    pub(crate) fn new(
         bridge_dir: PathBuf,
         authoritative_browser: Option<ChromiumBrowserKind>,
         ipc_tx: mpsc::Sender<PendingSocketCommand>,
@@ -227,7 +219,10 @@ impl NativeHostRuntime {
     }
 
     /// 处理来自 Chromium 扩展的单条入站消息并按权威浏览器与实例槽位隔离持久化。
-    fn handle_inbound(&mut self, message: NativeInboundMessage) -> Result<(), DomainError> {
+    pub(crate) fn handle_inbound(
+        &mut self,
+        message: NativeInboundMessage,
+    ) -> Result<(), DomainError> {
         match message {
             NativeInboundMessage::TelemetrySnapshot(mut payload) => {
                 if let Some(auth) = self.authoritative_browser {
@@ -273,7 +268,7 @@ impl NativeHostRuntime {
     }
 
     /// 确保目标浏览器在桥接目录中拥有已绑定且不冲突的 0600 本地 Unix 套接字监听任务。
-    fn ensure_listener(
+    pub(crate) fn ensure_listener(
         &mut self,
         browser: ChromiumBrowserKind,
     ) -> Result<Option<String>, DomainError> {
@@ -316,7 +311,7 @@ impl NativeHostRuntime {
     }
 
     /// 将本地套接字动作请求在容量与去重保护下登记并异步转发给扩展，超时或满载时干净回绝。
-    fn dispatch_socket_command(&self, cmd: PendingSocketCommand) {
+    pub(crate) fn dispatch_socket_command(&self, cmd: PendingSocketCommand) {
         let request_id = cmd.request.request_id.clone();
         let (reply_tx, reply_rx) = oneshot::channel::<NativeActionResultPayload>();
         let inserted = if let Ok(mut guard) = self.pending_map.lock() {
@@ -384,6 +379,20 @@ pub async fn run_native_messaging_host(
     bridge_dir: Option<PathBuf>,
     default_browser: Option<ChromiumBrowserKind>,
 ) -> Result<(), DomainError> {
+    run_native_messaging_host_with_io(bridge_dir, default_browser, io::stdin(), io::stdout()).await
+}
+
+/// 使用自定义标准输入输出流运行 Native Messaging 宿主主循环，支持确定性离线集成验证。
+pub(crate) async fn run_native_messaging_host_with_io<R, W>(
+    bridge_dir: Option<PathBuf>,
+    default_browser: Option<ChromiumBrowserKind>,
+    reader: R,
+    writer: W,
+) -> Result<(), DomainError>
+where
+    R: io::Read + Send + 'static,
+    W: io::Write + Send + 'static,
+{
     install_shutdown_signal_handlers();
     let resolved = resolve_bridge_dir(bridge_dir.as_deref())?;
     let secure_dir = ensure_secure_bridge_dir(&resolved)?;
@@ -398,8 +407,8 @@ pub async fn run_native_messaging_host(
     if let Some(browser) = authoritative_browser {
         runtime.ensure_listener(browser)?;
     }
-    spawn_stdin_reader_thread(stdin_tx);
-    let _writer_handle = spawn_stdout_writer_thread(stdout_rx);
+    spawn_stdin_reader_thread(reader, stdin_tx);
+    let writer_handle = spawn_stdout_writer_thread(writer, stdout_rx);
 
     let mut signal_tick = tokio::time::interval(SIGNAL_POLL_INTERVAL);
     let mut exit_result: Result<(), DomainError> = Ok(());
@@ -410,22 +419,20 @@ pub async fn run_native_messaging_host(
                     break;
                 }
             }
-            maybe_msg = stdin_rx.recv() => {
-                match maybe_msg {
-                    None => break,
-                    Some(Ok(message)) => runtime.handle_inbound(message)?,
-                    Some(Err(err)) => {
-                        if is_fatal_framing_error(&err) {
-                            exit_result = Err(err.into());
-                            break;
-                        }
-                        runtime.enqueue_outbound(NativeOutboundMessage::Ack {
-                            ok: false,
-                            message: err.to_string(),
-                        });
+            maybe_msg = stdin_rx.recv() => match maybe_msg {
+                None => break,
+                Some(Ok(message)) => runtime.handle_inbound(message)?,
+                Some(Err(err)) => {
+                    if is_fatal_framing_error(&err) {
+                        exit_result = Err(err.into());
+                        break;
                     }
+                    runtime.enqueue_outbound(NativeOutboundMessage::Ack {
+                        ok: false,
+                        message: err.to_string(),
+                    });
                 }
-            }
+            },
             maybe_cmd = ipc_rx.recv() => {
                 if let Some(cmd) = maybe_cmd {
                     runtime.dispatch_socket_command(cmd);
@@ -435,6 +442,7 @@ pub async fn run_native_messaging_host(
     }
 
     drop(runtime);
+    let _ = writer_handle.join();
     exit_result
 }
 
@@ -442,12 +450,7 @@ pub async fn run_native_messaging_host(
 async fn connect_verified_ipc_socket(sock_path: &Path) -> Result<UnixStream, IpcDispatchError> {
     let stream = tokio::time::timeout(ACTION_REPLY_TIMEOUT, UnixStream::connect(sock_path))
         .await
-        .map_err(|_| {
-            IpcDispatchError::Failed(DomainError::ProviderFailure {
-                provider: "browser_care".to_string(),
-                message: "timed out connecting to Browser Care native host socket".to_string(),
-            })
-        })?
+        .map_err(|_| ipc_provider_err("timed out connecting to Browser Care native host socket"))?
         .map_err(|source| match source.kind() {
             ErrorKind::ConnectionRefused => {
                 reap_dead_socket_and_snapshot(sock_path);
@@ -504,7 +507,9 @@ async fn handle_accepted_ipc_stream(
 }
 
 /// 校验来自本地套接字的动作指令字段合法性（请求编号、白名单操作码、闲置阈值与域名格式）。
-fn validate_ipc_request(request: &mut BrowserCareIpcRequest) -> Result<(), NativeProtocolError> {
+pub(crate) fn validate_ipc_request(
+    request: &mut BrowserCareIpcRequest,
+) -> Result<(), NativeProtocolError> {
     request.request_id = validate_request_id(&request.request_id)?;
     validate_action_opcode(&request.action)?;
     request.min_idle_minutes = validate_idle_minutes(request.min_idle_minutes)?;
@@ -519,15 +524,14 @@ fn validate_ipc_request(request: &mut BrowserCareIpcRequest) -> Result<(), Nativ
     Ok(())
 }
 
-/// 启动独立操作系统线程阻塞读取 stdin 上的 4 字节小端长度前缀 Native Messaging 帧。
-fn spawn_stdin_reader_thread(
+/// 启动独立操作系统线程阻塞读取 4 字节小端长度前缀 Native Messaging 帧。
+fn spawn_stdin_reader_thread<R: io::Read + Send + 'static>(
+    mut reader: R,
     stdin_tx: mpsc::Sender<Result<NativeInboundMessage, NativeProtocolError>>,
 ) {
     let _ = std::thread::spawn(move || {
-        let stdin = io::stdin();
-        let mut locked = stdin.lock();
         loop {
-            match read_native_message(&mut locked) {
+            match read_native_message(&mut reader) {
                 Ok(Some(msg)) => {
                     if stdin_tx.blocking_send(Ok(msg)).is_err() {
                         break;
@@ -545,15 +549,14 @@ fn spawn_stdin_reader_thread(
     });
 }
 
-/// 启动独立操作系统线程串行将出站 Native Messaging 帧写入 stdout，避免阻塞 Tokio 调度器。
-fn spawn_stdout_writer_thread(
+/// 启动独立操作系统线程串行将出站 Native Messaging 帧写入目标流，避免阻塞 Tokio 调度器。
+fn spawn_stdout_writer_thread<W: io::Write + Send + 'static>(
+    mut writer: W,
     mut stdout_rx: mpsc::Receiver<NativeOutboundMessage>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let stdout = io::stdout();
-        let mut locked = stdout.lock();
         while let Some(message) = stdout_rx.blocking_recv() {
-            if write_native_message(&mut locked, &message).is_err() {
+            if write_native_message(&mut writer, &message).is_err() {
                 break;
             }
         }
@@ -581,7 +584,7 @@ extern "C" fn handle_termination_signal(_sig: libc::c_int) {
 }
 
 /// 判断协议错误是否会导致字节流帧边界永久失步并需要立即终止读取循环。
-fn is_fatal_framing_error(err: &NativeProtocolError) -> bool {
+pub(crate) fn is_fatal_framing_error(err: &NativeProtocolError) -> bool {
     matches!(
         err,
         NativeProtocolError::EmptyPayload

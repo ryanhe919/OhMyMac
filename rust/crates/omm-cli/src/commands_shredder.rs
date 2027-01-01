@@ -131,7 +131,7 @@ fn print_shred_report(plan: &ShredPlanReport, execution: &ShredExecutionReport, 
 }
 
 /// 打印单条待粉碎目标的准入状态、类别、大小、锁定标志与路径说明。
-fn print_plan_row(target: &ShredTargetInspection) {
+pub(crate) fn print_plan_row(target: &ShredTargetInspection) {
     let status = match target.safety {
         ShredTargetSafety::Allowed => "ALLOWED",
         ShredTargetSafety::Blocked(_) => "BLOCKED",
@@ -162,7 +162,7 @@ fn print_plan_row(target: &ShredTargetInspection) {
 }
 
 /// 生成单条待粉碎目标的紧凑锁定与占用状态标志。
-fn format_target_flags(target: &ShredTargetInspection) -> &'static str {
+pub(crate) fn format_target_flags(target: &ShredTargetInspection) -> &'static str {
     if target.is_system_immutable {
         "SCHG"
     } else if target.is_user_immutable && !target.occupying_processes.is_empty() {

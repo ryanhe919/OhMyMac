@@ -81,7 +81,7 @@ fn apply_category_filter(inventory: &mut ExtensionInventory, target: ExtensionCa
 }
 
 /// 以表格格式输出扩展清单汇总统计、明细行与扫描告警。
-fn print_extensions_table(inventory: &ExtensionInventory) {
+pub(crate) fn print_extensions_table(inventory: &ExtensionInventory) {
     println!(
         "Extensions: {} total, {} enabled, {} removable ({})",
         inventory.items.len(),

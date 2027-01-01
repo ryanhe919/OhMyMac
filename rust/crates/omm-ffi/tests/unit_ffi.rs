@@ -19,8 +19,8 @@ use omm_ffi::{
 
 /// 验证核心引擎句柄健康检查返回完整的版本、目标平台与提供方元信息。
 #[test]
-fn handle_health_reports_runtime_metadata() {
-    let handle = OhMyMacCoreHandle::new();
+fn handle_health_reports_runtime_metadata() -> Result<(), Box<dyn std::error::Error>> {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
     let health = handle.health();
 
     assert!(!health.engine_version.is_empty());
@@ -39,12 +39,13 @@ fn handle_health_reports_runtime_metadata() {
 
     let later = handle.health();
     assert!(later.uptime_ms >= health.uptime_ms);
+    Ok(())
 }
 
 /// 验证核心引擎句柄初始缓存为空且清理配置与工具探测接口行为稳定。
 #[test]
-fn handle_initial_cache_and_cleanup_config_are_valid() {
-    let handle = OhMyMacCoreHandle::new();
+fn handle_initial_cache_and_cleanup_config_are_valid() -> Result<(), Box<dyn std::error::Error>> {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
 
     assert!(handle.cached_software().is_empty());
     assert!(handle.cached_cleanup_report().is_none());
@@ -59,12 +60,14 @@ fn handle_initial_cache_and_cleanup_config_are_valid() {
 
     let _brew_installed = handle.is_homebrew_installed();
     let _mas_installed = handle.is_mas_installed();
+    Ok(())
 }
 
 /// 验证核心引擎句柄路径移除校验对合法路径放行并对受保护及空路径返回精确错误。
 #[test]
-fn handle_validate_removable_path_enforces_safety_boundary() {
-    let handle = OhMyMacCoreHandle::new();
+fn handle_validate_removable_path_enforces_safety_boundary()
+-> Result<(), Box<dyn std::error::Error>> {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
 
     for allowed in [
         "/Applications/ExampleTool.app",
@@ -99,20 +102,23 @@ fn handle_validate_removable_path_enforces_safety_boundary() {
             other => panic!("expected InvalidArgument for {blank:?}, got {other:?}"),
         }
     }
+    Ok(())
 }
 
 /// 验证取消不存在的任务标识时返回未命中状态且不产生副作用。
 #[test]
-fn handle_cancel_operation_returns_false_for_unknown_operation() {
-    let handle = OhMyMacCoreHandle::new();
+fn handle_cancel_operation_returns_false_for_unknown_operation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
     assert!(!handle.cancel_operation("op-does-not-exist".to_string()));
     assert!(!handle.cancel_operation(String::new()));
+    Ok(())
 }
 
 /// 验证异步查询未知应用与执行只读或废纸篓类清理动作时返回安全结果。
 #[tokio::test]
-async fn handle_async_queries_and_safe_cleanup_actions() {
-    let handle = OhMyMacCoreHandle::new();
+async fn handle_async_queries_and_safe_cleanup_actions() -> Result<(), Box<dyn std::error::Error>> {
+    let handle = OhMyMacCoreHandle::new_in_memory()?;
 
     assert!(matches!(
         handle
@@ -151,6 +157,7 @@ async fn handle_async_queries_and_safe_cleanup_actions() {
     assert_eq!(trash.item_id, "item-trash");
     assert!(!trash.succeeded);
     assert_eq!(trash.reclaimed_bytes, 0);
+    Ok(())
 }
 
 /// 验证启动项切换、Cask 接管与软件安装请求的类型契约及向引擎层的转换。

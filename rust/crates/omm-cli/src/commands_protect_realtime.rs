@@ -137,7 +137,7 @@ fn run_realtime_config(
 }
 
 /// 以表格摘要格式输出当前实时防护状态与最近增量扫描指标。
-fn print_realtime_status(status: &RealtimeProtectionStatus) {
+pub(crate) fn print_realtime_status(status: &RealtimeProtectionStatus) {
     println!(
         "Real-Time Malware Monitor — {} (backend={}, watched_paths={}, active_alerts={})",
         if status.is_running {
@@ -167,7 +167,7 @@ fn print_realtime_status(status: &RealtimeProtectionStatus) {
 }
 
 /// 以可读键值对格式输出持久化实时防护配置参数。
-fn print_realtime_config(cfg: &RealtimeProtectionConfig) {
+pub(crate) fn print_realtime_config(cfg: &RealtimeProtectionConfig) {
     println!(
         "Real-Time Protection Config — enabled={}, periodic_frequency={}, debounce_ms={}, max_files_per_sec={}, auto_notify={}",
         cfg.enabled,
@@ -179,7 +179,7 @@ fn print_realtime_config(cfg: &RealtimeProtectionConfig) {
 }
 
 /// 以表格格式输出增量恶意软件扫描的检出明细、未改跳过统计与缓存总量。
-fn print_incremental_scan_table(report: &IncrementalScanReport) {
+pub(crate) fn print_incremental_scan_table(report: &IncrementalScanReport) {
     println!(
         "Incremental Malware Scan — {} threat(s), {} scanned, {} unmodified skipped, {} cached, reindexed={}, {} ms (Rule DB v{})",
         report.scan_report.threats.len(),

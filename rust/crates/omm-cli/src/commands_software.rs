@@ -55,7 +55,7 @@ pub async fn run_scan(engine: &OhMyMacEngine, limit: usize, json: bool) -> ExitC
 }
 
 /// 以表格形式打印已安装软件汇总与明细行。
-fn print_scan_table(items: &[SoftwareItem], limit: usize) {
+pub(crate) fn print_scan_table(items: &[SoftwareItem], limit: usize) {
     let independent = count_by_source(items, InstallSource::AppBundle);
     let mas = count_by_source(items, InstallSource::AppStore);
     let system = count_by_source(items, InstallSource::System);
@@ -133,7 +133,10 @@ pub async fn run_inspect(engine: &OhMyMacEngine, query: String, json: bool) -> E
 }
 
 /// 在已安装软件列表中按标识、名称或 Bundle ID 模糊匹配目标条目。
-fn find_matching_software(items: Vec<SoftwareItem>, query: &str) -> Option<SoftwareItem> {
+pub(crate) fn find_matching_software(
+    items: Vec<SoftwareItem>,
+    query: &str,
+) -> Option<SoftwareItem> {
     let lowered = query.to_ascii_lowercase();
     items.into_iter().find(|item| {
         item.id.to_ascii_lowercase() == lowered
@@ -146,7 +149,7 @@ fn find_matching_software(items: Vec<SoftwareItem>, query: &str) -> Option<Softw
 }
 
 /// 打印单个应用的存储占用分类与全部关联产物路径。
-fn print_storage_breakdown(target: &SoftwareItem, breakdown: &AppStorageBreakdown) {
+pub(crate) fn print_storage_breakdown(target: &SoftwareItem, breakdown: &AppStorageBreakdown) {
     println!(
         "{} ({:?}, v{})",
         target.name,
@@ -191,7 +194,7 @@ pub async fn run_space(engine: &OhMyMacEngine, json: bool) -> ExitCode {
 }
 
 /// 以分区摘要形式打印全局可回收空间扫描报告。
-fn print_space_report(report: &GlobalSpaceReport) {
+pub(crate) fn print_space_report(report: &GlobalSpaceReport) {
     println!(
         "Reclaimable Summary: App Caches {} ({} apps) | Quick Clean (ShipIt/Brew) {} ({} items) | Orphan Leftovers {} ({} groups) | Restricted skipped: {}",
         format_bytes(report.total_cache_bytes),
@@ -252,7 +255,7 @@ pub async fn run_brew_outdated(engine: &OhMyMacEngine, greedy: bool, json: bool)
 }
 
 /// 打印可更新的 Homebrew 软件包清单。
-fn print_brew_outdated(entries: &[BrewOutdatedEntry]) {
+pub(crate) fn print_brew_outdated(entries: &[BrewOutdatedEntry]) {
     println!("Found {} outdated Homebrew entries:", entries.len());
     for entry in entries {
         let kind = if entry.is_cask {

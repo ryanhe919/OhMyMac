@@ -1,5 +1,6 @@
 //! Mac App Store 软件过期检查与安装升级调度。
 
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,14 @@ impl OhMyMacEngine {
         let Some(mas_bin) = HomebrewProvider::find_mas_binary() else {
             return Ok(Vec::new());
         };
+        self.check_mas_outdated_with_bin(&mas_bin).await
+    }
+
+    /// 使用指定 mas 可执行文件查询 Mac App Store 可更新应用列表。
+    pub(crate) async fn check_mas_outdated_with_bin(
+        &self,
+        mas_bin: &Path,
+    ) -> Result<Vec<MasOutdatedEntry>, DomainError> {
         let mut cmd = Command::new(mas_bin);
         cmd.arg("outdated").kill_on_drop(true);
         apply_homebrew_env(&mut cmd);
@@ -67,7 +76,22 @@ impl OhMyMacEngine {
                 message: "本机未安装 mas CLI（可执行 brew install mas 安装）".to_string(),
             });
         };
+        self.run_mas_command_with_bin(&mas_bin, operation_id, subcommand, app_ids, on_log)
+            .await
+    }
 
+    /// 使用指定 mas 可执行文件执行商店安装或更新并流式上报进度与取消控制。
+    pub(crate) async fn run_mas_command_with_bin<F>(
+        &self,
+        mas_bin: &Path,
+        operation_id: String,
+        subcommand: &str,
+        app_ids: Vec<u64>,
+        on_log: F,
+    ) -> Result<bool, DomainError>
+    where
+        F: Fn(OperationLogEvent) + Send + Sync + 'static,
+    {
         let on_log: LogCallback = Arc::new(on_log);
         let cancel_signal = self.register_cancellation(&operation_id);
         let id_args: Vec<String> = app_ids.iter().map(ToString::to_string).collect();
@@ -78,7 +102,7 @@ impl OhMyMacEngine {
             Some(0.10),
         );
 
-        let mut cmd = build_mas_command(&mas_bin, subcommand, &id_args);
+        let mut cmd = build_mas_command(mas_bin, subcommand, &id_args);
         let mut child = cmd.spawn().map_err(|err| {
             self.cleanup_cancellation(&operation_id);
             DomainError::ProviderFailure {
@@ -124,7 +148,11 @@ impl OhMyMacEngine {
 }
 
 /// 构造带输出管道与进程组隔离的商店命令行任务。
-fn build_mas_command(mas_bin: &std::path::Path, subcommand: &str, id_args: &[String]) -> Command {
+pub(crate) fn build_mas_command(
+    mas_bin: &std::path::Path,
+    subcommand: &str,
+    id_args: &[String],
+) -> Command {
     let mut cmd = Command::new(mas_bin);
     cmd.arg(subcommand)
         .args(id_args)
@@ -140,7 +168,7 @@ fn build_mas_command(mas_bin: &std::path::Path, subcommand: &str, id_args: &[Str
 }
 
 /// 根据商店命令行输出估算当前安装或更新进度。
-fn estimate_mas_line_progress(line: &str) -> Option<f64> {
+pub(crate) fn estimate_mas_line_progress(line: &str) -> Option<f64> {
     if line.contains("Installed") || line.contains("Upgraded") {
         Some(0.92)
     } else if line.contains("Installing") {
@@ -153,7 +181,7 @@ fn estimate_mas_line_progress(line: &str) -> Option<f64> {
 }
 
 /// 根据执行结果生成商店软件更新的最终提示文案。
-fn format_mas_final_message(succeeded: bool, cancelled: bool) -> String {
+pub(crate) fn format_mas_final_message(succeeded: bool, cancelled: bool) -> String {
     if cancelled {
         "App Store 更新已由用户取消".to_string()
     } else if succeeded {

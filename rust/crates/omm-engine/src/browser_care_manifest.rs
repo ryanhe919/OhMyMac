@@ -333,7 +333,7 @@ fn validate_regular_executable_metadata(path: &Path) -> Result<(), DomainError> 
 }
 
 /// 校验受信任标准 CLI 路径（允许指向 Homebrew Cellar 内部真实可执行 `omm` 二进制的符号链接）。
-fn validate_well_known_cli_candidate(candidate: &Path) -> Result<PathBuf, DomainError> {
+pub(crate) fn validate_well_known_cli_candidate(candidate: &Path) -> Result<PathBuf, DomainError> {
     let meta = fs::symlink_metadata(candidate).map_err(|source| DomainError::Io {
         path: candidate.to_path_buf(),
         source,
@@ -554,7 +554,7 @@ fn inspect_single_browser_manifest(
 }
 
 /// 校验宿主清单声明的可执行文件存在、解析为常规文件且具备 Unix 可执行权限位。
-fn verify_manifest_host_executable(
+pub(crate) fn verify_manifest_host_executable(
     browser: ChromiumBrowserKind,
     raw_path: &str,
 ) -> Result<(), String> {
