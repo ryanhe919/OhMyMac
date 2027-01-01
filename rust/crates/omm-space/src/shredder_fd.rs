@@ -123,7 +123,7 @@ pub(crate) fn open_file_write_nofollow(parent_fd: libc::c_int, name: &CStr) -> i
 /// 在 macOS 上使用 `O_SYMLINK` 原子打开符号链接自身句柄以支持对其执行 `fchflags` 解锁。
 #[cfg(target_os = "macos")]
 pub(crate) fn open_symlink_itself_at(parent_fd: libc::c_int, name: &CStr) -> io::Result<OwnedFd> {
-    let flags = libc::O_SYMLINK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = libc::O_SYMLINK | libc::O_CLOEXEC;
     let fd = unsafe { libc::openat(parent_fd, name.as_ptr(), flags) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -454,3 +454,7 @@ fn read_errno() -> i32 {
 fn read_errno() -> i32 {
     0
 }
+
+#[cfg(test)]
+#[path = "shredder_fd_tests.rs"]
+mod tests;

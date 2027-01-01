@@ -588,3 +588,7 @@ fn cmp_retained_file(a: &RetainedFile, b: &RetainedFile) -> Ordering {
         .cmp(&a.size_bytes)
         .then_with(|| a.name.cmp(&b.name))
 }
+
+#[cfg(test)]
+#[path = "arena_builder_tests.rs"]
+mod tests;

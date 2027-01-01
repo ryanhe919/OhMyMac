@@ -284,16 +284,18 @@ pub(crate) fn shred_symlink_at(
             reason: "symlink has system-immutable flag (schg / SF_IMMUTABLE)".to_string(),
         });
     }
-    let unlocked = unlock_symlink_if_needed(parent_fd, name, display_path, is_uf)?;
+    let unlocked =
+        unlock_symlink_if_needed(parent_fd, name, display_path, expected_dev_ino, is_uf)?;
     unlink_at(parent_fd, name, 0, display_path)?;
     Ok((0, unlocked))
 }
 
-/// 在 macOS 上通过 `O_SYMLINK` 句柄调用 `fchflags` 解除带 `uchg` 锁的符号链接。
+/// 在 macOS 上通过 `O_SYMLINK` 句柄复验身份后调用 `fchflags` 解除带 `uchg` 锁的符号链接。
 fn unlock_symlink_if_needed(
     parent_fd: libc::c_int,
     name: &CStr,
     display_path: &Path,
+    expected_dev_ino: (u64, u64),
     is_user_immutable: bool,
 ) -> Result<bool, DomainError> {
     if !is_user_immutable {
@@ -305,11 +307,21 @@ fn unlock_symlink_if_needed(
             path: display_path.to_path_buf(),
             source,
         })?;
+        let sym_stat = fstat_fd(sym_fd.raw()).map_err(|source| DomainError::Io {
+            path: display_path.to_path_buf(),
+            source,
+        })?;
+        if !stat_is_lnk(&sym_stat) || stat_dev_ino(&sym_stat) != expected_dev_ino {
+            return Err(DomainError::ProtectedPath {
+                path: display_path.to_path_buf(),
+                reason: "symlink identity changed before unlock".to_string(),
+            });
+        }
         clear_user_immutable_on_fd(sym_fd.raw(), display_path)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (parent_fd, name, display_path);
+        let _ = (parent_fd, name, display_path, expected_dev_ino);
         Ok(false)
     }
 }
@@ -528,3 +540,7 @@ fn is_cancelled_error(err: &DomainError) -> bool {
             if provider == "shredder" && message.contains("cancelled")
     )
 }
+
+#[cfg(test)]
+#[path = "shredder_tests.rs"]
+mod tests;

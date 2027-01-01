@@ -157,3 +157,7 @@ fn is_readonly_mount(path: &Path) -> bool {
 fn is_readonly_mount(_path: &Path) -> bool {
     false
 }
+
+#[cfg(test)]
+#[path = "similar_images_guard_tests.rs"]
+mod tests;
