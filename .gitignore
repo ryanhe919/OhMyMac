@@ -26,3 +26,7 @@ __pycache__/
 *.dmg
 *.pkg
 .env
+
+# Coverage profile artifacts
+*.profraw
+*.profdata
