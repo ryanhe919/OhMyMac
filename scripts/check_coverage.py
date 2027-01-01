@@ -147,19 +147,25 @@ def relative_display_path(raw_path: str) -> str:
         return raw_path
 
 
-def run_command(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> str:
+def run_command(
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    merge_stderr: bool = True,
+) -> str:
     """执行子进程命令并在失败时抛出包含诊断输出的异常。"""
     proc = subprocess.run(
         cmd,
         cwd=str(cwd),
         env=env,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
         text=True,
         check=False,
     )
     if proc.returncode != 0:
-        tail = "\n".join(proc.stdout.splitlines()[-40:])
+        combined = proc.stdout if merge_stderr else f"{proc.stdout}\n{proc.stderr}"
+        tail = "\n".join(combined.splitlines()[-40:])
         raise RuntimeError(f"Command failed ({proc.returncode}): {' '.join(cmd)}\n{tail}")
     return proc.stdout
 
@@ -234,7 +240,7 @@ def resolve_swift_codecov_path(pkg: str, run_tests: bool) -> Path:
     pkg_dir = REPO_ROOT / "apple/Packages" / pkg
     if run_tests:
         run_command(["swift", "test", "--enable-code-coverage"], cwd=pkg_dir)
-    out = run_command(["swift", "test", "--show-codecov-path"], cwd=pkg_dir).strip()
+    out = run_command(["swift", "test", "--show-codecov-path"], cwd=pkg_dir, merge_stderr=False).strip()
     codecov_path = Path(out.splitlines()[-1].strip())
     if not codecov_path.exists():
         raise RuntimeError(f"Swift codecov JSON not found for {pkg}: {codecov_path}")
@@ -302,6 +308,7 @@ def measure_rust_coverage(
             ["cargo", "test", *pkg_args, "--all-targets", "--no-run", "--message-format=json"],
             cwd=REPO_ROOT / "rust",
             env=env,
+            merge_stderr=False,
         )
         meta_path.write_text(meta_out, encoding="utf-8")
         run_command(
@@ -348,7 +355,7 @@ def export_rust_crate_modules(
         if idx > 0:
             cmd.append("-object")
         cmd.append(exe)
-    raw = run_command(cmd, cwd=REPO_ROOT)
+    raw = run_command(cmd, cwd=REPO_ROOT, merge_stderr=False)
     data = json.loads(raw)["data"][0]
     grouped: dict[str, list[FileCoverage]] = {}
     for entry in data["files"]:
