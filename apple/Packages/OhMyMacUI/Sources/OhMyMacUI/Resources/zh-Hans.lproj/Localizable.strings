@@ -5,3 +5,11 @@
 "ui.search.focus" = "聚焦搜索";
 "ui.search.clear" = "清空搜索";
 "ui.search.tooltip" = "%@ (⌘F)";
+"ui.markdown.codeLabel" = "代码";
+"ui.markdown.copyCode" = "复制";
+"ui.markdown.copied" = "已复制";
+"ui.markdown.callout.note" = "说明";
+"ui.markdown.callout.tip" = "提示";
+"ui.markdown.callout.important" = "重要";
+"ui.markdown.callout.warning" = "注意";
+"ui.markdown.callout.caution" = "警示";

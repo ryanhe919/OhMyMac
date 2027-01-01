@@ -392,7 +392,7 @@ public struct RootSplitView: View {
       ) {
         isShowingUpdateSheet = false
       }
-      .frame(width: 560, height: 470)
+      .frame(width: 620, height: 560)
     }
     .sheet(isPresented: $isShowingScreenCleaningSheet) {
       ScreenCleaningSheetView(coordinator: screenCleaningCoordinator) {

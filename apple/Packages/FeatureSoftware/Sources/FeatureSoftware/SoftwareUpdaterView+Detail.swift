@@ -67,13 +67,12 @@ extension SoftwareUpdaterView {
             .help(L10n.tr("updates.detail.terminalTooltip"))
           }
         }
-        ScrollView {
-          Text(releaseNotesText(for: item, status: status))
-            .font(.system(size: 12))
-            .foregroundStyle(Theme.detail)
+        OhMyMacScrollView(trailingInset: 2) {
+          releaseNotesBody(for: item, status: status)
+            .padding(.trailing, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxHeight: 110)
+        .frame(maxHeight: 138)
       }
       .padding(12)
       .background(
@@ -283,27 +282,62 @@ extension SoftwareUpdaterView {
     }
   }
 
+  /// 渲染当前软件的 Markdown 更新说明与升级途径注脚视图。
+  @ViewBuilder
+  func releaseNotesBody(for item: SoftwareItem, status: SoftwareUpdateStatus) -> some View {
+    if case .updateAvailable(let latest, let ch, let notes, _, _, let execution) = status {
+      let trimmedNotes = notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let routeNote = upgradeRouteNote(for: ch, latest: latest, execution: execution)
+      VStack(alignment: .leading, spacing: 8) {
+        if !trimmedNotes.isEmpty {
+          MarkdownContentView(markdown: trimmedNotes, style: .compact)
+            .equatable()
+          MacRule()
+        }
+        Text(routeNote)
+          .font(.system(size: 11.5))
+          .foregroundStyle(Theme.detail)
+          .fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
+      }
+    } else {
+      MarkdownContentView(
+        markdown: releaseNotesText(for: item, status: status),
+        style: .compact
+      )
+      .equatable()
+    }
+  }
+
+  /// 生成指定更新渠道与执行计划对应的升级途径提示文案。
+  private func upgradeRouteNote(
+    for channel: UpdateCheckChannel,
+    latest: String,
+    execution: UpdateExecutionPlan
+  ) -> String {
+    switch execution {
+    case .brewUpgrade(let token, let isCask):
+      return isCask
+        ? L10n.tr("updates.notes.brewCask", token, latest)
+        : L10n.tr("updates.notes.brewFormula", token, latest)
+    case .brewCaskAdopt(let token, _, _):
+      return L10n.tr("updates.notes.brewAdopt", token, latest)
+    case .masUpgrade:
+      return L10n.tr("updates.notes.mas", latest)
+    case .sparkleDirect:
+      return L10n.tr("updates.notes.sparkle", latest)
+    case .openExternal:
+      return channel == .appStore
+        ? L10n.tr("updates.notes.appStoreExternal", latest)
+        : L10n.tr("updates.notes.external", latest)
+    }
+  }
+
   /// 组装当前软件的更新说明与升级途径提示文本。
   func releaseNotesText(for item: SoftwareItem, status: SoftwareUpdateStatus) -> String {
     switch status {
     case .updateAvailable(let latest, let ch, let notes, _, _, let execution):
-      let routeNote: String =
-        switch execution {
-        case .brewUpgrade(let token, let isCask):
-          isCask
-            ? L10n.tr("updates.notes.brewCask", token, latest)
-            : L10n.tr("updates.notes.brewFormula", token, latest)
-        case .brewCaskAdopt(let token, _, _):
-          L10n.tr("updates.notes.brewAdopt", token, latest)
-        case .masUpgrade:
-          L10n.tr("updates.notes.mas", latest)
-        case .sparkleDirect:
-          L10n.tr("updates.notes.sparkle", latest)
-        case .openExternal:
-          ch == .appStore
-            ? L10n.tr("updates.notes.appStoreExternal", latest)
-            : L10n.tr("updates.notes.external", latest)
-        }
+      let routeNote = upgradeRouteNote(for: ch, latest: latest, execution: execution)
       if let notes, !notes.isEmpty {
         return "\(notes)\n\n\(routeNote)"
       }

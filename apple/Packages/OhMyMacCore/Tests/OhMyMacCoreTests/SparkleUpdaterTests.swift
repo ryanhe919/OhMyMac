@@ -182,6 +182,33 @@ struct SparkleUpdaterTests {
     #expect(ok == false)
   }
 
+  /// 验证 Sparkle 订阅描述的 HTML 转 Markdown 保留标题列表与安全链接并剥离脚本标签。
+  @Test("SparkleXMLParser converts HTML descriptions to structured Markdown and strips scripts")
+  func sparkleHTMLDescriptionToMarkdown() {
+    let html = """
+      <style>body { color: red; }</style>
+      <script>alert('xss')</script>
+      <h3>What's New</h3>
+      <ul>
+        <li>Fixed <code>metal_cache</code> crash &amp; improved speed</li>
+        <li>See <a href="https://example.com/notes">release guide</a> and <a href="javascript:evil()">bad</a></li>
+      </ul>
+      <p><strong>Recommended</strong> for all users.</p>
+      """
+    let converted = UpdateCheckService.SparkleXMLParser.convertHTMLToMarkdown(html)
+    #expect(!converted.contains("alert"))
+    #expect(!converted.contains("color: red"))
+    #expect(converted.contains("### What's New"))
+    #expect(converted.contains("- Fixed `metal_cache` crash & improved speed"))
+    #expect(converted.contains("[release guide](https://example.com/notes)"))
+    #expect(!converted.contains("javascript:"))
+    #expect(converted.contains("**Recommended** for all users."))
+
+    let plainMarkdown = "### Highlights\n- Item 1\n  - Nested item"
+    #expect(
+      UpdateCheckService.SparkleXMLParser.convertHTMLToMarkdown(plainMarkdown) == plainMarkdown)
+  }
+
   /// 在临时目录构造含最小属性列表元数据的模拟应用包用于测试。
   private func createMinimalAppBundle(
     at appURL: URL,

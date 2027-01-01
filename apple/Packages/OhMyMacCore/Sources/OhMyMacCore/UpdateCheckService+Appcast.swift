@@ -25,7 +25,27 @@ extension UpdateCheckService {
 
   /// 解析 Sparkle Appcast 订阅内容并筛选当前系统兼容的最新版本。
   public final class SparkleXMLParser: NSObject, XMLParserDelegate {
-    private static let maxReleaseNotesLength = 600  // 发布说明文本保留的最大字符数
+    private static let maxReleaseNotesLength = 4000  // 发布说明文本保留的最大字符数
+    private static let htmlTagDetectionPattern = "<[A-Za-z/!][^>]*>"  // HTML 标签检测模式
+    private static let htmlScriptStylePattern =  // 脚本样式剥离模式
+      "(?is)<(script|style)\\b[^>]*>.*?</\\1>"
+    private static let htmlLinkPattern =  // 安全链接提取模式
+      "(?is)<a\\b[^>]*href\\s*=\\s*[\"'](https?:" + "//[^\"']+)[\"'][^>]*>(.*?)</a>"
+    private static let htmlTagMarkdownRules: [(String, String)] = [  // HTML 转 Markdown 规则表
+      ("(?is)<h1\\b[^>]*>(.*?)</h1>", "\n\n# $1\n\n"),
+      ("(?is)<h2\\b[^>]*>(.*?)</h2>", "\n\n## $1\n\n"),
+      ("(?is)<h3\\b[^>]*>(.*?)</h3>", "\n\n### $1\n\n"),
+      ("(?is)<h[4-6]\\b[^>]*>(.*?)</h[4-6]>", "\n\n#### $1\n\n"),
+      ("(?is)<(?:strong|b)\\b[^>]*>(.*?)</(?:strong|b)>", "**$1**"),
+      ("(?is)<(?:em|i)\\b[^>]*>(.*?)</(?:em|i)>", "*$1*"),
+      ("(?is)<code\\b[^>]*>(.*?)</code>", "`$1`"),
+      ("(?i)<br\\s*/?>", "\n"),
+      ("(?i)<hr\\s*/?>", "\n\n---\n\n"),
+      ("(?i)<li\\b[^>]*>", "\n- "),
+      ("(?i)</li>", "\n"),
+      ("(?i)</?(?:p|div|ul|ol|section|article|blockquote)\\b[^>]*>", "\n\n"),
+      ("<[^>]+>", ""),
+    ]
 
     private var releases: [SparkleRelease] = []
     private var inItem = false
@@ -221,8 +241,8 @@ extension UpdateCheckService {
       let buildClean = currentBuildVersionBuf.trimmingCharacters(in: .whitespacesAndNewlines)
       let displayVer = !shortClean.isEmpty ? shortClean : buildClean
       if validOS && !displayVer.isEmpty {
-        let cleanedNotes = stripHTML(currentDescription).trimmingCharacters(
-          in: .whitespacesAndNewlines)
+        let cleanedNotes = Self.convertHTMLToMarkdown(currentDescription)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedDate = currentPubDate.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedMinOS = currentMinSysVer.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedNotesLink = currentReleaseNotesLink.trimmingCharacters(
@@ -248,10 +268,71 @@ extension UpdateCheckService {
       deltasDepth = 0
     }
 
-    /// 移除发布说明中的标记标签并合并连续空白字符。
-    private func stripHTML(_ html: String) -> String {
-      html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+    /// 将 Appcast 订阅描述中的常见 HTML 标签保留结构地转换为轻量 Markdown 文本。
+    public static func convertHTMLToMarkdown(_ raw: String) -> String {
+      guard !raw.isEmpty else { return "" }
+      let hasHTMLTag =
+        raw.range(of: Self.htmlTagDetectionPattern, options: .regularExpression) != nil
+      guard hasHTMLTag else {
+        return normalizeMarkdownLines(decodeBasicHTMLEntities(raw), preserveIndentation: true)
+      }
+
+      var text =
+        raw
+        .replacingOccurrences(
+          of: Self.htmlScriptStylePattern,
+          with: "",
+          options: .regularExpression
+        )
+        .replacingOccurrences(
+          of: Self.htmlLinkPattern,
+          with: "[$2]($1)",
+          options: .regularExpression
+        )
+
+      for (pattern, template) in Self.htmlTagMarkdownRules {
+        text = text.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+      }
+      return normalizeMarkdownLines(decodeBasicHTMLEntities(text))
+    }
+
+    /// 解码订阅描述中常见的 HTML 命名字符实体。
+    private static func decodeBasicHTMLEntities(_ text: String) -> String {
+      text
+        .replacingOccurrences(of: "&amp;", with: "&")
+        .replacingOccurrences(of: "&lt;", with: "<")
+        .replacingOccurrences(of: "&gt;", with: ">")
+        .replacingOccurrences(of: "&quot;", with: "\"")
+        .replacingOccurrences(of: "&#39;", with: "'")
+        .replacingOccurrences(of: "&apos;", with: "'")
+        .replacingOccurrences(of: "&nbsp;", with: " ")
+    }
+
+    /// 规整转换后的逐行空白并压缩多余连续空行。
+    private static func normalizeMarkdownLines(
+      _ text: String,
+      preserveIndentation: Bool = false
+    ) -> String {
+      let normalized =
+        text
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+      let cleanedLines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map {
+        let rawLine = String($0)
+        if preserveIndentation {
+          return rawLine.replacingOccurrences(
+            of: #"[ \t]+$"#, with: "", options: .regularExpression)
+        }
+        return
+          rawLine
+          .replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+          .trimmingCharacters(in: .whitespaces)
+      }
+      return
+        cleanedLines
+        .joined(separator: "\n")
+        .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
     }
   }
 

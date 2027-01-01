@@ -118,6 +118,11 @@ extension OhMyMacVisualTests {
       dark: false,
       in: outDir
     )
+    try captureRichMarkdownUpdateSheet(
+      filename: "73_app_update_markdown_zh_light.png",
+      dark: false,
+      in: outDir
+    )
   }
 
   /// 渲染英文语言环境下的核心页面与更新弹窗截图。
@@ -202,12 +207,83 @@ extension OhMyMacVisualTests {
       dark: true,
       in: outDir
     )
+    try captureRichMarkdownUpdateSheet(
+      filename: "74_app_update_markdown_en_dark.png",
+      dark: true,
+      in: outDir
+    )
     try capture(
       FullDiskAccessGuideView(initialStatus: fdaDenied, onRefreshStatus: { fdaDenied }),
       filename: "67_fda_guide_en_light.png",
       size: CGSize(width: 660, height: 558),
       dark: false,
       in: outDir
+    )
+  }
+
+  /// 渲染包含完整 GitHub Release Markdown 结构的更新弹窗截图。
+  private func captureRichMarkdownUpdateSheet(
+    filename: String,
+    dark: Bool,
+    in outDir: URL
+  ) throws {
+    let richMarkdownRelease = makeRichMarkdownRelease()
+    try capture(
+      AppUpdateSheetView(
+        updateManager: AppUpdateManager.makePreview(
+          status: .updateAvailable(richMarkdownRelease),
+          availableRelease: richMarkdownRelease,
+          showBanner: true
+        ),
+        onClose: {}
+      ),
+      filename: filename,
+      size: CGSize(width: 620, height: 820),
+      dark: dark,
+      in: outDir
+    )
+  }
+
+  /// 构造包含标题、行内代码、有序列表、提示框、代码块与 GitHub 链接的富文本更新日志样例。
+  private func makeRichMarkdownRelease() -> UpdateReleaseInfo {
+    let base = AppUpdateManager.sampleAvailableRelease
+    let richNotes = """
+      ### 安装包信息 (Apple Silicon `arm64`)
+
+      - **文件**：`OhMyMac-1.1.5-arm64.dmg`
+      - **SHA-256**：`e8eee8ef6e90df09fe156e82827b51332e2ed6a5152dacbc96fab402291ad70d`
+      - **签名模式**：`apple-development`
+
+      ### 安装与更新说明
+      1. 在 **OhMyMac** 内可直接检测并下载本版本 `.dmg`（应用会自动校验 SHA-256）。
+      2. 打开 `.dmg` 后，将 `OhMyMac.app` 拖入 `Applications` 覆盖即可完成升级。
+
+      > [!TIP]
+      > 首次安装若触发 Gatekeeper 提示，可在终端执行下方命令：
+
+      ```zsh
+      xattr -dr com.apple.quarantine /Applications/OhMyMac.app
+      ```
+
+      ## What's Changed
+      * fix(core,rust,apple): close cross-module stale-data gaps by @ryanhe919 in https://github.com/ryanhe919/OhMyMac/pull/88
+
+      | 模块 | 变更摘要 | 架构 |
+      | :--- | :--- | :---: |
+      | `OhMyMacUI` | 新增原生 Markdown 更新日志渲染器 | `arm64` |
+
+      **Full Changelog**: https://github.com/ryanhe919/OhMyMac/compare/v1.1.4...v1.1.5
+      """
+    return UpdateReleaseInfo(
+      tagName: "v1.1.5",
+      version: SemanticVersion(major: 1, minor: 1, patch: 5),
+      title: "OhMyMac v1.1.5",
+      releaseNotes: richNotes,
+      publishedAt: base.publishedAt,
+      htmlURL: base.htmlURL,
+      isPrerelease: false,
+      dmgAsset: base.dmgAsset,
+      sha256Asset: base.sha256Asset
     )
   }
 }
