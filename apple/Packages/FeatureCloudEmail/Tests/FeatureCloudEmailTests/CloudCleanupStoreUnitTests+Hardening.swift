@@ -188,4 +188,200 @@ extension CloudCleanupStoreUnitTests {
     }
     #expect(store.report?.items.isEmpty == true)
   }
+
+  /// 构造包含 iCloud 本地、iCloud 云端占位与 Google Drive 本地文件的缓存一致性测试报告。
+  private func makeCacheConsistencyFixture() -> (
+    report: CloudScanReport,
+    iCloudLocal: CloudStorageItem,
+    iCloudDataless: CloudStorageItem,
+    googleDriveLocal: CloudStorageItem
+  ) {
+    let iCloudMount = "/Users/demo/Library/Mobile Documents/com~apple~CloudDocs"
+    let gdMount = "/Users/demo/Library/CloudStorage/GoogleDrive-demo"
+    let iCloudLocal = CloudStorageItem(
+      id: "cache:1",
+      provider: .iCloudDrive,
+      displayName: "QuarterlyDeck.key",
+      path: "\(iCloudMount)/Work/QuarterlyDeck.key",
+      relativePath: "Work/QuarterlyDeck.key",
+      logicalBytes: 250_000_000,
+      physicalBytes: 250_000_000,
+      isDataless: false,
+      supportsSafeEviction: true
+    )
+    let iCloudDataless = CloudStorageItem(
+      id: "cache:2",
+      provider: .iCloudDrive,
+      displayName: "CloudArchive.zip",
+      path: "\(iCloudMount)/Archive/CloudArchive.zip",
+      relativePath: "Archive/CloudArchive.zip",
+      logicalBytes: 600_000_000,
+      physicalBytes: 0,
+      isDataless: true,
+      supportsSafeEviction: true
+    )
+    let googleDriveLocal = CloudStorageItem(
+      id: "cache:3",
+      provider: .googleDrive,
+      displayName: "QuarterlyVideo.mov",
+      path: "\(gdMount)/Media/QuarterlyVideo.mov",
+      relativePath: "Media/QuarterlyVideo.mov",
+      logicalBytes: 1_200_000_000,
+      physicalBytes: 1_200_000_000,
+      isDataless: false,
+      supportsSafeEviction: false
+    )
+    let report = CloudScanReport(
+      providers: [
+        CloudProviderSummary(
+          provider: .iCloudDrive,
+          displayName: "iCloud Drive",
+          mountPath: iCloudMount,
+          downloadedFileCount: 1,
+          datalessFileCount: 1,
+          localPhysicalBytes: 250_000_000,
+          cloudOnlyLogicalBytes: 600_000_000,
+          totalLogicalBytes: 850_000_000,
+          supportsSafeEviction: true
+        ),
+        CloudProviderSummary(
+          provider: .googleDrive,
+          displayName: "Google Drive",
+          mountPath: gdMount,
+          downloadedFileCount: 1,
+          datalessFileCount: 0,
+          localPhysicalBytes: 1_200_000_000,
+          cloudOnlyLogicalBytes: 0,
+          totalLogicalBytes: 1_200_000_000,
+          supportsSafeEviction: false
+        ),
+      ],
+      items: [iCloudLocal, iCloudDataless, googleDriveLocal],
+      totalLocalPhysicalBytes: 1_450_000_000,
+      totalCloudOnlyLogicalBytes: 600_000_000,
+      totalDownloadedFiles: 2,
+      totalDatalessFiles: 1
+    )
+    return (report, iCloudLocal, iCloudDataless, googleDriveLocal)
+  }
+
+  /// 验证物化过滤缓存、可驱逐汇总与选区派生属性在筛选、搜索及原地驱逐/删除后始终实时一致。
+  @Test(
+    "Materialized caches stay consistent across filters, search, and in-place report updates")
+  func materializedCachesStayConsistentAcrossMutations() {
+    let fixture = makeCacheConsistencyFixture()
+    let engine = MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0)
+    let store = CloudCleanupStore(
+      engine: engine,
+      initialReport: fixture.report,
+      autoScanOnAppear: false,
+      mutationBus: WorkspaceMutationBus()
+    )
+
+    #expect(store.hasThirdPartyProviders)
+    #expect(store.hasActiveFilter)
+    #expect(store.filteredItems.map(\.id) == ["cache:1", "cache:3"])
+    #expect(store.evictableICloudItems.map(\.id) == ["cache:1"])
+    #expect(store.evictableICloudCount == 1)
+    #expect(store.evictableICloudBytes == 250_000_000)
+
+    store.selectAllFiltered()
+    #expect(store.areAllFilteredSelected)
+    #expect(store.selectedItems.map(\.id) == ["cache:1", "cache:3"])
+    #expect(store.selectedEvictableItems.map(\.id) == ["cache:1"])
+
+    store.availabilityFilter = .allIncludingCloudOnly
+    #expect(!store.hasActiveFilter)
+    #expect(store.filteredItems.map(\.id) == ["cache:1", "cache:2", "cache:3"])
+    #expect(!store.areAllFilteredSelected)
+
+    store.searchText = "  QUARTERLY  "
+    #expect(store.hasActiveFilter)
+    #expect(store.filteredItems.map(\.id) == ["cache:1", "cache:3"])
+    #expect(store.areAllFilteredSelected)
+
+    store.searchText = "quarterly"
+    #expect(store.filteredItems.map(\.id) == ["cache:1", "cache:3"])
+
+    store.searchText = "Google Drive"
+    #expect(store.filteredItems.map(\.id) == ["cache:3"])
+    #expect(store.areAllFilteredSelected)
+
+    store.resetFilters()
+    #expect(!store.hasActiveFilter)
+    #expect(store.filteredItems.count == 3)
+
+    store.availabilityFilter = .downloadedOnly
+    store.applyEvictedPathsLocally([fixture.iCloudLocal.path])
+    #expect(store.filteredItems.map(\.id) == ["cache:3"])
+    #expect(store.evictableICloudItems.isEmpty)
+    #expect(store.evictableICloudCount == 0)
+    #expect(store.evictableICloudBytes == 0)
+    #expect(store.selectedItems.map(\.id) == ["cache:3"])
+    #expect(store.selectedEvictableItems.isEmpty)
+    #expect(store.areAllFilteredSelected)
+
+    store.applyRemovedPathsLocally([fixture.googleDriveLocal.path])
+    #expect(store.filteredItems.isEmpty)
+    #expect(store.selectedItems.isEmpty)
+    #expect(!store.areAllFilteredSelected)
+
+    store.availabilityFilter = .allIncludingCloudOnly
+    #expect(store.filteredItems.map(\.id) == ["cache:1", "cache:2"])
+  }
+
+  /// 验证跨模块总线移除事件与无提供方汇总回退路径下物化派生统计与搜索索引保持同步。
+  @Test("Bus removals and summary-less reports refresh materialized search and evictable caches")
+  func busRemovalsAndSummarylessReportRefreshCaches() {
+    let fixture = makeCacheConsistencyFixture()
+    let bus = WorkspaceMutationBus()
+    let summarylessReport = CloudScanReport(
+      providers: [],
+      items: [fixture.iCloudLocal, fixture.googleDriveLocal]
+    )
+    let store = CloudCleanupStore(
+      engine: MockOhMyMacEngine(scenario: .empty, simulatedDelayMs: 0),
+      initialReport: summarylessReport,
+      autoScanOnAppear: false,
+      mutationBus: bus
+    )
+
+    #expect(!store.hasThirdPartyProviders)
+    #expect(store.evictableICloudCount == 1)
+    #expect(store.evictableICloudBytes == fixture.iCloudLocal.physicalBytes)
+
+    store.searchText = "Quarterly"
+    #expect(store.filteredItems.count == 2)
+    store.toggleSelection(for: fixture.iCloudLocal)
+    #expect(store.selectedItems.map(\.id) == [fixture.iCloudLocal.id])
+
+    bus.publish(
+      .filesRemoved(
+        source: .deepCleanup,
+        itemIDs: [],
+        paths: [fixture.iCloudLocal.path],
+        movedToTrash: true
+      )
+    )
+
+    #expect(store.filteredItems.map(\.id) == [fixture.googleDriveLocal.id])
+    #expect(store.evictableICloudItems.isEmpty)
+    #expect(store.evictableICloudCount == 0)
+    #expect(store.evictableICloudBytes == 0)
+    #expect(store.selectedItems.isEmpty)
+    #expect(!store.areAllFilteredSelected)
+  }
+
+  /// 验证脱敏本地云盘 AI 缓存标识输出稳定的 32 位小写十六进制前缀格式。
+  @Test("Local cloud AI item ID produces stable lowercase 32-hex digest token")
+  func localCloudAIItemIDFormatIsStable() {
+    let fixture = makeCacheConsistencyFixture()
+    let token = CloudEmailAIReviewSupport.localCloudItemID(for: fixture.iCloudLocal)
+    let prefix = "localcloud:"
+    #expect(token.hasPrefix(prefix))
+    let hexPart = String(token.dropFirst(prefix.count))
+    #expect(hexPart.count == 32)
+    #expect(hexPart.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) })
+    #expect(token == CloudEmailAIReviewSupport.localCloudItemID(for: fixture.iCloudLocal))
+  }
 }

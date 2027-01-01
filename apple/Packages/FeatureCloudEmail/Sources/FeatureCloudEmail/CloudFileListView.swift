@@ -1,4 +1,4 @@
-// 渲染云盘文件明细列表，展示真实探测状态徽章、防回拉快速预览与单项驱逐/删除入口。
+// 渲染虚拟化云盘文件明细列表，展示真实探测状态徽章、防回拉快速预览与单项驱逐/删除入口。
 
 import OhMyMacCore
 import OhMyMacUI
@@ -6,8 +6,23 @@ import SwiftUI
 
 private typealias Theme = OhMyMacTheme
 
-/// 展示按本地物理占用排序的云盘文件清单，支持勾选、防回拉 Quick Look、访达定位与分离动作。
+/// 提供测试观测单条云盘列表行首次挂载的环境键。
+private struct CloudFileRowAppearObserverKey: EnvironmentKey {
+  static let defaultValue: (@MainActor @Sendable (String) -> Void)? = nil  // 默认空行挂载观测回调
+}
+
+extension EnvironmentValues {
+  var cloudFileRowAppearObserver: (@MainActor @Sendable (String) -> Void)? {
+    get { self[CloudFileRowAppearObserverKey.self] }
+    set { self[CloudFileRowAppearObserverKey.self] = newValue }
+  }
+}
+
+/// 展示按本地物理占用排序的虚拟化云盘文件清单，支持勾选、防回拉 Quick Look、访达定位与分离动作。
 struct CloudFileListView: View {
+  private static let cardCornerRadius: CGFloat = 16  // 列表卡片圆角半径
+  private static let cardHorizontalPadding: CGFloat = 14  // 列表卡片水平内边距
+
   let items: [CloudStorageItem]
   let selectedIDs: Set<String>
   let focusedID: String?
@@ -19,25 +34,120 @@ struct CloudFileListView: View {
   let onEvictSingle: (CloudStorageItem) -> Void
   let onDeleteSingle: (CloudStorageItem) -> Void
 
-  @Environment(\.aiReviewCoordinator) private var aiCoordinator
-  @Environment(\.aiConfigActions) private var aiConfigActions
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.cloudFileRowAppearObserver) private var rowAppearObserver
 
   var body: some View {
-    MacGroup(cornerRadius: 16, horizontalPadding: 14) {
-      ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-        if index > 0 {
-          MacRule()
-        }
-        itemRow(item)
+    let firstItemID = items.first?.id
+    LazyVStack(spacing: 0) {
+      ForEach(items) { item in
+        CloudFileRowView(
+          item: item,
+          showTopRule: item.id != firstItemID,
+          isSelected: selectedIDs.contains(item.id),
+          isFocused: focusedID == item.id,
+          safetyCheck: safetyChecksByPath[item.path],
+          isLocked: isLocked,
+          onToggleSelect: onToggleSelect,
+          onQuickLook: onQuickLook,
+          onReveal: onReveal,
+          onEvictSingle: onEvictSingle,
+          onDeleteSingle: onDeleteSingle,
+          rowAppearObserver: rowAppearObserver
+        )
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.horizontal, Self.cardHorizontalPadding)
+    .background { cardBackground }
+    .overlay { cardBorderOverlay }
+  }
+
+  private var cardShape: RoundedRectangle {
+    RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
+  }
+
+  @ViewBuilder
+  private var cardBackground: some View {
+    if reduceTransparency {
+      cardShape.fill(Theme.paper)
+    } else {
+      ZStack {
+        cardShape.fill(.ultraThinMaterial)
+        cardShape.fill(
+          colorScheme == .dark
+            ? Color.white.opacity(0.035)
+            : Color.white.opacity(0.58)
+        )
       }
     }
   }
 
-  /// 渲染单条云盘文件行，清晰区分本地物理块、零本地占位态与真实上传安全状态。
-  private func itemRow(_ item: CloudStorageItem) -> some View {
-    let isSelected = selectedIDs.contains(item.id)
-    let isFocused = focusedID == item.id
-    let safetyCheck = safetyChecksByPath[item.path]
+  @ViewBuilder
+  private var cardBorderOverlay: some View {
+    if reduceTransparency {
+      cardShape.strokeBorder(Theme.edge, lineWidth: 0.8)
+        .allowsHitTesting(false)
+    } else {
+      ZStack {
+        cardShape.strokeBorder(
+          LinearGradient(
+            colors: colorScheme == .dark
+              ? [Color.white.opacity(0.22), Color.white.opacity(0.07)]
+              : [Color.black.opacity(0.06), Color.black.opacity(0.11)],
+            startPoint: .top,
+            endPoint: .bottom
+          ),
+          lineWidth: 0.75
+        )
+        cardShape.inset(by: 0.75).strokeBorder(
+          LinearGradient(
+            colors: colorScheme == .dark
+              ? [Color.white.opacity(0.10), Color.clear]
+              : [Color.white.opacity(0.90), Color.white.opacity(0.18)],
+            startPoint: .top,
+            endPoint: .bottom
+          ),
+          lineWidth: 0.75
+        )
+      }
+      .allowsHitTesting(false)
+    }
+  }
+}
+
+/// 渲染单条云盘文件行及其顶部细分割线，隔离单行选中、焦点与探测状态变更重绘范围。
+private struct CloudFileRowView: View {
+  let item: CloudStorageItem
+  let showTopRule: Bool
+  let isSelected: Bool
+  let isFocused: Bool
+  let safetyCheck: CloudEvictionSafetyCheck?
+  let isLocked: Bool
+  let onToggleSelect: (CloudStorageItem) -> Void
+  let onQuickLook: (CloudStorageItem) -> Void
+  let onReveal: (CloudStorageItem) -> Void
+  let onEvictSingle: (CloudStorageItem) -> Void
+  let onDeleteSingle: (CloudStorageItem) -> Void
+  let rowAppearObserver: (@MainActor @Sendable (String) -> Void)?
+
+  @Environment(\.aiReviewCoordinator) private var aiCoordinator
+  @Environment(\.aiConfigActions) private var aiConfigActions
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if showTopRule {
+        MacRule()
+      }
+      rowContent
+    }
+    .onAppear {
+      rowAppearObserver?(item.id)
+    }
+  }
+
+  private var rowContent: some View {
     let iconTint = item.isDataless ? Theme.detail : item.provider.cloudThemeTint
 
     return HStack(spacing: 11) {
@@ -69,31 +179,8 @@ struct CloudFileListView: View {
             font: .system(size: 13, weight: .semibold),
             color: Theme.ink
           )
-          statusBadge(for: item, check: safetyCheck)
-          if let aiCoordinator,
-            let verdict = aiCoordinator.verdict(
-              for: CloudEmailAIReviewSupport.localCloudItemID(for: item),
-              in: .cloudAndEmail
-            )
-          {
-            CloudEmailAIVerdictBadge(
-              verdict: verdict,
-              compact: true,
-              isRefreshing: aiCoordinator.isReviewing(domain: .cloudAndEmail)
-            ) {
-              CloudEmailAIReviewSupport.triggerReview(
-                coordinator: aiCoordinator,
-                configActions: aiConfigActions,
-                items: [
-                  CloudEmailAIReviewSupport.makeLocalCloudItemInput(
-                    item,
-                    safetyCheck: safetyCheck
-                  )
-                ],
-                contextHint: "Single local cloud file Evict vs Delete review"
-              )
-            }
-          }
+          statusBadge
+          aiVerdictBadge
         }
 
         HStack(spacing: 6) {
@@ -111,8 +198,8 @@ struct CloudFileListView: View {
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-      sizeColumn(for: item)
-      rowActionButtons(for: item)
+      sizeColumn
+      rowActionButtons
     }
     .padding(.vertical, 9)
     .padding(.horizontal, 4)
@@ -126,8 +213,36 @@ struct CloudFileListView: View {
     }
   }
 
-  /// 渲染单行右侧的驱逐、防回拉快速预览、访达定位与废纸篓图标按钮组。
-  private func rowActionButtons(for item: CloudStorageItem) -> some View {
+  @ViewBuilder
+  private var aiVerdictBadge: some View {
+    if let aiCoordinator,
+      !aiCoordinator.verdictsByKey.isEmpty,
+      let verdict = aiCoordinator.verdict(
+        for: CloudEmailAIReviewSupport.localCloudItemID(for: item),
+        in: .cloudAndEmail
+      )
+    {
+      CloudEmailAIVerdictBadge(
+        verdict: verdict,
+        compact: true,
+        isRefreshing: aiCoordinator.isReviewing(domain: .cloudAndEmail)
+      ) {
+        CloudEmailAIReviewSupport.triggerReview(
+          coordinator: aiCoordinator,
+          configActions: aiConfigActions,
+          items: [
+            CloudEmailAIReviewSupport.makeLocalCloudItemInput(
+              item,
+              safetyCheck: safetyCheck
+            )
+          ],
+          contextHint: "Single local cloud file Evict vs Delete review"
+        )
+      }
+    }
+  }
+
+  private var rowActionButtons: some View {
     HStack(spacing: 4) {
       if item.canSafelyEvict {
         MacIconButton(
@@ -170,12 +285,8 @@ struct CloudFileListView: View {
     }
   }
 
-  /// 按真实探测状态生成徽章：未经实时核验的 iCloud 文件仅标注本地态，不提前宣称可安全驱逐。
   @ViewBuilder
-  private func statusBadge(
-    for item: CloudStorageItem,
-    check: CloudEvictionSafetyCheck?
-  ) -> some View {
+  private var statusBadge: some View {
     if item.isDataless {
       StatusBadge(
         L10n.tr("cloud.badge.cloudOnlyZeroLocal"),
@@ -183,14 +294,14 @@ struct CloudFileListView: View {
         tint: Theme.detail,
         maxWidth: 160
       )
-    } else if let check, !check.canEvict {
+    } else if let safetyCheck, !safetyCheck.canEvict {
       StatusBadge(
-        blockedBadgeLabel(for: check.blockReason),
+        blockedBadgeLabel(for: safetyCheck.blockReason),
         systemImage: "exclamationmark.shield.fill",
         tint: Theme.brewAmber,
         maxWidth: 175
       )
-    } else if let check, check.canEvict, item.canSafelyEvict {
+    } else if let safetyCheck, safetyCheck.canEvict, item.canSafelyEvict {
       StatusBadge(
         L10n.tr("cloud.badge.safeToEvict"),
         systemImage: "icloud.and.arrow.up",
@@ -224,8 +335,7 @@ struct CloudFileListView: View {
     }
   }
 
-  /// 渲染右侧容量信息列，清晰标注本地物理块体积或零本地占用的云端逻辑体积。
-  private func sizeColumn(for item: CloudStorageItem) -> some View {
+  private var sizeColumn: some View {
     VStack(alignment: .trailing, spacing: 2) {
       if item.isDataless {
         Text("0 B")

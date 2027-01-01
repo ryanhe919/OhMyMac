@@ -104,7 +104,7 @@ public struct CloudCleanupDashboardView: View {
 
   private var localDrivesBody: some View {
     OhMyMacScrollView {
-      VStack(alignment: .leading, spacing: 14) {
+      LazyVStack(alignment: .leading, spacing: 14) {
         summaryMetricsGrid
 
         if store.hasThirdPartyProviders || store.report != nil {
@@ -410,6 +410,9 @@ public struct CloudCleanupDashboardView: View {
 
       HStack(spacing: 8) {
         let allSelected = store.areAllFilteredSelected
+        let hasFilteredItems = !store.filteredItems.isEmpty
+        let selectedCount = store.selectedItems.count
+        let selectedEvictableCount = store.selectedEvictableItems.count
         Button(
           allSelected
             ? L10n.tr("cloud.action.clearSelection")
@@ -422,7 +425,7 @@ public struct CloudCleanupDashboardView: View {
           }
         }
         .buttonStyle(MacButtonStyle(.secondary))
-        .disabled(store.isMutationLocked || store.filteredItems.isEmpty)
+        .disabled(store.isMutationLocked || !hasFilteredItems)
         .fixedSize()
 
         LocalCloudAIReviewButton(store: store, hasTriggeredReview: $hasTriggeredLocalAIReview)
@@ -430,23 +433,23 @@ public struct CloudCleanupDashboardView: View {
         Spacer(minLength: 6)
 
         GlassBubbleButton(
-          L10n.tr("cloud.action.evictLocalCopy", Int64(store.selectedEvictableItems.count)),
+          L10n.tr("cloud.action.evictLocalCopy", Int64(selectedEvictableCount)),
           systemImage: "icloud.and.arrow.up",
           tint: Theme.safeEmerald,
           isProminent: true,
           isSpinning: store.isProbingEviction,
-          isDisabled: store.isMutationLocked || store.selectedEvictableItems.isEmpty
+          isDisabled: store.isMutationLocked || selectedEvictableCount == 0
         ) {
           Task { await store.requestEvictConfirmation() }
         }
         .fixedSize()
 
         GlassBubbleButton(
-          L10n.tr("cloud.action.deleteEverywhere", Int64(store.selectedItems.count)),
+          L10n.tr("cloud.action.deleteEverywhere", Int64(selectedCount)),
           systemImage: "trash",
           tint: Theme.dangerCoral,
-          isProminent: !store.selectedItems.isEmpty,
-          isDisabled: store.isMutationLocked || store.selectedItems.isEmpty
+          isProminent: selectedCount > 0,
+          isDisabled: store.isMutationLocked || selectedCount == 0
         ) {
           store.requestDeleteConfirmation()
         }
@@ -457,6 +460,7 @@ public struct CloudCleanupDashboardView: View {
 
   @ViewBuilder
   private var fileContentSection: some View {
+    let filteredItems = store.filteredItems
     if store.isScanning && store.report == nil {
       GlassSurfaceCard(padding: 24, cornerRadius: 16) {
         HStack(spacing: 10) {
@@ -467,7 +471,7 @@ public struct CloudCleanupDashboardView: View {
           Spacer()
         }
       }
-    } else if store.filteredItems.isEmpty {
+    } else if filteredItems.isEmpty {
       let isFilteredEmpty = store.hasActiveFilter && !(store.report?.items.isEmpty ?? true)
       GlassEmptyStateCard(
         title: isFilteredEmpty
@@ -495,7 +499,7 @@ public struct CloudCleanupDashboardView: View {
       }
     } else {
       CloudFileListView(
-        items: store.filteredItems,
+        items: filteredItems,
         selectedIDs: store.selectedItemIDs,
         focusedID: store.focusedItemID,
         safetyChecksByPath: store.safetyChecksByPath,

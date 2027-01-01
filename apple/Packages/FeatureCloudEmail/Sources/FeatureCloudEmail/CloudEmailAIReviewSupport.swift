@@ -37,6 +37,7 @@ public struct CloudEmailAIReviewCounts: Equatable, Sendable {
 public enum CloudEmailAIReviewSupport {
   public static let maxBatchItems = 35  // 单次批量提交 AI 审核的最大条目数量上限
   static let maxSampleSubjects = 5  // 发件人分组摘要中附带的最大邮件主题样本数
+  private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)  // 十六进制编码查找表
 
   /// 将核心审阅结论等级映射为界面展示语义档位。
   public static func verdictTone(for kind: AIReviewVerdictKind) -> AIVerdictTone {
@@ -75,8 +76,14 @@ public enum CloudEmailAIReviewSupport {
   /// 生成本地 FileProvider 与 iCloud 文件条目的脱敏稳定 AI 缓存标识。
   public static func localCloudItemID(for item: CloudStorageItem) -> String {
     let digest = SHA256.hash(data: Data(item.id.utf8))
-    let token = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
-    return "localcloud:\(token)"
+    var utf8: [UInt8] = []
+    utf8.reserveCapacity(43)
+    utf8.append(contentsOf: "localcloud:".utf8)
+    for byte in digest.prefix(16) {
+      utf8.append(hexDigits[Int(byte >> 4)])
+      utf8.append(hexDigits[Int(byte & 0x0F)])
+    }
+    return String(decoding: utf8, as: UTF8.self)
   }
 
   /// 生成邮箱清理发件人分组行的稳定 AI 缓存标识。
