@@ -374,7 +374,7 @@ fn validate_trash_target_against_roots(
 }
 
 /// 检查路径是否存在空串、空字节、相对路径或点号目录穿越片段。
-fn has_unsafe_path_syntax(path: &Path) -> bool {
+pub(crate) fn has_unsafe_path_syntax(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty() || raw.contains('\0') || !path.is_absolute() {
         return true;
@@ -386,7 +386,7 @@ fn has_unsafe_path_syntax(path: &Path) -> bool {
 }
 
 /// 校验目标路径在词法上严格匹配当前用户启动盘或外置卷废纸篓路径模式。
-fn matches_trash_lexical_contract(
+pub(crate) fn matches_trash_lexical_contract(
     target: &Path,
     home: &Path,
     volumes_root: &Path,
@@ -414,7 +414,7 @@ fn matches_trash_lexical_contract(
 }
 
 /// 移除非根路径末尾多余斜杠以便做严格词法比对。
-fn strip_trailing_slashes(path: &Path) -> PathBuf {
+pub(crate) fn strip_trailing_slashes(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     let trimmed = raw.trim_end_matches('/');
     if trimmed.is_empty() {
@@ -442,7 +442,10 @@ fn canonical_real_dir(path: &Path) -> Option<PathBuf> {
 }
 
 /// 将废纸篓清倒内部统计结果格式化为面向引擎与界面的标准输出。
-fn format_empty_trash_outcome(item_id: String, report: EmptyTrashResult) -> CleanupActionOutcome {
+pub(crate) fn format_empty_trash_outcome(
+    item_id: String,
+    report: EmptyTrashResult,
+) -> CleanupActionOutcome {
     if report.failed_entries.is_empty() {
         return CleanupActionOutcome {
             item_id,

@@ -8,8 +8,9 @@ use omm_domain::{CleanupActionKind, CleanupConfig, CleanupRiskLevel};
 use omm_scanner::now_epoch_secs;
 
 use crate::timemachine::{
-    TimeMachineCommand, build_timemachine_items, format_tmutil_outcome, is_privilege_error,
-    is_valid_snapshot_date, parse_local_snapshots_output, parse_timemachine_resource_id,
+    TimeMachineCommand, build_timemachine_items, build_tmutil_args, format_tmutil_outcome,
+    is_privilege_error, is_valid_snapshot_date, parse_local_snapshots_output,
+    parse_snapshot_epoch_secs, parse_timemachine_resource_id,
     run_command_capture_stdout_with_timeout,
 };
 
@@ -137,4 +138,93 @@ fn captures_large_stdout_without_pipe_deadlock() {
     cmd.args(["-c", "print('x' * 131072)"]);
     let captured = run_command_capture_stdout_with_timeout(&mut cmd, Duration::from_secs(5));
     assert!(captured.as_ref().is_some_and(|s| s.len() >= 131_072));
+}
+
+/// 验证参数构造、空/已移除/静默回执格式化、日期边界校验、忽略过滤与命令超时终止。
+#[test]
+fn timemachine_covers_args_already_gone_ignores_calendar_bounds_and_timeout() {
+    assert_eq!(
+        build_tmutil_args(&TimeMachineCommand::ThinAllDefault),
+        vec!["thinlocalsnapshots", "/", "10000000000", "4"]
+    );
+    assert_eq!(
+        build_tmutil_args(&TimeMachineCommand::DeleteSnapshot(
+            "2026-01-15-080000".to_string()
+        )),
+        vec!["deletelocalsnapshots", "2026-01-15-080000"]
+    );
+
+    assert!(!is_valid_snapshot_date("2026/01/15-080000"));
+    assert!(!is_valid_snapshot_date("2026-01-15-08000a"));
+    assert!(!is_valid_snapshot_date("2026-01-32-080000"));
+    assert!(!is_valid_snapshot_date("2026-01-15-086000"));
+    assert!(!is_valid_snapshot_date("2026-01-15-080060"));
+    assert!(parse_snapshot_epoch_secs("invalid").is_none());
+    assert!(parse_snapshot_epoch_secs("2026-02-10-080000").is_some());
+
+    let cfg_empty = CleanupConfig::default_macos();
+    assert!(build_timemachine_items(&[], &cfg_empty, now_epoch_secs()).is_empty());
+
+    let snaps = parse_local_snapshots_output(
+        "com.apple.TimeMachine.2026-01-10-120000.local\ncom.apple.TimeMachine.2026-02-10-120000.local\n",
+    );
+    let mut cfg_ign = CleanupConfig::default_macos();
+    cfg_ign.ignored_paths.push("tm:thin:default".to_string());
+    cfg_ign
+        .ignored_paths
+        .push("tm:delete:2026-01-10-120000".to_string());
+    let filtered = build_timemachine_items(&snaps, &cfg_ign, now_epoch_secs());
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].resource_id, "tm:delete:2026-02-10-120000");
+
+    let ok_del_silent = format_tmutil_outcome(
+        "tm:delete:2026-02-10-120000",
+        &TimeMachineCommand::DeleteSnapshot("2026-02-10-120000".to_string()),
+        &["deletelocalsnapshots", "2026-02-10-120000"],
+        Output {
+            status: ExitStatus::from_raw(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        },
+    );
+    assert!(ok_del_silent.succeeded);
+    assert!(ok_del_silent.message.contains("已删除"));
+
+    let already_gone = format_tmutil_outcome(
+        "tm:delete:2026-02-10-120000",
+        &TimeMachineCommand::DeleteSnapshot("2026-02-10-120000".to_string()),
+        &["deletelocalsnapshots", "2026-02-10-120000"],
+        Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: Vec::new(),
+            stderr: b"No local snapshots found for date".to_vec(),
+        },
+    );
+    assert!(already_gone.succeeded);
+    assert!(already_gone.message.contains("已自动同步"));
+
+    let silent_fail = format_tmutil_outcome(
+        "tm:thin:default",
+        &TimeMachineCommand::ThinAllDefault,
+        &["thinlocalsnapshots", "/", "10000000000", "4"],
+        Output {
+            status: ExitStatus::from_raw(3 << 8),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        },
+    );
+    assert!(!silent_fail.succeeded);
+    assert!(silent_fail.message.contains("tmutil 退出码"));
+
+    let mut fail_cmd = Command::new("/bin/sh");
+    fail_cmd.args(["-c", "exit 1"]);
+    assert!(
+        run_command_capture_stdout_with_timeout(&mut fail_cmd, Duration::from_secs(2)).is_none()
+    );
+
+    let mut slow_cmd = Command::new("/bin/sh");
+    slow_cmd.args(["-c", "sleep 5"]);
+    assert!(
+        run_command_capture_stdout_with_timeout(&mut slow_cmd, Duration::from_millis(60)).is_none()
+    );
 }

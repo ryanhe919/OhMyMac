@@ -343,3 +343,7 @@ fn parse_launchctl_output(text: &str) -> LaunchctlState {
         disabled_overrides,
     }
 }
+
+#[cfg(test)]
+#[path = "launch_items_tests.rs"]
+mod tests;
