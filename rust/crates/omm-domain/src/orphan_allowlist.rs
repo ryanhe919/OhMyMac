@@ -1,18 +1,23 @@
 //! 提供全仓唯一的已卸载应用孤立残留白名单保护规则，避免卸载器与深度清理各自漂移。
 
 use std::collections::HashSet;
+#[cfg(any(target_os = "macos", test))]
 use std::fs;
+#[cfg(any(target_os = "macos", test))]
 use std::path::Path;
 use std::sync::OnceLock;
 
+#[cfg(target_os = "macos")]
 const SYSTEM_LAUNCH_PLIST_DIRS: &[&str] = &[
     // 动态只读索引 macOS 系统内置守护进程与代理标签的权威目录列表
     "/System/Library/LaunchAgents",
     "/System/Library/LaunchDaemons",
 ];
 
+#[cfg(any(target_os = "macos", test))]
 const APPLE_LAUNCH_LABEL_PREFIX: &str = "com.apple."; // macOS 系统内置 LaunchAgent 与 LaunchDaemon 的标准标签前缀
 
+#[cfg(any(target_os = "macos", test))]
 const GENERIC_SYSTEM_DAEMON_TOKENS: &[&str] = &[
     // 禁止作为独立系统守护进程名纳入动态豁免的通用词汇集合
     "agent", "auth", "backup", "browser", "camera", "check", "client", "commerce", "config", "cron",
@@ -225,13 +230,13 @@ fn cached_system_launch_identifiers() -> &'static HashSet<String> {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = SYSTEM_LAUNCH_PLIST_DIRS;
             HashSet::new()
         }
     })
 }
 
 /// 从指定系统 LaunchAgents 与 LaunchDaemons 目录收集受保护的内置守护进程标签与单段服务名。
+#[cfg(any(target_os = "macos", test))]
 fn collect_system_launch_identifiers_from_dirs(dirs: &[&Path]) -> HashSet<String> {
     let mut identifiers = HashSet::new();
     for dir in dirs {
@@ -250,6 +255,7 @@ fn collect_system_launch_identifiers_from_dirs(dirs: &[&Path]) -> HashSet<String
 }
 
 /// 提取单个系统启动项 plist 文件名主干及其直接单段 Apple 守护进程名称并写入集合。
+#[cfg(any(target_os = "macos", test))]
 fn insert_system_launch_plist_stem(file_name: &str, identifiers: &mut HashSet<String>) {
     let lower = file_name.trim().to_ascii_lowercase();
     let Some(stem) = lower.strip_suffix(".plist") else {
@@ -272,6 +278,7 @@ fn insert_system_launch_plist_stem(file_name: &str, identifiers: &mut HashSet<St
 }
 
 /// 判断单段服务名是否满足安全纳入系统守护进程动态豁免的命名约束。
+#[cfg(any(target_os = "macos", test))]
 fn is_valid_system_daemon_token(token: &str) -> bool {
     token.len() >= 4
         && !token.contains('.')

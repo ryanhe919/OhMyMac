@@ -3,6 +3,7 @@
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::process::Output;
+#[cfg(any(target_os = "macos", test))]
 use std::time::Duration;
 
 use omm_domain::{CodeSignStatus, NotarizationStatus};
@@ -15,11 +16,16 @@ use crate::process_runner::run_command_output_async;
 const CODESIGN_BIN: &str = "/usr/bin/codesign"; // macOS 代码签名验证工具绝对路径
 #[cfg(target_os = "macos")]
 const SPCTL_BIN: &str = "/usr/sbin/spctl"; // macOS Gatekeeper 与公证评估工具绝对路径
+#[cfg(any(target_os = "macos", test))]
 const SIGNATURE_PROBE_TIMEOUT: Duration = Duration::from_secs(12); // 默认签名与公证外部校验子进程超时上限
+#[cfg(any(target_os = "macos", test))]
 const LARGE_BUNDLE_SEALED_FILE_THRESHOLD: u64 = 5_000; // 触发大包自适应超时扩展的密封资源文件数阈值
+#[cfg(any(target_os = "macos", test))]
 const SEALED_FILES_PER_EXTRA_SEC: u64 = 2_500; // 超出阈值后每增加该数量密封资源追加一秒超时预算
+#[cfg(any(target_os = "macos", test))]
 const MAX_SIGNATURE_PROBE_TIMEOUT: Duration = Duration::from_secs(90); // 超大应用包单次验签与公证探测的超时上限
 const SYSTEM_APP_PREFIX: &str = "/System/"; // macOS 系统内置应用路径前缀
+#[cfg(target_os = "macos")]
 const MAS_RECEIPT_REL_PATH: &str = "Contents/_MASReceipt/receipt"; // Mac App Store 收据文件在应用包内的相对路径
 const APPLE_ROOT_CA_AUTHORITY: &str = "Apple Root CA"; // Apple 根证书颁发机构名称
 const MAS_LEAF_AUTHORITY: &str = "Apple Mac OS Application Signing"; // Mac App Store 官方应用签名叶证书名称
@@ -121,6 +127,7 @@ pub fn is_system_builtin_app_path(app_path: &Path) -> bool {
 }
 
 /// 按应用包密封资源文件数自适应计算单次 codesign 验签与 spctl 评估超时预算。
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn compute_signature_probe_timeout(sealed_resources_count: Option<u64>) -> Duration {
     let Some(count) = sealed_resources_count else {
         return SIGNATURE_PROBE_TIMEOUT;
@@ -138,6 +145,7 @@ pub(crate) fn compute_signature_probe_timeout(sealed_resources_count: Option<u64
 }
 
 /// 判断应用包内是否存在 Mac App Store 收据文件。
+#[cfg(target_os = "macos")]
 pub(crate) fn has_mas_receipt(app_path: &Path) -> bool {
     app_path.join(MAS_RECEIPT_REL_PATH).is_file()
 }

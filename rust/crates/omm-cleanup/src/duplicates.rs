@@ -22,6 +22,7 @@ use crate::config::is_skipped_scan_dir;
 const QUICK_SAMPLE_BYTES: usize = 8192; // 快速摘要单段采样字节长度
 const FULL_HASH_INLINE_MAX_BYTES: u64 = 32_768; // 单次读取直接完成全量摘要的小文件字节上限
 const FULL_HASH_BUF_BYTES: usize = 262_144; // 全量流式校验单次顺序读取缓冲区大小
+#[cfg(target_os = "macos")]
 const NOCACHE_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024; // 大文件启用无页缓存读取的字节下限
 const INODE_SHARD_COUNT: usize = 64; // 目录与候选文件并发去重分片锁数量
 const INODE_SHARD_MASK: usize = INODE_SHARD_COUNT - 1; // 分片锁位掩码

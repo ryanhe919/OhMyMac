@@ -63,18 +63,16 @@ const AUXILIARY_BUNDLE_SUBDIRS: &[&str] = &[
     "Library/Audio/Plug-Ins/VST3",
     "Library/Audio/Plug-Ins/CLAP",
 ];
+#[cfg(target_os = "macos")]
 const SYSTEM_LAUNCH_DAEMON_DIRS: &[&str] = &[
     // 孤立残留排除时只读索引的 macOS 系统内置守护进程与代理配置目录
     "/System/Library/LaunchAgents",
     "/System/Library/LaunchDaemons",
 ];
-const TRUSTED_SYSTEM_EXEC_PREFIXES: &[&str] = &[
-    // 允许提取系统内置守护进程可执行文件名的受保护系统只读路径前缀
-    "/System/",
-    "/usr/libexec/",
-    "/usr/sbin/",
-    "/sbin/",
-];
+#[cfg(any(target_os = "macos", test))]
+const TRUSTED_SYSTEM_EXEC_PREFIXES: &[&str] =
+    &["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/"]; // 允许提取系统内置守护进程可执行文件名的受保护系统只读路径前缀
+#[cfg(any(target_os = "macos", test))]
 const EXCLUDED_SYSTEM_EXEC_NAMES: &[&str] = &[
     // 不得作为系统守护进程独立缓存名排除的通用系统工具或普通词
     "true",
@@ -148,13 +146,13 @@ fn cached_system_daemon_exec_names() -> &'static HashSet<String> {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = SYSTEM_LAUNCH_DAEMON_DIRS;
             HashSet::new()
         }
     })
 }
 
 /// 遍历指定系统启动目录并解析所有内置守护进程的受信任系统可执行文件名。
+#[cfg(any(target_os = "macos", test))]
 fn collect_system_daemon_exec_names_from_dirs(dirs: &[&Path]) -> HashSet<String> {
     let mut names = HashSet::new();
     for dir in dirs {
@@ -169,6 +167,7 @@ fn collect_system_daemon_exec_names_from_dirs(dirs: &[&Path]) -> HashSet<String>
 }
 
 /// 解析单个系统启动项 plist 中的受信任系统可执行文件名并兼容非标准 Apple XML 头。
+#[cfg(any(target_os = "macos", test))]
 fn index_single_system_launch_plist(path: &Path, names: &mut HashSet<String>) {
     let is_plist = path
         .extension()
@@ -200,6 +199,7 @@ fn index_single_system_launch_plist(path: &Path, names: &mut HashSet<String>) {
 }
 
 /// 仅当可执行路径位于受信任 macOS 系统只读前缀时提取其文件名写入守护进程集合。
+#[cfg(any(target_os = "macos", test))]
 fn record_system_exec_path(raw_path: &str, names: &mut HashSet<String>) {
     let trimmed = raw_path.trim();
     if !TRUSTED_SYSTEM_EXEC_PREFIXES
