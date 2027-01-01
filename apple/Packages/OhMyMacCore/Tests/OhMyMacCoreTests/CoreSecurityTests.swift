@@ -180,7 +180,7 @@ struct CoreSecurityTests {
   /// 验证核心引擎拦截路径穿越、仓库元数据、用户顶层目录与系统应用路径。
   @Test("RustOhMyMacEngine blocks traversal, .git, user top-level directories, and system apps")
   func pathGuardBlocksTraversalAndProtectedTargets() throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     let blockedPaths = [
       "/Applications/../System/Library", "/tmp/../../etc/passwd",
@@ -211,7 +211,7 @@ struct CoreSecurityTests {
   /// 验证核心引擎拦截直接或经父目录指向系统与敏感凭据目录的符号链接逃逸。
   @Test("RustOhMyMacEngine blocks temporary symlink escapes to /System and ~/.ssh")
   func pathGuardBlocksSymlinkEscapes() throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let fm = FileManager.default
     let home = fm.homeDirectoryForCurrentUser.path
     let sandbox = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
@@ -350,7 +350,7 @@ struct CoreSecurityTests {
     try Self.createMinimalBundle(
       at: appURL, bundleID: "dev.ohmymac.guardapp", version: "1.0.0", publicEDKey: pubKeyB64
     )
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let updater = SparkleUpdaterService(sessionConfiguration: Self.makeSecuritySessionConfig())
     let signedItem = Self.makeAppItem(
       appURL: appURL, bundleID: "dev.ohmymac.guardapp", key: pubKeyB64)
@@ -425,7 +425,7 @@ struct CoreSecurityTests {
         edSignature: sigB64,
         expectedLength: UInt64(maliciousZip.count)
       ),
-      engine: RustOhMyMacEngine(),
+      engine: try RustOhMyMacEngine(inMemory: true),
       onLog: { _ in }
     )
 

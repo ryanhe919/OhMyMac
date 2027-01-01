@@ -628,6 +628,7 @@
 "space.caches.includeSystem" = "包含系统应用";
 "space.caches.empty" = "未发现大于 512 KB 的可清理缓存。";
 "space.caches.systemDetail" = "仅清用户缓存，系统本体只读（%lld 项）";
+"space.caches.protectedAppDetail" = "仅清用户缓存，应用本体受保护（%lld 项）";
 "space.caches.appDetail" = "%@（%lld 项，保留配置）";
 "space.caches.details" = "明细";
 "space.footer.trust" = "所有文件均移入废纸篓，可随时恢复。";
@@ -1193,7 +1194,7 @@
 
 "smartCare.status.clean" = "已就绪";
 "smartCare.status.actionable" = "待处理";
-"smartCare.status.plannedSlot" = "预留槽位";
+"smartCare.status.plannedSlot" = "即将支持";
 "smartCare.status.skipped" = "已跳过";
 "smartCare.status.unavailable" = "暂不可用";
 
@@ -1289,8 +1290,8 @@
 "settings.smartCare.activeCount" = "已启用 %lld/5 维度";
 "settings.smartCare.cleanup" = "系统与开发清理";
 "settings.smartCare.cleanupHint" = "扫描系统缓存、开发工具缓存、Xcode、AI 缓存与应用残留";
-"settings.smartCare.protection" = "安全与隐私保护槽位";
-"settings.smartCare.protectionHint" = "展示 M6 安全保护预留槽位状态";
+"settings.smartCare.protection" = "安全与隐私保护";
+"settings.smartCare.protectionHint" = "执行恶意软件快速查杀，汇总实时防护告警、规则库与隔离区状态";
 "settings.smartCare.performance" = "性能优化与系统维护";
 "settings.smartCare.performanceHint" = "评估可用内存与 8 大系统维护例程状态";
 "settings.smartCare.updates" = "应用与软件包更新";
@@ -2118,7 +2119,7 @@
 "menubar.card.protection.highRiskCount" = "%lld 款高危应用";
 "menubar.card.protection.protected" = "权限与隐私就绪";
 "menubar.card.protection.ready" = "权限与隐私就绪";
-"menubar.card.protection.threatDbPlanned" = "威胁规则库规划中";
+"menubar.card.protection.threatDbPlanned" = "威胁规则库未加载";
 "menubar.card.protection.title" = "安全保护";
 "menubar.card.trash.cleanHint" = "全卷废纸篓已清空";
 "menubar.card.trash.reclaimableHint" = "跨卷可回收空间";
@@ -2186,13 +2187,13 @@
 "menubar.protection.action.privacyCheck" = "快速隐私检查";
 "menubar.protection.allowedGrants" = "已授权 TCC 权限";
 "menubar.protection.highRiskApps" = "高危权限应用";
-"menubar.protection.honestStatusSubtitle" = "权限审计与隐私清理已就绪 · 威胁规则库规划中";
+"menubar.protection.honestStatusSubtitle" = "权限审计、隐私清理与恶意威胁防护状态总览";
 "menubar.protection.orphanGrants" = "已卸载遗留授权";
 "menubar.protection.privacyTraces" = "待清理隐私痕迹";
 "menubar.protection.privacyTracesValue" = "%lld 项 · %@";
 "menubar.protection.statusHeading" = "安全与隐私状态";
 "menubar.protection.threatDbLabel" = "恶意威胁库";
-"menubar.protection.threatDbPlannedBadge" = "规划中";
+"menubar.protection.threatDbPlannedBadge" = "未加载";
 "menubar.settings.keepRunning" = "关闭主窗口后后台常驻";
 "menubar.settings.keepRunningHint" = "关闭最后一个主窗口时保持菜单栏伴侣运行（Command+Q 始终彻底退出）。";
 "menubar.settings.launchAtLogin" = "开机自动启动";

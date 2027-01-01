@@ -98,4 +98,59 @@ struct LocalizationTests {
     }
     #expect(sharedResult == "Language")
   }
+
+  /// 验证中英文本地化文案无内部里程碑编号或过时槽位措辞，且区分系统与受保护应用缓存副标题。
+  @Test("Localization copy excludes milestone jargon and distinguishes protected non-system apps")
+  func userFacingCopyHygieneAndProtectedCacheDetail() throws {
+    let zh = try #require(L10n.stringsTable(forLanguageCode: "zh-Hans"))
+    let en = try #require(L10n.stringsTable(forLanguageCode: "en"))
+    let milestoneRegex = try NSRegularExpression(pattern: #"\bM[0-9]\b"#)
+
+    for (key, value) in zh {
+      let range = NSRange(value.startIndex..<value.endIndex, in: value)
+      #expect(
+        milestoneRegex.firstMatch(in: value, range: range) == nil,
+        "Unexpected milestone token in zh-Hans[\(key)]: \(value)"
+      )
+    }
+    for (key, value) in en {
+      let range = NSRange(value.startIndex..<value.endIndex, in: value)
+      #expect(
+        milestoneRegex.firstMatch(in: value, range: range) == nil,
+        "Unexpected milestone token in en[\(key)]: \(value)"
+      )
+    }
+
+    let zhProtectionTitle = try #require(zh["settings.smartCare.protection"])
+    let zhProtectionHint = try #require(zh["settings.smartCare.protectionHint"])
+    let enProtectionTitle = try #require(en["settings.smartCare.protection"])
+    let enProtectionHint = try #require(en["settings.smartCare.protectionHint"])
+    #expect(!zhProtectionTitle.contains("槽位"))
+    #expect(!zhProtectionHint.contains("槽位"))
+    #expect(!enProtectionTitle.localizedCaseInsensitiveContains("slot"))
+    #expect(!enProtectionHint.localizedCaseInsensitiveContains("slot"))
+
+    let zhMenuSubtitle = try #require(zh["menubar.protection.honestStatusSubtitle"])
+    let enMenuSubtitle = try #require(en["menubar.protection.honestStatusSubtitle"])
+    #expect(!zhMenuSubtitle.contains("规划中"))
+    #expect(!enMenuSubtitle.localizedCaseInsensitiveContains("planned"))
+
+    let zhSystem = L10n.string(
+      "space.caches.systemDetail", language: .chineseSimplified, arguments: [3]
+    )
+    let zhProtected = L10n.string(
+      "space.caches.protectedAppDetail", language: .chineseSimplified, arguments: [3]
+    )
+    let enSystem = L10n.string("space.caches.systemDetail", language: .english, arguments: [3])
+    let enProtected = L10n.string(
+      "space.caches.protectedAppDetail", language: .english, arguments: [3]
+    )
+    #expect(zhSystem != zhProtected)
+    #expect(enSystem != enProtected)
+    #expect(zhProtected.contains("3") && !zhProtected.contains("系统本体"))
+    #expect(
+      enProtected.contains("3")
+        && !enProtected.localizedCaseInsensitiveContains("system app")
+    )
+  }
 }

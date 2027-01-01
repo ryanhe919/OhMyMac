@@ -81,7 +81,7 @@ struct CoreStressTests {
   /// 验证二十路并发任务通过跨语言引擎执行四千次路径校验与健康查询零崩溃且耗时达标。
   @Test("20 concurrent tasks execute 4,000 RustOhMyMacEngine safety and health calls under 2.0s")
   func concurrentRustEngineSafetyAndHealthStress() async throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     let blockedSamples = [
       "/Applications/../System/Library",

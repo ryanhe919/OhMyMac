@@ -331,15 +331,10 @@ extension SpaceCleanupView {
           .padding(.vertical, 1.5)
           .background(Theme.field, in: Capsule())
         }
-        Text(
-          summary.isProtected
-            ? L10n.tr("space.caches.systemDetail", Int(summary.artifactCount))
-            : L10n.tr(
-              "space.caches.appDetail", summary.categoriesSummary, Int(summary.artifactCount))
-        )
-        .font(.system(size: 11.5))
-        .foregroundStyle(Theme.detail)
-        .lineLimit(1)
+        Text(Self.appCacheDetailText(for: summary))
+          .font(.system(size: 11.5))
+          .foregroundStyle(Theme.detail)
+          .lineLimit(1)
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
@@ -361,5 +356,18 @@ extension SpaceCleanupView {
       }
     }
     .padding(.vertical, 10)
+  }
+
+  /// 根据应用来源与受保护状态生成应用缓存行的副标题说明文案。
+  static func appCacheDetailText(for summary: AppCacheSummary) -> String {
+    if summary.source == .system {
+      return L10n.tr("space.caches.systemDetail", Int(summary.artifactCount))
+    }
+    if summary.isProtected {
+      return L10n.tr("space.caches.protectedAppDetail", Int(summary.artifactCount))
+    }
+    return L10n.tr(
+      "space.caches.appDetail", summary.categoriesSummary, Int(summary.artifactCount)
+    )
   }
 }
