@@ -19,14 +19,12 @@ const OMM_BIN: &str = env!("CARGO_BIN_EXE_omm"); // 编译产物命令行二进�
 const EXIT_CODE_REJECTED: i32 = 2; // 路径受保护或参数被拒绝时的预期退出码
 const E2E_DUPLICATE_FILE_BYTES: usize = 1_100_000; // 高于默认 1 MiB 阈值的合成重复文件大小
 
-/// 执行命令行二进制子进程并返回完整输出。
-fn run_omm(args: &[&str], custom_home: Option<&Path>) -> Result<Output, Box<dyn Error>> {
-    let mut cmd = Command::new(OMM_BIN);
-    cmd.args(args);
-    if let Some(home) = custom_home {
-        cmd.env("HOME", home);
-    }
-    Ok(cmd.output()?)
+/// 在指定隔离主目录下执行命令行二进制子进程并返回完整输出。
+fn run_omm(args: &[&str], home: &Path) -> Result<Output, Box<dyn Error>> {
+    Ok(Command::new(OMM_BIN)
+        .env("HOME", home)
+        .args(args)
+        .output()?)
 }
 
 /// 将子进程标准输出解析为通用 JSON 对象。
@@ -44,7 +42,8 @@ fn parse_stdout_json(output: &Output) -> Result<Value, Box<dyn Error>> {
 /// 验证 ping 子命令输出合法的健康状态 JSON 元信息。
 #[test]
 fn e2e_ping_json_outputs_engine_health() -> TestResult {
-    let output = run_omm(&["ping", "--json"], None)?;
+    let isolated_home = tempfile::tempdir()?;
+    let output = run_omm(&["ping", "--json"], isolated_home.path())?;
     assert_eq!(output.status.code(), Some(0));
 
     let json = parse_stdout_json(&output)?;
@@ -72,9 +71,10 @@ fn e2e_ping_json_outputs_engine_health() -> TestResult {
 /// 验证 check-safety 子命令放行普通应用路径并以退出码 2 拦截系统与凭据路径。
 #[test]
 fn e2e_check_safety_allows_user_app_and_rejects_protected_paths() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
     let safe_out = run_omm(
         &["check-safety", "/Applications/Example.app", "--json"],
-        None,
+        isolated_home.path(),
     )?;
     assert_eq!(safe_out.status.code(), Some(0));
     let safe_json = parse_stdout_json(&safe_out)?;
@@ -85,7 +85,7 @@ fn e2e_check_safety_allows_user_app_and_rejects_protected_paths() -> TestResult 
 
     let safari_out = run_omm(
         &["check-safety", "/System/Applications/Safari.app", "--json"],
-        None,
+        isolated_home.path(),
     )?;
     assert_eq!(safari_out.status.code(), Some(EXIT_CODE_REJECTED));
     let safari_json = parse_stdout_json(&safari_out)?;
@@ -100,7 +100,7 @@ fn e2e_check_safety_allows_user_app_and_rejects_protected_paths() -> TestResult 
             .is_some_and(|s| !s.is_empty())
     );
 
-    let tilde_ssh_out = run_omm(&["check-safety", "~/.ssh", "--json"], None)?;
+    let tilde_ssh_out = run_omm(&["check-safety", "~/.ssh", "--json"], isolated_home.path())?;
     assert_eq!(tilde_ssh_out.status.code(), Some(EXIT_CODE_REJECTED));
     let tilde_ssh_json = parse_stdout_json(&tilde_ssh_out)?;
     assert_eq!(
@@ -108,12 +108,11 @@ fn e2e_check_safety_allows_user_app_and_rejects_protected_paths() -> TestResult 
         Some(false)
     );
 
-    let isolated_home = tempfile::tempdir()?;
     let expanded_ssh = isolated_home.path().join(".ssh");
     let expanded_ssh_str = expanded_ssh.to_string_lossy().to_string();
     let ssh_out = run_omm(
         &["check-safety", &expanded_ssh_str, "--json"],
-        Some(isolated_home.path()),
+        isolated_home.path(),
     )?;
     assert_eq!(ssh_out.status.code(), Some(EXIT_CODE_REJECTED));
     let ssh_json = parse_stdout_json(&ssh_out)?;
@@ -128,7 +127,7 @@ fn e2e_check_safety_allows_user_app_and_rejects_protected_paths() -> TestResult 
 #[test]
 fn e2e_cleanup_config_json_returns_valid_config() -> TestResult {
     let isolated_home = tempfile::tempdir()?;
-    let output = run_omm(&["cleanup", "config", "--json"], Some(isolated_home.path()))?;
+    let output = run_omm(&["cleanup", "config", "--json"], isolated_home.path())?;
     assert_eq!(output.status.code(), Some(0));
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -177,7 +176,7 @@ fn e2e_cleanup_scan_detects_synthetic_duplicates_and_old_installers() -> TestRes
             &scan_root_str,
             "--json",
         ],
-        Some(isolated_home.path()),
+        isolated_home.path(),
     )?;
     assert_eq!(
         output.status.code(),
@@ -245,8 +244,9 @@ fn e2e_invalid_subcommands_and_missing_args_exit_nonzero_without_panic() -> Test
         ],
     ];
 
+    let isolated_home = tempfile::tempdir()?;
     for args in invalid_invocations {
-        let output = run_omm(args, None)?;
+        let output = run_omm(args, isolated_home.path())?;
         let code = output.status.code().unwrap_or(0);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_ne!(
@@ -283,7 +283,7 @@ fn e2e_ignore_and_history_cli_persist_across_invocations() -> TestResult {
             "core repo",
             "--json",
         ],
-        Some(isolated_home.path()),
+        isolated_home.path(),
     )?;
     assert_eq!(add_out.status.code(), Some(0));
     let added: IgnoreRule = serde_json::from_slice(&add_out.stdout)?;
@@ -291,11 +291,11 @@ fn e2e_ignore_and_history_cli_persist_across_invocations() -> TestResult {
 
     let legacy_out = run_omm(
         &["cleanup", "ignore", "docker:image:redis:7", "--json"],
-        Some(isolated_home.path()),
+        isolated_home.path(),
     )?;
     assert_eq!(legacy_out.status.code(), Some(0));
 
-    let list_out = run_omm(&["ignore", "list", "--json"], Some(isolated_home.path()))?;
+    let list_out = run_omm(&["ignore", "list", "--json"], isolated_home.path())?;
     assert_eq!(list_out.status.code(), Some(0));
     let rules: Vec<IgnoreRule> = serde_json::from_slice(&list_out.stdout)?;
     assert!(
@@ -311,7 +311,7 @@ fn e2e_ignore_and_history_cli_persist_across_invocations() -> TestResult {
 
     let remove_out = run_omm(
         &["ignore", "remove", &added.id, "--json"],
-        Some(isolated_home.path()),
+        isolated_home.path(),
     )?;
     assert_eq!(remove_out.status.code(), Some(0));
     let remove_json = parse_stdout_json(&remove_out)?;
@@ -320,15 +320,12 @@ fn e2e_ignore_and_history_cli_persist_across_invocations() -> TestResult {
         Some(true)
     );
 
-    let history_out = run_omm(&["history", "--json"], Some(isolated_home.path()))?;
+    let history_out = run_omm(&["history", "--json"], isolated_home.path())?;
     assert_eq!(history_out.status.code(), Some(0));
     let events_json = parse_stdout_json(&history_out)?;
     assert_eq!(events_json.as_array().map(Vec::len), Some(0));
 
-    let summary_out = run_omm(
-        &["history", "--summary", "--json"],
-        Some(isolated_home.path()),
-    )?;
+    let summary_out = run_omm(&["history", "--summary", "--json"], isolated_home.path())?;
     assert_eq!(summary_out.status.code(), Some(0));
     let summary: ActivitySummary = serde_json::from_slice(&summary_out.stdout)?;
     assert_eq!(summary.total_events, 0);
@@ -352,7 +349,7 @@ fn e2e_smart_care_cli_outputs_five_cards_health_score_and_recommendations() -> T
 
     let json_out = run_omm(
         &["smart-care", "--skip-cleanup", "--skip-updates", "--json"],
-        Some(&home_root),
+        &home_root,
     )?;
     assert_eq!(
         json_out.status.code(),
@@ -393,7 +390,7 @@ fn e2e_smart_care_cli_outputs_five_cards_health_score_and_recommendations() -> T
             "--skip-updates",
             "--skip-clutter",
         ],
-        Some(&home_root),
+        &home_root,
     )?;
     assert_eq!(table_out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&table_out.stdout);
@@ -412,14 +409,14 @@ fn e2e_perf_list_and_run_cli_contract() -> TestResult {
     fs::create_dir_all(home_root.join("Library/Logs"))?;
     fs::write(home_root.join("Library/Logs/test.log"), b"sample-log")?;
 
-    let list_json_out = run_omm(&["perf", "list", "--json"], Some(&home_root))?;
+    let list_json_out = run_omm(&["perf", "list", "--json"], &home_root)?;
     assert_eq!(list_json_out.status.code(), Some(0));
     let overview: MaintenanceOverview = serde_json::from_slice(&list_json_out.stdout)?;
     assert_eq!(overview.tasks.len(), 8);
     assert_eq!(overview.recommended_task_count, 4);
     assert!(!overview.volumes.is_empty());
 
-    let list_table_out = run_omm(&["perf", "list"], Some(&home_root))?;
+    let list_table_out = run_omm(&["perf", "list"], &home_root)?;
     assert_eq!(list_table_out.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list_table_out.stdout);
     assert!(list_stdout.contains("free_up_ram"));
@@ -434,7 +431,7 @@ fn e2e_perf_list_and_run_cli_contract() -> TestResult {
             "/System/Volumes/VM",
             "--json",
         ],
-        Some(&home_root),
+        &home_root,
     )?;
     assert_eq!(blocked_out.status.code(), Some(0));
     let blocked_report: MaintenanceRunReport = serde_json::from_slice(&blocked_out.stdout)?;
@@ -446,7 +443,7 @@ fn e2e_perf_list_and_run_cli_contract() -> TestResult {
 
     let periodic_out = run_omm(
         &["perf", "run", "periodic_maintenance", "--json"],
-        Some(&home_root),
+        &home_root,
     )?;
     assert_eq!(periodic_out.status.code(), Some(0));
     let periodic_report: MaintenanceRunReport = serde_json::from_slice(&periodic_out.stdout)?;
@@ -462,13 +459,13 @@ fn e2e_perf_list_and_run_cli_contract() -> TestResult {
 
     let history_out = run_omm(
         &["history", "--module", "performance", "--json"],
-        Some(&home_root),
+        &home_root,
     )?;
     assert_eq!(history_out.status.code(), Some(0));
     let events: Vec<ActivityEvent> = serde_json::from_slice(&history_out.stdout)?;
     assert!(events.len() >= 2);
 
-    let invalid_out = run_omm(&["perf", "run", "unknown_perf_task_xyz"], Some(&home_root))?;
+    let invalid_out = run_omm(&["perf", "run", "unknown_perf_task_xyz"], &home_root)?;
     assert_eq!(invalid_out.status.code(), Some(EXIT_CODE_REJECTED));
     let stderr = String::from_utf8_lossy(&invalid_out.stderr);
     assert!(!stderr.contains("panicked at"));
@@ -492,7 +489,7 @@ fn e2e_extensions_list_cli_contract() -> TestResult {
          </dict></plist>",
     )?;
 
-    let list_json_out = run_omm(&["extensions", "list", "--json"], Some(&home_root))?;
+    let list_json_out = run_omm(&["extensions", "list", "--json"], &home_root)?;
     assert_eq!(
         list_json_out.status.code(),
         Some(0),
@@ -518,7 +515,7 @@ fn e2e_extensions_list_cli_contract() -> TestResult {
             "spotlight_importer",
             "--json",
         ],
-        Some(&home_root),
+        &home_root,
     )?;
     assert_eq!(filtered_out.status.code(), Some(0));
     let filtered: ExtensionInventory = serde_json::from_slice(&filtered_out.stdout)?;
@@ -537,7 +534,7 @@ fn e2e_extensions_list_cli_contract() -> TestResult {
 
     let table_out = run_omm(
         &["extensions", "list", "--category", "spotlight_importer"],
-        Some(&home_root),
+        &home_root,
     )?;
     assert_eq!(table_out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&table_out.stdout);
@@ -545,7 +542,7 @@ fn e2e_extensions_list_cli_contract() -> TestResult {
 
     let invalid_out = run_omm(
         &["extensions", "list", "--category", "nonexistent_cat_xyz"],
-        Some(&home_root),
+        &home_root,
     )?;
     assert_eq!(invalid_out.status.code(), Some(EXIT_CODE_REJECTED));
     let stderr = String::from_utf8_lossy(&invalid_out.stderr);

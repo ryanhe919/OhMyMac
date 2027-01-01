@@ -73,6 +73,7 @@ fn append_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
 /// 验证 omm similar-images 在 JSON 与表格模式下均可成功扫描相似图片并输出结构化候选桶。
 #[test]
 fn cli_similar_images_json_and_table_e2e() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
     let tmp = tempfile::tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
     write_cli_test_png(&root.join("burst_1.png"), 0)?;
@@ -80,6 +81,7 @@ fn cli_similar_images_json_and_table_e2e() -> TestResult {
 
     let bin = env!("CARGO_BIN_EXE_omm");
     let json_output = Command::new(bin)
+        .env("HOME", isolated_home.path())
         .args([
             "similar-images",
             &root.to_string_lossy(),
@@ -102,6 +104,7 @@ fn cli_similar_images_json_and_table_e2e() -> TestResult {
     assert_eq!(report.buckets[0].candidates.len(), 2);
 
     let table_output = Command::new(bin)
+        .env("HOME", isolated_home.path())
         .args(["similar-images", &root.to_string_lossy()])
         .output()?;
     assert!(table_output.status.success());

@@ -11,14 +11,12 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 const OMM_BIN: &str = env!("CARGO_BIN_EXE_omm"); // 编译产物命令行二进制可执行文件路径
 
-/// 执行命令行二进制子进程并返回完整输出。
-fn run_omm(args: &[&str], custom_home: Option<&Path>) -> Result<Output, Box<dyn Error>> {
-    let mut cmd = Command::new(OMM_BIN);
-    cmd.args(args);
-    if let Some(home) = custom_home {
-        cmd.env("HOME", home);
-    }
-    Ok(cmd.output()?)
+/// 在指定隔离主目录下执行命令行二进制子进程并返回完整输出。
+fn run_omm(args: &[&str], home: &Path) -> Result<Output, Box<dyn Error>> {
+    Ok(Command::new(OMM_BIN)
+        .env("HOME", home)
+        .args(args)
+        .output()?)
 }
 
 /// 验证 launch-items 与 processes 子命令输出合法 JSON 与可读表格且准确识别孤立启动项与运行中进程。
@@ -36,7 +34,7 @@ fn e2e_launch_items_and_processes_cli_contract() -> TestResult {
 </dict></plist>",
     )?;
 
-    let launch_json_out = run_omm(&["launch-items", "--json"], Some(&home_root))?;
+    let launch_json_out = run_omm(&["launch-items", "--json"], &home_root)?;
     assert_eq!(launch_json_out.status.code(), Some(0));
     let inventory: GlobalStartupInventory = serde_json::from_slice(&launch_json_out.stdout)?;
     assert!(
@@ -46,19 +44,19 @@ fn e2e_launch_items_and_processes_cli_contract() -> TestResult {
             .any(|item| item.label == "com.deleted.cli-orphan" && item.is_orphaned)
     );
 
-    let launch_table_out = run_omm(&["launch-items"], Some(&home_root))?;
+    let launch_table_out = run_omm(&["launch-items"], &home_root)?;
     assert_eq!(launch_table_out.status.code(), Some(0));
     let launch_stdout = String::from_utf8_lossy(&launch_table_out.stdout);
     assert!(launch_stdout.contains("Global Startup Inventory"));
     assert!(launch_stdout.contains("ORPHAN"));
 
-    let proc_json_out = run_omm(&["processes", "--json"], Some(&home_root))?;
+    let proc_json_out = run_omm(&["processes", "--json"], &home_root)?;
     assert_eq!(proc_json_out.status.code(), Some(0));
     let snapshot: ProcessSnapshot = serde_json::from_slice(&proc_json_out.stdout)?;
     assert!(snapshot.total_process_count > 0);
     assert!(!snapshot.processes.is_empty());
 
-    let proc_table_out = run_omm(&["processes", "--limit", "10"], Some(&home_root))?;
+    let proc_table_out = run_omm(&["processes", "--limit", "10"], &home_root)?;
     assert_eq!(proc_table_out.status.code(), Some(0));
     let proc_stdout = String::from_utf8_lossy(&proc_table_out.stdout);
     assert!(proc_stdout.contains("Running Processes"));
