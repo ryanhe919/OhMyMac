@@ -628,6 +628,7 @@
 "space.caches.includeSystem" = "Include System Apps";
 "space.caches.empty" = "No cleanable caches larger than 512 KB found.";
 "space.caches.systemDetail" = "User cache only; system app is read-only (%lld items)";
+"space.caches.protectedAppDetail" = "User cache only; app bundle is protected (%lld items)";
 "space.caches.appDetail" = "%@ (%lld items, settings kept)";
 "space.caches.details" = "Details";
 "space.footer.trust" = "All items move to Trash and can be restored.";
@@ -1193,7 +1194,7 @@
 
 "smartCare.status.clean" = "Clean";
 "smartCare.status.actionable" = "Actionable";
-"smartCare.status.plannedSlot" = "Planned";
+"smartCare.status.plannedSlot" = "Upcoming";
 "smartCare.status.skipped" = "Skipped";
 "smartCare.status.unavailable" = "Unavailable";
 
@@ -1289,8 +1290,8 @@
 "settings.smartCare.activeCount" = "%lld/5 enabled";
 "settings.smartCare.cleanup" = "System & Dev Cleanup";
 "settings.smartCare.cleanupHint" = "Scan system caches, dev tool caches, Xcode, AI caches, and leftovers";
-"settings.smartCare.protection" = "Protection Slot";
-"settings.smartCare.protectionHint" = "Display M6 Protection extension slot status";
+"settings.smartCare.protection" = "Security & Protection";
+"settings.smartCare.protectionHint" = "Run quick malware checks and summarize real-time alerts, rule DB, and quarantine status";
 "settings.smartCare.performance" = "Performance & Maintenance";
 "settings.smartCare.performanceHint" = "Inspect available RAM and 8 system maintenance routines";
 "settings.smartCare.updates" = "Software Updates";
@@ -2118,7 +2119,7 @@
 "menubar.card.protection.highRiskCount" = "%lld High-Risk";
 "menubar.card.protection.protected" = "Permissions Ready";
 "menubar.card.protection.ready" = "Privacy & TCC Ready";
-"menubar.card.protection.threatDbPlanned" = "Threat DB Planned";
+"menubar.card.protection.threatDbPlanned" = "Threat DB Not Loaded";
 "menubar.card.protection.title" = "Protection";
 "menubar.card.trash.cleanHint" = "All Trash bins clean";
 "menubar.card.trash.reclaimableHint" = "Reclaimable across volumes";
@@ -2186,13 +2187,13 @@
 "menubar.protection.action.privacyCheck" = "Privacy Check";
 "menubar.protection.allowedGrants" = "Allowed TCC Grants";
 "menubar.protection.highRiskApps" = "High-Risk Apps";
-"menubar.protection.honestStatusSubtitle" = "Permissions & Privacy Ready · Threat DB Planned";
+"menubar.protection.honestStatusSubtitle" = "Permissions, Privacy & Malware Protection Status";
 "menubar.protection.orphanGrants" = "Orphan Grants";
 "menubar.protection.privacyTraces" = "Privacy Traces";
 "menubar.protection.privacyTracesValue" = "%lld items · %@";
 "menubar.protection.statusHeading" = "Protection Overview";
 "menubar.protection.threatDbLabel" = "Threat Signatures";
-"menubar.protection.threatDbPlannedBadge" = "Planned";
+"menubar.protection.threatDbPlannedBadge" = "Not Loaded";
 "menubar.settings.keepRunning" = "Keep Running in Menu Bar";
 "menubar.settings.keepRunningHint" = "Keep OhMyMac live in the menu bar when the main window is closed (Cmd+Q always quits).";
 "menubar.settings.launchAtLogin" = "Launch at Login";

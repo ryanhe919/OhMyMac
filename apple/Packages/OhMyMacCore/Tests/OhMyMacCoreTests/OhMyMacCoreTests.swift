@@ -20,8 +20,8 @@ private actor EventRecorder {
 struct OhMyMacCoreTests {
   /// 验证核心引擎健康信息、宿主机架构与已注册提供者列表。
   @Test("Rust engine reports health and registered providers")
-  func rustEngineHealth() {
-    let engine = RustOhMyMacEngine()
+  func rustEngineHealth() throws {
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let health = engine.health()
 
     #expect(!health.engineVersion.isEmpty)
@@ -33,7 +33,7 @@ struct OhMyMacCoreTests {
   /// 验证异步软件扫描流式推送进度事件并刷新本地缓存列表。
   @Test("Rust engine executes async scan and streams progress events")
   func rustEngineAsyncScanStreamsProgress() async throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let recorder = EventRecorder()
 
     let items = try await engine.scanSoftware { event in
@@ -52,7 +52,7 @@ struct OhMyMacCoreTests {
   /// 验证跨接口路径安全护栏拒绝系统路径、版本库目录与用户顶层目录。
   @Test("Rust safety guard blocks system paths, .git, and top-level user directories")
   func rustSafetyGuardEnforcedAcrossFFI() throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
 
     let allowed = try engine.validateRemovablePath("/Applications/Example.app")
     #expect(allowed)
@@ -80,7 +80,7 @@ struct OhMyMacCoreTests {
   /// 验证深度清理扫描准确识别重复文件与旧版安装包并计算可回收空间。
   @Test("Rust deep cleanup scans temp duplicates and multi-version installers across UniFFI")
   func rustDeepCleanupScanAcrossFFI() async throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let tmpRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
       .appendingPathComponent("ohmymac-cleanup-test-\(UUID().uuidString)", isDirectory: true)
     let docs = tmpRoot.appendingPathComponent("Documents", isDirectory: true)
@@ -230,7 +230,7 @@ struct OhMyMacCoreTests {
   /// 验证应用存储分解扫描在存在系统权限受限目录时保持稳定返回。
   @Test("Rust engine inspects app storage breakdown and global space without crashing on TCC dirs")
   func rustStorageAndSpaceInspection() async throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let items = try await engine.scanSoftware(onProgress: nil)
     #expect(!items.isEmpty)
     if let sample = items.first(where: { $0.source == .appBundle || $0.source == .homebrewCask }) {
@@ -286,7 +286,7 @@ struct OhMyMacCoreTests {
 
   /// 验证不可用 Xcode 模拟器清理动作在模型属性、双语展示与 UniFFI 安全边界上的契约一致性。
   @Test("Xcode unavailable simulator prune action exposes CLI metadata and rejects invalid FFI IDs")
-  func xcodeSimulatorPruneActionContractAcrossFFI() async {
+  func xcodeSimulatorPruneActionContractAcrossFFI() async throws {
     #expect(CleanupActionKind.xcodeUnavailableSimulatorsPrune.isIrreversibleCLI)
     let zhName = LocalizationStore.shared.withTemporaryLanguage(.chineseSimplified) {
       CleanupActionKind.xcodeUnavailableSimulatorsPrune.displayName
@@ -297,7 +297,7 @@ struct OhMyMacCoreTests {
     #expect(zhName.contains("Xcode"))
     #expect(enName.contains("Xcode"))
 
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let outcome = await engine.executeCleanupAction(
       CleanupActionRequest(
         itemID: "xcode:simctl_unavailable",

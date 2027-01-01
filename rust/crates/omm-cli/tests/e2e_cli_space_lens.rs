@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fs;
+use std::path::Path;
 use std::process::{Command, Output};
 
 use omm_domain::{SpaceLensLevelView, SpaceLensSessionSummary, SpaceNodeKind};
@@ -20,14 +21,18 @@ struct CliSpaceLensPayload {
     levels: Vec<SpaceLensLevelView>,
 }
 
-/// 运行命令行子进程并返回完整退出状态与输出字节流。
-fn run_omm(args: &[&str]) -> Result<Output, Box<dyn Error>> {
-    Ok(Command::new(OMM_BIN).args(args).output()?)
+/// 在隔离主目录下运行命令行子进程并返回完整退出状态与输出字节流。
+fn run_omm(home: &Path, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    Ok(Command::new(OMM_BIN)
+        .env("HOME", home)
+        .args(args)
+        .output()?)
 }
 
 /// 验证 `omm space-lens` 支持 JSON 与表格输出、多级展开、Top-N 聚合及路径穿越拦截。
 #[test]
 fn e2e_space_lens_cli_json_table_and_traversal_guard() -> TestResult {
+    let isolated_home = tempfile::tempdir()?;
     let tmp = tempfile::tempdir()?;
     let root = fs::canonicalize(tmp.path())?;
     let sub = root.join("Videos");
@@ -39,15 +44,18 @@ fn e2e_space_lens_cli_json_table_and_traversal_guard() -> TestResult {
     fs::write(root.join("top.bin"), vec![0x44u8; 32_768])?;
 
     let root_str = root.to_string_lossy().to_string();
-    let json_out = run_omm(&[
-        "space-lens",
-        &root_str,
-        "--depth",
-        "2",
-        "--limit",
-        "3",
-        "--json",
-    ])?;
+    let json_out = run_omm(
+        isolated_home.path(),
+        &[
+            "space-lens",
+            &root_str,
+            "--depth",
+            "2",
+            "--limit",
+            "3",
+            "--json",
+        ],
+    )?;
     assert_eq!(json_out.status.code(), Some(0));
 
     let payload: CliSpaceLensPayload = serde_json::from_slice(&json_out.stdout)?;
@@ -63,20 +71,26 @@ fn e2e_space_lens_cli_json_table_and_traversal_guard() -> TestResult {
     assert_eq!(sub_level.nodes.len(), 4);
     assert_eq!(sub_level.nodes[3].kind, SpaceNodeKind::OtherAggregated);
 
-    let table_out = run_omm(&["space-lens", &root_str, "--depth", "2", "--limit", "5"])?;
+    let table_out = run_omm(
+        isolated_home.path(),
+        &["space-lens", &root_str, "--depth", "2", "--limit", "5"],
+    )?;
     assert_eq!(table_out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&table_out.stdout);
     assert!(stdout.contains("Space Lens"));
     assert!(stdout.contains("Videos"));
     assert!(stdout.contains("top.bin"));
 
-    let clamped_out = run_omm(&["space-lens", &root_str, "--limit", "999", "--json"])?;
+    let clamped_out = run_omm(
+        isolated_home.path(),
+        &["space-lens", &root_str, "--limit", "999", "--json"],
+    )?;
     assert_eq!(clamped_out.status.code(), Some(0));
     let clamped_payload: CliSpaceLensPayload = serde_json::from_slice(&clamped_out.stdout)?;
     assert_eq!(clamped_payload.limit, 200);
 
     let traversal_arg = format!("{root_str}/Videos/../../etc");
-    let traversal_out = run_omm(&["space-lens", &traversal_arg])?;
+    let traversal_out = run_omm(isolated_home.path(), &["space-lens", &traversal_arg])?;
     assert_ne!(traversal_out.status.code(), Some(0));
     Ok(())
 }

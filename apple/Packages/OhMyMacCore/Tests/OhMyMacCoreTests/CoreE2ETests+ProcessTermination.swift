@@ -10,7 +10,7 @@ extension CoreE2ETests {
   @Test(
     "RustOhMyMacEngine terminates overlaid localized real child processes via SIGTERM and SIGKILL")
   func rustEngineTerminatesOverlaidRealProcesses() async throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
 
     let gracefulChild = try spawnSleepProcess()
     defer { cleanupProcess(gracefulChild) }

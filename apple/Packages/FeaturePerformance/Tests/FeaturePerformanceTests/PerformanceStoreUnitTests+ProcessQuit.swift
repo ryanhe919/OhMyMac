@@ -113,8 +113,9 @@ extension PerformanceStoreUnitTests {
 
     let gracefulPID = UInt32(gracefulChild.processIdentifier)
     let forcePID = UInt32(forceChild.processIdentifier)
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let store = PerformanceStore(
-      engine: RustOhMyMacEngine(),
+      engine: engine,
       initialMode: .processes,
       mutationBus: WorkspaceMutationBus(),
       runningAppOverlayProvider: {
@@ -163,6 +164,9 @@ extension PerformanceStoreUnitTests {
     #expect(!forceChild.isRunning)
     #expect(store.processError == nil)
     #expect(!store.processSnapshot.processes.contains { $0.pid == forcePID })
+    let recordedActivities = try engine.listActivities(limit: 10, module: .performance)
+    #expect(recordedActivities.count == 2)
+    #expect(recordedActivities.allSatisfy { $0.action == "terminate_process" })
   }
 
   /// 启动隔离的 sleep 子进程供真实引擎退出与强退验证使用。

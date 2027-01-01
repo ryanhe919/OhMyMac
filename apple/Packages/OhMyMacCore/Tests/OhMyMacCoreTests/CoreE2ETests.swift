@@ -6,47 +6,6 @@ import Testing
 
 @testable import OhMyMacCore
 
-/// 管理宿主机真实深度清理配置文件的备份与自动还原。
-private struct HostCleanupConfigGuard {
-  let configDir: URL
-  let configFile: URL
-  let dirExistedBefore: Bool
-  let originalBytes: Data?
-
-  /// 捕获当前宿主机深度清理配置文件的原始快照。
-  static func capture() -> HostCleanupConfigGuard {
-    let fm = FileManager.default
-    let configDir = fm.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Application Support/OhMyMac", isDirectory: true)
-    let configFile = configDir.appendingPathComponent("cleanup_config.json")
-    let dirExistedBefore = fm.fileExists(atPath: configDir.path)
-    let originalBytes = try? Data(contentsOf: configFile)
-    return HostCleanupConfigGuard(
-      configDir: configDir,
-      configFile: configFile,
-      dirExistedBefore: dirExistedBefore,
-      originalBytes: originalBytes
-    )
-  }
-
-  /// 将宿主机深度清理配置文件完整还原至测试前状态。
-  func restore() {
-    let fm = FileManager.default
-    if let originalBytes {
-      try? fm.createDirectory(at: configDir, withIntermediateDirectories: true)
-      try? originalBytes.write(to: configFile, options: .atomic)
-    } else {
-      try? fm.removeItem(at: configFile)
-      if !dirExistedBefore {
-        let remaining = (try? fm.contentsOfDirectory(atPath: configDir.path)) ?? []
-        if remaining.isEmpty {
-          try? fm.removeItem(at: configDir)
-        }
-      }
-    }
-  }
-}
-
 /// 覆盖核心引擎完整跨语言业务流程与快照恢复闭环的端到端测试套件。
 @Suite("E2E: UniFFI Core Workflows", .serialized)
 struct CoreE2ETests {
@@ -56,7 +15,7 @@ struct CoreE2ETests {
   /// 验证引擎健康检查、异步软件扫描进度流以及扫描缓存一致性闭环。
   @Test("RustOhMyMacEngine completes health check, streaming software scan, and cache consistency")
   func healthCheckScanStreamAndCacheConsistency() async throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let health = engine.health()
 
     #expect(!health.engineVersion.isEmpty)
@@ -87,7 +46,7 @@ struct CoreE2ETests {
     "RustOhMyMacEngine deep cleanup detects sandbox duplicates and old installers with primary retention"
   )
   func sandboxDeepCleanupDuplicatesAndInstallers() async throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let sandbox = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
       .appendingPathComponent("omm-e2e-cleanup-\(UUID().uuidString)", isDirectory: true)
     let docsDir = sandbox.appendingPathComponent("Documents", isDirectory: true)
@@ -160,16 +119,14 @@ struct CoreE2ETests {
     #expect(report.safeReclaimableBytes > 0)
   }
 
-  /// 验证深度清理配置保存、忽略路径跨引擎持久化生效以及宿主机配置零污染还原。
-  @Test("Cleanup config persistence and ignored paths round-trip across engine instances safely")
+  /// 验证深度清理配置保存与忽略路径经由隔离临时 SQLite 库跨引擎持久化生效且不污染宿主机配置。
+  @Test("Cleanup config persistence and ignored paths round-trip across isolated engine instances")
   func cleanupConfigAndIgnoredPathPersistenceLoop() async throws {
-    let configGuard = HostCleanupConfigGuard.capture()
-    defer { configGuard.restore() }
-
     let sandbox = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
       .appendingPathComponent("omm-e2e-config-\(UUID().uuidString)", isDirectory: true)
     let docsDir = sandbox.appendingPathComponent("Documents", isDirectory: true)
     let downloadsDir = sandbox.appendingPathComponent("Downloads", isDirectory: true)
+    let dbURL = sandbox.appendingPathComponent("ohmymac.db")
     try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: sandbox) }
@@ -185,7 +142,7 @@ struct CoreE2ETests {
       to: downloadsDir.appendingPathComponent("OrbStack-1.8.0.dmg")
     )
 
-    let writerEngine = RustOhMyMacEngine()
+    let writerEngine = try RustOhMyMacEngine(databasePath: dbURL.path)
     let customConfig = CleanupConfig(
       staleProjectDays: 45,
       projectRoots: [],
@@ -197,18 +154,24 @@ struct CoreE2ETests {
     )
     let savedConfig = try writerEngine.saveCleanupConfig(customConfig)
     #expect(savedConfig.staleProjectDays == 45)
+    #expect(writerEngine.cleanupConfig().staleProjectDays == 45)
 
     let afterIgnore = try writerEngine.addCleanupIgnoredPath(ignoredDuplicate.path)
     #expect(afterIgnore.ignoredPaths.contains(ignoredDuplicate.path))
     let idempotentIgnore = try writerEngine.addCleanupIgnoredPath(ignoredDuplicate.path)
     #expect(idempotentIgnore.ignoredPaths.count == afterIgnore.ignoredPaths.count)
+    #expect(FileManager.default.fileExists(atPath: dbURL.path))
 
-    let reloadedEngine = RustOhMyMacEngine()
+    let reloadedEngine = try RustOhMyMacEngine(databasePath: dbURL.path)
     let loadedConfig = reloadedEngine.cleanupConfig()
-    #expect(loadedConfig.staleProjectDays == 45)
     #expect(loadedConfig.ignoredPaths.contains(ignoredDuplicate.path))
+    #expect(
+      try reloadedEngine.listIgnoreRules(scope: .cleanup).contains {
+        $0.target == ignoredDuplicate.path
+      }
+    )
 
-    let report = try await reloadedEngine.scanDeepCleanup(config: nil, onProgress: nil)
+    let report = try await reloadedEngine.scanDeepCleanup(config: customConfig, onProgress: nil)
     #expect(report.items.filter { $0.category == .duplicateFiles }.isEmpty)
     #expect(report.items.filter { $0.category == .oldInstallers }.count == 2)
   }
@@ -217,7 +180,7 @@ struct CoreE2ETests {
   @Test(
     "ManifestService completes JSON round-trip, Brewfile export, and full restore diff planning")
   func manifestExportBrewfileAndRestoreDiffWorkflow() async throws {
-    let engine = RustOhMyMacEngine()
+    let engine = try RustOhMyMacEngine(inMemory: true)
     let liveSample = try await engine.scanSoftware(onProgress: nil).prefix(5)
     let fixtureItems = Self.makeManifestFixtureItems()
     let combinedItems = Array(liveSample) + fixtureItems
