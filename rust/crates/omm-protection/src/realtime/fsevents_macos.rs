@@ -31,14 +31,14 @@ mod imp {
     const FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER: u32 = 0x0000_0002; // 立即派发首条事件不等待批量延迟
     const FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF: u32 = 0x0000_0008; // 自动忽略当前进程自身写入触发的文件事件
     const FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS: u32 = 0x0000_0010; // 启用文件级精细事件上报
-    const FS_EVENT_FLAG_MUST_SCAN_SUBDIRS: u32 = 0x0000_0001; // 内核提示必须重扫受影响目录子项
-    const FS_EVENT_FLAG_USER_DROPPED: u32 = 0x0000_0002; // 用户态缓冲区溢出丢弃事件标志
-    const FS_EVENT_FLAG_KERNEL_DROPPED: u32 = 0x0000_0004; // 内核事件队列溢出丢弃事件标志
-    const FS_EVENT_FLAG_ITEM_CREATED: u32 = 0x0000_0100; // 文件或目录创建标志
-    const FS_EVENT_FLAG_ITEM_REMOVED: u32 = 0x0000_0200; // 文件或目录移除标志
+    pub(super) const FS_EVENT_FLAG_MUST_SCAN_SUBDIRS: u32 = 0x0000_0001; // 内核提示必须重扫受影响目录子项
+    pub(super) const FS_EVENT_FLAG_USER_DROPPED: u32 = 0x0000_0002; // 用户态缓冲区溢出丢弃事件标志
+    pub(super) const FS_EVENT_FLAG_KERNEL_DROPPED: u32 = 0x0000_0004; // 内核事件队列溢出丢弃事件标志
+    pub(super) const FS_EVENT_FLAG_ITEM_CREATED: u32 = 0x0000_0100; // 文件或目录创建标志
+    pub(super) const FS_EVENT_FLAG_ITEM_REMOVED: u32 = 0x0000_0200; // 文件或目录移除标志
     const FS_EVENT_FLAG_ITEM_RENAMED: u32 = 0x0000_0800; // 文件或目录重命名标志
     const FS_EVENT_FLAG_ITEM_MODIFIED: u32 = 0x0000_1000; // 文件内容修改标志
-    const FS_EVENT_FLAG_ITEM_IS_DIR: u32 = 0x0002_0000; // 事件目标为目录的标志位
+    pub(super) const FS_EVENT_FLAG_ITEM_IS_DIR: u32 = 0x0002_0000; // 事件目标为目录的标志位
     const OVERFLOW_RESCAN_MAX_DEPTH: usize = 2; // 溢出恢复浅扫描的最大递归深度
     const OVERFLOW_RESCAN_MAX_FILES: usize = 512; // 单次溢出恢复浅扫描最多采集的文件条数上限
     const QOS_CLASS_UTILITY: u32 = 0x11; // 后台低能耗串行 GCD 队列服务质量等级
@@ -165,8 +165,8 @@ mod imp {
     }
 
     /// 供 FSEvents 通过 `Arc` 引用计数安全持有的回调上下文载荷。
-    struct CallbackContext {
-        on_paths: RawPathsCallback,
+    pub(super) struct CallbackContext {
+        pub(super) on_paths: RawPathsCallback,
     }
 
     /// 持有活跃 macOS FSEvents 事件流与专用后台 GCD 队列的安全封装（上下文由 Arc retain/release 托管）。
@@ -291,7 +291,7 @@ mod imp {
     }
 
     /// CoreServices 持有回调上下文时递增 `Arc` 强引用计数。
-    unsafe extern "C" fn retain_callback_context(info: *const c_void) -> *const c_void {
+    pub(super) unsafe extern "C" fn retain_callback_context(info: *const c_void) -> *const c_void {
         if !info.is_null() {
             unsafe {
                 Arc::increment_strong_count(info.cast::<CallbackContext>());
@@ -301,7 +301,7 @@ mod imp {
     }
 
     /// CoreServices 释放流对象时递减 `Arc` 强引用计数并安全回收上下文。
-    unsafe extern "C" fn release_callback_context(info: *const c_void) {
+    pub(super) unsafe extern "C" fn release_callback_context(info: *const c_void) {
         if !info.is_null() {
             unsafe {
                 Arc::decrement_strong_count(info.cast::<CallbackContext>());
@@ -374,7 +374,7 @@ mod imp {
     unsafe extern "C" fn noop_dispatch_barrier(_context: *mut c_void) {}
 
     /// 接收 macOS 内核派发的路径与标志位批次，过滤纯删除与目录事件并在溢出时触发有界浅重扫。
-    unsafe extern "C" fn fs_events_trampoline(
+    pub(super) unsafe extern "C" fn fs_events_trampoline(
         _stream_ref: FsEventStreamRef,
         client_info: *mut c_void,
         num_events: usize,
@@ -415,7 +415,7 @@ mod imp {
     }
 
     /// 按 FSEvents 标志位决定忽略纯删除/非溢出目录事件、常规入队或溢出有界浅重扫。
-    fn route_fsevent_item(path: PathBuf, flags: u32, batch: &mut Vec<PathBuf>) {
+    pub(super) fn route_fsevent_item(path: PathBuf, flags: u32, batch: &mut Vec<PathBuf>) {
         let overflow_mask = FS_EVENT_FLAG_MUST_SCAN_SUBDIRS
             | FS_EVENT_FLAG_USER_DROPPED
             | FS_EVENT_FLAG_KERNEL_DROPPED;
@@ -495,3 +495,7 @@ mod imp {
 }
 
 pub use imp::FsEventsBackend;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "fsevents_macos_tests.rs"]
+mod tests;

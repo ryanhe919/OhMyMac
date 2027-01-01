@@ -15,7 +15,9 @@ use crate::runner::{
     is_privilege_error, is_sudo_auth_cancelled, run_elevated_streaming_command,
     run_streaming_command,
 };
-use crate::spotlight_volume::{query_volume_indexing_status, validate_spotlight_volume};
+use crate::spotlight_volume::{
+    query_volume_indexing_status_with_bin, validate_spotlight_volume_under,
+};
 use crate::system_tasks::{
     TaskResultDraft, cancelled_result, finalize_result, non_macos_blocked, timeout_result,
 };
@@ -30,9 +32,37 @@ const SPOTLIGHT_TIMEOUT: Duration = Duration::from_secs(30); // Spotlight 重建
 const TMUTIL_TIMEOUT: Duration = Duration::from_secs(60); // Time Machine 快照瘦身超时上限
 const VERIFY_DISK_TIMEOUT: Duration = Duration::from_secs(180); // 只读校验启动盘超时上限
 
+/// 封装 Spotlight 索引重建所需的挂载根目录、mdutil 可执行路径与超时配置。
+pub(crate) struct SpotlightCommandEnv<'a> {
+    pub(crate) volumes_root: &'a Path,
+    pub(crate) mdutil_bin: &'a Path,
+    pub(crate) timeout: Duration,
+}
+
 /// 严格校验目标卷后查询状态并按可选提权上下文调用 mdutil -E 重建 Spotlight 索引。
 pub async fn run_reindex_spotlight<F>(
     target_volume: Option<&str>,
+    operation_id: &str,
+    elevation: &MaintenanceElevationContext,
+    cancel: &MaintenanceCancelToken,
+    on_log: &F,
+) -> MaintenanceTaskResult
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
+    let env = SpotlightCommandEnv {
+        volumes_root: Path::new("/Volumes"),
+        mdutil_bin: Path::new(MDUTIL_BIN),
+        timeout: SPOTLIGHT_TIMEOUT,
+    };
+    run_reindex_spotlight_with_env(target_volume, &env, operation_id, elevation, cancel, on_log)
+        .await
+}
+
+/// 使用可注入挂载根目录与 mdutil 路径执行 Spotlight 索引重建并采集前后状态。
+pub(crate) async fn run_reindex_spotlight_with_env<F>(
+    target_volume: Option<&str>,
+    env: &SpotlightCommandEnv<'_>,
     operation_id: &str,
     elevation: &MaintenanceElevationContext,
     cancel: &MaintenanceCancelToken,
@@ -45,7 +75,7 @@ where
     let mut logs = Vec::new();
     let task_id = MaintenanceTaskId::ReindexSpotlight;
     let raw_volume = target_volume.unwrap_or("/");
-    let validated = match validate_spotlight_volume(raw_volume) {
+    let validated = match validate_spotlight_volume_under(raw_volume, env.volumes_root) {
         Ok(path) => path,
         Err(reason) => {
             emit_log(operation_id, task_id, "stderr", &reason, &mut logs, on_log);
@@ -67,7 +97,7 @@ where
     };
 
     let vol_str = validated.to_string_lossy().to_string();
-    let before_status = query_volume_indexing_status(&validated);
+    let before_status = query_volume_indexing_status_with_bin(env.mdutil_bin, &validated);
     let before_metric = Some(format!("{vol_str} · {before_status}"));
     emit_log(
         operation_id,
@@ -92,16 +122,16 @@ where
     }
 
     let preview = if elevation.is_enabled() {
-        format!("$ sudo -A {MDUTIL_BIN} -E {vol_str}")
+        format!("$ sudo -A {} -E {vol_str}", env.mdutil_bin.display())
     } else {
-        format!("$ {MDUTIL_BIN} -E {vol_str}")
+        format!("$ {} -E {vol_str}", env.mdutil_bin.display())
     };
     emit_log(operation_id, task_id, "status", preview, &mut logs, on_log);
     let outcome = run_elevated_streaming_command(
         &CommandSpec {
-            program: Path::new(MDUTIL_BIN),
+            program: env.mdutil_bin,
             args: &["-E", &vol_str],
-            timeout: SPOTLIGHT_TIMEOUT,
+            timeout: env.timeout,
             operation_id,
             task_id,
         },
@@ -112,19 +142,27 @@ where
     )
     .await;
 
-    interpret_spotlight_outcome(&validated, &vol_str, before_metric, &outcome, started, logs)
+    interpret_spotlight_outcome(
+        env.mdutil_bin,
+        &validated,
+        before_metric,
+        &outcome,
+        started,
+        logs,
+    )
 }
 
 /// 根据 mdutil -E 执行结果构造 Spotlight 索引重建回执。
 fn interpret_spotlight_outcome(
+    mdutil_bin: &Path,
     validated: &Path,
-    vol_str: &str,
     before_metric: Option<String>,
     outcome: &CommandRunOutcome,
     started: Instant,
     logs: Vec<String>,
 ) -> MaintenanceTaskResult {
     let task_id = MaintenanceTaskId::ReindexSpotlight;
+    let vol_str = validated.to_string_lossy();
     if outcome.cancelled {
         return cancelled_result(task_id, before_metric, None, started, logs);
     }
@@ -139,7 +177,7 @@ fn interpret_spotlight_outcome(
         );
     }
     if outcome.succeeded {
-        let after_status = query_volume_indexing_status(validated);
+        let after_status = query_volume_indexing_status_with_bin(mdutil_bin, validated);
         return finalize_result(
             TaskResultDraft {
                 task_id,
@@ -164,7 +202,7 @@ fn interpret_spotlight_outcome(
             "已取消管理员授权，未重建 Spotlight 索引".to_string(),
             format!(
                 "已校验目标卷 {vol_str} 合法性；未获得管理员授权，可重新运行并完成密码授权，或在终端运行 `sudo {MDUTIL_BIN} -E {}`。",
-                shell_single_quote(vol_str)
+                shell_single_quote(&vol_str)
             ),
         )
     } else if needs_admin {
@@ -172,7 +210,7 @@ fn interpret_spotlight_outcome(
             "重建 Spotlight 索引需要管理员权限".to_string(),
             format!(
                 "已校验目标卷 {vol_str} 合法性；执行索引重建需要管理员权限，请在终端运行 `sudo {MDUTIL_BIN} -E {}`。原始信息：{detail}",
-                shell_single_quote(vol_str)
+                shell_single_quote(&vol_str)
             ),
         )
     } else {
@@ -200,6 +238,29 @@ fn interpret_spotlight_outcome(
 
 /// 采集启动盘 APFS 容量并安全调用 tmutil thinlocalsnapshots 释放可清除空间，权限受限时按需提权重试。
 pub async fn run_free_up_purgeable_space<F>(
+    operation_id: &str,
+    elevation: &MaintenanceElevationContext,
+    cancel: &MaintenanceCancelToken,
+    on_log: &F,
+) -> MaintenanceTaskResult
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
+    run_free_up_purgeable_space_with_bin(
+        Path::new(TMUTIL_BIN),
+        TMUTIL_TIMEOUT,
+        operation_id,
+        elevation,
+        cancel,
+        on_log,
+    )
+    .await
+}
+
+/// 使用指定 tmutil 路径与超时上限执行 APFS 本地快照瘦身及按需提权重试。
+pub(crate) async fn run_free_up_purgeable_space_with_bin<F>(
+    tmutil_bin: &Path,
+    timeout: Duration,
     operation_id: &str,
     elevation: &MaintenanceElevationContext,
     cancel: &MaintenanceCancelToken,
@@ -248,14 +309,14 @@ where
         operation_id,
         task_id,
         "status",
-        format!("$ {TMUTIL_BIN} {}", args.join(" ")),
+        format!("$ {} {}", tmutil_bin.display(), args.join(" ")),
         &mut logs,
         on_log,
     );
     let spec = CommandSpec {
-        program: Path::new(TMUTIL_BIN),
+        program: tmutil_bin,
         args: &args,
-        timeout: TMUTIL_TIMEOUT,
+        timeout,
         operation_id,
         task_id,
     };
@@ -270,7 +331,7 @@ where
             operation_id,
             task_id,
             "status",
-            format!("$ sudo -A {TMUTIL_BIN} {}", args.join(" ")),
+            format!("$ sudo -A {} {}", tmutil_bin.display(), args.join(" ")),
             &mut logs,
             on_log,
         );
@@ -390,6 +451,27 @@ pub async fn run_verify_startup_disk<F>(
 where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
+    run_verify_startup_disk_with_bin(
+        Path::new(DISKUTIL_BIN),
+        VERIFY_DISK_TIMEOUT,
+        operation_id,
+        cancel,
+        on_log,
+    )
+    .await
+}
+
+/// 使用指定 diskutil 路径与超时上限执行只读启动磁盘校验并解析结构化结论。
+pub(crate) async fn run_verify_startup_disk_with_bin<F>(
+    diskutil_bin: &Path,
+    timeout: Duration,
+    operation_id: &str,
+    cancel: &MaintenanceCancelToken,
+    on_log: &F,
+) -> MaintenanceTaskResult
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
     let started = Instant::now();
     let mut logs = Vec::new();
     let task_id = MaintenanceTaskId::VerifyStartupDisk;
@@ -412,15 +494,15 @@ where
         operation_id,
         task_id,
         "status",
-        "$ /usr/sbin/diskutil verifyVolume /（只读模式）",
+        format!("$ {} verifyVolume /（只读模式）", diskutil_bin.display()),
         &mut logs,
         on_log,
     );
     let outcome = run_streaming_command(
         &CommandSpec {
-            program: Path::new(DISKUTIL_BIN),
+            program: diskutil_bin,
             args: &["verifyVolume", "/"],
-            timeout: VERIFY_DISK_TIMEOUT,
+            timeout,
             operation_id,
             task_id,
         },

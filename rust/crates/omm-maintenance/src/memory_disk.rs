@@ -366,7 +366,7 @@ fn read_macos_memory_snapshot() -> MemorySnapshot {
 
 /// 在 macOS 上通过 sysctlbyname 读取物理内存总字节数。
 #[cfg(target_os = "macos")]
-fn read_macos_total_ram_bytes() -> u64 {
+pub(crate) fn read_macos_total_ram_bytes() -> u64 {
     let Ok(name) = CString::new("hw.memsize") else {
         return 0;
     };

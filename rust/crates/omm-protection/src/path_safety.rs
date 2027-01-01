@@ -138,7 +138,7 @@ fn validate_path_containment(
 }
 
 /// 从主目录起始逐级检查至目标路径的每一个路径分量，拦截任意中间或末端符号链接。
-fn verify_relative_chain_no_symlinks(
+pub(crate) fn verify_relative_chain_no_symlinks(
     canonical_home: &Path,
     raw_home: &Path,
     target: &Path,

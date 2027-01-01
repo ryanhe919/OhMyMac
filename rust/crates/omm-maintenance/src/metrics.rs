@@ -497,7 +497,7 @@ fn inspect_external_volume(
 
 /// 在 macOS 上通过 statfs 排除只读 .dmg 镜像与 devfs/autofs 等虚拟系统挂载点。
 #[cfg(target_os = "macos")]
-fn is_writable_non_virtual_mount(path: &Path) -> bool {
+pub(crate) fn is_writable_non_virtual_mount(path: &Path) -> bool {
     let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
         return false;
     };
@@ -516,7 +516,7 @@ fn is_writable_non_virtual_mount(path: &Path) -> bool {
 
 /// 在非 macOS 平台上放行通过基础挂载点校验的外部卷路径。
 #[cfg(not(target_os = "macos"))]
-fn is_writable_non_virtual_mount(_path: &Path) -> bool {
+pub(crate) fn is_writable_non_virtual_mount(_path: &Path) -> bool {
     true
 }
 

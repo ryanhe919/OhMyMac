@@ -369,3 +369,31 @@ fn check_cancelled(cancel_flag: &AtomicBool) -> Result<(), DomainError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "protection_internal_tests.rs"]
+mod protection_internal_tests;
+
+#[cfg(test)]
+#[path = "protection_r2_tests.rs"]
+mod protection_r2_tests;
+
+#[cfg(test)]
+#[path = "protection_r3_tests.rs"]
+mod protection_r3_tests;
+
+#[cfg(test)]
+#[path = "protection_r4_tests.rs"]
+mod protection_r4_tests;
+
+#[cfg(test)]
+#[path = "protection_r5_tests.rs"]
+mod protection_r5_tests;
+
+#[cfg(test)]
+#[path = "protection_r6_tests.rs"]
+mod protection_r6_tests;
+
+#[cfg(test)]
+#[path = "protection_r7_tests.rs"]
+mod protection_r7_tests;

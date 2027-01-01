@@ -205,7 +205,7 @@ impl MaintenanceService {
 }
 
 /// 分发并异步执行单项系统维护例程。
-async fn execute_single_task<F>(
+pub(crate) async fn execute_single_task<F>(
     task_id: MaintenanceTaskId,
     target_volume: Option<&str>,
     operation_id: &str,
@@ -245,7 +245,10 @@ where
 }
 
 /// 聚合全部单项维护任务结果并生成包含成功/失败/拦截计数的批量报告。
-fn build_run_report(results: Vec<MaintenanceTaskResult>, duration_ms: u64) -> MaintenanceRunReport {
+pub(crate) fn build_run_report(
+    results: Vec<MaintenanceTaskResult>,
+    duration_ms: u64,
+) -> MaintenanceRunReport {
     let mut succeeded_count: u32 = 0;
     let mut failed_count: u32 = 0;
     let mut blocked_count: u32 = 0;
@@ -277,3 +280,23 @@ fn build_run_report(results: Vec<MaintenanceTaskResult>, duration_ms: u64) -> Ma
         completed_at_epoch_secs: now_epoch_secs(),
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "maintenance_tasks_tests.rs"]
+mod maintenance_tasks_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "disk_home_tasks_tests.rs"]
+mod disk_home_tasks_tests;
+
+#[cfg(test)]
+#[path = "metrics_network_tests.rs"]
+mod metrics_network_tests;
+
+#[cfg(test)]
+#[path = "maintenance_r2_tests.rs"]
+mod maintenance_r2_tests;
+
+#[cfg(test)]
+#[path = "maintenance_r3_tests.rs"]
+mod maintenance_r3_tests;

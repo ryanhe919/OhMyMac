@@ -302,7 +302,16 @@ pub(crate) fn read_detailed_memory_metrics() -> MemoryMetricsSnapshot {
 /// 在 macOS 上探测启动卷 SMART 状态，若 APFS 密封快照缺失该字段则追溯至底层物理整盘重试。
 #[cfg(target_os = "macos")]
 pub(crate) fn probe_startup_disk_smart_status() -> SmartHealthStatus {
-    let Some(mut current_output) = run_diskutil_info("/") else {
+    probe_smart_status_with_runner(run_diskutil_info)
+}
+
+/// 使用可注入 diskutil 文本查询闭包沿 APFS 物理整盘多跳探测 SMART 健康状态。
+#[cfg(target_os = "macos")]
+pub(crate) fn probe_smart_status_with_runner<F>(run_info: F) -> SmartHealthStatus
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let Some(mut current_output) = run_info("/") else {
         return SmartHealthStatus::Unknown;
     };
     let direct = parse_diskutil_smart_status(&current_output);
@@ -318,7 +327,7 @@ pub(crate) fn probe_startup_disk_smart_status() -> SmartHealthStatus {
         if !visited.insert(disk_id.clone()) {
             break;
         }
-        let Some(next_output) = run_diskutil_info(&disk_id) else {
+        let Some(next_output) = run_info(&disk_id) else {
             break;
         };
         let status = parse_diskutil_smart_status(&next_output);

@@ -104,62 +104,70 @@ pub fn parse_preferred_wireless_networks(output: &str) -> Vec<String> {
 pub fn scan_wifi_history(warnings: &mut Vec<String>) -> Vec<PrivacyFinding> {
     #[cfg(target_os = "macos")]
     {
-        use std::path::Path;
-        use std::time::Duration;
-
-        let ports_out = match omm_scanner::run_command_output_sync(
-            Path::new("/usr/sbin/networksetup"),
-            &["-listallhardwareports"],
-            Duration::from_secs(NETWORKSETUP_TIMEOUT_SECS),
-        ) {
-            Ok(out) if out.status.success() => out,
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr);
-                warnings.push(format!(
-                    "Failed to list Wi-Fi hardware ports: {}",
-                    err.trim()
-                ));
-                return Vec::new();
-            }
-            Err(err) => {
-                warnings.push(format!("Unable to query Wi-Fi hardware ports: {err}"));
-                return Vec::new();
-            }
-        };
-        let ports_stdout = String::from_utf8_lossy(&ports_out.stdout);
-        let Some(interface) = parse_wifi_hardware_port(&ports_stdout) else {
-            warnings.push("No Wi-Fi hardware interface detected on this Mac".to_string());
-            return Vec::new();
-        };
-        let list_out = match omm_scanner::run_command_output_sync(
-            Path::new("/usr/sbin/networksetup"),
-            &["-listpreferredwirelessnetworks", &interface],
-            Duration::from_secs(NETWORKSETUP_TIMEOUT_SECS),
-        ) {
-            Ok(out) if out.status.success() => out,
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr);
-                warnings.push(format!(
-                    "Failed to list preferred Wi-Fi networks on {interface}: {}",
-                    err.trim()
-                ));
-                return Vec::new();
-            }
-            Err(err) => {
-                warnings.push(format!(
-                    "Unable to query preferred Wi-Fi networks on {interface}: {err}"
-                ));
-                return Vec::new();
-            }
-        };
-        let list_stdout = String::from_utf8_lossy(&list_out.stdout);
-        build_wifi_findings(&interface, &parse_preferred_wireless_networks(&list_stdout))
+        scan_wifi_history_with_bin(std::path::Path::new("/usr/sbin/networksetup"), warnings)
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = warnings;
         Vec::new()
     }
+}
+
+/// 使用指定 networksetup 可执行文件路径枚举首选 Wi-Fi 历史记录并收集非致命告警。
+#[cfg(target_os = "macos")]
+pub(crate) fn scan_wifi_history_with_bin(
+    networksetup_bin: &std::path::Path,
+    warnings: &mut Vec<String>,
+) -> Vec<PrivacyFinding> {
+    use std::time::Duration;
+
+    let ports_out = match omm_scanner::run_command_output_sync(
+        networksetup_bin,
+        &["-listallhardwareports"],
+        Duration::from_secs(NETWORKSETUP_TIMEOUT_SECS),
+    ) {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            warnings.push(format!(
+                "Failed to list Wi-Fi hardware ports: {}",
+                err.trim()
+            ));
+            return Vec::new();
+        }
+        Err(err) => {
+            warnings.push(format!("Unable to query Wi-Fi hardware ports: {err}"));
+            return Vec::new();
+        }
+    };
+    let ports_stdout = String::from_utf8_lossy(&ports_out.stdout);
+    let Some(interface) = parse_wifi_hardware_port(&ports_stdout) else {
+        warnings.push("No Wi-Fi hardware interface detected on this Mac".to_string());
+        return Vec::new();
+    };
+    let list_out = match omm_scanner::run_command_output_sync(
+        networksetup_bin,
+        &["-listpreferredwirelessnetworks", &interface],
+        Duration::from_secs(NETWORKSETUP_TIMEOUT_SECS),
+    ) {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            warnings.push(format!(
+                "Failed to list preferred Wi-Fi networks on {interface}: {}",
+                err.trim()
+            ));
+            return Vec::new();
+        }
+        Err(err) => {
+            warnings.push(format!(
+                "Unable to query preferred Wi-Fi networks on {interface}: {err}"
+            ));
+            return Vec::new();
+        }
+    };
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    build_wifi_findings(&interface, &parse_preferred_wireless_networks(&list_stdout))
 }
 
 /// 安全移除指定的首选 Wi-Fi 历史记录，强制校验接口与 SSID 合法性且支持无写入预演。
@@ -225,54 +233,12 @@ fn remove_preferred_wifi_network(
 ) -> PrivacyCleanOutcome {
     #[cfg(target_os = "macos")]
     {
-        use std::path::Path;
-        use std::time::Duration;
-
-        match omm_scanner::run_command_output_sync(
-            Path::new("/usr/sbin/networksetup"),
-            &["-removepreferredwirelessnetwork", interface, ssid],
-            Duration::from_secs(NETWORKSETUP_TIMEOUT_SECS),
-        ) {
-            Ok(out) if out.status.success() => PrivacyCleanOutcome {
-                finding_id: finding_id.to_string(),
-                succeeded: true,
-                items_removed: 1,
-                bytes_reclaimed: 0,
-                preserved_whitelisted_cookies: 0,
-                skipped_reason: None,
-                error: None,
-            },
-            Ok(out) => {
-                let combined = format!(
-                    "{} {}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                let lower = combined.to_ascii_lowercase();
-                if lower.contains("not authorized")
-                    || lower.contains("authorization")
-                    || lower.contains("admin")
-                    || lower.contains("-3900")
-                    || lower.contains("privileges")
-                {
-                    PrivacyCleanOutcome {
-                        finding_id: finding_id.to_string(),
-                        succeeded: false,
-                        items_removed: 0,
-                        bytes_reclaimed: 0,
-                        preserved_whitelisted_cookies: 0,
-                        skipped_reason: Some(
-                            "Administrator privileges are required to remove this preferred Wi-Fi network"
-                                .to_string(),
-                        ),
-                        error: None,
-                    }
-                } else {
-                    wifi_failed(finding_id, combined.trim())
-                }
-            }
-            Err(err) => wifi_failed(finding_id, &err),
-        }
+        remove_preferred_wifi_network_with_bin(
+            std::path::Path::new("/usr/sbin/networksetup"),
+            finding_id,
+            interface,
+            ssid,
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -286,6 +252,63 @@ fn remove_preferred_wifi_network(
             skipped_reason: Some("Wi-Fi history removal is only supported on macOS".to_string()),
             error: None,
         }
+    }
+}
+
+/// 使用指定 networksetup 可执行路径移除单个首选无线网络并区分权限跳过与普通错误。
+#[cfg(target_os = "macos")]
+pub(crate) fn remove_preferred_wifi_network_with_bin(
+    networksetup_bin: &std::path::Path,
+    finding_id: &str,
+    interface: &str,
+    ssid: &str,
+) -> PrivacyCleanOutcome {
+    use std::time::Duration;
+
+    match omm_scanner::run_command_output_sync(
+        networksetup_bin,
+        &["-removepreferredwirelessnetwork", interface, ssid],
+        Duration::from_secs(NETWORKSETUP_TIMEOUT_SECS),
+    ) {
+        Ok(out) if out.status.success() => PrivacyCleanOutcome {
+            finding_id: finding_id.to_string(),
+            succeeded: true,
+            items_removed: 1,
+            bytes_reclaimed: 0,
+            preserved_whitelisted_cookies: 0,
+            skipped_reason: None,
+            error: None,
+        },
+        Ok(out) => {
+            let combined = format!(
+                "{} {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let lower = combined.to_ascii_lowercase();
+            if lower.contains("not authorized")
+                || lower.contains("authorization")
+                || lower.contains("admin")
+                || lower.contains("-3900")
+                || lower.contains("privileges")
+            {
+                PrivacyCleanOutcome {
+                    finding_id: finding_id.to_string(),
+                    succeeded: false,
+                    items_removed: 0,
+                    bytes_reclaimed: 0,
+                    preserved_whitelisted_cookies: 0,
+                    skipped_reason: Some(
+                        "Administrator privileges are required to remove this preferred Wi-Fi network"
+                            .to_string(),
+                    ),
+                    error: None,
+                }
+            } else {
+                wifi_failed(finding_id, combined.trim())
+            }
+        }
+        Err(err) => wifi_failed(finding_id, &err),
     }
 }
 
