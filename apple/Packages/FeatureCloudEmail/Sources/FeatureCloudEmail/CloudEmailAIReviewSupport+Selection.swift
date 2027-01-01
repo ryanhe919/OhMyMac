@@ -184,10 +184,7 @@ extension CloudEmailAIReviewSupport {
       safetyChecksByPath: store.safetyChecksByPath,
       coordinator: coordinator
     )
-    store.clearSelection()
-    for item in store.filteredItems where safeIDs.contains(item.id) {
-      store.toggleSelection(for: item)
-    }
+    store.replaceSelection(matchingFilteredIDs: safeIDs)
   }
 
   /// 触发云盘与邮箱业务域的 AI 复核；若当前提供商尚未配置则拉起快捷配置弹窗。

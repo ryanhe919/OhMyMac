@@ -11,15 +11,57 @@ public final class CloudCleanupStore {
   public var workspaceMode: CloudWorkspaceMode = .localDrives
   public let remoteStore: RemoteCloudStore
   public let mailStore: MailCleanupStore
-  public private(set) var report: CloudScanReport?
+  public internal(set) var report: CloudScanReport? {
+    didSet {
+      guard !isBatchUpdatingDerivedState else { return }
+      rebuildAllDerivedState()
+    }
+  }
   public private(set) var isScanning = false
   public private(set) var isProbingEviction = false
   public private(set) var isMutating = false
-  public var providerFilter: CloudProviderFilter = .all
-  public var availabilityFilter: CloudAvailabilityFilter = .downloadedOnly
-  public var sizeThreshold: CloudSizeThreshold = .all
-  public var searchText = ""
-  public private(set) var selectedItemIDs: Set<String> = []
+  public var providerFilter: CloudProviderFilter = .all {
+    didSet {
+      guard oldValue != providerFilter, !isBatchUpdatingDerivedState else { return }
+      rebuildFilteredDerivedState()
+    }
+  }
+  public var availabilityFilter: CloudAvailabilityFilter = .downloadedOnly {
+    didSet {
+      guard oldValue != availabilityFilter, !isBatchUpdatingDerivedState else { return }
+      rebuildFilteredDerivedState()
+    }
+  }
+  public var sizeThreshold: CloudSizeThreshold = .all {
+    didSet {
+      guard oldValue != sizeThreshold, !isBatchUpdatingDerivedState else { return }
+      rebuildFilteredDerivedState()
+    }
+  }
+  public var searchText = "" {
+    didSet {
+      guard oldValue != searchText, !isBatchUpdatingDerivedState else { return }
+      let normalized = Self.normalizeSearchQuery(searchText)
+      guard normalized != cachedNormalizedQuery else { return }
+      cachedNormalizedQuery = normalized
+      rebuildFilteredDerivedState()
+    }
+  }
+  public internal(set) var selectedItemIDs: Set<String> = [] {
+    didSet {
+      guard !isBatchUpdatingDerivedState else { return }
+      rebuildSelectionDerivedState()
+    }
+  }
+  public internal(set) var hasThirdPartyProviders = false
+  public internal(set) var evictableICloudItems: [CloudStorageItem] = []
+  public internal(set) var evictableICloudCount: UInt64 = 0
+  public internal(set) var evictableICloudBytes: UInt64 = 0
+  public internal(set) var hasActiveFilter = false
+  public internal(set) var filteredItems: [CloudStorageItem] = []
+  public internal(set) var selectedItems: [CloudStorageItem] = []
+  public internal(set) var selectedEvictableItems: [CloudStorageItem] = []
+  public internal(set) var areAllFilteredSelected = false
   public var focusedItemID: String?
   public private(set) var safetyChecksByPath: [String: CloudEvictionSafetyCheck] = [:]
   public var pendingEvictConfirmation: CloudEvictConfirmation?
@@ -36,6 +78,9 @@ public final class CloudCleanupStore {
   let mutationBus: WorkspaceMutationBus
   var pendingExternalRemovedPaths: Set<String> = []
   var pendingExternalRefresh = false
+  @ObservationIgnored var isBatchUpdatingDerivedState = false
+  @ObservationIgnored var cachedNormalizedQuery = ""
+  @ObservationIgnored var cachedSearchIndex: [CloudSearchableEntry]?
   private let evictionService: ICloudEvictionService
   private let quickLookPreviewer: @MainActor (String) -> Bool
   private var scanGeneration: UInt64 = 0
@@ -68,6 +113,7 @@ public final class CloudCleanupStore {
     self.availabilityFilter = initialAvailabilityFilter
     self.autoScanOnAppear = autoScanOnAppear
     self.quickLookPreviewer = quickLookPreviewer
+    rebuildAllDerivedState()
     subscribeToWorkspaceMutations()
   }
 
@@ -108,78 +154,6 @@ public final class CloudCleanupStore {
 
   public var restrictedDirCount: UInt32 {
     report?.restrictedDirCount ?? 0
-  }
-
-  public var hasThirdPartyProviders: Bool {
-    providers.contains { $0.provider != .iCloudDrive }
-  }
-
-  public var evictableICloudItems: [CloudStorageItem] {
-    (report?.items ?? []).filter(\.canSafelyEvict)
-  }
-
-  public var evictableICloudCount: UInt64 {
-    let iCloudSummaries = providers.filter { $0.provider == .iCloudDrive }
-    if !iCloudSummaries.isEmpty {
-      return iCloudSummaries.reduce(UInt64(0)) { $0 &+ $1.downloadedFileCount }
-    }
-    return UInt64(evictableICloudItems.count)
-  }
-
-  public var evictableICloudBytes: UInt64 {
-    let iCloudSummaries = providers.filter { $0.provider == .iCloudDrive }
-    if !iCloudSummaries.isEmpty {
-      return iCloudSummaries.reduce(UInt64(0)) { $0 &+ $1.localPhysicalBytes }
-    }
-    return evictableICloudItems.reduce(UInt64(0)) { $0 &+ $1.physicalBytes }
-  }
-
-  public var hasActiveFilter: Bool {
-    providerFilter != .all
-      || availabilityFilter != .allIncludingCloudOnly
-      || sizeThreshold != .all
-      || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
-
-  public var filteredItems: [CloudStorageItem] {
-    guard let items = report?.items else { return [] }
-    let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let minBytes = sizeThreshold.minBytes
-    return items.filter { item in
-      if let targetProvider = providerFilter.providerKind, item.provider != targetProvider {
-        return false
-      }
-      if availabilityFilter == .downloadedOnly && item.isDataless {
-        return false
-      }
-      let effectiveSize = item.isDataless ? item.logicalBytes : item.physicalBytes
-      if effectiveSize < minBytes {
-        return false
-      }
-      if !query.isEmpty {
-        let nameMatch = item.displayName.lowercased().contains(query)
-        let pathMatch = item.relativePath.lowercased().contains(query)
-        let providerMatch = item.provider.displayName.lowercased().contains(query)
-        if !nameMatch && !pathMatch && !providerMatch {
-          return false
-        }
-      }
-      return true
-    }
-  }
-
-  public var selectedItems: [CloudStorageItem] {
-    guard let items = report?.items, !selectedItemIDs.isEmpty else { return [] }
-    return items.filter { selectedItemIDs.contains($0.id) }
-  }
-
-  public var selectedEvictableItems: [CloudStorageItem] {
-    selectedItems.filter(\.canSafelyEvict)
-  }
-
-  public var areAllFilteredSelected: Bool {
-    let visible = filteredItems
-    return !visible.isEmpty && visible.allSatisfy { selectedItemIDs.contains($0.id) }
   }
 
   /// 在视图首次展示时按配置自动触发一次只读云盘扫描。
@@ -236,24 +210,43 @@ public final class CloudCleanupStore {
 
   /// 全选当前筛选结果中的全部条目。
   public func selectAllFiltered() {
-    guard !isMutationLocked else { return }
-    for item in filteredItems {
-      selectedItemIDs.insert(item.id)
-    }
+    guard !isMutationLocked, !filteredItems.isEmpty else { return }
+    selectedItemIDs.formUnion(filteredItems.map(\.id))
   }
 
   /// 清空当前全部已勾选的文件条目。
   public func clearSelection() {
-    guard !isMutationLocked else { return }
+    guard !isMutationLocked, !selectedItemIDs.isEmpty else { return }
     selectedItemIDs.removeAll()
+  }
+
+  /// 将当前选区一次性替换为指定筛选匹配集合，避免逐项切换引发多次派生状态重建。
+  func replaceSelection(matchingFilteredIDs targetIDs: Set<String>) {
+    guard !isMutationLocked else { return }
+    var nextSelected: Set<String> = []
+    var lastFocused: String?
+    for item in filteredItems where targetIDs.contains(item.id) {
+      nextSelected.insert(item.id)
+      lastFocused = item.id
+    }
+    if let lastFocused {
+      focusedItemID = lastFocused
+    }
+    if selectedItemIDs != nextSelected {
+      selectedItemIDs = nextSelected
+    }
   }
 
   /// 重置云盘提供方、下载态、体积阈值与搜索关键字筛选条件。
   public func resetFilters() {
-    providerFilter = .all
-    availabilityFilter = .allIncludingCloudOnly
-    sizeThreshold = .all
-    searchText = ""
+    performBatchedDerivedUpdate {
+      providerFilter = .all
+      availabilityFilter = .allIncludingCloudOnly
+      sizeThreshold = .all
+      searchText = ""
+      cachedNormalizedQuery = ""
+    }
+    rebuildFilteredDerivedState()
   }
 
   /// 为指定或当前选中的 iCloud 本地文件实时探测上传与冲突状态并打开安全驱逐确认弹窗。
@@ -422,18 +415,23 @@ public final class CloudCleanupStore {
     prunedSafetyPaths: Set<String>,
     clearRemovedFocus: Bool
   ) {
-    report = CloudScanReport(
-      providers: providers,
-      items: items,
-      totalLocalPhysicalBytes: providers.reduce(UInt64(0)) { $0 &+ $1.localPhysicalBytes },
-      totalCloudOnlyLogicalBytes: providers.reduce(UInt64(0)) { $0 &+ $1.cloudOnlyLogicalBytes },
-      totalDownloadedFiles: providers.reduce(UInt64(0)) { $0 &+ $1.downloadedFileCount },
-      totalDatalessFiles: providers.reduce(UInt64(0)) { $0 &+ $1.datalessFileCount },
-      restrictedDirCount: base.restrictedDirCount,
-      warnings: base.warnings,
-      durationMs: base.durationMs
-    )
-    selectedItemIDs.subtract(removedSelectionIDs)
+    performBatchedDerivedUpdate {
+      report = CloudScanReport(
+        providers: providers,
+        items: items,
+        totalLocalPhysicalBytes: providers.reduce(UInt64(0)) { $0 &+ $1.localPhysicalBytes },
+        totalCloudOnlyLogicalBytes: providers.reduce(UInt64(0)) {
+          $0 &+ $1.cloudOnlyLogicalBytes
+        },
+        totalDownloadedFiles: providers.reduce(UInt64(0)) { $0 &+ $1.downloadedFileCount },
+        totalDatalessFiles: providers.reduce(UInt64(0)) { $0 &+ $1.datalessFileCount },
+        restrictedDirCount: base.restrictedDirCount,
+        warnings: base.warnings,
+        durationMs: base.durationMs
+      )
+      selectedItemIDs.subtract(removedSelectionIDs)
+    }
+    rebuildAllDerivedState()
     let normalizedPruned = WorkspacePathMatcher.normalizeSet(prunedSafetyPaths)
     if !normalizedPruned.isEmpty {
       safetyChecksByPath = safetyChecksByPath.filter { key, _ in
@@ -474,9 +472,12 @@ public final class CloudCleanupStore {
     do {
       let fresh = try await engine.scanCloudStorage(request, operationID: operationID)
       guard generation == scanGeneration, !Task.isCancelled else { return }
-      report = fresh
       let validIDs = Set(fresh.items.map(\.id))
-      selectedItemIDs.formIntersection(validIDs)
+      performBatchedDerivedUpdate {
+        report = fresh
+        selectedItemIDs.formIntersection(validIDs)
+      }
+      rebuildAllDerivedState()
       if let focusedID = focusedItemID, !validIDs.contains(focusedID) {
         focusedItemID = nil
       }

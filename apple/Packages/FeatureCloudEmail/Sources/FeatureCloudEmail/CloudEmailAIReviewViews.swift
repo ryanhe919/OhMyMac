@@ -167,10 +167,14 @@ struct LocalCloudAIBatchBanner: View {
 
   var body: some View {
     if let aiCoordinator, !store.filteredItems.isEmpty {
+      let itemIDs =
+        aiCoordinator.verdictsByKey.isEmpty
+        ? []
+        : store.filteredItems.map(CloudEmailAIReviewSupport.localCloudItemID(for:))
       CloudEmailAIBatchBanner(
         coordinator: aiCoordinator,
         configActions: aiConfigActions,
-        itemIDs: store.filteredItems.map(CloudEmailAIReviewSupport.localCloudItemID(for:)),
+        itemIDs: itemIDs,
         hasTriggeredReview: hasTriggeredReview,
         applySafeTitle: AIReviewLabels.selectSafeItemsButton,
         onApplySafe: store.isMutationLocked
