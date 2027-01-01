@@ -100,6 +100,10 @@ visual-test: build-core
 test-report:
     python3 scripts/run_test_report.py
 
+# Measure full-stack business-logic line coverage across Extension, Rust, and Swift packages
+coverage *ARGS:
+    python3 scripts/check_coverage.py {{ARGS}}
+
 # Run all checks and all 5 test categories
 check: lint test
 
