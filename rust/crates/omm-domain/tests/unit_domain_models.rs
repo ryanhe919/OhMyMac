@@ -302,7 +302,7 @@ fn unit_cleanup_category_ignore_and_one_click_safety() -> TestResult {
     assert!(cfg.is_ignored("docker:img1"));
     assert!(cfg.is_ignored("/tmp/ignored/file"));
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let safe_path = tmp.path().join("cache.tmp");
     let base_item = CleanupItem {
         id: "i1".to_string(),

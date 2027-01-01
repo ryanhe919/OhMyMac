@@ -11,7 +11,7 @@ use omm_ffi::{
     FfiSudoPromptRequest, OhMyMacCoreHandle, OperationLogListener, ScanProgressListener,
     SudoAskpassProvider,
 };
-use tempfile::tempdir;
+use tempfile::tempdir_in;
 
 /// 记录 FFI 扫描进度事件的测试监听器。
 struct RecordingProgressListener {
@@ -54,7 +54,7 @@ impl SudoAskpassProvider for DecliningAskpassProvider {
 /// 验证指定文件路径初始化 SQLite 句柄的正反例与活动历史清空接口契约。
 #[test]
 fn handle_db_path_and_clear_activities_contract() -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let db_path = tmp.path().join("isolated-ffi.db");
     let handle = OhMyMacCoreHandle::new_with_db_path(db_path.to_string_lossy().to_string())?;
 
@@ -85,7 +85,7 @@ fn handle_db_path_and_clear_activities_contract() -> Result<(), Box<dyn std::err
 async fn handle_cleanup_config_and_sandbox_scan_with_listener()
 -> Result<(), Box<dyn std::error::Error>> {
     let handle = OhMyMacCoreHandle::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let dup_a = tmp.path().join("dup_a.bin");
     let dup_b = tmp.path().join("dup_b.bin");
     let payload = vec![b'X'; 4096];
@@ -353,7 +353,7 @@ async fn handle_package_and_installer_negative_guards() -> Result<(), Box<dyn st
 async fn handle_daemon_malware_and_space_lens_extra_paths() -> Result<(), Box<dyn std::error::Error>>
 {
     let handle = OhMyMacCoreHandle::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let home_dir = tmp.path().join("home");
     let trash_dir = home_dir.join(".Trash");
     let app_bundle = trash_dir.join("GhostDemo.app");

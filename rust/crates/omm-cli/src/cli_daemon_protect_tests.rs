@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use omm_domain::HealthAlertEvaluationInput;
 use omm_engine::OhMyMacEngine;
-use tempfile::tempdir;
+use tempfile::tempdir_in;
 
 use crate::args::Cli;
 use crate::dispatch_command;
@@ -95,7 +95,7 @@ async fn daemon_alerts_commands_cover_config_list_and_ack() -> Result<(), Box<dy
 async fn daemon_trash_offers_and_schedule_commands_cover_all_branches()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let home = tmp.path().join("home");
     let app_contents = home.join(".Trash/LeftoverDemo.app/Contents");
     let leftover_cache = home.join("Library/Caches/com.example.leftoverdemo");
@@ -195,7 +195,7 @@ async fn daemon_trash_offers_and_schedule_commands_cover_all_branches()
 async fn protect_and_realtime_commands_cover_all_branches() -> Result<(), Box<dyn std::error::Error>>
 {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let scan_dir = tmp.path().join("scan_box");
     fs::create_dir_all(&scan_dir)?;
     fs::write(scan_dir.join("benign.txt"), b"clean test file")?;
@@ -285,7 +285,7 @@ async fn protect_and_realtime_commands_cover_all_branches() -> Result<(), Box<dy
 async fn quarantine_and_whitelist_commands_cover_full_lifecycle()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let target = tmp.path().join("suspect.bin");
     fs::write(&target, b"harmless payload for quarantine lifecycle")?;
     let file_s = target.to_string_lossy().to_string();
@@ -357,7 +357,7 @@ async fn quarantine_and_whitelist_commands_cover_full_lifecycle()
 async fn quarantine_whitelist_and_negative_commands_cover_edges()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let dir_s = tmp.path().to_string_lossy().to_string();
     let hex_hash = "a".repeat(64);
     for argv in [

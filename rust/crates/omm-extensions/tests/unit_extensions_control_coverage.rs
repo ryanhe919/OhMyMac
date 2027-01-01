@@ -76,7 +76,7 @@ async fn unit_control_identifier_and_toggle_guards() -> TestResult {
 /// 验证用户级插件移除前置安全护栏对保护标志、分类及 Apple 标识的拦截。
 #[test]
 fn unit_control_removable_scope_and_category_guards() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let ql_ok = home.join("Library/QuickLook/Good.qlgenerator");
     fs::create_dir_all(&ql_ok)?;
@@ -127,7 +127,7 @@ fn unit_control_removable_scope_and_category_guards() -> TestResult {
 /// 验证用户级插件移除前置安全护栏对错误后缀、跨分类目录、缺失目标与缺失资源库的拦截。
 #[test]
 fn unit_control_removable_containment_and_suffix_guards() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let ql_dir = home.join("Library/QuickLook");
     let ql_ok = ql_dir.join("Good.qlgenerator");
@@ -169,7 +169,7 @@ fn unit_control_removable_containment_and_suffix_guards() -> TestResult {
 fn unit_control_rejects_symlinks_and_readonly_parent_dirs() -> TestResult {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let user_lib = home.join("Library");
     let ql_dir = user_lib.join("QuickLook");
@@ -230,7 +230,7 @@ fn unit_control_rejects_symlinks_and_readonly_parent_dirs() -> TestResult {
 fn unit_system_plugins_protection_and_restricted_dir_warnings() -> TestResult {
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let user_lib = home.join("Library");
     let sys_lib = home.join("SysLibrary");

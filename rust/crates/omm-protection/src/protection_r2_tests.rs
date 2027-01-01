@@ -100,7 +100,7 @@ fn build_custom_zip_bytes(
 /// 验证路径安全守卫对根目录越界、类型不符、相对穿越、目录递归清理与原子替换失败回滚的全部边界。
 #[test]
 fn path_safety_containment_removal_and_atomic_replace_cover_all_branches() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path().join("home");
     let root = home.join("Library/Caches");
     let outside = tmp.path().join("outside");
@@ -210,7 +210,7 @@ fn malware_heuristics_direct_covers_hijacker_obfuscated_scripts_and_launch_plist
 /// 验证 Safari BinaryCookies 深度畸形字节解析与尾部保留以及 ZIP 畸形/配额成员解析分支。
 #[test]
 fn safari_cookies_malformed_records_and_zip_archive_edge_cases() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let root = home.join("Library/Cookies");
     fs::create_dir_all(&root)?;
@@ -295,7 +295,7 @@ fn default_wrappers_updater_quarantine_safari_and_recent_edges_work() -> TestRes
     assert!(scan_privacy_traces_default(&[], &cancel_on).is_err());
     assert!(clean_privacy_traces_default(&[], &[], &[], true, &cancel_off).is_err());
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let empty_cfg = PrivacyScanConfig {
         home_dir: tmp.path().join("empty_home"),
         running_browsers_override: None,
@@ -363,7 +363,7 @@ fn default_wrappers_updater_quarantine_safari_and_recent_edges_work() -> TestRes
 /// 验证共享最近记录符号链接、访达 plist 预演、深层目录深度截断与 Safari 各项 FDA 权限受限分支。
 #[test]
 fn recent_symlink_deep_depth_and_safari_fda_branches_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let cancel_off = AtomicBool::new(false);
     let home = tmp.path().join("priv_home");
     fs::create_dir_all(home.join("Library/Application Support"))?;

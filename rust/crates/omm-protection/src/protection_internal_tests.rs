@@ -88,7 +88,7 @@ fn malware_net_dns_pinning_and_curl_fetch_cover_all_paths() -> TestResult {
 
     #[cfg(unix)]
     {
-        let tmp = tempfile::tempdir()?;
+        let tmp = tempfile::tempdir_in("/tmp")?;
         let ok_curl = write_exec_script(tmp.path(), "curl_ok", "printf '%s' '{\"ok\":true}'")?;
         let big_curl = write_exec_script(tmp.path(), "curl_big", "printf '%0200d' 0")?;
         let err_curl = write_exec_script(tmp.path(), "curl_err", "echo 'tls error' >&2; exit 22")?;
@@ -145,7 +145,7 @@ fn malware_net_dns_pinning_and_curl_fetch_cover_all_paths() -> TestResult {
 #[cfg(target_os = "macos")]
 #[test]
 fn wifi_history_with_mock_networksetup_covers_scan_and_remove_branches() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let ok_ns = write_exec_script(
         tmp.path(),
         "ns_ok",
@@ -209,7 +209,7 @@ fn wifi_history_with_mock_networksetup_covers_scan_and_remove_branches() -> Test
 #[cfg(unix)]
 #[test]
 fn malware_fs_primitives_cover_locks_0700_openat_sealed_app_and_inode_checks() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     assert!(AdvisoryFileLock::acquire(tmp.path()).is_err());
     let sym_lock = tmp.path().join("sym.lock");
     symlink("/etc/hosts", &sym_lock)?;
@@ -297,7 +297,7 @@ fn malware_fs_primitives_cover_locks_0700_openat_sealed_app_and_inode_checks() -
 #[cfg(unix)]
 #[test]
 fn sealed_app_bundle_and_quarantine_eligibility_checks_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let unsealed_res = tmp.path().join("Plain.app/Contents/Resources/a.txt");
     fs::create_dir_all(unsealed_res.parent().ok_or("no parent")?)?;
     fs::write(&unsealed_res, b"a")?;
@@ -323,7 +323,7 @@ fn sealed_app_bundle_and_quarantine_eligibility_checks_work() -> TestResult {
 /// 验证隔离底层 I/O、多块零覆盖销毁、畸形 ZIP 成员配额截断与全模式扫描目标构建。
 #[test]
 fn quarantine_io_zip_archive_and_target_collector_cover_boundaries() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     assert!(read_target_regular_file_strict(tmp.path()).is_err());
     assert!(write_restored_file_exclusive(Path::new("rel.bin"), b"x", 0o600).is_err());
     assert!(write_restored_file_exclusive(&tmp.path().join("../x"), b"x", 0o600).is_err());

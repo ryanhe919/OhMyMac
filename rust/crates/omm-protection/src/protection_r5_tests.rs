@@ -89,7 +89,7 @@ fn build_deflate_multi_entry_zip(entry_count: usize, entry_uncompressed_bytes: u
 /// 验证 64 MiB Cookie 与 256 MiB 稀疏文件体积配额守卫在零磁盘开销下安全触发跳过和拒绝。
 #[test]
 fn sparse_oversized_files_trigger_dos_caps_across_cookies_quarantine_and_scanners() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path().join("home");
     let cookies_dir = home.join("Library/Cookies");
     fs::create_dir_all(&cookies_dir)?;
@@ -152,7 +152,7 @@ fn sparse_oversized_files_trigger_dos_caps_across_cookies_quarantine_and_scanner
 /// 验证 SQLite 缺表容错、Firefox 无书签/无列回退与损坏数据库回滚保护路径。
 #[test]
 fn browser_sqlite_missing_tables_columns_and_corrupt_rollback_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let root = home.join("Library/Application Support/Firefox");
     fs::create_dir_all(&root)?;
@@ -213,7 +213,7 @@ fn browser_sqlite_missing_tables_columns_and_corrupt_rollback_work() -> TestResu
 /// 验证 Safari 多项 FDA 权限受限、最近记录异常、实时进程严格清理与缓存根路由边界。
 #[test]
 fn safari_fda_items_recent_corrupt_and_browser_clean_edges_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let cancel = AtomicBool::new(false);
 
     #[cfg(unix)]
@@ -281,7 +281,7 @@ fn safari_fda_items_recent_corrupt_and_browser_clean_edges_work() -> TestResult 
 /// 验证实时进程守卫严格清理、Firefox 缓存根路由、损坏 Cookie 预演与不支持类别拒绝。
 #[test]
 fn browser_clean_live_guard_cache_root_and_unsupported_category_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let cancel = AtomicBool::new(false);
     let h_clean = tmp.path().join("h_clean");
     let ff_cache = h_clean.join("Library/Caches/Firefox/Profiles/p1/cache2");
@@ -387,7 +387,7 @@ fn crypto_zip_total_cap_rule_downgrade_and_malformed_cookies_work() -> TestResul
     hdr_oob.extend_from_slice(&[0u8; 4]);
     assert!(verify_binary_cookies_checksum(&hdr_oob).is_none());
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let many_cookies_page = [
         &[0x00u8, 0x00, 0x01, 0x00][..],
         &70_000u32.to_le_bytes(),

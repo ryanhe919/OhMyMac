@@ -9,7 +9,7 @@ use omm_domain::{
     NewIgnoreRule, PeriodicScanFrequency, RealtimeProtectionConfig, ScheduleFrequency,
     ScheduledTaskKind, ScheduledTaskRule,
 };
-use tempfile::tempdir;
+use tempfile::tempdir_in;
 
 use crate::OhMyMacEngine;
 use crate::malware::QuarantineFileRequest;
@@ -28,7 +28,7 @@ async fn space_lens_session_lifecycle_and_negative_guards() -> Result<(), Box<dy
         Err(DomainError::InvalidArgument(_))
     ));
 
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     fs::write(tmp.path().join("sample.dat"), vec![1_u8; 4096])?;
     let summary = engine
         .scan_space_lens(tmp.path().to_path_buf(), None, |_| {})
@@ -55,7 +55,7 @@ async fn space_lens_session_lifecycle_and_negative_guards() -> Result<(), Box<dy
 async fn malware_and_realtime_protection_lifecycle_and_guards()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let suspect = tmp.path().join("eicar_test.txt");
     let eicar = concat!(
         "X5O!P%@AP[4\\PZX54(P^)7CC)7}$",
@@ -182,7 +182,7 @@ async fn privacy_and_clutter_cancellation_ignore_and_invalid_roots()
         .await?;
     assert!(!bad_roots.warnings.is_empty());
 
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let dup1 = tmp.path().join("dup1.bin");
     let dup2 = tmp.path().join("dup2.bin");
     fs::write(&dup1, vec![b'Z'; 4096])?;
@@ -240,7 +240,7 @@ async fn privacy_and_clutter_cancellation_ignore_and_invalid_roots()
 async fn daemon_trash_scheduler_and_core_cancellation_tombstone_edges()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let home = tmp.path().join("home");
     let trash = home.join(".Trash");
     fs::create_dir_all(&trash)?;

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use tempfile::tempdir;
+use tempfile::tempdir_in;
 
 /// 在隔离临时 HOME 环境中运行 `omm` 子进程并捕获输出与退出状态。
 fn run_isolated_omm(home: &Path, args: &[&str]) -> std::io::Result<Output> {
@@ -19,7 +19,7 @@ fn run_isolated_omm(home: &Path, args: &[&str]) -> std::io::Result<Output> {
 #[test]
 fn e2e_text_output_and_rejected_exit_codes_with_isolated_home()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let home = tmp.path();
 
     let ping = run_isolated_omm(home, &["ping"])?;
@@ -63,7 +63,7 @@ fn e2e_text_output_and_rejected_exit_codes_with_isolated_home()
 #[test]
 fn e2e_subcommands_text_and_negative_contracts_with_isolated_home()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let home = tmp.path();
 
     let daemon_cfg = run_isolated_omm(home, &["daemon", "alerts", "config"])?;

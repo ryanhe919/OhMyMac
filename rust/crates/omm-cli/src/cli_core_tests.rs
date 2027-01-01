@@ -14,7 +14,7 @@ use omm_domain::{
 };
 use omm_engine::OhMyMacEngine;
 use serde::Serialize;
-use tempfile::tempdir;
+use tempfile::tempdir_in;
 
 use crate::args::Cli;
 use crate::commands_software::find_matching_software;
@@ -146,7 +146,7 @@ fn output_helpers_and_chrome_extension_origin_checks() {
 /// 验证软件扫描、模糊查找、存储检查与安全校验的正例输出分支。
 #[tokio::test]
 async fn software_commands_cover_table_json_and_match() -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let fake_app = tmp.path().join("DemoTool.app");
     fs::create_dir_all(&fake_app)?;
     let app_path = fake_app.to_string_lossy().to_string();
@@ -262,7 +262,7 @@ async fn software_commands_cover_error_and_rejected_paths() -> Result<(), Box<dy
 async fn cleanup_commands_cover_table_json_and_invalid_category()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let payload = vec![b'D'; 4096];
     fs::write(tmp.path().join("copy1.bin"), &payload)?;
     fs::write(tmp.path().join("copy2.bin"), &payload)?;

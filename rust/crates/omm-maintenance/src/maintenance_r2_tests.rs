@@ -31,9 +31,9 @@ use crate::memory_disk::{
     DiskSpaceSnapshot, MemorySnapshot, format_disk_metric, format_memory_bytes_compact,
     format_memory_metric, parse_proc_meminfo_output, parse_vm_stat_output,
 };
-use crate::metrics::{
-    discover_external_disk_metrics, is_writable_non_virtual_mount, run_network_speed_test,
-};
+#[cfg(target_os = "macos")]
+use crate::metrics::is_writable_non_virtual_mount;
+use crate::metrics::{discover_external_disk_metrics, run_network_speed_test};
 use crate::runner::{MaintenanceCancelToken, MaintenanceElevationContext};
 #[cfg(unix)]
 use crate::spotlight_volume::is_distinct_mountpoint;

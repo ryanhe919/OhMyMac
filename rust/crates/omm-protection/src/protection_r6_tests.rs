@@ -48,7 +48,7 @@ fn malware_fs_and_path_safety_permission_and_traversal_errors_work() -> TestResu
         assert!(verify_existing_dir_0700_owned(Path::new("/Library"), "sys").is_err());
     }
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let reg = tmp.path().join("blocker_file");
     fs::write(&reg, b"x")?;
     assert!(ensure_dir_0700_owned(&reg.join("sub"), "blocked").is_err());
@@ -223,7 +223,7 @@ fn malformed_zip_central_directory_and_local_header_offsets_are_skipped() -> Tes
 /// 验证畸形 BinaryCookies 记录边界、最近记录只读失败、Chromium 空库与实时全高危队列满载边界。
 #[test]
 fn cookies_recent_chrome_and_realtime_high_risk_saturation_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let short_rec_page = [
         &[0x00u8, 0x00, 0x01, 0x00][..],
         &1u32.to_le_bytes(),
@@ -280,7 +280,7 @@ fn cookies_recent_chrome_and_realtime_high_risk_saturation_work() -> TestResult 
 /// 验证 Chromium 空 Cookie 库、最近收藏项白名单排除及缺失访达 plist 清理边界。
 #[test]
 fn chrome_empty_cookies_and_recent_items_allowlist_edges_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path().join("home");
     let chrome_prof = home.join("Library/Application Support/Google/Chrome/Default");
     fs::create_dir_all(chrome_prof.join("Cache/sub"))?;
@@ -354,7 +354,7 @@ fn chrome_empty_cookies_and_recent_items_allowlist_edges_work() -> TestResult {
 /// 验证增量扫描深度上限截断及全高危路径填满实时队列时的限流降级保护。
 #[test]
 fn incremental_depth_and_realtime_high_risk_saturation_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path().join("home");
     let cancel = AtomicBool::new(false);
 

@@ -14,7 +14,7 @@ use omm_domain::{
     ScheduleFrequency, ScheduledTaskKind, ScheduledTaskRule, ShredOverwriteMode,
     SimilarImageScanRequest, SmartCarePreferences, SoftwareItem, SoftwareProvider,
 };
-use tempfile::tempdir;
+use tempfile::tempdir_in;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
@@ -98,7 +98,7 @@ async fn cloud_metrics_similar_images_and_shredder_edge_branches()
         Err(DomainError::ProviderFailure { .. })
     ));
 
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let keep_file = tmp.path().join("shred_ok.bin");
     fs::write(&keep_file, b"sensitive bytes")?;
     assert!(matches!(
@@ -145,7 +145,7 @@ async fn cloud_metrics_similar_images_and_shredder_edge_branches()
 async fn smart_care_orchestrator_cancel_combined_scan_and_protect_dedup()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let payload = vec![b'P'; 4096];
     fs::write(tmp.path().join("dup_x.bin"), &payload)?;
     fs::write(tmp.path().join("dup_y.bin"), &payload)?;
@@ -313,7 +313,7 @@ async fn daemon_alerts_trash_partial_update_and_scheduler_reschedule()
 #[tokio::test]
 async fn core_facade_trash_reinstall_and_browser_care_residual_edges()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let fake_app = tmp.path().join("TinyApp.app");
     fs::create_dir_all(fake_app.join("Contents"))?;
     let item = SoftwareItem {
@@ -383,7 +383,7 @@ async fn core_facade_trash_reinstall_and_browser_care_residual_edges()
 async fn browser_care_backpressure_symlink_manifest_and_dead_primary_reap()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
 
     let disconnected = engine
         .execute_browser_care_action_in(
@@ -465,7 +465,7 @@ async fn browser_care_backpressure_symlink_manifest_and_dead_primary_reap()
 #[tokio::test]
 async fn browser_care_host_runtime_backpressure_and_duplicate_id_guards()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let bridge = ensure_secure_bridge_dir(&tmp.path().join("bc"))?;
     let (ipc_tx, _ipc_rx) = mpsc::channel::<PendingSocketCommand>(2);
     let (stdout_tx, mut stdout_rx) = mpsc::channel::<NativeOutboundMessage>(1);

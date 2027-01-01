@@ -40,7 +40,7 @@ const EICAR_HEX: &str = "58354f2150254041505b345c505a58353428505e2937434329377d2
 /// 验证隔离底层读写与销毁在只读权限、不可访问父目录、根路径及 SIP 路径上的防御分支。
 #[test]
 fn quarantine_io_permission_and_path_defenses_cover_remaining_edges() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     assert!(read_target_regular_file_strict(Path::new("/")).is_err());
     assert!(read_target_regular_file_strict(Path::new("rel_file.bin")).is_err());
     assert!(
@@ -91,7 +91,7 @@ fn quarantine_io_permission_and_path_defenses_cover_remaining_edges() -> TestRes
 /// 验证 BinaryCookies 无 NUL 终止、非法 UTF-8 域名、多页清理及 HTTPS URL 边界矩阵。
 #[test]
 fn binary_cookies_utf8_nul_multipage_and_url_obfuscation_edges_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let mut rec_no_nul = vec![0u8; 64];
     rec_no_nul[0..4].copy_from_slice(&64u32.to_le_bytes());
     rec_no_nul[16..20].copy_from_slice(&56u32.to_le_bytes());
@@ -180,7 +180,7 @@ fn binary_cookies_utf8_nul_multipage_and_url_obfuscation_edges_work() -> TestRes
 /// 验证工作线程预算/排除分支、最近记录只读删除失败、Chromium 无权限与实时哈希白名单跳过。
 #[test]
 fn worker_excluded_recent_ro_chrome_denied_and_realtime_hash_wl_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let cancel = AtomicBool::new(false);
     let ruleset = compile_baseline_ruleset()?;
     let empty_set = HashSet::new();
@@ -279,7 +279,7 @@ fn worker_excluded_recent_ro_chrome_denied_and_realtime_hash_wl_work() -> TestRe
 /// 验证实时管线 SHA-256 白名单忽略与符号链接别名落入内部/构建目录的二次过滤判定。
 #[test]
 fn realtime_hash_whitelist_and_canonical_alias_exclusions_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let watch = tmp.path().join("rt_watch");
     let internal = watch.join("internal");
     let target_build = watch.join("target");

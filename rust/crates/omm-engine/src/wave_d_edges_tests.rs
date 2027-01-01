@@ -8,7 +8,7 @@ use omm_domain::{
     ActivityModule, BrowserCareRegisterRequest, ChromiumBrowserKind, DomainError,
     MalwareRuleUpdateResult, MalwareScanMode, MalwareScanRequest,
 };
-use tempfile::tempdir;
+use tempfile::tempdir_in;
 
 use crate::OhMyMacEngine;
 use crate::browser_care_manifest::{
@@ -29,7 +29,7 @@ use crate::browser_care_store::{
 async fn malware_reconcile_pruning_and_rule_update_activity()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let threat_file = tmp.path().join("eicar_reconcile.txt");
     let eicar = concat!(
         "X5O!P%@AP[4\\PZX54(P^)7CC)7}$",
@@ -90,7 +90,7 @@ async fn malware_reconcile_pruning_and_rule_update_activity()
 #[test]
 fn browser_care_manifest_malformed_entries_and_well_known_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let omm_bin = tmp.path().join("omm");
     fs::write(&omm_bin, b"#!/bin/sh\nexit 0\n")?;
     fs::set_permissions(&omm_bin, fs::Permissions::from_mode(0o755))?;
@@ -156,7 +156,7 @@ fn browser_care_manifest_malformed_entries_and_well_known_fallback()
 #[test]
 fn browser_care_store_and_socket_orphan_reaping_and_guards()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let bridge = ensure_secure_bridge_dir(&tmp.path().join("bc"))?;
 
     let orphan_sock = socket_path_for_instance(&bridge, ChromiumBrowserKind::Brave, None);
@@ -229,7 +229,7 @@ fn browser_care_store_and_socket_orphan_reaping_and_guards()
 fn daemon_trash_offer_auto_dismisses_when_all_leftovers_removed()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let home = tmp.path().join("home");
     let trash = home.join(".Trash");
     let app = trash.join("VanishDemo.app");

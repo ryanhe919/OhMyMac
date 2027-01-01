@@ -82,7 +82,7 @@ fn make_zip_with_entries(entries: &[(&str, &[u8])]) -> Vec<u8> {
 /// 验证浏览器外部缓存、运行态损坏库、Safari 多项 FDA、最近项边界及原子备份错误分支。
 #[test]
 fn browser_privacy_safari_recent_and_backup_cover_remaining_edges() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let chrome_prof = home.join("Library/Application Support/Google/Chrome/Default");
     let chrome_ext_cache = home.join("Library/Caches/Google/Chrome/Default/Cache/sub");
@@ -170,7 +170,7 @@ fn browser_privacy_safari_recent_and_backup_cover_remaining_edges() -> TestResul
 /// 验证 Safari 损坏/数组型 Downloads.plist 与最近应用及空访达 plist 的清理和扫描边界。
 #[test]
 fn safari_downloads_malformed_and_recent_apps_edges_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let cfg_idle = PrivacyScanConfig::for_sandbox(home.to_path_buf(), HashSet::new());
     let cancel = AtomicBool::new(false);
@@ -347,7 +347,7 @@ fn malware_rules_limits_malformed_cookies_and_archive_worker_edges() -> TestResu
 /// 验证畸形 BinaryCookies 多段解析以及深度 ZIP 归档启发式检测与空批量并行工作线程。
 #[test]
 fn malformed_binary_cookies_and_zip_archive_worker_edges_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let cases = [
         ("tiny.bc", b"cook".to_vec()),
         (
@@ -403,7 +403,7 @@ fn malformed_binary_cookies_and_zip_archive_worker_edges_work() -> TestResult {
 /// 验证深度 ZIP 归档成员启发式检测与空批量并行工作线程。
 #[test]
 fn zip_archive_heuristic_and_empty_worker_batch_work() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let zip_bytes = make_zip_with_entries(&[
         ("clean.txt", b"hello world"),
         (

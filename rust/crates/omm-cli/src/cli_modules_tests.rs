@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use omm_domain::{MailHeaderEnvelope, RemoteCloudProvider};
 use omm_engine::OhMyMacEngine;
-use tempfile::tempdir;
+use tempfile::tempdir_in;
 
 use crate::args::Cli;
 use crate::commands_browser_care::{parse_browser_list, resolve_overview};
@@ -68,7 +68,7 @@ async fn privacy_commands_cover_whitelist_and_dry_run_clean()
 async fn browser_care_commands_cover_install_uninstall_and_guards()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let bridge = tmp.path().join("bridge");
     let support = tmp.path().join("support");
     let host_bin = tmp.path().join("omm-host-bin");
@@ -168,7 +168,7 @@ async fn browser_care_commands_cover_install_uninstall_and_guards()
 async fn browser_care_commands_reject_invalid_and_offline_requests()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let bridge = tmp.path().join("bridge");
     fs::create_dir_all(&bridge)?;
     fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700))?;
@@ -254,7 +254,7 @@ async fn browser_care_commands_reject_invalid_and_offline_requests()
 fn cloud_fixture_decoder_and_symlink_guards_cover_edges() -> Result<(), Box<dyn std::error::Error>>
 {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let raw_page = tmp.path().join("gdrive_raw.json");
     fs::write(&raw_page, r#"{"files":[]}"#)?;
     let link_path = tmp.path().join("sym.json");
@@ -288,7 +288,7 @@ fn cloud_fixture_decoder_and_symlink_guards_cover_edges() -> Result<(), Box<dyn 
 async fn cloud_commands_cover_fixtures_and_security_guards()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let remote_fixture = tmp.path().join("gdrive_pages.json");
     fs::write(
         &remote_fixture,
@@ -391,7 +391,7 @@ fn sample_mail_envelope() -> MailHeaderEnvelope {
 async fn mail_commands_cover_presets_analysis_and_unsubscribe_guards()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let mail_fixture = tmp.path().join("mail_headers.json");
     let mut non_one_click = sample_mail_envelope();
     non_one_click.uid = 2;
@@ -529,7 +529,7 @@ async fn mail_validate_unsubscribe_command_covers_allow_and_reject()
 async fn perf_metrics_clutter_and_shred_commands_cover_all_branches()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = OhMyMacEngine::new_in_memory()?;
-    let tmp = tempdir()?;
+    let tmp = tempdir_in("/tmp")?;
     let shred_target = tmp.path().join("secret.txt");
     fs::write(&shred_target, b"top secret content")?;
     let shred_s = shred_target.to_string_lossy().to_string();

@@ -49,7 +49,7 @@ fn dummy_finding(
 /// 验证真实登录主目录判定、进程守卫全浏览器识别与原子备份失败保留回滚行为。
 #[test]
 fn login_home_process_guard_and_atomic_backup_cover_edge_cases() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     assert!(!is_real_login_home(tmp.path()));
     assert!(!is_real_login_home(&tmp.path().join("nonexistent_dir")));
     if let Some(real_home) = std::env::var_os("HOME") {
@@ -111,7 +111,7 @@ fn login_home_process_guard_and_atomic_backup_cover_edge_cases() -> TestResult {
 /// 验证 Safari 扫描与清理在完整数据、FDA 权限受限、符号链接、空/损坏 BinaryCookies 与沙盒缓存下的行为。
 #[test]
 fn safari_scan_clean_and_binary_cookies_cover_fda_corrupt_and_dry_run() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let safari_dir = home.join("Library/Safari");
     fs::create_dir_all(&safari_dir)?;
@@ -203,7 +203,7 @@ fn safari_scan_clean_and_binary_cookies_cover_fda_corrupt_and_dry_run() -> TestR
 #[test]
 fn safari_fda_permission_denied_and_symlink_degrade_gracefully() -> TestResult {
     let cancel = AtomicBool::new(false);
-    let fda_home = tempfile::tempdir()?;
+    let fda_home = tempfile::tempdir_in("/tmp")?;
     let sdir = fda_home.path().join("Library/Safari");
     fs::create_dir_all(&sdir)?;
     let hdb = sdir.join("History.db");
@@ -214,7 +214,7 @@ fn safari_fda_permission_denied_and_symlink_degrade_gracefully() -> TestResult {
     fs::set_permissions(&hdb, fs::Permissions::from_mode(0o600))?;
     assert!(fda_rep.safari_fda_restricted);
 
-    let sym_home = tempfile::tempdir()?;
+    let sym_home = tempfile::tempdir_in("/tmp")?;
     fs::create_dir_all(sym_home.path().join("Library"))?;
     symlink("/tmp", sym_home.path().join("Library/Safari"))?;
     let sym_cfg = PrivacyScanConfig::for_sandbox(sym_home.path().to_path_buf(), HashSet::new());
@@ -242,7 +242,7 @@ fn safari_binary_cookies_checksum_and_malformed_parser_boundaries() -> TestResul
     truncated_page.extend_from_slice(&9999u32.to_be_bytes());
     assert!(verify_binary_cookies_checksum(&truncated_page).is_none());
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let bad_page_magic = tmp.path().join("bad_page.binarycookies");
     let mut bad_page_data = b"cook".to_vec();
     bad_page_data.extend_from_slice(&1u32.to_be_bytes());
@@ -268,7 +268,7 @@ fn safari_binary_cookies_checksum_and_malformed_parser_boundaries() -> TestResul
 /// 验证浏览器清理边界（缺失元数据、目标已消失、不支持 SQLite 类别、Firefox 缺表与含特殊字符路径）。
 #[test]
 fn browser_clean_sqlite_edge_cases_and_privacy_report_error_paths() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let cfg = PrivacyScanConfig::for_sandbox(home.to_path_buf(), HashSet::new());
     let cancel = AtomicBool::new(false);
@@ -319,7 +319,7 @@ fn browser_clean_sqlite_edge_cases_and_privacy_report_error_paths() -> TestResul
 /// 验证隐私清理面对缺失元数据、目标已删除、不支持类别与重复/未知 ID 的容错统计。
 #[test]
 fn browser_clean_handles_missing_metadata_gone_targets_and_unknown_ids() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let cfg = PrivacyScanConfig::for_sandbox(home.to_path_buf(), HashSet::new());
     let cancel = AtomicBool::new(false);
@@ -382,7 +382,7 @@ fn browser_clean_handles_missing_metadata_gone_targets_and_unknown_ids() -> Test
 /// 验证系统最近记录多种 `.sfl` 标题/异常路径以及 Wi-Fi 参数校验和 dry-run 清理分支。
 #[test]
 fn recent_items_and_wifi_validators_cover_all_negative_and_dry_run_branches() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let home = tmp.path();
     let sfl = home.join("Library/Application Support/com.apple.sharedfilelist");
     fs::create_dir_all(&sfl)?;
@@ -459,7 +459,7 @@ fn recent_items_and_wifi_validators_cover_all_negative_and_dry_run_branches() ->
 /// 验证 Wi-Fi 接口与 SSID 严格参数校验及 dry-run 清理分支。
 #[test]
 fn wifi_validators_and_dry_run_clean_cover_negative_cases() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let cfg = PrivacyScanConfig::for_sandbox(tmp.path().to_path_buf(), HashSet::new());
     let cancel = AtomicBool::new(false);
 

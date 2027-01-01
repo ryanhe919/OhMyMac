@@ -61,7 +61,7 @@ fn unit_codesign_bundle_filesystem_protection_boundaries() -> TestResult {
         "/System/Applications/Notes.app"
     )));
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     assert!(check_bundle_filesystem_protection(&tmp.path().join("Missing.app")).is_some());
 
     let self_app = create_minimal_app(tmp.path(), "OhMyMac.app", "dev.ohmymac.app")?;
@@ -249,7 +249,7 @@ fn unit_software_signature_classification_edge_cases() {
 async fn unit_macos_real_codesign_sync_async_nested_and_signature_probe() -> TestResult {
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let missing_meta = inspect_software_signature_metadata_async(&tmp.path().join("No.app")).await;
     assert_eq!(missing_meta.code_sign_status, CodeSignStatus::Unknown);
 
@@ -330,7 +330,7 @@ async fn unit_macos_real_codesign_sync_async_nested_and_signature_probe() -> Tes
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn unit_macos_entitlements_cap_and_system_signature_probe() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let ent_app = create_minimal_app(tmp.path(), "Entitled.app", "com.example.entitled")?;
     let sys_true = Path::new("/usr/bin/true");
     if sys_true.exists() {
