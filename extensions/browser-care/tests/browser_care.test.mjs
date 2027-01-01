@@ -5,8 +5,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  DEFAULT_MIN_IDLE_MINUTES,
+  MAX_IDLE_MINUTES_BOUND,
+  MIN_IDLE_MINUTES_BOUND,
   analyzeTabs,
   normalizeIdleMinutes,
+  normalizeSafeDomain,
   sanitizeTabUrl,
   selectTabsForAction,
 } from "../src/tab_analyzer.js";
@@ -17,6 +21,7 @@ import {
   NATIVE_HOST_NAME,
   buildActionResultMessage,
   buildTelemetryMessage,
+  createNativeReconnectState,
   detectChromiumBrowser,
   utf8ByteLength,
   validateIncomingAction,
@@ -677,4 +682,836 @@ test("popup.js subscribes to native_status_changed pushes from background worker
   const popupSource = fs.readFileSync(path.join(EXTENSION_ROOT, "popup/popup.js"), "utf8");
   assert.ok(popupSource.includes("chrome.runtime.onMessage.addListener"));
   assert.ok(popupSource.includes("native_status_changed"));
+});
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createRichChromeEnv(overrides = {}) {
+  const listeners = {
+    onInstalled: [],
+    onStartup: [],
+    onMessage: [],
+    onAlarm: [],
+    onActivated: [],
+    onCreated: [],
+    onUpdated: [],
+    onRemoved: [],
+  };
+  let tabs = [...(overrides.tabs ?? [])];
+  const sessionStore = { ...(overrides.sessionStore ?? {}) };
+  const localStore = { ...(overrides.localStore ?? {}) };
+  const broadcastMessages = [];
+  const createdAlarms = [];
+  const removedTabIds = [];
+  const discardedTabIds = [];
+  const ports = [];
+  let activePort = null;
+
+  const hooks = {
+    connectNativeError: overrides.connectNativeError ?? null,
+    postMessageError: overrides.postMessageError ?? null,
+    disconnectThrows: overrides.disconnectThrows ?? false,
+    sendMessageThrowsSync: overrides.sendMessageThrowsSync ?? false,
+    sessionGetRejects: overrides.sessionGetRejects ?? false,
+    sessionSetRejects: overrides.sessionSetRejects ?? false,
+    localGetRejects: overrides.localGetRejects ?? false,
+    localSetRejects: overrides.localSetRejects ?? false,
+    alarmsCreateRejects: overrides.alarmsCreateRejects ?? false,
+    tabsQueryError: overrides.tabsQueryError ?? null,
+    removeFailIds: new Set(overrides.removeFailIds ?? []),
+    discardNullIds: new Set(overrides.discardNullIds ?? []),
+    discardFailIds: new Set(overrides.discardFailIds ?? []),
+    autoPongDelayMs: overrides.autoPongDelayMs !== undefined ? overrides.autoPongDelayMs : 5,
+  };
+
+  const chromeApi = {
+    runtime: {
+      lastError: null,
+      onInstalled: { addListener: (fn) => listeners.onInstalled.push(fn) },
+      onStartup: { addListener: (fn) => listeners.onStartup.push(fn) },
+      onMessage: { addListener: (fn) => listeners.onMessage.push(fn) },
+      sendMessage: (msg) => {
+        if (hooks.sendMessageThrowsSync) {
+          throw new Error("sync sendMessage failure");
+        }
+        broadcastMessages.push(msg);
+        return Promise.resolve();
+      },
+      connectNative: () => {
+        if (hooks.connectNativeError) {
+          const err = hooks.connectNativeError;
+          throw err instanceof Error ? err : new Error(String(err));
+        }
+        const msgListeners = [];
+        const disconnectListeners = [];
+        const posted = [];
+        const port = {
+          posted,
+          disconnected: false,
+          onMessage: { addListener: (fn) => msgListeners.push(fn) },
+          onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
+          postMessage: (msg) => {
+            if (typeof hooks.postMessageError === "function") {
+              hooks.postMessageError(msg, port);
+            } else if (hooks.postMessageError) {
+              throw new Error(String(hooks.postMessageError));
+            }
+            posted.push(msg);
+            if (msg?.type === "ping" && hooks.autoPongDelayMs !== null) {
+              setTimeout(() => {
+                for (const fn of msgListeners) {
+                  fn({ type: "pong", request_id: msg.request_id });
+                }
+              }, hooks.autoPongDelayMs);
+            }
+          },
+          disconnect: () => {
+            port.disconnected = true;
+            if (hooks.disconnectThrows) {
+              throw new Error("port disconnect error");
+            }
+            for (const fn of disconnectListeners) fn();
+          },
+          emitMessage: (raw) => {
+            for (const fn of msgListeners) fn(raw);
+          },
+          emitDisconnect: (errorText) => {
+            chromeApi.runtime.lastError = errorText ? { message: errorText } : null;
+            for (const fn of disconnectListeners) fn();
+            chromeApi.runtime.lastError = null;
+          },
+        };
+        activePort = port;
+        ports.push(port);
+        return port;
+      },
+    },
+    storage: {
+      session: {
+        get: (key) =>
+          hooks.sessionGetRejects
+            ? Promise.reject(new Error("session get failed"))
+            : Promise.resolve({ [key]: sessionStore[key] }),
+        set: (obj) => {
+          if (hooks.sessionSetRejects) {
+            return Promise.reject(new Error("session set failed"));
+          }
+          Object.assign(sessionStore, obj);
+          return Promise.resolve();
+        },
+      },
+      local: {
+        get: (key) =>
+          hooks.localGetRejects
+            ? Promise.reject(new Error("local get failed"))
+            : Promise.resolve({ [key]: localStore[key] }),
+        set: (obj) => {
+          if (hooks.localSetRejects) {
+            return Promise.reject(new Error("local set failed"));
+          }
+          Object.assign(localStore, obj);
+          return Promise.resolve();
+        },
+      },
+    },
+    alarms: {
+      create: (name, info) => {
+        if (hooks.alarmsCreateRejects) {
+          return Promise.reject(new Error("alarms create failed"));
+        }
+        createdAlarms.push({ name, info });
+        return Promise.resolve();
+      },
+      onAlarm: { addListener: (fn) => listeners.onAlarm.push(fn) },
+    },
+    tabs: {
+      query: () => {
+        if (hooks.tabsQueryError) {
+          return Promise.reject(new Error(hooks.tabsQueryError));
+        }
+        return Promise.resolve(tabs.map((t) => ({ ...t })));
+      },
+      remove: (tabId) => {
+        if (hooks.removeFailIds.has(tabId)) {
+          return Promise.reject(new Error(`cannot remove tab ${tabId}`));
+        }
+        removedTabIds.push(tabId);
+        tabs = tabs.filter((t) => t.id !== tabId);
+        return Promise.resolve();
+      },
+      discard: (tabId) => {
+        if (hooks.discardFailIds.has(tabId)) {
+          return Promise.reject(new Error(`cannot discard tab ${tabId}`));
+        }
+        discardedTabIds.push(tabId);
+        if (hooks.discardNullIds.has(tabId)) {
+          return Promise.resolve(null);
+        }
+        const found = tabs.find((t) => t.id === tabId);
+        if (found) found.discarded = true;
+        return Promise.resolve(found ?? { id: tabId, discarded: true });
+      },
+      onActivated: { addListener: (fn) => listeners.onActivated.push(fn) },
+      onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
+      onUpdated: { addListener: (fn) => listeners.onUpdated.push(fn) },
+      onRemoved: { addListener: (fn) => listeners.onRemoved.push(fn) },
+    },
+  };
+
+  function sendPopupMessage(message) {
+    return new Promise((resolve) => {
+      for (const fn of listeners.onMessage) {
+        const keepOpen = fn(message, {}, resolve);
+        if (keepOpen) return;
+      }
+      resolve(undefined);
+    });
+  }
+
+  return {
+    chromeApi,
+    listeners,
+    hooks,
+    sessionStore,
+    localStore,
+    broadcastMessages,
+    createdAlarms,
+    removedTabIds,
+    discardedTabIds,
+    ports,
+    getActivePort: () => activePort,
+    sendPopupMessage,
+  };
+}
+
+test("sanitizeTabUrl and normalizeSafeDomain handle non-strings, schemes, ports, and boundary lengths", () => {
+  for (const invalid of [null, undefined, 42, {}, [], "   ", "http://", "ftp://example.com/file"]) {
+    const result = sanitizeTabUrl(invalid);
+    assert.equal(result.isWebUrl, false);
+    assert.equal(result.isProtectedScheme, true);
+    assert.equal(result.domain, "");
+    assert.equal(result.canonicalKey, "");
+    assert.equal(result.displayPath, "");
+  }
+
+  for (const blocked of [
+    "javascript:alert(1)",
+    "data:text/html,<h1>x</h1>",
+    "blob:https://example.com/uuid",
+    "view-source:https://example.com/",
+  ]) {
+    const result = sanitizeTabUrl(blocked);
+    assert.equal(result.isWebUrl, false);
+    assert.equal(result.isProtectedScheme, true);
+  }
+
+  const rootHttp = sanitizeTabUrl("  HTTP://Example.ORG/ ");
+  assert.equal(rootHttp.isWebUrl, true);
+  assert.equal(rootHttp.isProtectedScheme, false);
+  assert.equal(rootHttp.domain, "example.org");
+  assert.equal(rootHttp.canonicalKey, "http://example.org/");
+  assert.equal(rootHttp.displayPath, "/");
+
+  assert.equal(normalizeSafeDomain(null), null);
+  assert.equal(normalizeSafeDomain(123), null);
+  assert.equal(normalizeSafeDomain(""), null);
+  assert.equal(normalizeSafeDomain("   "), null);
+  assert.equal(normalizeSafeDomain("-leading.com"), null);
+  assert.equal(normalizeSafeDomain("trailing-"), null);
+  assert.equal(normalizeSafeDomain("trailing.dot."), null);
+  assert.equal(normalizeSafeDomain("a..b.com"), null);
+  assert.equal(normalizeSafeDomain("a".repeat(254)), null);
+  assert.equal(normalizeSafeDomain("  Sub-1.Example.COM  "), "sub-1.example.com");
+  assert.equal(validateSafeDomain("a".repeat(253)), "a".repeat(253));
+
+  assert.equal(normalizeIdleMinutes(undefined), DEFAULT_MIN_IDLE_MINUTES);
+  assert.equal(normalizeIdleMinutes(Number.NaN), DEFAULT_MIN_IDLE_MINUTES);
+  assert.equal(normalizeIdleMinutes(Number.POSITIVE_INFINITY), DEFAULT_MIN_IDLE_MINUTES);
+  assert.equal(normalizeIdleMinutes("not-a-number"), DEFAULT_MIN_IDLE_MINUTES);
+  assert.equal(normalizeIdleMinutes(0), MIN_IDLE_MINUTES_BOUND);
+  assert.equal(normalizeIdleMinutes(45.9), 45);
+  assert.equal(normalizeIdleMinutes(MAX_IDLE_MINUTES_BOUND + 50), MAX_IDLE_MINUTES_BOUND);
+});
+
+test("analyzeTabs supports Map activity tracking, pendingUrl, protected duplicate skipping, and tie-breaking", () => {
+  const emptyFromNull = analyzeTabs(null);
+  assert.equal(emptyFromNull.summary.totalTabs, 0);
+  assert.deepEqual(emptyFromNull.domains, []);
+
+  const now = 1_766_550_000_000;
+  const oldMs = now - 90 * 60_000;
+  const freshMs = now - 2 * 60_000;
+  const lastActiveMap = new Map([
+    [1, freshMs],
+    [2, oldMs],
+    [3, Number.NaN],
+  ]);
+
+  const tabs = [
+    null,
+    {
+      id: 1,
+      pendingUrl: "https://docs.example.com/guide?b=2&a=1&gclid=xyz&tag=z&tag=a",
+      active: false,
+      pinned: false,
+      audible: false,
+      discarded: false,
+      lastAccessed: oldMs,
+    },
+    {
+      id: 2,
+      url: "https://docs.example.com/guide?tag=a&a=1&tag=z&b=2&utm_campaign=spring",
+      active: false,
+      pinned: false,
+      audible: false,
+      discarded: false,
+      lastAccessed: oldMs,
+    },
+    {
+      id: 3,
+      url: "https://pinned.example.com/dashboard",
+      active: true,
+      pinned: false,
+      audible: false,
+      discarded: false,
+      lastAccessed: oldMs,
+    },
+    {
+      id: 4,
+      url: "https://pinned.example.com/dashboard",
+      active: false,
+      pinned: true,
+      audible: false,
+      discarded: false,
+      lastAccessed: oldMs,
+    },
+    {
+      id: 5,
+      url: "https://tie.example.com/page",
+      active: false,
+      pinned: false,
+      audible: false,
+      discarded: false,
+      lastAccessed: oldMs,
+    },
+    {
+      id: 6,
+      url: "https://tie.example.com/page",
+      active: false,
+      pinned: false,
+      audible: false,
+      discarded: false,
+      lastAccessed: oldMs,
+    },
+  ];
+
+  const analysis = analyzeTabs(tabs, {
+    nowMs: now,
+    minIdleMinutes: 30,
+    lastActiveByTabId: lastActiveMap,
+  });
+
+  assert.equal(analysis.summary.totalTabs, 6);
+  assert.deepEqual([...analysis.duplicateTabIds].sort((a, b) => a - b), [2, 6]);
+  assert.equal(analysis.skippedProtectedDuplicateCount, 1);
+  assert.ok(!analysis.inactiveTabIds.includes(1), "fresh Map timestamp overrides stale lastAccessed");
+  assert.ok(analysis.inactiveTabIds.includes(2));
+
+  const dupSelection = selectTabsForAction(
+    tabs,
+    { action: "close_duplicates" },
+    { nowMs: now, lastActiveByTabId: lastActiveMap }
+  );
+  assert.deepEqual([...dupSelection.targetTabIds].sort((a, b) => a - b), [2, 6]);
+  assert.equal(dupSelection.skippedProtectedCount, 1);
+
+  assert.deepEqual(
+    selectTabsForAction(tabs, { action: "close_domain_tabs", domain: "https://bad" }, { nowMs: now }),
+    { targetTabIds: [], skippedProtectedCount: 0 }
+  );
+  assert.deepEqual(
+    selectTabsForAction(tabs, { action: "close_domain_tabs", domain: "missing.example.com" }, { nowMs: now }),
+    { targetTabIds: [], skippedProtectedCount: 0 }
+  );
+  assert.deepEqual(
+    selectTabsForAction(tabs, { action: "unknown_opcode" }, { nowMs: now }),
+    { targetTabIds: [], skippedProtectedCount: 0 }
+  );
+});
+
+test("protocol helpers cover reconnect reset, Brave UA detection, ping/min_idle validation, and oversized result trimming", () => {
+  assert.equal(detectChromiumBrowser("Mozilla/5.0 Brave/1.75 Chrome/131.0", false), "brave");
+  assert.equal(detectChromiumBrowser("", false), "chrome");
+
+  const reconnect = createNativeReconnectState({ initialDelayMs: 500, maxDelayMs: 4_000 });
+  reconnect.beginConnect("hs-a");
+  assert.equal(reconnect.recordDisconnect(""), 500);
+  assert.equal(reconnect.snapshot().lastError, "Native host disconnected");
+  assert.equal(reconnect.recordDisconnect("err"), 1_000);
+  reconnect.resetForManualReconnect();
+  assert.deepEqual(reconnect.snapshot(), {
+    connected: false,
+    nextDelayMs: 500,
+    lastError: "err",
+    pendingHandshakeId: null,
+  });
+  reconnect.beginConnect("hs-b");
+  assert.equal(reconnect.confirmPong(null), true);
+  assert.equal(reconnect.snapshot().connected, true);
+
+  for (const nonObj of [null, undefined, "text", 123, []]) {
+    const res = validateIncomingAction(nonObj);
+    assert.equal(res.valid, false);
+    assert.equal(res.requestId, null);
+  }
+
+  const circular = { type: "execute_action", request_id: "req-circ", action: "ping" };
+  circular.self = circular;
+  const circRes = validateIncomingAction(circular);
+  assert.equal(circRes.valid, false);
+  assert.equal(circRes.requestId, "req-circ");
+
+  const pingDefault = validateIncomingAction({ type: "ping" });
+  assert.equal(pingDefault.valid, true);
+  assert.equal(pingDefault.command.requestId, "ping");
+  assert.equal(pingDefault.command.action, "ping");
+
+  const pingExplicit = validateIncomingAction({ type: "ping", request_id: "req-ping-1" });
+  assert.equal(pingExplicit.valid, true);
+  assert.equal(pingExplicit.command.requestId, "req-ping-1");
+
+  const pingBadId = validateIncomingAction({ type: "ping", request_id: "bad id with spaces!" });
+  assert.equal(pingBadId.valid, false);
+  assert.equal(pingBadId.requestId, null);
+
+  const missingReqId = validateIncomingAction({ type: "execute_action", action: "close_duplicates" });
+  assert.equal(missingReqId.valid, false);
+  assert.equal(missingReqId.requestId, null);
+
+  const validIdle = validateIncomingAction({
+    type: "execute_action",
+    request_id: "req-idle-ok",
+    action: "discard_inactive",
+    min_idle_minutes: 60,
+  });
+  assert.equal(validIdle.valid, true);
+  assert.equal(validIdle.command.minIdleMinutes, 60);
+
+  for (const badIdle of [0, -10, 10081, 12.5, "abc"]) {
+    const badIdleRes = validateIncomingAction({
+      type: "execute_action",
+      request_id: "req-idle-bad",
+      action: "discard_inactive",
+      min_idle_minutes: badIdle,
+    });
+    assert.equal(badIdleRes.valid, false);
+    assert.equal(badIdleRes.requestId, "req-idle-bad");
+  }
+
+  const telemetry = buildTelemetryMessage(
+    "unsupported-browser",
+    {
+      summary: {
+        totalTabs: 10,
+        activeTabs: -3,
+        pinnedTabs: Number.NaN,
+        audibleTabs: Number.POSITIVE_INFINITY,
+        discardedTabs: 1,
+        duplicateTabCount: 2,
+        inactiveTabCount: 3,
+      },
+      domains: [
+        { domain: "https://invalid-url", tabCount: 1 },
+        { domain: "ok.example.com", tabCount: 4, duplicateCount: 9, inactiveCount: -1, closableCount: 2 },
+      ],
+    },
+    1_766_550_000
+  );
+  assert.equal(telemetry.browser, "chrome");
+  assert.equal(telemetry.active_tabs, 0);
+  assert.equal(telemetry.pinned_tabs, 0);
+  assert.equal(telemetry.audible_tabs, 0);
+  assert.equal(telemetry.domains.length, 1);
+  assert.equal(telemetry.domains[0].duplicate_count, 4);
+  assert.equal(telemetry.domains[0].inactive_count, 0);
+
+  const oversizedDomains = Array.from({ length: 1_100 }, (_, i) => ({
+    domain: `d-${i}-${"a".repeat(220)}.example.com`,
+    tab_count: 2,
+    duplicate_count: 1,
+    inactive_count: 0,
+    closable_count: 1,
+  }));
+  const trimmedResult = buildActionResultMessage({
+    requestId: "req-trim",
+    browser: "unknown-browser",
+    action: "close_duplicates",
+    succeeded: true,
+    affectedTabs: -5,
+    skippedProtectedTabs: 2.9,
+    summary: "s".repeat(700),
+    error: "e".repeat(700),
+    snapshot: { type: "telemetry_snapshot", browser: "chrome", domains: oversizedDomains },
+  });
+  assert.equal(trimmedResult.browser, "chrome");
+  assert.equal(trimmedResult.affected_tabs, 0);
+  assert.equal(trimmedResult.skipped_protected_tabs, 2);
+  assert.equal(trimmedResult.summary.length, 512);
+  assert.equal(trimmedResult.error.length, 512);
+  assert.ok(trimmedResult.snapshot !== null);
+  assert.ok(trimmedResult.snapshot.domains.length < oversizedDomains.length);
+  assert.ok(utf8ByteLength(JSON.stringify(trimmedResult)) <= MAX_NATIVE_PAYLOAD_BYTES);
+
+  const droppedSnapshot = buildActionResultMessage({
+    requestId: "req-drop",
+    browser: "arc",
+    action: "ping",
+    succeeded: true,
+    affectedTabs: 0,
+    skippedProtectedTabs: 0,
+    summary: "ok",
+    snapshot: { type: "telemetry_snapshot", blob: "z".repeat(MAX_NATIVE_PAYLOAD_BYTES + 1024), domains: [] },
+  });
+  assert.equal(droppedSnapshot.snapshot, null);
+  assert.ok(utf8ByteLength(JSON.stringify(droppedSnapshot)) <= MAX_NATIVE_PAYLOAD_BYTES);
+});
+
+test("background worker resolves Brave via navigator.brave and degrades safely when storage or alarms fail", async () => {
+  const braveEnv = createRichChromeEnv();
+  const braveWorker = setupBackgroundWorker(braveEnv.chromeApi, {
+    handshakeTimeoutMs: 200,
+    navigator: {
+      userAgent: "Mozilla/5.0 Chrome/131.0",
+      brave: { isBrave: async () => true },
+    },
+  });
+  try {
+    const state = await braveEnv.sendPopupMessage({ type: "get_state" });
+    assert.equal(state.browser, "brave");
+    assert.equal(state.nativeConnected, true);
+  } finally {
+    braveWorker.destroy();
+  }
+
+  const fallbackEnv = createRichChromeEnv({
+    sessionGetRejects: true,
+    sessionSetRejects: true,
+    localGetRejects: true,
+    alarmsCreateRejects: true,
+    sendMessageThrowsSync: true,
+  });
+  const fallbackWorker = setupBackgroundWorker(fallbackEnv.chromeApi, {
+    handshakeTimeoutMs: 200,
+    navigator: {
+      userAgent: "Mozilla/5.0 Edg/130.0",
+      brave: {
+        isBrave: async () => {
+          throw new Error("brave api unavailable");
+        },
+      },
+    },
+  });
+  try {
+    const state = await fallbackEnv.sendPopupMessage({ type: "get_state" });
+    assert.equal(state.browser, "edge");
+    assert.equal(state.idleMinutes, 30);
+    assert.equal(state.nativeConnected, true);
+  } finally {
+    fallbackWorker.destroy();
+  }
+});
+
+test("background worker hydrates state, prunes closed tabs, and executes all native host command paths", async () => {
+  const now = Date.now();
+  const twoHoursAgo = now - 120 * 60_000;
+  const env = createRichChromeEnv({
+    sessionStore: {
+      browser_care_last_active_v1: { "1": twoHoursAgo, "999": twoHoursAgo },
+    },
+    localStore: {
+      browser_care_idle_minutes_v1: 45,
+    },
+    tabs: [
+      { id: -1, url: "https://skip.example.com", active: false, pinned: false, audible: false, discarded: false },
+      { id: 1, url: "https://dup.example.com/item", active: true, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+      { id: 2, url: "https://dup.example.com/item?utm_source=feed", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+      { id: 3, url: "https://dup.example.com/item?fbclid=1", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+      { id: 4, url: "https://stale.example.com/a", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+      { id: 5, url: "https://stale.example.com/b", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+      { id: 6, url: "https://stale.example.com/c", active: false, pinned: false, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+      { id: 7, url: "https://domain.example.com/1", active: false, pinned: false, audible: false, discarded: false },
+      { id: 8, url: "https://domain.example.com/2", active: false, pinned: true, audible: false, discarded: false, lastAccessed: twoHoursAgo },
+    ],
+    removeFailIds: [3],
+    discardNullIds: [5],
+    discardFailIds: [6],
+  });
+
+  const worker = setupBackgroundWorker(env.chromeApi, {
+    handshakeTimeoutMs: 200,
+    navigator: { userAgent: "Mozilla/5.0 Chrome/131.0" },
+  });
+
+  try {
+    const state = await env.sendPopupMessage({ type: "get_state" });
+    assert.equal(state.idleMinutes, 45);
+    assert.equal(state.nativeConnected, true);
+    assert.equal(env.sessionStore.browser_care_last_active_v1["999"], undefined, "stale tab ID must be pruned");
+    assert.ok(env.sessionStore.browser_care_last_active_v1["7"] > 0, "tab without lastAccessed seeded with nowMs");
+
+    const port = env.getActivePort();
+    port.emitMessage({ type: "ack", request_id: "ack-1" });
+    port.emitMessage("not-an-object");
+    port.emitMessage({ type: "execute_action", request_id: "bad-opcode-1", action: "drop_all" });
+    await delay(20);
+    const invalidReply = port.posted.find((m) => m.request_id === "bad-opcode-1");
+    assert.equal(invalidReply.succeeded, false);
+    assert.equal(invalidReply.snapshot, null);
+    assert.match(invalidReply.error, /Unknown action opcode/);
+
+    port.emitMessage({ type: "ping", request_id: "native-ping-1" });
+    await delay(20);
+    const pingReply = port.posted.find((m) => m.request_id === "native-ping-1");
+    assert.equal(pingReply.succeeded, true);
+    assert.equal(pingReply.action, "ping");
+    assert.equal(pingReply.summary, "Browser Care extension is alive");
+    assert.equal(pingReply.snapshot.type, "telemetry_snapshot");
+
+    port.emitMessage({ type: "execute_action", request_id: "native-dup-1", action: "close_duplicates" });
+    await delay(25);
+    const dupReply = port.posted.find((m) => m.request_id === "native-dup-1");
+    assert.equal(dupReply.succeeded, true);
+    assert.equal(dupReply.affected_tabs, 1);
+    assert.equal(dupReply.skipped_protected_tabs, 1);
+    assert.match(dupReply.summary, /Successfully closed 1 tab/);
+
+    env.hooks.localSetRejects = true;
+    port.emitMessage({
+      type: "execute_action",
+      request_id: "native-disc-1",
+      action: "discard_inactive",
+      min_idle_minutes: 30,
+    });
+    await delay(25);
+    env.hooks.localSetRejects = false;
+    const discReply = port.posted.find((m) => m.request_id === "native-disc-1");
+    assert.equal(discReply.succeeded, true);
+    assert.ok(discReply.affected_tabs >= 1);
+    assert.ok(discReply.skipped_protected_tabs >= 2);
+    assert.match(discReply.summary, /Successfully discarded/);
+
+    port.emitMessage({
+      type: "execute_action",
+      request_id: "native-disc-empty",
+      action: "discard_inactive",
+      min_idle_minutes: 9999,
+    });
+    await delay(25);
+    const emptyDiscReply = port.posted.find((m) => m.request_id === "native-disc-empty");
+    assert.equal(emptyDiscReply.succeeded, true);
+    assert.equal(emptyDiscReply.affected_tabs, 0);
+    assert.equal(emptyDiscReply.summary, "No eligible tabs to discard");
+
+    port.emitMessage({
+      type: "execute_action",
+      request_id: "native-dom-1",
+      action: "close_domain_tabs",
+      domain: "domain.example.com",
+    });
+    await delay(25);
+    const domReply = port.posted.find((m) => m.request_id === "native-dom-1");
+    assert.equal(domReply.succeeded, true);
+    assert.equal(domReply.affected_tabs, 1);
+    assert.equal(domReply.skipped_protected_tabs, 1);
+
+    port.emitMessage({
+      type: "execute_action",
+      request_id: "native-dom-empty",
+      action: "close_domain_tabs",
+      domain: "none.example.com",
+    });
+    await delay(25);
+    const domEmptyReply = port.posted.find((m) => m.request_id === "native-dom-empty");
+    assert.equal(domEmptyReply.affected_tabs, 0);
+    assert.equal(domEmptyReply.summary, "No eligible tabs to close");
+
+    env.hooks.tabsQueryError = "tabs service crashed";
+    port.emitMessage({ type: "execute_action", request_id: "native-err-1", action: "close_duplicates" });
+    await delay(25);
+    const errReply = port.posted.find((m) => m.request_id === "native-err-1");
+    assert.equal(errReply.succeeded, false);
+    assert.equal(errReply.error, "tabs service crashed");
+    env.hooks.tabsQueryError = null;
+  } finally {
+    worker.destroy();
+  }
+});
+
+test("background worker handles popup routes (set_idle_minutes, reconnect_native, execute_action) and error paths", async () => {
+  const now = Date.now();
+  const env = createRichChromeEnv({
+    tabs: [
+      { id: 10, url: "https://example.org/p", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 90 * 60_000 },
+      { id: 11, url: "https://example.org/p", active: false, pinned: false, audible: false, discarded: false, lastAccessed: now - 10 * 60_000 },
+    ],
+  });
+  const worker = setupBackgroundWorker(env.chromeApi, {
+    handshakeTimeoutMs: 200,
+    initialReconnectDelayMs: 60_000,
+    navigator: { userAgent: "Mozilla/5.0 Chrome/131.0" },
+  });
+
+  try {
+    await worker.awaitInitialHandshake(200);
+    assert.equal(await env.sendPopupMessage(null), undefined);
+    assert.equal(await env.sendPopupMessage({ type: "non_existent" }), undefined);
+
+    const updatedIdle = await env.sendPopupMessage({ type: "set_idle_minutes", idleMinutes: 60 });
+    assert.equal(updatedIdle.idleMinutes, 60);
+    assert.equal(env.localStore.browser_care_idle_minutes_v1, 60);
+
+    env.hooks.localSetRejects = true;
+    const idleErr = await env.sendPopupMessage({ type: "set_idle_minutes", idleMinutes: 20 });
+    assert.equal(idleErr.succeeded, false);
+    assert.match(idleErr.error, /local set failed/);
+    env.hooks.localSetRejects = false;
+
+    env.hooks.tabsQueryError = "query offline";
+    const getStateErr = await env.sendPopupMessage({ type: "get_state" });
+    assert.equal(getStateErr.succeeded, false);
+    assert.equal(getStateErr.error, "query offline");
+    env.hooks.tabsQueryError = null;
+
+    const invalidPopupAction = await env.sendPopupMessage({
+      type: "execute_action",
+      action: "close_domain_tabs",
+      domain: "not a domain!",
+    });
+    assert.equal(invalidPopupAction.succeeded, false);
+    assert.match(invalidPopupAction.error, /close_domain_tabs requires/);
+
+    const popupAction = await env.sendPopupMessage({
+      type: "execute_action",
+      action: "close_duplicates",
+    });
+    assert.equal(popupAction.succeeded, true);
+    assert.equal(popupAction.affectedTabs, 1);
+    assert.equal(popupAction.nativeConnected, true);
+
+    env.hooks.tabsQueryError = "tabs error during execute";
+    const popupExecErr = await env.sendPopupMessage({
+      type: "execute_action",
+      action: "close_duplicates",
+    });
+    assert.equal(popupExecErr.succeeded, false);
+    assert.equal(popupExecErr.error, "tabs error during execute");
+    env.hooks.tabsQueryError = null;
+
+    env.hooks.postMessageError = (msg) => {
+      if (msg?.type === "telemetry_snapshot") {
+        throw new Error("broken pipe on snapshot");
+      }
+    };
+    const popupWriteFail = await env.sendPopupMessage({
+      type: "execute_action",
+      action: "ping",
+    });
+    assert.equal(popupWriteFail.succeeded, true);
+    assert.equal(popupWriteFail.nativeConnected, false);
+    assert.equal(popupWriteFail.nativeLastError, "broken pipe on snapshot");
+    env.hooks.postMessageError = null;
+
+    env.hooks.disconnectThrows = true;
+    const reconnected = await env.sendPopupMessage({ type: "reconnect_native" });
+    assert.equal(reconnected.ok, true);
+    assert.equal(reconnected.nativeConnected, true);
+    env.hooks.disconnectThrows = false;
+  } finally {
+    worker.destroy();
+  }
+});
+
+test("background worker handles connectNative throws, postMessage errors, alarms, lifecycle, and debounced tab events", async () => {
+  const env = createRichChromeEnv({
+    connectNativeError: "native host binary missing",
+    tabs: [
+      { id: 20, url: "https://work.example.com/a", active: false, pinned: false, audible: false, discarded: false, lastAccessed: Date.now() },
+    ],
+  });
+  const worker = setupBackgroundWorker(env.chromeApi, {
+    handshakeTimeoutMs: 50,
+    initialReconnectDelayMs: 25,
+    maxReconnectDelayMs: 60,
+    navigator: { userAgent: "Mozilla/5.0 Chrome/131.0" },
+  });
+
+  try {
+    await delay(15);
+    assert.equal(worker.getReconnectSnapshot().connected, false);
+    assert.equal(worker.getReconnectSnapshot().lastError, "native host binary missing");
+
+    env.hooks.connectNativeError = null;
+    await delay(45);
+    assert.equal(worker.getReconnectSnapshot().connected, true, "reconnect timer must recover connection");
+
+    for (const fn of env.listeners.onAlarm) fn({ name: "unrelated_alarm" });
+    const beforeAlarmPosts = env.getActivePort().posted.length;
+    for (const fn of env.listeners.onAlarm) fn({ name: "ohmymac_browser_care_heartbeat" });
+    await delay(20);
+    assert.ok(env.getActivePort().posted.length > beforeAlarmPosts, "heartbeat alarm pushes telemetry when connected");
+
+    const beforeTabPosts = env.getActivePort().posted.length;
+    for (const fn of env.listeners.onActivated) fn({ tabId: 20 });
+    for (const fn of env.listeners.onActivated) fn({ tabId: -1 });
+    for (const fn of env.listeners.onCreated) fn({ id: 21 });
+    for (const fn of env.listeners.onCreated) fn({ id: -5 });
+    for (const fn of env.listeners.onUpdated) fn(20, { title: "ignored" });
+    for (const fn of env.listeners.onUpdated) fn(20, { status: "complete" });
+    for (const fn of env.listeners.onRemoved) fn(21);
+    await delay(300);
+    assert.ok(env.getActivePort().posted.length > beforeTabPosts, "debounced tab events push telemetry");
+
+    env.hooks.postMessageError = (msg) => {
+      if (msg?.type === "telemetry_snapshot") {
+        throw new Error("telemetry write broken");
+      }
+    };
+    for (const fn of env.listeners.onAlarm) fn({ name: "ohmymac_browser_care_heartbeat" });
+    await delay(25);
+    assert.equal(worker.getReconnectSnapshot().connected, false);
+    assert.equal(worker.getReconnectSnapshot().lastError, "telemetry write broken");
+
+    env.hooks.postMessageError = null;
+    await delay(45);
+    assert.equal(worker.getReconnectSnapshot().connected, true, "handlePortFailure timer must reconnect");
+
+    env.hooks.postMessageError = () => {
+      throw new Error("write failed on action result");
+    };
+    env.getActivePort().emitMessage({ type: "ping", request_id: "fail-write-1" });
+    await delay(25);
+    assert.equal(worker.getReconnectSnapshot().connected, false);
+
+    env.hooks.postMessageError = (msg) => {
+      if (msg?.type === "ping") {
+        throw new Error("initial ping failed");
+      }
+    };
+    worker.connectNativeHost();
+    assert.equal(worker.getReconnectSnapshot().connected, false);
+    assert.equal(worker.getReconnectSnapshot().lastError, "initial ping failed");
+
+    env.hooks.postMessageError = null;
+    for (const fn of env.listeners.onInstalled) fn();
+    for (const fn of env.listeners.onStartup) fn();
+    for (const fn of env.listeners.onAlarm) fn({ name: "ohmymac_browser_care_heartbeat" });
+    await delay(35);
+    assert.equal(worker.getReconnectSnapshot().connected, true);
+
+    for (const fn of env.listeners.onUpdated) fn(20, { url: "https://work.example.com/b" });
+  } finally {
+    worker.destroy();
+  }
 });
