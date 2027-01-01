@@ -7,12 +7,15 @@ use std::path::Path;
 use std::process::Command;
 
 use omm_domain::{CodeSignStatus, NotarizationStatus};
+#[cfg(target_os = "macos")]
 use omm_scanner::{
-    CodeSignPosture, ParsedCodesignInfo, ResignableKind, check_bundle_filesystem_protection,
-    classify_codesign_status, classify_notarization_status, evaluate_codesign_posture,
-    has_any_entitlements, has_restricted_entitlements, inspect_app_codesign_posture,
+    CodeSignPosture, ResignableKind, inspect_app_codesign_posture,
     inspect_app_codesign_posture_async, inspect_software_signature_metadata_async,
-    is_system_builtin_app_path, parse_codesign_dvv_output,
+};
+use omm_scanner::{
+    ParsedCodesignInfo, check_bundle_filesystem_protection, classify_codesign_status,
+    classify_notarization_status, evaluate_codesign_posture, has_any_entitlements,
+    has_restricted_entitlements, is_system_builtin_app_path, parse_codesign_dvv_output,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;

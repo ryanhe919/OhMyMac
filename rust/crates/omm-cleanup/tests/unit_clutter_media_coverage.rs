@@ -134,7 +134,7 @@ fn downloads_source_and_kind_classifiers_cover_all_agents_and_urls() {
 /// 验证下载杂乱目录扫描处理取消信号、子目录包、跳过项、忽略规则与自定义 Downloads 子目录。
 #[test]
 fn downloads_clutter_scan_handles_cancel_subdirs_ignores_and_custom_downloads() -> TestResult {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let root = fs::canonicalize(tmp.path())?;
     let downloads = root.join("Downloads");
     fs::create_dir_all(&downloads)?;
@@ -181,7 +181,17 @@ fn downloads_clutter_scan_handles_cancel_subdirs_ignores_and_custom_downloads() 
     let custom_items =
         scan_custom_root_downloads_in_with_cancel(&root, &cfg, &MacOsSafetyGuard, None);
     assert_eq!(custom_items.len(), 3);
-    let _ = scan_downloads_clutter(&cfg);
+    let prev_home = std::env::var_os("HOME");
+    unsafe { std::env::set_var("HOME", &root) };
+    let default_items = scan_downloads_clutter(&cfg);
+    unsafe {
+        if let Some(prev) = prev_home {
+            std::env::set_var("HOME", prev);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+    assert_eq!(default_items.len(), 3);
     Ok(())
 }
 
@@ -192,7 +202,7 @@ fn downloads_clutter_reads_real_macos_xattrs_from_temp_file() -> TestResult {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::tempdir_in("/tmp")?;
     let downloads = fs::canonicalize(tmp.path())?.join("Downloads");
     fs::create_dir_all(&downloads)?;
     let target = downloads.join("archive.zip");
