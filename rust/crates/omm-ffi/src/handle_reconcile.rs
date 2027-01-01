@@ -40,4 +40,21 @@ impl OhMyMacCoreHandle {
             .await?;
         Ok(updated.map(Into::into))
     }
+
+    /// 将应用管理实时盘点得到的权威软件总数与待更新标识同步写入缓存并刷新智能养护报告与评分。
+    pub async fn sync_smart_care_software_updates(
+        &self,
+        installed_count: u32,
+        outdated_ids: Vec<String>,
+    ) -> Result<Option<FfiSmartCareReport>, FfiError> {
+        let engine = std::sync::Arc::clone(&self.engine);
+        let updated = tokio::task::spawn_blocking(move || {
+            engine.sync_smart_care_software_updates(installed_count, outdated_ids)
+        })
+        .await
+        .map_err(|err| FfiError::OperationFailed {
+            message: format!("sync_smart_care_software_updates join error: {err}"),
+        })??;
+        Ok(updated.map(Into::into))
+    }
 }

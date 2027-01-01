@@ -190,6 +190,94 @@ extension MockOhMyMacEngine {
     }
   }
 
+  /// 在模拟引擎中接收权威软件总数与待更新列表并即时同步更新卡片、健康评分因子与智能建议。
+  public func syncSmartCareSoftwareUpdates(
+    installedCount: UInt32,
+    outdatedIDs: [String]
+  ) async throws -> SmartCareReport? {
+    let uniqueCount = UInt32(
+      Set(
+        outdatedIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
+          !$0.isEmpty
+        }
+      ).count
+    )
+    return stateLock.withLock {
+      let nextScore = Self.recomputeMockHealthScoreForUpdates(
+        from: mockSmartCareReport?.healthScore ?? mockHealthScore,
+        outdatedCount: uniqueCount
+      )
+      mockHealthScore = nextScore
+      guard let current = mockSmartCareReport else { return nil }
+      let updatedCards = current.cards.map { card -> SmartCareCard in
+        guard card.dimension == .update, card.status != .skipped else { return card }
+        return SmartCareCard(
+          dimension: .update,
+          status: uniqueCount == 0 ? .clean : .actionable,
+          headline: uniqueCount == 0 ? "全部软件已是最新" : "\(uniqueCount) 项可用更新",
+          detail: uniqueCount == 0
+            ? "已盘点 \(installedCount) 项软件资产，当前未检测到待更新软件包。"
+            : "已盘点 \(installedCount) 项软件资产，其中 \(uniqueCount) 项可前往应用管理一键更新。",
+          reclaimableBytes: 0,
+          safeReclaimableBytes: 0,
+          issueCount: uniqueCount,
+          safeItemCount: 0,
+          targetSection: card.targetSection
+        )
+      }
+      let totalIssues = updatedCards.reduce(UInt32(0)) { $0 &+ $1.issueCount }
+      let declutterIssues =
+        updatedCards.first(where: { $0.dimension == .declutter })?.issueCount ?? 0
+      let recs = Self.rebuildMockRecommendations(
+        safeCount: current.safeActionableItemIDs.count,
+        safeBytes: current.safeReclaimableBytes,
+        updateIssues: uniqueCount,
+        declutterIssues: declutterIssues
+      )
+      let rebuilt = SmartCareReport(
+        cards: updatedCards,
+        healthScore: nextScore,
+        totalReclaimableBytes: current.totalReclaimableBytes,
+        safeReclaimableBytes: current.safeReclaimableBytes,
+        totalIssueCount: totalIssues,
+        safeActionableItemIDs: current.safeActionableItemIDs,
+        cleanupReport: current.cleanupReport,
+        recommendations: recs,
+        scannedAtEpochSecs: current.scannedAtEpochSecs,
+        durationMs: current.durationMs
+      )
+      mockSmartCareReport = rebuilt
+      return rebuilt
+    }
+  }
+
+  /// 按最新待更新软件数量同步重算模拟健康评分中的软件更新因子与综合摘要。
+  private static func recomputeMockHealthScoreForUpdates(
+    from base: MacHealthScore,
+    outdatedCount: UInt32
+  ) -> MacHealthScore {
+    let impact: Int32 =
+      outdatedCount == 0 ? 0 : (outdatedCount <= 3 ? -4 : (outdatedCount <= 8 ? -9 : -15))
+    let detail =
+      outdatedCount == 0
+      ? "已检出软件与软件包均保持最新状态。"
+      : "发现 \(outdatedCount) 项可更新软件。"
+    let factors = base.factors.map { factor -> HealthScoreFactor in
+      guard factor.key == "outdated_software" else { return factor }
+      return HealthScoreFactor(key: factor.key, title: factor.title, impact: impact, detail: detail)
+    }
+    let totalImpact = factors.reduce(Int32(0)) { $0 + $1.impact }
+    let nextScore = UInt8(max(0, min(100, 100 + totalImpact)))
+    let nextGrade: HealthGrade =
+      nextScore >= 88
+      ? .excellent : (nextScore >= 72 ? .good : (nextScore >= 50 ? .fair : .needsAttention))
+    let summary =
+      outdatedCount > 0
+      ? "Mac 当前综合健康评分 \(nextScore) 分，发现 \(outdatedCount) 项待更新软件。"
+      : "Mac 当前综合健康评分 \(nextScore) 分，软件均已保持最新。"
+    return MacHealthScore(score: nextScore, grade: nextGrade, summary: summary, factors: factors)
+  }
+
   /// 按标识与规范路径裁剪模拟清理列表并维护重复文件及旧安装包分组的主副本唯一不变量。
   private static func pruneMockCleanupItems(
     _ items: [CleanupItem],

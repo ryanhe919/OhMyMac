@@ -153,6 +153,8 @@ extension AIReviewCoordinator {
       handleTrashEmptied(volumePaths: volumePaths)
     case .softwareChanged(_, let removedPaths, _):
       handleSoftwareChanged(removedPaths: removedPaths)
+    case .softwareUpdatesSynced:
+      invalidateDomain(.smartCareSummary)
     case .tccPermissionsChanged:
       invalidateDomains([.protectionPermissions, .smartCareSummary])
     case .launchItemsChanged:

@@ -10,13 +10,14 @@ use omm_domain::{
     NewActivityEvent, OperationLogEvent, SmartCareCard, SmartCareDimension,
     SmartCareDimensionStatus,
 };
-use omm_maintenance::{MaintenanceCancelToken, MaintenanceElevationContext, format_bytes_compact};
+use omm_maintenance::{MaintenanceCancelToken, MaintenanceElevationContext};
 use tokio::task::JoinHandle;
 
 use crate::OhMyMacEngine;
 use crate::askpass::{AskpassBridge, SudoAskpassCallback};
 use crate::cancellation::CancellationSignal;
 use crate::smart_care_prune::now_epoch_secs;
+use crate::smart_care_score::format_memory_bytes_binary;
 
 const RECENT_MAINTENANCE_DAYS: i64 = 14; // 认定系统维护仍处于近期有效窗口的天数阈值
 const LOW_RAM_AVAILABLE_RATIO: f64 = 0.20; // 触发内存可用偏低维护提示的占比阈值
@@ -301,8 +302,8 @@ pub(crate) fn build_live_speed_up_card(overview: &MaintenanceOverview) -> SmartC
     let ram_note = if overview.ram_total_bytes > 0 {
         format!(
             "可用内存 {} / {}（约 {}%）",
-            format_bytes_compact(overview.ram_available_bytes),
-            format_bytes_compact(overview.ram_total_bytes),
+            format_memory_bytes_binary(overview.ram_available_bytes),
+            format_memory_bytes_binary(overview.ram_total_bytes),
             (ram_ratio.clamp(0.0, 1.0) * 100.0).round() as u32
         )
     } else {

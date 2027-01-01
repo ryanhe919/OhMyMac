@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use omm_cleanup::prune_report_by_ids_and_paths;
 use omm_domain::{
-    CleanupConfig, CleanupScanReport, DomainError, IgnoreScope, ScanProgressEvent,
+    CleanupConfig, CleanupScanReport, DomainError, IgnoreScope, InstallSource, ScanProgressEvent,
     SmartCarePreferences, SmartCareReport, SoftwareItem, is_declutter_category,
 };
 
@@ -19,10 +19,12 @@ use crate::smart_care_cards::{
     report_has_permission_warnings,
 };
 use crate::smart_care_prune::{
-    collect_engine_health_signals, item_matches_clutter_rules, load_fresh_outdated_cache,
-    now_epoch_secs, save_outdated_cache,
+    collect_engine_health_signals, item_matches_clutter_rules, now_epoch_secs,
 };
 use crate::smart_care_score::{build_recommendations, compute_health_score_from_signals};
+use crate::smart_care_update_cache::{
+    count_non_ignored_update_ids, load_fresh_outdated_cache, save_outdated_cache,
+};
 
 pub(crate) const SNAPSHOT_KEY_OUTDATED_CACHE: &str = "smart_care_outdated_cache"; // 轻量更新检查结果缓存键名
 const SMART_CARE_BREW_TIMEOUT_SECS: u64 = 8; // 智能养护阶段检查 Homebrew 更新的超时秒数
@@ -324,7 +326,7 @@ impl<'a> SmartCareOrchestrator<'a> {
         }
     }
 
-    /// 轻量执行软件清单盘点与待更新计数，并应用应用作用域全局忽略规则。
+    /// 轻量执行软件清单盘点与待更新计数，优先复用应用管理权威同步结果并应用忽略规则。
     async fn run_update_dimension(
         &self,
         enabled: bool,
@@ -335,7 +337,17 @@ impl<'a> SmartCareOrchestrator<'a> {
         }
 
         let software = self.ensure_software_inventory(cancel_signal).await?;
-        let installed_count = software.len();
+        let installed_count = count_primary_software_items(&software);
+        if let Some(cached) = load_fresh_outdated_cache(self.engine) {
+            let effective_installed = cached.installed_count.unwrap_or(installed_count);
+            let filtered = count_non_ignored_update_ids(self.engine, &cached.ids);
+            return Ok(UpdateCheckOutcome {
+                installed_count: effective_installed,
+                outdated_count: filtered,
+                unavailable_reason: None,
+            });
+        }
+
         let has_homebrew_provider = self
             .engine
             .providers
@@ -349,20 +361,11 @@ impl<'a> SmartCareOrchestrator<'a> {
             });
         }
 
-        if let Some(cached_ids) = load_fresh_outdated_cache(self.engine) {
-            let filtered = self.count_non_ignored_updates(&cached_ids);
-            return Ok(UpdateCheckOutcome {
-                installed_count,
-                outdated_count: filtered,
-                unavailable_reason: None,
-            });
-        }
-
         let (ids, unavailable_reason) = self.probe_live_outdated_ids(cancel_signal).await?;
         if unavailable_reason.is_none() {
             save_outdated_cache(self.engine, &ids);
         }
-        let filtered_count = self.count_non_ignored_updates(&ids);
+        let filtered_count = count_non_ignored_update_ids(self.engine, &ids);
         Ok(UpdateCheckOutcome {
             installed_count,
             outdated_count: filtered_count,
@@ -456,26 +459,17 @@ impl<'a> SmartCareOrchestrator<'a> {
 
         Ok((ids, unavailable))
     }
+}
 
-    /// 统计未被全局或应用作用域忽略规则排除的待更新条目数量。
-    fn count_non_ignored_updates(&self, ids: &[String]) -> u32 {
-        let mut count = 0u32;
-        for id in ids {
-            let token = id.rsplit(':').next().unwrap_or(id);
-            let ignored_by_id = self
-                .engine
-                .is_ignored(IgnoreScope::Applications, id)
-                .unwrap_or(false);
-            let ignored_by_token = self
-                .engine
-                .is_ignored(IgnoreScope::Applications, token)
-                .unwrap_or(false);
-            if !ignored_by_id && !ignored_by_token {
-                count = count.saturating_add(1);
-            }
-        }
-        count
-    }
+/// 统计排除传递性 Homebrew Formula 依赖后的用户可见软件资产总数，与应用管理口径对齐。
+pub(crate) fn count_primary_software_items(items: &[SoftwareItem]) -> usize {
+    items
+        .iter()
+        .filter(|item| {
+            !(item.source == InstallSource::HomebrewFormula
+                && item.installed_on_request == Some(false))
+        })
+        .count()
 }
 
 impl OhMyMacEngine {

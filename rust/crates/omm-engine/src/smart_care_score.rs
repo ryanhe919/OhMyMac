@@ -25,6 +25,10 @@ const SAFE_RECOMMEND_MIN_BYTES: u64 = 100_000_000; // 触发高优安全清理�
 const BYTES_PER_GB: f64 = 1_000_000_000.0; // 十进制吉字节换算系数
 const BYTES_PER_MB: f64 = 1_000_000.0; // 十进制兆字节换算系数
 const BYTES_PER_KB: f64 = 1_000.0; // 十进制千字节换算系数
+const BYTES_PER_TIB: f64 = 1_099_511_627_776.0; // 二进制太字节物理内存换算系数
+const BYTES_PER_GIB: f64 = 1_073_741_824.0; // 二进制吉字节物理内存换算系数
+const BYTES_PER_MIB: f64 = 1_048_576.0; // 二进制兆字节物理内存换算系数
+const BYTES_PER_KIB: f64 = 1_024.0; // 二进制千字节物理内存换算系数
 
 /// 封装用于计算健康评分与可执行建议的全部实时系统信号。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -162,6 +166,35 @@ pub fn format_compact_bytes(bytes: u64) -> String {
         format!("{:.0} KB", value / BYTES_PER_KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+/// 将物理内存字节数格式化为与 macOS 活动监视器及性能维护页一致的二进制容量文本。
+pub fn format_memory_bytes_binary(bytes: u64) -> String {
+    let value = bytes as f64;
+    if value >= BYTES_PER_TIB {
+        format!("{} TB", format_trimmed_decimal(value / BYTES_PER_TIB, 2))
+    } else if value >= BYTES_PER_GIB {
+        format!("{} GB", format_trimmed_decimal(value / BYTES_PER_GIB, 2))
+    } else if value >= BYTES_PER_MIB {
+        format!("{} MB", format_trimmed_decimal(value / BYTES_PER_MIB, 1))
+    } else if value >= BYTES_PER_KIB {
+        format!("{} KB", format_trimmed_decimal(value / BYTES_PER_KIB, 0))
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// 按指定最大小数位格式化浮点数值并移除多余尾零与小数点。
+fn format_trimmed_decimal(value: f64, decimals: usize) -> String {
+    let formatted = format!("{value:.decimals$}");
+    if formatted.contains('.') {
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    } else {
+        formatted
     }
 }
 
@@ -327,21 +360,62 @@ fn evaluate_malware_protection_factor(threat_count: u32) -> HealthScoreFactor {
 
 /// 根据健康评分与实时信号生成面向用户展示的综合摘要。
 fn build_health_summary(score: u8, grade: HealthGrade, signals: &HealthScoreSignals) -> String {
+    let has_junk = signals.reclaimable_bytes > 0;
+    let junk = format_compact_bytes(signals.reclaimable_bytes);
+    let outdated = signals.outdated_count;
     match grade {
         HealthGrade::Excellent => format!("Mac 处于极佳状态（{score} 分），空间与更新均健康。"),
-        HealthGrade::Good => format!(
-            "Mac 整体状态良好（{score} 分），当前可释放约 {}。",
-            format_compact_bytes(signals.reclaimable_bytes)
-        ),
-        HealthGrade::Fair => format!(
-            "Mac 状态一般（{score} 分），建议清理约 {} 冗余并关注 {} 项待更新软件。",
-            format_compact_bytes(signals.reclaimable_bytes),
-            signals.outdated_count
-        ),
-        HealthGrade::NeedsAttention => format!(
-            "Mac 需要尽快养护（{score} 分），请优先释放磁盘空间并处理 {} 项待更新软件。",
-            signals.outdated_count
-        ),
+        HealthGrade::Good => match (has_junk, outdated > 0) {
+            (true, true) => format!(
+                "Mac 整体状态良好（{score} 分），当前可释放约 {junk}，另有 {outdated} 项待更新软件。"
+            ),
+            (true, false) => format!("Mac 整体状态良好（{score} 分），当前可释放约 {junk}。"),
+            (false, true) => {
+                format!("Mac 整体状态良好（{score} 分），当前有 {outdated} 项待更新软件可供升级。")
+            }
+            (false, false) => {
+                format!("Mac 整体状态良好（{score} 分），建议定期运行智能养护保持最佳状态。")
+            }
+        },
+        HealthGrade::Fair | HealthGrade::NeedsAttention => {
+            build_degraded_summary(score, grade, &junk, signals)
+        }
+    }
+}
+
+/// 构造健康评级为一般或需要尽快养护时的行动导向摘要文案，避免零值拼接。
+fn build_degraded_summary(
+    score: u8,
+    grade: HealthGrade,
+    junk: &str,
+    signals: &HealthScoreSignals,
+) -> String {
+    let is_fair = grade == HealthGrade::Fair;
+    let prefix = if is_fair {
+        "Mac 状态一般"
+    } else {
+        "Mac 需要尽快养护"
+    };
+    let lead = if is_fair {
+        "建议清理约"
+    } else {
+        "请优先清理约"
+    };
+    let tail = if is_fair { "并关注" } else { "并处理" };
+    let outdated = signals.outdated_count;
+    let threats = signals.malware_threat_count;
+    match (signals.reclaimable_bytes > 0, outdated > 0) {
+        (true, true) => {
+            format!("{prefix}（{score} 分），{lead} {junk} 冗余{tail} {outdated} 项待更新软件。")
+        }
+        (true, false) => format!("{prefix}（{score} 分），{lead} {junk} 冗余以释放磁盘空间。"),
+        (false, true) => {
+            format!("{prefix}（{score} 分），请优先处理 {outdated} 项待更新软件并检查系统健康项。")
+        }
+        (false, false) if threats > 0 => {
+            format!("{prefix}（{score} 分），请优先前往安全与隐私处置 {threats} 项恶意威胁。")
+        }
+        (false, false) => format!("{prefix}（{score} 分），请优先释放磁盘空间并检查系统健康项。"),
     }
 }
 
@@ -518,65 +592,5 @@ fn append_permission_recommendation(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 验证理想信号下健康评分为满分且评级为极佳并包含全部五项透明因子。
-    #[test]
-    fn perfect_signals_yield_score_100_and_all_factors() {
-        let signals = HealthScoreSignals {
-            disk_free_bytes: Some(250_000_000_000),
-            disk_total_bytes: Some(500_000_000_000),
-            days_since_last_cleanup: Some(2),
-            outdated_count: 0,
-            reclaimable_bytes: 50_000_000,
-            safe_reclaimable_bytes: 0,
-            declutter_issue_count: 0,
-            malware_threat_count: 0,
-            has_permission_warnings: false,
-        };
-        let score = compute_health_score_from_signals(&signals);
-        assert_eq!(score.score, 100);
-        assert_eq!(score.grade, HealthGrade::Excellent);
-        assert_eq!(score.factors.len(), 5);
-        assert!(score.factors.iter().all(|f| f.impact == 0));
-    }
-
-    /// 验证极端低磁盘空间、长期未清理、大量更新与高冗余下得分受控且触发高优建议。
-    #[test]
-    fn degraded_signals_lower_score_and_generate_prioritized_recommendations() {
-        let signals = HealthScoreSignals {
-            disk_free_bytes: Some(15_000_000_000),
-            disk_total_bytes: Some(500_000_000_000),
-            days_since_last_cleanup: Some(60),
-            outdated_count: 12,
-            reclaimable_bytes: 25_000_000_000,
-            safe_reclaimable_bytes: 5_000_000_000,
-            declutter_issue_count: 6,
-            malware_threat_count: 0,
-            has_permission_warnings: true,
-        };
-        let score = compute_health_score_from_signals(&signals);
-        assert!(score.score < 55);
-        assert_eq!(score.grade, HealthGrade::NeedsAttention);
-
-        let recs = build_recommendations(&signals);
-        assert!(recs.len() >= 5);
-        assert_eq!(recs[0].priority, RecommendationPriority::High);
-        assert!(recs.iter().any(|r| r.id == "rec:low_disk_space"));
-        assert!(recs.iter().any(|r| r.id == "rec:safe_cleanup"));
-        assert!(recs.iter().any(|r| r.id == "rec:software_updates"));
-        assert!(recs.iter().any(|r| r.id == "rec:declutter_files"));
-        assert!(recs.iter().any(|r| r.id == "rec:fda_notice"));
-    }
-
-    /// 验证 Unix 根卷容量探测返回有效非零总容量。
-    #[test]
-    fn root_volume_space_probe_returns_sane_values() {
-        let space = read_root_volume_space();
-        if let Some((free, total)) = space {
-            assert!(total > 0);
-            assert!(free <= total);
-        }
-    }
-}
+#[path = "smart_care_score_tests.rs"]
+mod tests;

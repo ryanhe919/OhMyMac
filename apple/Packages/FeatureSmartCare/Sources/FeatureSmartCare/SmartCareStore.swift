@@ -35,6 +35,7 @@ public final class SmartCareStore {
   var pendingExternalTrashEmptyVolumes: Set<String> = []
   var pendingExternalTrashEmptyAll = false
   var hasPendingExternalReload = false
+  var hasSyncedAuthoritativeSoftwareUpdates = false
 
   public var report: SmartCareReport? {
     didSet {
@@ -219,6 +220,7 @@ public final class SmartCareStore {
     let opID = "smart-care-\(UUID().uuidString.prefix(8))"
     activeScanOperationID = opID
     isScanning = true
+    hasSyncedAuthoritativeSoftwareUpdates = false
     lastError = nil
     lastExecutionSummary = nil
     cancelledScanOperationIDs.remove(opID)

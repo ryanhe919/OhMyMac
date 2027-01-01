@@ -28,6 +28,15 @@ extension OhMyMacEngineProtocol {
     return try lastSmartCareReport()
   }
 
+  /// 默认返回最新已缓存的智能养护报告而不触发额外软件更新同步。
+  public func syncSmartCareSoftwareUpdates(
+    installedCount: UInt32,
+    outdatedIDs: [String]
+  ) async throws -> SmartCareReport? {
+    let _ = (installedCount, outdatedIDs)
+    return try lastSmartCareReport()
+  }
+
   /// 默认直接返回当前缓存软件清单而不触发外部代码签名校验
   public func enrichSoftwareSecurityMetadata(
     appIDs: [String]?,

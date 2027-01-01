@@ -86,6 +86,21 @@ extension RustOhMyMacEngine {
     }
   }
 
+  /// 将应用管理实时检测产出的权威软件总数与待更新标识同步至核心引擎并刷新智能养护报告。
+  public func syncSmartCareSoftwareUpdates(
+    installedCount: UInt32,
+    outdatedIDs: [String]
+  ) async throws -> SmartCareReport? {
+    do {
+      return try await handle.syncSmartCareSoftwareUpdates(
+        installedCount: installedCount,
+        outdatedIds: outdatedIDs
+      ).map(Self.mapSmartCareReport)
+    } catch let error as FfiError {
+      throw Self.mapError(error)
+    }
+  }
+
   /// 计算并返回当前透明可解释的 Mac 综合健康评分。
   public func macHealthScore() throws -> MacHealthScore {
     do {

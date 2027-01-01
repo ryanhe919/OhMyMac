@@ -37,6 +37,7 @@ mod smart_care_cards;
 mod smart_care_protect;
 mod smart_care_prune;
 mod smart_care_score;
+mod smart_care_update_cache;
 mod software_security;
 mod space_lens;
 #[cfg(test)]
