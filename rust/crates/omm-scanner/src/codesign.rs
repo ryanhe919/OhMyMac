@@ -100,6 +100,8 @@ pub struct ParsedCodesignInfo {
     pub has_library_validation: bool,
     /// 是否启用受限标志（0x800）。
     pub has_restrict_flag: bool,
+    /// 从 Sealed Resources 诊断行解析出的密封资源文件总数。
+    pub sealed_resources_count: Option<u64>,
 }
 
 /// 表示单个签名对象完成初检后的后续动作决策。
@@ -376,7 +378,17 @@ fn apply_codesign_key_value(line: &str, info: &mut ParsedCodesignInfo) {
         info.has_platform_id = true;
     } else if line.starts_with("Notarization Ticket=") {
         info.is_notarized = true;
+    } else if let Some(sealed) = line.strip_prefix("Sealed Resources ") {
+        info.sealed_resources_count = parse_sealed_resources_count(sealed);
     }
+}
+
+/// 从 codesign -dvv 的 Sealed Resources 诊断行中提取密封资源文件计数。
+fn parse_sealed_resources_count(sealed_part: &str) -> Option<u64> {
+    sealed_part
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("files="))
+        .and_then(|raw| raw.parse::<u64>().ok())
 }
 
 /// 解析 CodeDirectory 行中的十六进制标志位与括号文本标记。

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use omm_domain::{
     ArtifactCategory, AssociatedArtifact, ConfidenceLevel, OrphanLeftoverGroup, SafetyGuard,
@@ -30,10 +31,12 @@ const BUNDLE_ID_TLDS: &[&str] = &[
     "com", "org", "net", "io", "dev", "app", "cn", "eu", "me", "ru", "co", "ai", "tv", "us",
 ];
 
-/// 用于快速排除现存已安装应用的标识与关键词索引。
+/// 用于快速排除现存已安装应用与系统内置守护进程的标识与关键词索引。
+#[derive(Default)]
 struct InstalledLookup {
     bundles: HashSet<String>,
     tokens: HashSet<String>,
+    system_daemons: HashSet<String>,
 }
 
 /// 待计算空间占用的孤立残留目录候选信息。
@@ -52,7 +55,7 @@ struct SizedOrphanEntry {
 }
 
 const AUXILIARY_BUNDLE_SUBDIRS: &[&str] = &[
-    // 孤立残留排除时同步盘点的用户级输入法、偏好面板与音频插件目录
+    // 孤立残留排除时同步盘点的用户与系统级输入法、偏好面板及音频插件目录
     "Library/Input Methods",
     "Library/PreferencePanes",
     "Library/Audio/Plug-Ins/Components",
@@ -60,14 +63,29 @@ const AUXILIARY_BUNDLE_SUBDIRS: &[&str] = &[
     "Library/Audio/Plug-Ins/VST3",
     "Library/Audio/Plug-Ins/CLAP",
 ];
-const SYSTEM_AUXILIARY_BUNDLE_DIRS: &[&str] = &[
-    // 孤立残留排除时同步盘点的系统级第三方输入法、偏好面板与音频插件目录
-    "/Library/Input Methods",
-    "/Library/PreferencePanes",
-    "/Library/Audio/Plug-Ins/Components",
-    "/Library/Audio/Plug-Ins/VST",
-    "/Library/Audio/Plug-Ins/VST3",
-    "/Library/Audio/Plug-Ins/CLAP",
+const SYSTEM_LAUNCH_DAEMON_DIRS: &[&str] = &[
+    // 孤立残留排除时只读索引的 macOS 系统内置守护进程与代理配置目录
+    "/System/Library/LaunchAgents",
+    "/System/Library/LaunchDaemons",
+];
+const TRUSTED_SYSTEM_EXEC_PREFIXES: &[&str] = &[
+    // 允许提取系统内置守护进程可执行文件名的受保护系统只读路径前缀
+    "/System/",
+    "/usr/libexec/",
+    "/usr/sbin/",
+    "/sbin/",
+];
+const EXCLUDED_SYSTEM_EXEC_NAMES: &[&str] = &[
+    // 不得作为系统守护进程独立缓存名排除的通用系统工具或普通词
+    "true",
+    "false",
+    "locate",
+    "commerce",
+    "firewall",
+    "ensemble",
+    "xpcproxy",
+    "launchctl",
+    "cron",
 ];
 
 /// 扫描并按应用标识分组汇总本机已卸载应用的孤立残留目录。
@@ -82,8 +100,17 @@ pub(crate) fn scan_orphan_leftovers(
     };
 
     let lookup = build_installed_lookup(installed, home_path);
-    let (raw_candidates, mut restricted) =
-        collect_orphan_candidates(home_path, &lookup, claimed_cache_paths);
+    let mut raw_candidates = Vec::new();
+    let mut restricted = 0u32;
+    for root_spec in ORPHAN_SCAN_ROOTS {
+        restricted += scan_orphan_root(
+            *root_spec,
+            home_path,
+            &lookup,
+            claimed_cache_paths,
+            &mut raw_candidates,
+        );
+    }
 
     let sized: Vec<(Option<SizedOrphanEntry>, u32)> = raw_candidates
         .into_par_iter()
@@ -91,26 +118,115 @@ pub(crate) fn scan_orphan_leftovers(
         .collect();
 
     let (groups, eval_restricted) = build_orphan_groups(sized);
-    restricted = restricted.saturating_add(eval_restricted);
-    (groups, restricted)
+    (groups, restricted.saturating_add(eval_restricted))
 }
 
-/// 为所有已安装软件、输入法、系统面板与音频插件建立排除误判的 Bundle ID 与关键词索引。
+/// 为所有已安装软件、输入法、系统面板、音频插件与系统守护进程建立排除误判索引。
 fn build_installed_lookup(installed: &[SoftwareItem], home_path: &Path) -> InstalledLookup {
-    let mut lookup = InstalledLookup {
-        bundles: HashSet::new(),
-        tokens: HashSet::new(),
-    };
+    let mut lookup = InstalledLookup::default();
     for item in installed {
         index_installed_item(item, &mut lookup);
     }
     for rel in AUXILIARY_BUNDLE_SUBDIRS {
         index_auxiliary_bundle_dir(&home_path.join(rel), &mut lookup);
-    }
-    for abs in SYSTEM_AUXILIARY_BUNDLE_DIRS {
-        index_auxiliary_bundle_dir(Path::new(abs), &mut lookup);
+        index_auxiliary_bundle_dir(&Path::new("/").join(rel), &mut lookup);
     }
     lookup
+        .system_daemons
+        .extend(cached_system_daemon_exec_names().iter().cloned());
+    lookup
+}
+
+/// 返回按进程级缓存的 macOS 系统内置 LaunchAgents 与 LaunchDaemons 可执行文件名集合。
+fn cached_system_daemon_exec_names() -> &'static HashSet<String> {
+    static SYSTEM_DAEMON_EXECS: OnceLock<HashSet<String>> = OnceLock::new();
+    SYSTEM_DAEMON_EXECS.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let dirs: Vec<&Path> = SYSTEM_LAUNCH_DAEMON_DIRS.iter().map(Path::new).collect();
+            collect_system_daemon_exec_names_from_dirs(&dirs)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = SYSTEM_LAUNCH_DAEMON_DIRS;
+            HashSet::new()
+        }
+    })
+}
+
+/// 遍历指定系统启动目录并解析所有内置守护进程的受信任系统可执行文件名。
+fn collect_system_daemon_exec_names_from_dirs(dirs: &[&Path]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            index_single_system_launch_plist(&entry.path(), &mut names);
+        }
+    }
+    names
+}
+
+/// 解析单个系统启动项 plist 中的受信任系统可执行文件名并兼容非标准 Apple XML 头。
+fn index_single_system_launch_plist(path: &Path, names: &mut HashSet<String>) {
+    let is_plist = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("plist"));
+    if !is_plist {
+        return;
+    }
+    if let Ok(plist::Value::Dictionary(dict)) = plist::Value::from_file(path) {
+        let exec = dict
+            .get("Program")
+            .and_then(plist::Value::as_string)
+            .or_else(|| {
+                dict.get("ProgramArguments")
+                    .and_then(plist::Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(plist::Value::as_string)
+            });
+        if let Some(program) = exec {
+            record_system_exec_path(program, names);
+        }
+    } else if let Ok(raw) = fs::read_to_string(path) {
+        for segment in raw.split("<string>").skip(1) {
+            if let Some((value, _)) = segment.split_once("</string>") {
+                record_system_exec_path(value, names);
+            }
+        }
+    }
+}
+
+/// 仅当可执行路径位于受信任 macOS 系统只读前缀时提取其文件名写入守护进程集合。
+fn record_system_exec_path(raw_path: &str, names: &mut HashSet<String>) {
+    let trimmed = raw_path.trim();
+    if !TRUSTED_SYSTEM_EXEC_PREFIXES
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+    {
+        return;
+    }
+    let Some(base) = Path::new(trimmed).file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let lower = base.to_ascii_lowercase();
+    let valid = lower.len() >= 4
+        && lower
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.');
+    if !valid || is_generic_token(&lower) || EXCLUDED_SYSTEM_EXEC_NAMES.contains(&lower.as_str()) {
+        return;
+    }
+    let norm = normalize_name(&lower);
+    names.insert(lower);
+    if norm.len() >= 4
+        && !is_generic_token(&norm)
+        && !EXCLUDED_SYSTEM_EXEC_NAMES.contains(&norm.as_str())
+    {
+        names.insert(norm);
+    }
 }
 
 /// 扫描输入法、偏好面板与音频插件目录，将活跃包的 Bundle ID 与名称纳入排除索引避免误报孤儿。
@@ -161,13 +277,7 @@ fn index_bundle_id_tokens(bid: &str, lookup: &mut InstalledLookup) {
 /// 提取单个已安装软件的标识、共享组与名称词元并写入索引。
 fn index_installed_item(item: &SoftwareItem, lookup: &mut InstalledLookup) {
     if let Some(ref bid) = item.bundle_id {
-        let lower = bid.to_ascii_lowercase();
-        lookup.bundles.insert(lower.clone());
-        for part in lower.split('.') {
-            if part.len() >= 4 && !is_generic_token(part) {
-                lookup.tokens.insert(part.to_string());
-            }
-        }
+        index_bundle_id_tokens(bid, lookup);
     }
     for group in &item.app_group_ids {
         let lower = group.to_ascii_lowercase();
@@ -207,28 +317,6 @@ fn insert_word_tokens(raw: &str, min_chars: usize, tokens: &mut HashSet<String>)
     }
 }
 
-/// 遍历用户资源库指定目录并收集所有未匹配现存应用的孤立残留候选。
-fn collect_orphan_candidates(
-    home_path: &Path,
-    lookup: &InstalledLookup,
-    claimed_cache_paths: &HashSet<String>,
-) -> (Vec<OrphanCandidate>, u32) {
-    let mut raw_candidates = Vec::new();
-    let mut restricted = 0u32;
-
-    for root_spec in ORPHAN_SCAN_ROOTS {
-        restricted += scan_orphan_root(
-            *root_spec,
-            home_path,
-            lookup,
-            claimed_cache_paths,
-            &mut raw_candidates,
-        );
-    }
-
-    (raw_candidates, restricted)
-}
-
 /// 扫描单个用户资源库目录以收集疑似孤立残留子目录并返回受限计数。
 fn scan_orphan_root(
     root_spec: (&str, ArtifactCategory, bool),
@@ -260,7 +348,9 @@ fn scan_orphan_root(
             continue;
         }
         let lower = name.to_ascii_lowercase();
-        if is_orphan_safelisted(&lower) || lower.ends_with(".shipit") || lower.ends_with("-updater")
+        if is_protected_orphan_identifier(&lower)
+            || lower.ends_with(".shipit")
+            || lower.ends_with("-updater")
         {
             continue;
         }
@@ -394,11 +484,6 @@ fn build_orphan_groups(
     (groups, restricted)
 }
 
-/// 判断目录名称是否属于全仓统一的孤立残留扫描豁免白名单。
-fn is_orphan_safelisted(lower: &str) -> bool {
-    is_protected_orphan_identifier(lower)
-}
-
 /// 判断目录名称是否符合标准反向域名风格的 Bundle ID 形态。
 fn looks_like_bundle_id(lower: &str) -> bool {
     let parts: Vec<&str> = lower.split('.').collect();
@@ -430,6 +515,10 @@ fn matches_installed(lower: &str, is_rdns: bool, lookup: &InstalledLookup) -> bo
         }
     }
     let norm = normalize_name(lower);
+    if !is_rdns && (lookup.system_daemons.contains(lower) || lookup.system_daemons.contains(&norm))
+    {
+        return true;
+    }
     if lookup.tokens.contains(&norm) {
         return true;
     }
@@ -467,11 +556,43 @@ mod tests {
     /// 验证孤立残留白名单保护苹果组件与常用开发工具且正确识别反向域名标识。
     #[test]
     fn orphan_safelist_protects_apple_and_toolchains() {
-        assert!(is_orphan_safelisted("com.apple.safari"));
-        assert!(is_orphan_safelisted("homebrew"));
-        assert!(is_orphan_safelisted("jetbrains"));
-        assert!(!is_orphan_safelisted("com.figma.desktop"));
+        assert!(is_protected_orphan_identifier("com.apple.safari"));
+        assert!(is_protected_orphan_identifier("familycircled"));
+        assert!(is_protected_orphan_identifier("homebrew"));
+        assert!(is_protected_orphan_identifier("jetbrains"));
+        assert!(!is_protected_orphan_identifier("com.figma.desktop"));
+        assert!(!is_protected_orphan_identifier("cctclearcutlogger"));
         assert!(looks_like_bundle_id("com.figma.desktop"));
         assert!(!looks_like_bundle_id("randomfolder"));
+    }
+
+    /// 验证系统守护进程索引兼容标准 XML、二进制 plist 与非标准 Apple XML 头并过滤第三方路径。
+    #[test]
+    fn system_daemon_plist_index_handles_xml_binary_and_malformed_plists()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let xml_ok = "<plist version=\"1.0\"><dict><key>Program</key><string>/System/Library/PrivateFrameworks/FileProvider.framework/Support/fileproviderd</string></dict></plist>";
+        let xml_bad = "<?xml version=1.0 encoding=UTF-8?><plist version=1.0><dict><key>Program</key><string>/System/Library/PrivateFrameworks/FamilyCircle.framework/Resources/familycircled</string></dict></plist>";
+        let xml_3p = "<plist version=\"1.0\"><dict><key>Program</key><string>/Applications/ThirdParty.app/Contents/MacOS/thirdpartyd</string></dict></plist>";
+        fs::write(dir.path().join("com.apple.fileprovider.plist"), xml_ok)?;
+        fs::write(dir.path().join("com.apple.familycircled.plist"), xml_bad)?;
+        fs::write(dir.path().join("com.thirdparty.evil.plist"), xml_3p)?;
+
+        let mut bin = plist::Dictionary::new();
+        bin.insert(
+            "ProgramArguments".to_string(),
+            plist::Value::Array(vec![plist::Value::String(
+                "/usr/libexec/rapportd".to_string(),
+            )]),
+        );
+        plist::Value::Dictionary(bin)
+            .to_file_binary(dir.path().join("com.apple.rapportd-user.plist"))?;
+
+        let names = collect_system_daemon_exec_names_from_dirs(&[dir.path()]);
+        assert!(names.contains("fileproviderd"));
+        assert!(names.contains("familycircled"));
+        assert!(names.contains("rapportd"));
+        assert!(!names.contains("thirdpartyd"));
+        Ok(())
     }
 }
