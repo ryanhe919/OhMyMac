@@ -221,6 +221,7 @@ public final class NetworkFrameworkIMAPSClient: MailIMAPWireTransporting, Sendab
 
   private let dnsResolver: any MailDNSResolving
   private let ipValidator: @Sendable ([String]) throws -> Bool
+  private let parametersFactory: @Sendable (String) -> NWParameters
 
   /// 使用引擎内置 Rust SSRF 校验器与异步离池 DNS 解析器初始化纯 TLS IMAPS 传输客户端。
   public init(
@@ -231,6 +232,7 @@ public final class NetworkFrameworkIMAPSClient: MailIMAPWireTransporting, Sendab
     self.ipValidator = { ips in
       try engine.validateMailUnsubscribeResolvedIPs(ips)
     }
+    self.parametersFactory = Self.makeProductionTLSParameters
   }
 
   /// 支持显式注入自定义 DNS 解析器与 IP 校验闭包（用于防 SSRF 单元测试）。
@@ -240,6 +242,18 @@ public final class NetworkFrameworkIMAPSClient: MailIMAPWireTransporting, Sendab
   ) {
     self.dnsResolver = dnsResolver
     self.ipValidator = ipValidator
+    self.parametersFactory = Self.makeProductionTLSParameters
+  }
+
+  /// 内部测试构造器，允许注入本地环回连接参数工厂以无外网验证完整 IMAPS 读写超时与取消链路。
+  init(
+    dnsResolver: any MailDNSResolving = POSIXMailDNSResolver(),
+    ipValidator: @escaping @Sendable ([String]) throws -> Bool,
+    parametersFactory: @escaping @Sendable (String) -> NWParameters
+  ) {
+    self.dnsResolver = dnsResolver
+    self.ipValidator = ipValidator
+    self.parametersFactory = parametersFactory
   }
 
   /// 校验非明文端口与全量 DNS 公网 IP，钉扎目标 IP 并配置显式 TLS SNI 后建立 IMAPS 会话。
@@ -263,16 +277,7 @@ public final class NetworkFrameworkIMAPSClient: MailIMAPWireTransporting, Sendab
     )
 
     for pinnedIP in pinnedIPs.prefix(4) {
-      let tlsOptions = NWProtocolTLS.Options()
-      sec_protocol_options_set_min_tls_protocol_version(
-        tlsOptions.securityProtocolOptions,
-        .TLSv12
-      )
-      sec_protocol_options_set_tls_server_name(
-        tlsOptions.securityProtocolOptions,
-        cleanHost
-      )
-      let parameters = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+      let parameters = parametersFactory(cleanHost)
       let connection = NWConnection(
         host: NWEndpoint.Host(pinnedIP),
         port: nwPort,
@@ -296,6 +301,20 @@ public final class NetworkFrameworkIMAPSClient: MailIMAPWireTransporting, Sendab
       }
     }
     throw lastError
+  }
+
+  /// 构造生产环境强制 TLS 1.2+ 且绑定显式 SNI 主机名的 IMAPS 传输参数。
+  private static func makeProductionTLSParameters(serverName: String) -> NWParameters {
+    let tlsOptions = NWProtocolTLS.Options()
+    sec_protocol_options_set_min_tls_protocol_version(
+      tlsOptions.securityProtocolOptions,
+      .TLSv12
+    )
+    sec_protocol_options_set_tls_server_name(
+      tlsOptions.securityProtocolOptions,
+      serverName
+    )
+    return NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
   }
 
   /// 异步解析目标域名并通过 Rust SSRF 校验全部 IP，返回按 IPv4/IPv6 回退排序的公网钉扎 IP 列表。

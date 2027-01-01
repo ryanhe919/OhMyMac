@@ -70,8 +70,19 @@ public final class AIReviewCoordinator {
   public static func makeLive(
     mutationBus: WorkspaceMutationBus = .shared
   ) -> AIReviewCoordinator {
-    let configStore = UserDefaultsAIProviderConfigStore()
-    let credentialStore = KeychainAICredentialStore()
+    makeLive(
+      configStore: UserDefaultsAIProviderConfigStore(),
+      credentialStore: KeychainAICredentialStore(),
+      mutationBus: mutationBus
+    )
+  }
+
+  /// 内部测试工厂方法，允许注入内存态配置与凭证存储组装真实多提供商客户端链路且零触碰宿主机 Keychain。
+  static func makeLive(
+    configStore: any AIProviderConfigStoring,
+    credentialStore: any AICredentialStoring,
+    mutationBus: WorkspaceMutationBus = .shared
+  ) -> AIReviewCoordinator {
     let transport = RedirectBlockingAIHTTPTransport()
     let codexOAuth = OpenAICodexOAuthClient(
       credentialStore: credentialStore,
