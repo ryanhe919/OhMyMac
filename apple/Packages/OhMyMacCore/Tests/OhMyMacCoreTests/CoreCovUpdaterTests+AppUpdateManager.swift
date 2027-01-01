@@ -102,6 +102,10 @@ extension CoreCovAppUpdateTests {
     mgr.startAutomaticChecks()
     try await Task.sleep(for: .milliseconds(30))
     mgr.stopAutomaticChecks()
+    let settleDeadline = ContinuousClock.now + .seconds(2)
+    while mgr.status == .checking && ContinuousClock.now < settleDeadline {
+      try await Task.sleep(for: .milliseconds(15))
+    }
 
     await mgr.checkForUpdates(userInitiated: false)
     #expect(mgr.status == .idle)
@@ -127,7 +131,10 @@ extension CoreCovAppUpdateTests {
       terminateAction: { _ in termCalls += 1 },
       onAborted: { aborted = true }
     )
-    try await Task.sleep(for: .milliseconds(80))
+    let abortDeadline = ContinuousClock.now + .seconds(2)
+    while (!aborted || termCalls < 2) && ContinuousClock.now < abortDeadline {
+      try await Task.sleep(for: .milliseconds(15))
+    }
     #expect(termCalls >= 2)
     #expect(aborted)
   }

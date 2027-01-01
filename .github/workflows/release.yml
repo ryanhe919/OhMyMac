@@ -37,6 +37,7 @@ jobs:
           rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
           rustup component list --installed | grep -q '^rustfmt' || rustup component add rustfmt
           rustup component list --installed | grep -q '^clippy' || rustup component add clippy
+          rustup component list --installed | grep -q '^llvm-tools' || rustup component add llvm-tools-preview
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@bdbd0424e15b78b35f9b453b20c4b0ee96c153b1 # cargo-deny
@@ -54,26 +55,47 @@ jobs:
       - name: Run Google style & naming checks
         run: ./scripts/check-style.sh
 
-      - name: Run Rust workspace tests (unit, security, stress, CLI E2E)
-        working-directory: rust
-        run: cargo test --locked --workspace --all-targets
+      - name: Run Extension & Rust tests with >90% coverage gate
+        run: |
+          python3 scripts/check_coverage.py \
+            --extension \
+            --rust-crates all \
+            --enforce \
+            --min-percent 90.0 \
+            --show-files 5 \
+            --json-out build/coverage/ext-rust.json \
+            --markdown-out "$GITHUB_STEP_SUMMARY"
 
       - name: Build Rust core (debug) for Swift tests
         run: ./scripts/build-rust-core.sh
 
-      - name: Run all Swift package tests (UI, Core, Feature packages, Visual)
+      - name: Run all Swift package tests & >90% coverage gate (UI, Core, Feature packages, Visual)
         run: |
-          (cd apple/Packages/OhMyMacUI && swift test)
-          (cd apple/Packages/OhMyMacCore && swift test --skip CoreStressTests && swift test --filter CoreStressTests)
-          (cd apple/Packages/FeatureSoftware && swift test)
-          (cd apple/Packages/FeatureCleanup && swift test)
-          (cd apple/Packages/FeatureClutter && swift test)
-          (cd apple/Packages/FeatureSmartCare && swift test)
-          (cd apple/Packages/FeaturePerformance && swift test)
-          (cd apple/Packages/FeatureProtection && swift test)
-          (cd apple/Packages/FeatureSpaceLens && swift test)
-          (cd apple/Packages/FeatureCloudEmail && swift test)
-          (cd apple/Packages/FeatureMenuBar && swift test)
+          (cd apple/Packages/OhMyMacUI && swift test --enable-code-coverage)
+          (cd apple/Packages/OhMyMacCore && swift test --enable-code-coverage --skip CoreStressTests)
+          (cd apple/Packages/FeatureSoftware && swift test --enable-code-coverage)
+          (cd apple/Packages/FeatureCleanup && swift test --enable-code-coverage)
+          (cd apple/Packages/FeatureClutter && swift test --enable-code-coverage)
+          (cd apple/Packages/FeatureSmartCare && swift test --enable-code-coverage)
+          (cd apple/Packages/FeaturePerformance && swift test --enable-code-coverage)
+          (cd apple/Packages/FeatureProtection && swift test --enable-code-coverage)
+          (cd apple/Packages/FeatureSpaceLens && swift test --enable-code-coverage)
+          (cd apple/Packages/FeatureCloudEmail && swift test --enable-code-coverage)
+          (cd apple/Packages/FeatureMenuBar && swift test --enable-code-coverage)
+          python3 scripts/check_coverage.py \
+            --swift-packages all \
+            --swift-reuse-existing \
+            --enforce \
+            --min-percent 90.0 \
+            --show-files 5 \
+            --json-out build/coverage/swift.json \
+            --markdown-out "$GITHUB_STEP_SUMMARY"
+          python3 scripts/check_coverage.py \
+            --check-summary-files build/coverage/ext-rust.json build/coverage/swift.json \
+            --enforce \
+            --min-percent 90.0 \
+            --show-files 3
+          (cd apple/Packages/OhMyMacCore && swift test --filter CoreStressTests)
           (cd apple/Packages/OhMyMacShell && swift test)
 
   package-and-release:

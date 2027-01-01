@@ -34,8 +34,24 @@ jobs:
       - name: Run ShellCheck on all scripts
         run: shellcheck scripts/*.sh
 
-      - name: Run Browser Care MV3 extension unit & privacy tests
-        run: node --test extensions/browser-care/tests/browser_care.test.mjs
+      - name: Run Browser Care MV3 extension tests & >90% coverage gate
+        run: |
+          python3 scripts/check_coverage.py \
+            --extension \
+            --enforce \
+            --min-percent 90.0 \
+            --show-files 5 \
+            --json-out build/coverage/extension.json \
+            --markdown-out "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload extension coverage summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ohmymac-cov-extension
+          path: build/coverage/extension.json
+          if-no-files-found: ignore
+          retention-days: 1
 
   rust-supply-chain-audit:
     name: Rust Format, License & CVE Supply-Chain Audit
@@ -116,6 +132,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
+          components: llvm-tools-preview
 
       - name: Verify local Rust toolchain (self-hosted)
         if: runner.environment == 'self-hosted'
@@ -123,6 +140,7 @@ jobs:
           rustc --version
           cargo --version
           rustup target list --installed | grep -qx 'aarch64-apple-darwin' || rustup target add aarch64-apple-darwin
+          rustup component list --installed | grep -q '^llvm-tools' || rustup component add llvm-tools-preview
 
       - name: Cache Rust build artifacts
         if: runner.environment != 'self-hosted'
@@ -131,21 +149,24 @@ jobs:
           workspaces: rust
           key: rust-macos15-tests-ffi
 
-      - name: Run Rust Unit tests (lib + unit_*)
-        working-directory: rust
+      - name: Run Rust workspace tests (Unit/Sec/Stress/E2E) & >90% coverage gate
         run: |
-          cargo test --locked --workspace --lib
-          cargo test --locked --workspace --test 'unit_*'
+          python3 scripts/check_coverage.py \
+            --rust-crates all \
+            --enforce \
+            --min-percent 90.0 \
+            --show-files 5 \
+            --json-out build/coverage/rust.json \
+            --markdown-out "$GITHUB_STEP_SUMMARY"
 
-      - name: Run Rust Security tests (security_*)
-        working-directory: rust
-        run: cargo test --locked --workspace --test 'security_*'
-
-      - name: Run Rust Stress & CLI E2E tests (stress_* + e2e_*)
-        working-directory: rust
-        run: |
-          cargo test --locked --workspace --test 'stress_*'
-          cargo test --locked --workspace --test 'e2e_*'
+      - name: Upload Rust coverage summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ohmymac-cov-rust
+          path: build/coverage/rust.json
+          if-no-files-found: ignore
+          retention-days: 1
 
       - name: Build Rust FFI core & UniFFI XCFramework
         run: |
@@ -201,23 +222,27 @@ jobs:
       - name: Verify Rust FFI archive integrity
         run: ./scripts/ci-ffi-handoff.sh verify
 
-      - name: Run OhMyMacCore Unit, Security, E2E & Stress tests with coverage
-        working-directory: apple/Packages/OhMyMacCore
+      - name: Run OhMyMacCore Unit, Security, E2E & Stress tests with >90% coverage gate
         run: |
-          swift test --enable-code-coverage \
-            --filter "AppUpdateTests|IndependentUpdaterTests|SparkleUpdaterTests|CoreServicesTests|IndexedApplicationTests|LocalizationTests|CoreMetricsUnitTests|ScreenCleaningUnitTests|MenuBarServicesUnitTests|RealtimeProtectionUnitTests|BackgroundDaemonUnitTests|RemoteCloudAPIClientTests|MailCleanupUnitTests|AIReviewCoreTests|AIReviewCoordinatorRegressionTests|CoordinatorLifecycleRegressionTests|CoreConsolidationRegressionTests|OhMyMacCoreTests\.OhMyMacCoreTests"
-          COV_JSON="$(swift test --show-codecov-path)"
-          if [[ -f "$COV_JSON" ]]; then
-            python3 - "$COV_JSON" >> "$GITHUB_STEP_SUMMARY" <<'PY'
-          import json, sys
-          data = json.load(open(sys.argv[1], encoding="utf-8"))
-          totals = data["data"][0]["totals"]["lines"]
-          print(f"- **OhMyMacCore Line Coverage**: `{totals['percent']:.2f}%` ({totals['covered']}/{totals['count']})")
-          PY
-          fi
-          swift test --filter "CoreSecurityTests|ICloudEvictionSecurityTests|PrivilegedHelperSecurityTests|RealtimeProtectionSecurityTests|BackgroundDaemonSecurityTests|RemoteCloudOAuthSecurityTests|RemoteCloudHardeningSecurityTests|MailCleanupSecurityTests|MailCleanupProtocolAndOAuthTests|AIReviewSecurityTests"
-          swift test --filter "CoreE2ETests"
-          swift test --filter "CoreStressTests"
+          (cd apple/Packages/OhMyMacCore && swift test --enable-code-coverage --skip CoreStressTests)
+          python3 scripts/check_coverage.py \
+            --swift-packages OhMyMacCore \
+            --swift-reuse-existing \
+            --enforce \
+            --min-percent 90.0 \
+            --show-files 5 \
+            --json-out build/coverage/swift-core.json \
+            --markdown-out "$GITHUB_STEP_SUMMARY"
+          (cd apple/Packages/OhMyMacCore && swift test --filter CoreStressTests)
+
+      - name: Upload OhMyMacCore coverage summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ohmymac-cov-swift-core
+          path: build/coverage/swift-core.json
+          if-no-files-found: ignore
+          retention-days: 1
 
   swift-style-ui-features:
     name: Swift Style, UI & Feature Tests (Software, Cleanup, Clutter, SmartCare, Performance, Protection, SpaceLens, CloudEmail & MenuBar)
@@ -318,6 +343,26 @@ jobs:
       - name: Run FeatureMenuBar unit & stress tests
         working-directory: apple/Packages/FeatureMenuBar
         run: swift test --enable-code-coverage
+
+      - name: Enforce >90% coverage gate across OhMyMacUI and all 10 Feature packages
+        run: |
+          python3 scripts/check_coverage.py \
+            --swift-packages OhMyMacUI,FeatureSoftware,FeatureCleanup,FeatureClutter,FeatureSmartCare,FeaturePerformance,FeatureProtection,FeatureSpaceLens,FeatureCloudEmail,FeatureMenuBar \
+            --swift-reuse-existing \
+            --enforce \
+            --min-percent 90.0 \
+            --show-files 5 \
+            --json-out build/coverage/swift-features.json \
+            --markdown-out "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Swift UI & Feature coverage summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ohmymac-cov-swift-features
+          path: build/coverage/swift-features.json
+          if-no-files-found: ignore
+          retention-days: 1
 
   swift-visual-regression:
     name: Swift Visual Stability & Pixel Regression Tests
@@ -443,7 +488,44 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download full-stack coverage summaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: ohmymac-cov-*
+          merge-multiple: true
+          path: build/coverage
+
+      - name: Enforce unified >90% full-stack coverage gate
+        run: |
+          expected=(
+            build/coverage/extension.json
+            build/coverage/rust.json
+            build/coverage/swift-core.json
+            build/coverage/swift-features.json
+          )
+          missing=0
+          for f in "${expected[@]}"; do
+            if [[ ! -f "$f" ]]; then
+              echo "Missing required coverage summary artifact: $f" >&2
+              missing=1
+            fi
+          done
+          if [[ "$missing" -ne 0 ]]; then
+            exit 1
+          fi
+          python3 scripts/check_coverage.py \
+            --check-summary-files "${expected[@]}" \
+            --enforce \
+            --min-percent 90.0 \
+            --show-files 5 \
+            --markdown-out "$GITHUB_STEP_SUMMARY"
+
       - name: Summarize parallel pipeline results
+        if: always()
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
         run: |
