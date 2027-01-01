@@ -56,18 +56,47 @@ is_developer_id_signing() {
   return 1
 }
 
-# 按 Developer ID、Apple Development 或 Ad-hoc 模式对单个内嵌二进制执行代码签名
+# 通过临时签名探测当前 Apple 代码签名证书对应的 10 位团队标识（Team ID）
+resolve_signing_team_id() {
+  local identity="$1"
+  if [[ "$identity" == "-" ]]; then
+    return 0
+  fi
+  local probe_bin
+  probe_bin="$(mktemp)"
+  cp /usr/bin/true "$probe_bin"
+  chmod 755 "$probe_bin"
+  local sign_args=(--force --sign "$identity")
+  if [[ -n "${CODESIGN_KEYCHAIN:-}" ]]; then
+    sign_args+=(--keychain "$CODESIGN_KEYCHAIN")
+  fi
+  local team_id=""
+  if codesign "${sign_args[@]}" "$probe_bin" >/dev/null 2>&1; then
+    team_id="$(codesign -dvv "$probe_bin" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -n 1 | tr -d '[:space:]')"
+  fi
+  rm -f "$probe_bin"
+  if [[ "$team_id" =~ ^[A-Z0-9]{10}$ ]]; then
+    printf '%s' "$team_id"
+  fi
+}
+
+# 按 Developer ID、Apple Development 或 Ad-hoc 模式对单个二进制或应用包执行代码签名与稳定 DR 锚定
 sign_single_binary() {
   local target_path="$1"
   local identity="$2"
   local identifier="${3:-}"
   local entitlements="${4:-}"
+  local team_id="${5:-}"
+  local dr_identifier="${6:-$identifier}"
   local args=(--force)
 
   if [[ "$identity" != "-" ]]; then
     args+=(--options runtime --timestamp)
     if [[ -n "${CODESIGN_KEYCHAIN:-}" ]]; then
       args+=(--keychain "$CODESIGN_KEYCHAIN")
+    fi
+    if [[ -n "$team_id" && -n "$dr_identifier" ]]; then
+      args+=(-r "=designated => identifier \"${dr_identifier}\" and anchor apple generic and certificate leaf[subject.OU] = \"${team_id}\"")
     fi
   fi
   if [[ -n "$identifier" ]]; then
@@ -84,20 +113,21 @@ sign_single_binary() {
 sign_nested_binaries() {
   local app_path="$1"
   local identity="$2"
+  local team_id="${3:-}"
   local helper_bin="$app_path/Contents/Library/HelperTools/OhMyMacPrivilegedHelper"
   local omm_bin="$app_path/Contents/Helpers/omm"
   local frameworks_dir="$app_path/Contents/Frameworks"
 
   if [[ -f "$helper_bin" ]]; then
-    sign_single_binary "$helper_bin" "$identity" "dev.ohmymac.app.helper" "$HELPER_ENTITLEMENTS_PATH"
+    sign_single_binary "$helper_bin" "$identity" "dev.ohmymac.app.helper" "$HELPER_ENTITLEMENTS_PATH" "$team_id"
   fi
   if [[ -f "$omm_bin" ]]; then
-    sign_single_binary "$omm_bin" "$identity" "dev.ohmymac.app.cli"
+    sign_single_binary "$omm_bin" "$identity" "dev.ohmymac.app.cli" "" "$team_id"
   fi
   if [[ -d "$frameworks_dir" ]]; then
     local nested_item
     while IFS= read -r -d '' nested_item; do
-      sign_single_binary "$nested_item" "$identity"
+      sign_single_binary "$nested_item" "$identity" "" "" "$team_id" ""
     done < <(find "$frameworks_dir" -maxdepth 2 \( -name '*.dylib' -o -name '*.framework' \) -print0)
   fi
 }
@@ -109,17 +139,19 @@ sign_app_bundle() {
   local omm_bin="$app_path/Contents/Helpers/omm"
   local identity
   identity="$(resolve_signing_identity)"
+  local team_id
+  team_id="$(resolve_signing_team_id "$identity")"
 
   if [[ "$identity" == "-" ]]; then
     echo "==> Signing OhMyMac.app inside-out with Ad-hoc signature"
   elif is_developer_id_signing; then
-    echo "==> Signing OhMyMac.app inside-out with Developer ID: $identity"
+    echo "==> Signing OhMyMac.app inside-out with Developer ID: $identity (Team ${team_id:-unknown})"
   else
-    echo "==> Signing OhMyMac.app inside-out with Apple Development identity"
+    echo "==> Signing OhMyMac.app inside-out with Apple Development identity (Team ${team_id:-unknown})"
   fi
 
-  sign_nested_binaries "$app_path" "$identity"
-  sign_single_binary "$app_path" "$identity" "" "$ENTITLEMENTS_PATH"
+  sign_nested_binaries "$app_path" "$identity" "$team_id"
+  sign_single_binary "$app_path" "$identity" "" "$ENTITLEMENTS_PATH" "$team_id" "dev.ohmymac.app"
 
   if [[ -f "$helper_bin" ]]; then
     codesign --verify --strict --verbose=2 "$helper_bin"

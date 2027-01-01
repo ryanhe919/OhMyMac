@@ -148,7 +148,6 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
     }
 
     /usr/bin/touch "$TARGET_APP" >/dev/null 2>&1 || true
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" >/dev/null 2>&1 || true
 
     /bin/rm -rf "$SIBLING_BACKUP" 2>/dev/null || true
     if [ -n "$STAGING_DIR" ] && [ "$STAGING_DIR" != "/" ]; then
@@ -160,6 +159,7 @@ public final class MacOSAppUpdateInstaller: AppUpdateInstalling, Sendable {
     /bin/rm -f "$ERROR_LOG" 2>/dev/null || true
 
     if [ "$RELAUNCH_ENABLED" = "1" ]; then
+      /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" >/dev/null 2>&1 || true
       if ! /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1; then
         /bin/sleep 0.5
         /usr/bin/open "$TARGET_APP" >/dev/null 2>&1 || true
