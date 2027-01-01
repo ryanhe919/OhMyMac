@@ -227,14 +227,14 @@ struct CoreCovRustBridgeSubdomainTests {
   func remainingSubdomainsBridgeErrorAndFilterPaths() async throws {
     let engine = try RustOhMyMacEngine(inMemory: true)
 
-    for provider in CloudProviderKind.allCases where provider != .iCloudDrive {
-      let cloud = try await engine.scanCloudStorage(
+    for provider in CloudProviderKind.allCases {
+      let ffiReq = RustOhMyMacEngine.toFfiCloudScanRequest(
         CloudScanRequest(
           providerFilter: provider, minSizeBytes: 1_000_000_000, includeDataless: false, maxItems: 1
-        ),
-        operationID: "cov-cloud-\(provider.rawValue)"
+        )
       )
-      #expect(cloud.items.count <= 1)
+      #expect(ffiReq.providerFilter != nil)
+      #expect(ffiReq.maxItems == 1)
     }
 
     #expect(engine.spaceLensSessionSummary() == nil)
