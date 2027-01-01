@@ -9,8 +9,36 @@ public enum AIEndpointValidator {
   public static let googleAIStudioHost =  // Google AI Studio 官方主机
     "generativelanguage.googleapis.com"
   public static let defaultOpenAIAPIHost = "api.openai.com"  // OpenAI API 默认官方主机
+  public static let officialAIHosts: Set<String> = [  // 内置官方 AI 提供商固定 HTTPS 主机白名单
+    openAIAuthHost,
+    openAICodexHost,
+    googleAIStudioHost,
+    defaultOpenAIAPIHost,
+  ]
 
   private static let allowedHTTPSPort = 443  // 允许的唯一显式 HTTPS 标准端口
+
+  /// 判断规范化主机名是否属于内置官方 AI 提供商固定主机白名单。
+  public static func isOfficialAIHost(_ rawHost: String) -> Bool {
+    officialAIHosts.contains(PublicEndpointNetworkGuard.normalizeHost(rawHost))
+  }
+
+  /// 判断请求地址是否满足无凭据、标准 443 端口且指向内置官方 AI 提供商的纯 HTTPS 端点。
+  public static func isOfficialAIHTTPSURL(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "https",
+      url.user == nil,
+      url.password == nil,
+      let rawHost = url.host,
+      !rawHost.isEmpty,
+      !rawHost.hasSuffix(".")
+    else {
+      return false
+    }
+    if let port = url.port, port != allowedHTTPSPort {
+      return false
+    }
+    return isOfficialAIHost(rawHost)
+  }
 
   /// 校验目标 URL 必须为合法 HTTPS、无凭据段、无片段、非内网/回环且命中可选主机白名单。
   public static func validateHTTPSURL(
@@ -86,13 +114,18 @@ public enum AIEndpointValidator {
     return try validateHTTPSURL(combined)
   }
 
-  /// 通过异步 DNS 预解析确认远端 AI 端点解析出的全部 IP 均为公网单播地址。
+  /// 通过异步 DNS 预解析确认远端 AI 端点解析地址合法（兼容系统代理与透明代理 Fake-IP）。
   public static func verifyResolvedIPsArePublic(
     for url: URL,
-    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6)
+    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6),
+    usesSystemProxy: (@Sendable (URL) -> Bool)? = nil
   ) async throws {
     do {
-      try await PublicEndpointNetworkGuard.verifyResolvedIPsArePublic(for: url, resolver: resolver)
+      try await PublicEndpointNetworkGuard.verifyResolvedIPsArePublic(
+        for: url,
+        resolver: resolver,
+        usesSystemProxy: usesSystemProxy
+      )
     } catch let violation as PublicEndpointViolation {
       throw AIReviewError.invalidEndpoint(violation.localizedDescription)
     } catch {
@@ -103,10 +136,15 @@ public enum AIEndpointValidator {
   /// 对自定义 OpenAI Base URL 同时执行静态安全约束与异步 DNS 公网 IP 核验。
   public static func validateAndVerifyCustomOpenAIBaseURL(
     _ rawBaseURL: String,
-    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6)
+    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6),
+    usesSystemProxy: (@Sendable (URL) -> Bool)? = nil
   ) async throws -> URL {
     let validated = try validateCustomOpenAIBaseURL(rawBaseURL)
-    try await verifyResolvedIPsArePublic(for: validated, resolver: resolver)
+    try await verifyResolvedIPsArePublic(
+      for: validated,
+      resolver: resolver,
+      usesSystemProxy: usesSystemProxy
+    )
     return validated
   }
 
@@ -311,14 +349,16 @@ public final class RedirectBlockingAIHTTPTransport: AIHTTPTransporting, Sendable
   private let session: URLSession
   private let delegate: AIRedirectBlockingSessionDelegate
   private let dnsResolver: (any MailDNSResolving)?
+  private let usesSystemProxy: (@Sendable (URL) -> Bool)?
 
-  /// 创建启用零缓存、零 Cookie、阻断 3xx 重定向、异步 DNS 公网校验与 16 MiB 上限的 AI 安全传输实例。
+  /// 创建启用零缓存、零 Cookie、阻断 3xx 重定向、自定义端点异步 DNS 校验与 16 MiB 上限的 AI 安全传输实例。
   public init(
     timeoutInterval: TimeInterval = defaultRequestTimeoutSeconds,
     resourceTimeoutInterval: TimeInterval = defaultResourceTimeoutSeconds,
     maxResponseBytes: Int = maxResponseBytes,
     protocolClasses: [AnyClass]? = nil,
-    dnsResolver: (any MailDNSResolving)? = nil
+    dnsResolver: (any MailDNSResolving)? = nil,
+    usesSystemProxy: (@Sendable (URL) -> Bool)? = nil
   ) {
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
@@ -334,6 +374,11 @@ public final class RedirectBlockingAIHTTPTransport: AIHTTPTransporting, Sendable
     let hasCustomProtocol = !(protocolClasses ?? []).isEmpty
     self.dnsResolver =
       dnsResolver ?? (hasCustomProtocol ? nil : POSIXMailDNSResolver(timeoutSeconds: 6))
+    self.usesSystemProxy =
+      usesSystemProxy
+      ?? (dnsResolver == nil && !hasCustomProtocol
+        ? PublicEndpointNetworkGuard.hasConfiguredSystemProxy
+        : nil)
     let blockingDelegate = AIRedirectBlockingSessionDelegate(maxResponseBytes: maxResponseBytes)
     self.delegate = blockingDelegate
     self.session = URLSession(configuration: config, delegate: blockingDelegate, delegateQueue: nil)
@@ -344,13 +389,19 @@ public final class RedirectBlockingAIHTTPTransport: AIHTTPTransporting, Sendable
     session.finishTasksAndInvalidate()
   }
 
-  /// 在发包前执行异步 DNS 公网 IP 校验并发送有界流式 HTTPS 请求，自动阻断重定向、超限与取消任务。
+  /// 在发包前对非内置官方端点执行异步 DNS 安全校验并发送有界流式 HTTPS 请求，自动阻断重定向、超限与取消任务。
   public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     if let dnsResolver {
       guard let url = request.url else {
         throw AIReviewError.invalidEndpoint("Missing request URL")
       }
-      try await AIEndpointValidator.verifyResolvedIPsArePublic(for: url, resolver: dnsResolver)
+      if !AIEndpointValidator.isOfficialAIHTTPSURL(url) {
+        try await AIEndpointValidator.verifyResolvedIPsArePublic(
+          for: url,
+          resolver: dnsResolver,
+          usesSystemProxy: usesSystemProxy
+        )
+      }
     }
     let task = session.dataTask(with: request)
     let taskID = task.taskIdentifier

@@ -1,5 +1,6 @@
 // 提供全仓统一的公网主机合法性校验、特殊 IPv4/IPv6 与混淆数字主机拦截及异步 DNS 公网解析防 SSRF 守卫。
 
+import CFNetwork
 import Darwin
 import Foundation
 
@@ -126,10 +127,40 @@ public enum PublicEndpointNetworkGuard {
     return false
   }
 
-  /// 通过静态主机核验与异步 DNS 预解析确认远端主机对应的全部 IP 均为公网单播地址。
+  /// 校验单个 IPv4 地址字符串是否属于透明代理常用的 RFC 2544 Fake-IP 网段（198.18.0.0/15）。
+  public static func isTransparentProxyFakeIPAddress(_ rawIP: String) -> Bool {
+    let ip = normalizeHost(rawIP)
+    guard !ip.contains("%") else { return false }
+    var v4 = in_addr()
+    guard Darwin.inet_pton(AF_INET, ip, &v4) == 1 else { return false }
+    return isBenchmarkFakeIPv4(UInt32(bigEndian: v4.s_addr))
+  }
+
+  /// 判断经由合法公网域名解析得到的单个 IP 地址是否属于公网单播空间或 RFC 2544 透明代理 Fake-IP 网段。
+  public static func isPermittedResolvedIPAddress(_ rawIP: String) -> Bool {
+    isPublicIPAddress(rawIP) || isTransparentProxyFakeIPAddress(rawIP)
+  }
+
+  /// 查询 macOS 系统网络代理配置，判断目标 URL 是否将通过 HTTP/HTTPS/SOCKS/PAC 系统代理转发。
+  public static func hasConfiguredSystemProxy(for url: URL) -> Bool {
+    guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() else {
+      return false
+    }
+    let proxies =
+      CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as NSArray
+    guard let first = proxies.firstObject as? [String: Any],
+      let proxyType = first[kCFProxyTypeKey as String] as? String
+    else {
+      return false
+    }
+    return proxyType != (kCFProxyTypeNone as String)
+  }
+
+  /// 通过静态主机核验与异步 DNS 预解析确认远端主机全部解析地址合法（兼容系统代理与 RFC 2544 透明代理 Fake-IP）。
   public static func verifyResolvedIPsArePublic(
     for url: URL,
-    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6)
+    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6),
+    usesSystemProxy: (@Sendable (URL) -> Bool)? = nil
   ) async throws {
     guard let rawHost = url.host, !rawHost.isEmpty else {
       throw PublicEndpointViolation.missingHost
@@ -144,15 +175,25 @@ public enum PublicEndpointNetworkGuard {
     if isIPLiteral(host) {
       return
     }
+    if usesSystemProxy?(url) == true {
+      return
+    }
     let ips = try await resolver.resolveIPAddresses(for: host)
     guard !ips.isEmpty else {
       throw PublicEndpointViolation.dnsNoAddresses(host)
     }
     for ip in ips {
-      guard isPublicIPAddress(ip) else {
+      guard isPermittedResolvedIPAddress(ip) else {
         throw PublicEndpointViolation.dnsResolvedNonPublicIP(host: host, ip: ip)
       }
     }
+  }
+
+  /// 判断主机字节序 32 位 IPv4 地址是否落入 RFC 2544 基准测试暨透明代理 Fake-IP 网段（198.18.0.0/15）。
+  private static func isBenchmarkFakeIPv4(_ addr: UInt32) -> Bool {
+    let a = (addr >> 24) & 0xFF
+    let b = (addr >> 16) & 0xFF
+    return a == 198 && (b == 18 || b == 19)
   }
 
   /// 判断主机字节序 32 位 IPv4 地址是否排除私有、环回、链路本地、CGNAT、文档与保留网段。
@@ -166,7 +207,7 @@ public enum PublicEndpointNetworkGuard {
     if a == 172 && (b & 0xF0) == 16 { return false }
     if a == 192 && b == 168 { return false }
     if a == 192 && b == 0 && (c == 0 || c == 2) { return false }
-    if a == 198 && (b == 18 || b == 19) { return false }
+    if isBenchmarkFakeIPv4(addr) { return false }
     if a == 198 && b == 51 && c == 100 { return false }
     if a == 203 && b == 0 && c == 113 { return false }
     return true

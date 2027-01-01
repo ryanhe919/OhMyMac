@@ -43,13 +43,22 @@ public enum UpdaterNetworkGuard {
     }
   }
 
-  /// 通过异步 DNS 预解析确认远端主机对应的全部 IP 均为公网单播地址（防内网域名 SSRF）。
+  /// 通过异步 DNS 预解析确认远端主机解析地址合法（兼容系统代理与 RFC 2544 透明代理 Fake-IP）。
   static func verifyResolvedIPsArePublic(
     for url: URL,
-    resolver: any MailDNSResolving = POSIXMailDNSResolver(timeoutSeconds: 6)
+    resolver: (any MailDNSResolving)? = nil,
+    usesSystemProxy: (@Sendable (URL) -> Bool)? = nil
   ) async throws {
+    let effectiveResolver = resolver ?? POSIXMailDNSResolver(timeoutSeconds: 6)
+    let effectiveProxyCheck =
+      usesSystemProxy
+      ?? (resolver == nil ? PublicEndpointNetworkGuard.hasConfiguredSystemProxy : nil)
     do {
-      try await PublicEndpointNetworkGuard.verifyResolvedIPsArePublic(for: url, resolver: resolver)
+      try await PublicEndpointNetworkGuard.verifyResolvedIPsArePublic(
+        for: url,
+        resolver: effectiveResolver,
+        usesSystemProxy: effectiveProxyCheck
+      )
     } catch let violation as PublicEndpointViolation {
       throw AppUpdateError.networkFailure(violation.localizedDescription)
     } catch {
