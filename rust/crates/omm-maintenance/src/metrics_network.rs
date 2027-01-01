@@ -7,6 +7,8 @@ use std::ffi::CStr;
 #[cfg(unix)]
 use std::net::Ipv4Addr;
 #[cfg(target_os = "macos")]
+use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -136,12 +138,31 @@ pub(crate) async fn run_network_speed_test_async(
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
 ) -> Result<NetworkSpeedTestResult, DomainError> {
+    run_network_speed_test_with_bin(
+        Path::new(NETWORK_QUALITY_BIN),
+        &["-c", "-M", NETWORK_QUALITY_MAX_RUNTIME],
+        NETWORK_QUALITY_TIMEOUT,
+        cancel_flag,
+        cancel_notify,
+    )
+    .await
+}
+
+/// 使用指定可执行路径与超时上限异步运行网络测速命令并解析 JSON 输出。
+#[cfg(target_os = "macos")]
+pub(crate) async fn run_network_speed_test_with_bin(
+    bin: &Path,
+    args: &[&str],
+    timeout: Duration,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
+) -> Result<NetworkSpeedTestResult, DomainError> {
     if cancel_flag.load(Ordering::SeqCst) {
         return Err(speed_test_cancelled_error());
     }
     let started = Instant::now();
-    let mut cmd = Command::new(NETWORK_QUALITY_BIN);
-    cmd.args(["-c", "-M", NETWORK_QUALITY_MAX_RUNTIME])
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -184,7 +205,7 @@ pub(crate) async fn run_network_speed_test_async(
         buf
     }));
 
-    let status = await_speed_test_child(&mut child, &cancel_flag, &cancel_notify).await?;
+    let status = await_speed_test_child(&mut child, timeout, &cancel_flag, &cancel_notify).await?;
     let drain_wait = Duration::from_millis(DRAIN_ABORT_WAIT_MS);
     let stdout_bytes = stdout_guard.finish_or_abort(drain_wait).await;
     let stderr_bytes = stderr_guard.finish_or_abort(drain_wait).await;
@@ -228,6 +249,7 @@ pub(crate) async fn run_network_speed_test_async(
 #[cfg(target_os = "macos")]
 async fn await_speed_test_child(
     child: &mut tokio::process::Child,
+    timeout: Duration,
     cancel_flag: &AtomicBool,
     cancel_notify: &Notify,
 ) -> Result<std::process::ExitStatus, DomainError> {
@@ -239,7 +261,7 @@ async fn await_speed_test_child(
         let _ = child.wait().await;
         return Err(speed_test_cancelled_error());
     }
-    let deadline = tokio::time::sleep(NETWORK_QUALITY_TIMEOUT);
+    let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
     tokio::select! {
@@ -370,7 +392,7 @@ fn resolve_interface_name(index: u32) -> Option<String> {
 
 /// 按链路活跃态、接口层级、真实流量与名称确定性选定主网络接口统计数据（避免离线 en0 压过活跃有线网卡）。
 #[cfg(unix)]
-fn select_primary_interface(
+pub(crate) fn select_primary_interface(
     ipv4_by_iface: &HashMap<String, String>,
     link_by_iface: &HashMap<String, (u64, u64, bool)>,
 ) -> NetworkRawCounters {

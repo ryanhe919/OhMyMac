@@ -95,7 +95,23 @@ pub async fn execute_speed_up_mail_async<F>(
 where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    execute_speed_up_mail_in_home_async(home, is_apple_mail_running, operation_id, cancel, on_log)
+        .await
+}
+
+/// 使用指定主目录与进程探测器在阻塞线程池中异步执行 Apple Mail 索引加速并支持取消中断。
+pub(crate) async fn execute_speed_up_mail_in_home_async<F>(
+    home: Option<PathBuf>,
+    check_mail_running: fn() -> Result<bool, String>,
+    operation_id: &str,
+    cancel: &MaintenanceCancelToken,
+    on_log: &F,
+) -> MaintenanceTaskResult
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
+    let Some(home) = home else {
         return MaintenanceTaskResult {
             task_id: MaintenanceTaskId::SpeedUpMail,
             status: MaintenanceTaskStatus::Blocked,
@@ -129,7 +145,7 @@ where
     let mut handle = tokio::task::spawn_blocking(move || {
         execute_speed_up_mail_with_probe(
             &home,
-            &is_apple_mail_running,
+            &check_mail_running,
             &blocking_cancel,
             blocking_slot,
             &op_owned,

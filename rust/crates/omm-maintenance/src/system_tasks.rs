@@ -55,8 +55,38 @@ pub(crate) fn finalize_result(
     }
 }
 
+/// 封装刷新 DNS 缓存例程所需的两个系统命令路径及超时配置。
+pub(crate) struct DnsCommandBins<'a> {
+    pub(crate) dscacheutil: &'a Path,
+    pub(crate) killall: &'a Path,
+    pub(crate) timeout: Duration,
+}
+
 /// 采集前后内存统计并按可选提权上下文执行 /usr/sbin/purge，未授权时返回真实内存对比与提权指引。
 pub async fn run_free_up_ram<F>(
+    operation_id: &str,
+    elevation: &MaintenanceElevationContext,
+    cancel: &MaintenanceCancelToken,
+    on_log: &F,
+) -> MaintenanceTaskResult
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
+    run_free_up_ram_with_bin(
+        Path::new(PURGE_BIN),
+        PURGE_TIMEOUT,
+        operation_id,
+        elevation,
+        cancel,
+        on_log,
+    )
+    .await
+}
+
+/// 使用指定 purge 可执行文件路径与超时上限执行内存释放并采集前后对比回执。
+pub(crate) async fn run_free_up_ram_with_bin<F>(
+    purge_bin: &Path,
+    timeout: Duration,
     operation_id: &str,
     elevation: &MaintenanceElevationContext,
     cancel: &MaintenanceCancelToken,
@@ -93,9 +123,9 @@ where
     }
 
     let cmd_preview = if elevation.is_enabled() {
-        format!("$ sudo -A {PURGE_BIN}")
+        format!("$ sudo -A {}", purge_bin.display())
     } else {
-        format!("$ {PURGE_BIN}")
+        format!("$ {}", purge_bin.display())
     };
     emit_log(
         operation_id,
@@ -106,9 +136,9 @@ where
         on_log,
     );
     let spec = CommandSpec {
-        program: Path::new(PURGE_BIN),
+        program: purge_bin,
         args: &[],
-        timeout: PURGE_TIMEOUT,
+        timeout,
         operation_id,
         task_id,
     };
@@ -226,6 +256,25 @@ pub async fn run_flush_dns_cache<F>(
 where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
+    let bins = DnsCommandBins {
+        dscacheutil: Path::new(DSCACHEUTIL_BIN),
+        killall: Path::new(KILLALL_BIN),
+        timeout: DNS_STEP_TIMEOUT,
+    };
+    run_flush_dns_cache_with_bins(&bins, operation_id, elevation, cancel, on_log).await
+}
+
+/// 使用可注入命令路径执行两阶段 DNS 缓存刷新并汇总最终状态回执。
+pub(crate) async fn run_flush_dns_cache_with_bins<F>(
+    bins: &DnsCommandBins<'_>,
+    operation_id: &str,
+    elevation: &MaintenanceElevationContext,
+    cancel: &MaintenanceCancelToken,
+    on_log: &F,
+) -> MaintenanceTaskResult
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
     let started = Instant::now();
     let mut logs = Vec::new();
     let task_id = MaintenanceTaskId::FlushDnsCache;
@@ -248,15 +297,15 @@ where
         operation_id,
         task_id,
         "status",
-        "$ /usr/bin/dscacheutil -flushcache",
+        format!("$ {} -flushcache", bins.dscacheutil.display()),
         &mut logs,
         on_log,
     );
     let step1 = run_streaming_command(
         &CommandSpec {
-            program: Path::new(DSCACHEUTIL_BIN),
+            program: bins.dscacheutil,
             args: &["-flushcache"],
-            timeout: DNS_STEP_TIMEOUT,
+            timeout: bins.timeout,
             operation_id,
             task_id,
         },
@@ -284,33 +333,26 @@ where
     } else {
         &["-HUP", "mDNSResponder"]
     };
-    let step2_preview = if elevation.is_enabled() {
-        format!("$ sudo -A {KILLALL_BIN} {}", step2_args.join(" "))
+    let prefix = if elevation.is_enabled() {
+        "sudo -A "
     } else {
-        format!("$ {KILLALL_BIN} {}", step2_args.join(" "))
+        ""
     };
-    emit_log(
+    let preview = format!(
+        "$ {prefix}{} {}",
+        bins.killall.display(),
+        step2_args.join(" ")
+    );
+    emit_log(operation_id, task_id, "status", preview, &mut logs, on_log);
+    let step2_spec = CommandSpec {
+        program: bins.killall,
+        args: step2_args,
+        timeout: bins.timeout,
         operation_id,
         task_id,
-        "status",
-        step2_preview,
-        &mut logs,
-        on_log,
-    );
-    let step2 = run_elevated_streaming_command(
-        &CommandSpec {
-            program: Path::new(KILLALL_BIN),
-            args: step2_args,
-            timeout: DNS_STEP_TIMEOUT,
-            operation_id,
-            task_id,
-        },
-        elevation,
-        cancel,
-        &mut logs,
-        on_log,
-    )
-    .await;
+    };
+    let step2 =
+        run_elevated_streaming_command(&step2_spec, elevation, cancel, &mut logs, on_log).await;
 
     interpret_dns_outcomes(&step1, &step2, before_metric, started, logs)
 }

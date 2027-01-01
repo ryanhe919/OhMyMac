@@ -111,7 +111,7 @@ fn precheck_static_pid(pid: u32, ctx: &SelfProcessContext) -> Result<(), DomainE
 
 /// 在 Unix 平台上向已通过护栏复验的进程发送 SIGTERM 或 SIGKILL 信号并返回结构化回执。
 #[cfg(unix)]
-fn deliver_unix_signal(
+pub(crate) fn deliver_unix_signal(
     pid: u32,
     process_name: &str,
     signal: ProcessSignalKind,
@@ -160,7 +160,7 @@ fn deliver_unix_signal(
 
 /// 在非 Unix 平台上返回不支持进程信号控制的失败回执。
 #[cfg(not(unix))]
-fn deliver_unix_signal(
+pub(crate) fn deliver_unix_signal(
     pid: u32,
     process_name: &str,
     _signal: ProcessSignalKind,

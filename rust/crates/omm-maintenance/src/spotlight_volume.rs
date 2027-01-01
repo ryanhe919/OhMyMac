@@ -301,7 +301,7 @@ pub fn discover_selectable_volumes() -> Vec<MaintenanceVolumeOption> {
 
 /// 判断目录是否位于与 /Volumes 根目录不同的独立挂载点设备号上，排除残留普通子目录。
 #[cfg(unix)]
-fn is_distinct_mountpoint(path: &Path, volumes_root_dev: Option<u64>) -> bool {
+pub(crate) fn is_distinct_mountpoint(path: &Path, volumes_root_dev: Option<u64>) -> bool {
     let Some(parent_dev) = volumes_root_dev else {
         return false;
     };
@@ -312,7 +312,7 @@ fn is_distinct_mountpoint(path: &Path, volumes_root_dev: Option<u64>) -> bool {
 
 /// 在 macOS 上通过 statfs 校验挂载卷的文件系统类型严格为 APFS 或 HFS。
 #[cfg(target_os = "macos")]
-fn is_supported_apfs_or_hfs_volume(path: &Path) -> bool {
+pub(crate) fn is_supported_apfs_or_hfs_volume(path: &Path) -> bool {
     let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
         return false;
     };
@@ -329,21 +329,23 @@ fn is_supported_apfs_or_hfs_volume(path: &Path) -> bool {
 
 /// 在非 macOS 平台上放行已校验的挂载卷以保证跨平台编译兼容。
 #[cfg(not(target_os = "macos"))]
-fn is_supported_apfs_or_hfs_volume(_path: &Path) -> bool {
+pub(crate) fn is_supported_apfs_or_hfs_volume(_path: &Path) -> bool {
     true
 }
 
 /// 探测指定挂载卷当前的 Spotlight 索引状态文本。
 #[cfg(target_os = "macos")]
 pub fn query_volume_indexing_status(volume: &Path) -> String {
+    query_volume_indexing_status_with_bin(Path::new(MDUTIL_BIN), volume)
+}
+
+/// 使用指定 mdutil 路径探测挂载卷当前的 Spotlight 索引状态文本。
+#[cfg(target_os = "macos")]
+pub(crate) fn query_volume_indexing_status_with_bin(mdutil_bin: &Path, volume: &Path) -> String {
     let Some(path_str) = volume.to_str() else {
         return "路径编码异常".to_string();
     };
-    match run_command_output_sync(
-        Path::new(MDUTIL_BIN),
-        &["-s", path_str],
-        MDUTIL_STATUS_TIMEOUT,
-    ) {
+    match run_command_output_sync(mdutil_bin, &["-s", path_str], MDUTIL_STATUS_TIMEOUT) {
         Ok(output) => parse_mdutil_status(
             &String::from_utf8_lossy(&output.stdout),
             &String::from_utf8_lossy(&output.stderr),
@@ -356,6 +358,12 @@ pub fn query_volume_indexing_status(volume: &Path) -> String {
 #[cfg(not(target_os = "macos"))]
 pub fn query_volume_indexing_status(_volume: &Path) -> String {
     "仅 macOS 支持 Spotlight 探测".to_string()
+}
+
+/// 在非 macOS 平台上委托返回只读占位 Spotlight 索引状态。
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn query_volume_indexing_status_with_bin(_mdutil_bin: &Path, volume: &Path) -> String {
+    query_volume_indexing_status(volume)
 }
 
 /// 通过 /Volumes 下指向根目录的符号链接解析启动磁盘展示名称。

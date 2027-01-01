@@ -77,16 +77,54 @@ pub async fn run_repair_home_and_launch_services<F>(
 where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    run_repair_home_with_env(
+        home.as_deref(),
+        Path::new(LSREGISTER_BIN),
+        LSREGISTER_TIMEOUT,
+        operation_id,
+        cancel,
+        on_log,
+    )
+    .await
+}
+
+/// 使用指定主目录与 lsregister 可执行路径执行用户域重建与主目录顶层权限审计。
+pub(crate) async fn run_repair_home_with_env<F>(
+    home: Option<&Path>,
+    lsregister_bin: &Path,
+    timeout: Duration,
+    operation_id: &str,
+    cancel: &MaintenanceCancelToken,
+    on_log: &F,
+) -> MaintenanceTaskResult
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
     let started = Instant::now();
     let mut logs = Vec::new();
     let task_id = MaintenanceTaskId::RepairHomePermissionsAndLaunchServices;
     let before_metric = Some("用户域 Launch Services + 主目录权限待审计".to_string());
 
-    let ls_ok = run_lsregister_user_domain(operation_id, cancel, &mut logs, on_log).await;
-    if ls_ok == LsRegisterState::Cancelled {
+    let ls_ok = run_optional_user_tool(
+        &UserToolSpec {
+            task_id,
+            bin: lsregister_bin,
+            args: &["-kill", "-r", "-domain", "user"],
+            preview: "$ lsregister -kill -r -domain user",
+            missing_note: Some("未检测到 lsregister 工具，跳过 Launch Services 重建步骤。"),
+            timeout,
+        },
+        operation_id,
+        cancel,
+        &mut logs,
+        on_log,
+    )
+    .await;
+    if ls_ok == UserToolState::Cancelled {
         return cancelled_result(task_id, before_metric, None, started, logs);
     }
-    if ls_ok == LsRegisterState::TimedOut {
+    if ls_ok == UserToolState::TimedOut {
         return timeout_result(
             task_id,
             "重建用户域 Launch Services 超时，已安全终止",
@@ -97,52 +135,61 @@ where
         );
     }
 
-    let audit = match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) => audit_and_repair_home_permissions(&home, operation_id, &mut logs, on_log),
-        None => HomePermissionAuditSummary::default(),
-    };
+    let audit = home
+        .map(|dir| audit_and_repair_home_permissions(dir, operation_id, &mut logs, on_log))
+        .unwrap_or_default();
+    build_repair_home_result(ls_ok, &audit, before_metric, started, logs)
+}
 
+/// 根据 Launch Services 重建结果与主目录权限审计统计组装最终回执。
+pub(crate) fn build_repair_home_result(
+    ls_ok: UserToolState,
+    audit: &HomePermissionAuditSummary,
+    before_metric: Option<String>,
+    started: Instant,
+    logs: Vec<String>,
+) -> MaintenanceTaskResult {
     let after_metric = Some(format!(
         "审计 {} 项，修复 {} 项权限",
         audit.checked_dirs, audit.repaired_dirs
     ));
     let (status, summary) = match ls_ok {
-        LsRegisterState::Succeeded if audit.failed_repairs == 0 => (
+        UserToolState::Succeeded if audit.failed_repairs == 0 => (
             MaintenanceTaskStatus::Succeeded,
             format!(
                 "已重建用户域 Launch Services 并审计 {} 项主目录权限（修复 {} 项）",
                 audit.checked_dirs, audit.repaired_dirs
             ),
         ),
-        LsRegisterState::Succeeded => (
+        UserToolState::Succeeded => (
             MaintenanceTaskStatus::Partial,
             format!(
                 "已重建用户域 Launch Services，主目录权限审计修复 {} 项、失败 {} 项",
                 audit.repaired_dirs, audit.failed_repairs
             ),
         ),
-        LsRegisterState::NotAvailable => (
+        UserToolState::NotAvailable => (
             MaintenanceTaskStatus::Partial,
             format!(
                 "已完成 {} 项主目录权限安全审计（修复 {} 项，失败 {} 项），当前环境无 lsregister",
                 audit.checked_dirs, audit.repaired_dirs, audit.failed_repairs
             ),
         ),
-        LsRegisterState::Failed => (
+        UserToolState::Failed => (
             MaintenanceTaskStatus::Partial,
             format!(
                 "已完成主目录权限审计（修复 {} 项，失败 {} 项），但 Launch Services 重建返回异常",
                 audit.repaired_dirs, audit.failed_repairs
             ),
         ),
-        LsRegisterState::Cancelled | LsRegisterState::TimedOut => (
+        UserToolState::Cancelled | UserToolState::TimedOut => (
             MaintenanceTaskStatus::Cancelled,
             "维护任务已中止".to_string(),
         ),
     };
 
     MaintenanceTaskResult {
-        task_id,
+        task_id: MaintenanceTaskId::RepairHomePermissionsAndLaunchServices,
         status,
         summary,
         detail: format!(
@@ -203,9 +250,8 @@ fn audit_single_home_dir<F>(candidate: &Path, ctx: &mut HomeAuditContext<'_, F>)
 where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
-    let meta = match fs::symlink_metadata(candidate) {
-        Ok(m) => m,
-        Err(_) => return,
+    let Ok(meta) = fs::symlink_metadata(candidate) else {
+        return;
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
         ctx.summary.skipped_dirs = ctx.summary.skipped_dirs.saturating_add(1);
@@ -227,42 +273,30 @@ where
 
     #[cfg(unix)]
     {
-        let current_uid = unsafe { libc::geteuid() };
-        if meta.uid() != current_uid {
+        if meta.uid() != unsafe { libc::geteuid() } {
             ctx.summary.skipped_dirs = ctx.summary.skipped_dirs.saturating_add(1);
             return;
         }
         ctx.summary.checked_dirs = ctx.summary.checked_dirs.saturating_add(1);
         let mode = meta.permissions().mode();
         if (mode & OWNER_RWX_BITS) != OWNER_RWX_BITS {
-            let fixed_mode = (mode & 0o7777) | OWNER_RWX_BITS;
-            match fs::set_permissions(&canon_dir, fs::Permissions::from_mode(fixed_mode)) {
+            let fixed = (mode & 0o7777) | OWNER_RWX_BITS;
+            let task = MaintenanceTaskId::RepairHomePermissionsAndLaunchServices;
+            match fs::set_permissions(&canon_dir, fs::Permissions::from_mode(fixed)) {
                 Ok(()) => {
                     ctx.summary.repaired_dirs = ctx.summary.repaired_dirs.saturating_add(1);
-                    emit_log(
-                        ctx.operation_id,
-                        MaintenanceTaskId::RepairHomePermissionsAndLaunchServices,
-                        "status",
-                        format!(
-                            "已修复目录属主权限：{} ({:o} -> {:o})",
-                            canon_dir.display(),
-                            mode & 0o7777,
-                            fixed_mode & 0o7777
-                        ),
-                        ctx.logs,
-                        ctx.on_log,
+                    let msg = format!(
+                        "已修复目录属主权限：{} ({:o} -> {:o})",
+                        canon_dir.display(),
+                        mode & 0o7777,
+                        fixed & 0o7777
                     );
+                    emit_log(ctx.operation_id, task, "status", msg, ctx.logs, ctx.on_log);
                 }
                 Err(err) => {
                     ctx.summary.failed_repairs = ctx.summary.failed_repairs.saturating_add(1);
-                    emit_log(
-                        ctx.operation_id,
-                        MaintenanceTaskId::RepairHomePermissionsAndLaunchServices,
-                        "stderr",
-                        format!("修复目录属主权限失败：{}（{err}）", canon_dir.display()),
-                        ctx.logs,
-                        ctx.on_log,
-                    );
+                    let msg = format!("修复目录属主权限失败：{}（{err}）", canon_dir.display());
+                    emit_log(ctx.operation_id, task, "stderr", msg, ctx.logs, ctx.on_log);
                 }
             }
         }
@@ -282,38 +316,73 @@ pub async fn run_periodic_maintenance<F>(
 where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    run_periodic_maintenance_with_env(
+        home.as_deref(),
+        Path::new(ATSUTIL_BIN),
+        ATSUTIL_TIMEOUT,
+        operation_id,
+        cancel,
+        on_log,
+    )
+    .await
+}
+
+/// 使用指定主目录与 atsutil 可执行路径执行用户字体缓存重置与诊断日志巡检。
+pub(crate) async fn run_periodic_maintenance_with_env<F>(
+    home: Option<&Path>,
+    atsutil_bin: &Path,
+    timeout: Duration,
+    operation_id: &str,
+    cancel: &MaintenanceCancelToken,
+    on_log: &F,
+) -> MaintenanceTaskResult
+where
+    F: Fn(MaintenanceLogEvent) + Send + Sync,
+{
     let started = Instant::now();
     let mut logs = Vec::new();
     let task_id = MaintenanceTaskId::PeriodicMaintenance;
     let before_metric = Some("现代 macOS 字体缓存与用户日志巡检".to_string());
 
-    let (font_failed, font_reset_note) =
-        match run_user_font_cache_reset(operation_id, cancel, &mut logs, on_log).await {
-            FontResetState::Succeeded => (false, "已重置当前用户字体缓存（atsutil -removeUser）"),
-            FontResetState::NotPresent => (false, "当前环境未检测到 atsutil，已跳过字体缓存重置"),
-            FontResetState::Failed => (
-                true,
-                "重置用户字体缓存返回非零状态，已继续完成只读诊断日志巡检",
-            ),
-            FontResetState::Cancelled => {
-                return cancelled_result(task_id, before_metric, None, started, logs);
-            }
-            FontResetState::TimedOut => {
-                return timeout_result(
-                    task_id,
-                    "重置用户字体缓存超时，已安全终止",
-                    before_metric,
-                    None,
-                    started,
-                    logs,
-                );
-            }
-        };
-
-    let log_summary = match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) => inspect_user_diagnostic_logs(&home),
-        None => DiagnosticLogSummary::default(),
+    let (font_failed, font_reset_note) = match run_optional_user_tool(
+        &UserToolSpec {
+            task_id,
+            bin: atsutil_bin,
+            args: &["databases", "-removeUser"],
+            preview: "$ /usr/bin/atsutil databases -removeUser",
+            missing_note: None,
+            timeout,
+        },
+        operation_id,
+        cancel,
+        &mut logs,
+        on_log,
+    )
+    .await
+    {
+        UserToolState::Succeeded => (false, "已重置当前用户字体缓存（atsutil -removeUser）"),
+        UserToolState::NotAvailable => (false, "当前环境未检测到 atsutil，已跳过字体缓存重置"),
+        UserToolState::Failed => (
+            true,
+            "重置用户字体缓存返回非零状态，已继续完成只读诊断日志巡检",
+        ),
+        UserToolState::Cancelled => {
+            return cancelled_result(task_id, before_metric, None, started, logs);
+        }
+        UserToolState::TimedOut => {
+            return timeout_result(
+                task_id,
+                "重置用户字体缓存超时，已安全终止",
+                before_metric,
+                None,
+                started,
+                logs,
+            );
+        }
     };
+
+    let log_summary = home.map(inspect_user_diagnostic_logs).unwrap_or_default();
     emit_log(
         operation_id,
         task_id,
@@ -329,30 +398,48 @@ where
         &mut logs,
         on_log,
     );
+    build_periodic_result(
+        before_metric,
+        font_failed,
+        font_reset_note,
+        &log_summary,
+        started,
+        logs,
+    )
+}
 
+/// 组装现代定期维护任务的最终结果回执。
+fn build_periodic_result(
+    before_metric: Option<String>,
+    font_failed: bool,
+    font_reset_note: &str,
+    log_summary: &DiagnosticLogSummary,
+    started: Instant,
+    logs: Vec<String>,
+) -> MaintenanceTaskResult {
     let after_metric = Some(format!(
         "{} 个日志（{} 旧日志）· {} 项缓存",
         log_summary.total_files, log_summary.stale_files, log_summary.cache_entries
     ));
-    let status = if font_failed {
-        MaintenanceTaskStatus::Partial
-    } else {
-        MaintenanceTaskStatus::Succeeded
-    };
-    let summary = if font_failed {
-        format!(
-            "现代定期维护部分完成：字体缓存重置失败，已巡检 {} 个日志与 {} 项缓存",
-            log_summary.total_files, log_summary.cache_entries
+    let (status, summary) = if font_failed {
+        (
+            MaintenanceTaskStatus::Partial,
+            format!(
+                "现代定期维护部分完成：字体缓存重置失败，已巡检 {} 个日志与 {} 项缓存",
+                log_summary.total_files, log_summary.cache_entries
+            ),
         )
     } else {
-        format!(
-            "已完成现代定期维护：巡检 {} 个诊断日志与 {} 项用户缓存",
-            log_summary.total_files, log_summary.cache_entries
+        (
+            MaintenanceTaskStatus::Succeeded,
+            format!(
+                "已完成现代定期维护：巡检 {} 个诊断日志与 {} 项用户缓存",
+                log_summary.total_files, log_summary.cache_entries
+            ),
         )
     };
-
     MaintenanceTaskResult {
-        task_id,
+        task_id: MaintenanceTaskId::PeriodicMaintenance,
         status,
         summary,
         detail: format!(
@@ -430,9 +517,19 @@ fn collect_log_dir_stats(dir: &Path, now: i64, summary: &mut DiagnosticLogSummar
     }
 }
 
-/// 表示用户域 lsregister 子进程的执行结果状态。
+/// 描述可选用户域 macOS 维护工具的调用规格。
+struct UserToolSpec<'a> {
+    task_id: MaintenanceTaskId,
+    bin: &'a Path,
+    args: &'a [&'a str],
+    preview: &'a str,
+    missing_note: Option<&'a str>,
+    timeout: Duration,
+}
+
+/// 表示可选用户域维护工具子进程的执行结果状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LsRegisterState {
+pub(crate) enum UserToolState {
     Succeeded,
     NotAvailable,
     Failed,
@@ -440,45 +537,39 @@ enum LsRegisterState {
     TimedOut,
 }
 
-/// 调用严格限定 -domain user 的 lsregister 重建当前用户打开方式注册表。
-async fn run_lsregister_user_domain<F>(
+/// 在存在目标二进制的 macOS 环境下以无 Shell 方式执行单个用户域维护工具。
+async fn run_optional_user_tool<F>(
+    spec: &UserToolSpec<'_>,
     operation_id: &str,
     cancel: &MaintenanceCancelToken,
     logs: &mut Vec<String>,
     on_log: &F,
-) -> LsRegisterState
+) -> UserToolState
 where
     F: Fn(MaintenanceLogEvent) + Send + Sync,
 {
-    let task_id = MaintenanceTaskId::RepairHomePermissionsAndLaunchServices;
-    let bin = Path::new(LSREGISTER_BIN);
-    if !cfg!(target_os = "macos") || !bin.is_file() {
-        emit_log(
-            operation_id,
-            task_id,
-            "status",
-            "未检测到 lsregister 工具，跳过 Launch Services 重建步骤。",
-            logs,
-            on_log,
-        );
-        return LsRegisterState::NotAvailable;
+    if !cfg!(target_os = "macos") || !spec.bin.is_file() {
+        if let Some(note) = spec.missing_note {
+            emit_log(operation_id, spec.task_id, "status", note, logs, on_log);
+        }
+        return UserToolState::NotAvailable;
     }
 
     emit_log(
         operation_id,
-        task_id,
+        spec.task_id,
         "status",
-        "$ lsregister -kill -r -domain user",
+        spec.preview,
         logs,
         on_log,
     );
     let outcome = run_streaming_command(
         &CommandSpec {
-            program: bin,
-            args: &["-kill", "-r", "-domain", "user"],
-            timeout: LSREGISTER_TIMEOUT,
+            program: spec.bin,
+            args: spec.args,
+            timeout: spec.timeout,
             operation_id,
-            task_id,
+            task_id: spec.task_id,
         },
         cancel,
         logs,
@@ -487,71 +578,12 @@ where
     .await;
 
     if outcome.cancelled {
-        LsRegisterState::Cancelled
+        UserToolState::Cancelled
     } else if outcome.timed_out {
-        LsRegisterState::TimedOut
+        UserToolState::TimedOut
     } else if outcome.succeeded {
-        LsRegisterState::Succeeded
+        UserToolState::Succeeded
     } else {
-        LsRegisterState::Failed
-    }
-}
-
-/// 表示用户字体缓存重置步骤的执行结果状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FontResetState {
-    Succeeded,
-    NotPresent,
-    Failed,
-    Cancelled,
-    TimedOut,
-}
-
-/// 在存在 atsutil 的 macOS 上安全执行当前用户域字体缓存重置。
-async fn run_user_font_cache_reset<F>(
-    operation_id: &str,
-    cancel: &MaintenanceCancelToken,
-    logs: &mut Vec<String>,
-    on_log: &F,
-) -> FontResetState
-where
-    F: Fn(MaintenanceLogEvent) + Send + Sync,
-{
-    let task_id = MaintenanceTaskId::PeriodicMaintenance;
-    let bin = Path::new(ATSUTIL_BIN);
-    if !cfg!(target_os = "macos") || !bin.is_file() {
-        return FontResetState::NotPresent;
-    }
-
-    emit_log(
-        operation_id,
-        task_id,
-        "status",
-        "$ /usr/bin/atsutil databases -removeUser",
-        logs,
-        on_log,
-    );
-    let outcome = run_streaming_command(
-        &CommandSpec {
-            program: bin,
-            args: &["databases", "-removeUser"],
-            timeout: ATSUTIL_TIMEOUT,
-            operation_id,
-            task_id,
-        },
-        cancel,
-        logs,
-        on_log,
-    )
-    .await;
-
-    if outcome.cancelled {
-        FontResetState::Cancelled
-    } else if outcome.timed_out {
-        FontResetState::TimedOut
-    } else if outcome.succeeded {
-        FontResetState::Succeeded
-    } else {
-        FontResetState::Failed
+        UserToolState::Failed
     }
 }

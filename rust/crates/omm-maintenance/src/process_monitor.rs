@@ -186,7 +186,21 @@ fn ps_all_args() -> [&'static str; 2] {
 
 /// 通过并发管道排空与超时显式 kill/wait 回收子进程的方式异步执行 ps 命令。
 async fn run_ps_command(args: &[&str]) -> Result<String, DomainError> {
-    let mut cmd = Command::new(PS_BINARY);
+    run_ps_command_with_bin(
+        Path::new(PS_BINARY),
+        args,
+        Duration::from_secs(PS_TIMEOUT_SECS),
+    )
+    .await
+}
+
+/// 使用指定 ps 可执行路径与超时上限异步采集进程列表并回收子进程。
+pub(crate) async fn run_ps_command_with_bin(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, DomainError> {
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -212,7 +226,7 @@ async fn run_ps_command(args: &[&str]) -> Result<String, DomainError> {
         buf
     });
 
-    let wait_res = tokio::time::timeout(Duration::from_secs(PS_TIMEOUT_SECS), child.wait()).await;
+    let wait_res = tokio::time::timeout(timeout, child.wait()).await;
     let status = match wait_res {
         Ok(Ok(status)) => status,
         Ok(Err(err)) => {

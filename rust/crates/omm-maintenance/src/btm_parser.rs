@@ -315,7 +315,7 @@ fn parse_launchctl_disabled_line(trimmed: &str, snapshot: &mut LaunchctlSnapshot
 
 /// 以显式并发管道排空与超时强杀回收子进程方式执行只读系统命令。
 #[cfg(target_os = "macos")]
-async fn run_bounded_readonly_cmd(
+pub(crate) async fn run_bounded_readonly_cmd(
     program: &str,
     args: &[&str],
     timeout: Duration,
