@@ -361,14 +361,7 @@ struct CrossModuleSyncTests {
       .softwareChanged(
         uninstalledBundleIDs: ["com.example.demo"], removedPaths: [], resolvedUpdateCount: 2)
     )
-    let deadline = ContinuousClock.now + .seconds(5)
-    while ContinuousClock.now < deadline {
-      let currentCard = smartCare.report?.cards.first(where: { $0.dimension == .update })
-      if currentCard?.issueCount == 0 && currentCard?.status == .clean {
-        break
-      }
-      try? await Task.sleep(for: .milliseconds(25))
-    }
+    await smartCare.waitForPendingLiveDimensionSync()
 
     #expect(protection.needsTccRefresh)
     let updateCard = smartCare.report?.cards.first(where: { $0.dimension == .update })

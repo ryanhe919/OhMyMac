@@ -116,6 +116,13 @@ extension SmartCareStore {
     }
   }
 
+  /// 等待当前所有已排队的实时维度后台同步任务执行完毕。
+  public func waitForPendingLiveDimensionSync() async {
+    while let task = liveDimensionSyncTask {
+      await task.value
+    }
+  }
+
   /// 合并累积待刷新的过期缓存失效标志与已解决更新数，取消旧任务时不丢失任何待同步变更。
   func refreshLiveDimensionsInBackground(
     invalidateOutdated: Bool,
