@@ -131,29 +131,41 @@ struct MaintenanceTaskRowView: View {
   }
 
   private var volumePickerRow: some View {
-    HStack(spacing: 8) {
+    let volumePaths = volumes.map(\.path)
+    let options =
+      volumePaths.contains(selectedVolumePath) ? volumePaths : [selectedVolumePath] + volumePaths
+    return HStack(spacing: 8) {
       Image(systemName: "externaldrive")
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(Theme.detail)
       Text(L10n.tr("perf.task.targetVolume"))
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(Theme.detail)
+        .fixedSize()
 
-      Picker(L10n.tr("perf.task.targetVolume"), selection: $selectedVolumePath) {
-        ForEach(volumes) { vol in
-          let startupSuffix = vol.isStartupDisk ? " · \(L10n.tr("perf.task.startupSuffix"))" : ""
-          Text("\(vol.name) (\(vol.path))\(startupSuffix) [\(vol.indexingStatus)]")
-            .tag(vol.path)
-        }
+      GlassSelectField(
+        L10n.tr("perf.task.targetVolume"),
+        selection: $selectedVolumePath,
+        options: options,
+        width: .flexible(min: 220, max: 380)
+      ) { path in
+        volumeOptionTitle(for: path)
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(maxWidth: 380, alignment: .leading)
+      .glassSelectTruncationMode(.middle)
       .disabled(isRunning)
 
       Spacer(minLength: 0)
     }
     .padding(.leading, 34)
+  }
+
+  /// 根据卷路径格式化目标卷选择框中的卷名称、挂载点、启动盘标记与索引状态文本。
+  private func volumeOptionTitle(for path: String) -> String {
+    guard let vol = volumes.first(where: { $0.path == path }) else {
+      return path
+    }
+    let startupSuffix = vol.isStartupDisk ? " · \(L10n.tr("perf.task.startupSuffix"))" : ""
+    return "\(vol.name) (\(vol.path))\(startupSuffix) [\(vol.indexingStatus)]"
   }
 
   /// 渲染单项维护任务的前后状态指标对比、释放量、耗时与提权提示回执。

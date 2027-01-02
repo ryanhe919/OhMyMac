@@ -119,12 +119,13 @@ public struct SettingsScheduledTasksSection: View {
 
   /// 渲染单条计划任务规则的执行频率与偏好时段下拉选择器。
   private func ruleScheduleControlsRow(_ rule: ScheduledTaskRule) -> some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 8) {
       Text(L10n.tr("settings.scheduledTasks.frequency"))
         .font(.system(size: 11.5))
         .foregroundStyle(rule.enabled ? Theme.ink : Theme.detail)
+        .fixedSize()
 
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.scheduledTasks.frequency"),
         selection: Binding(
           get: { rule.frequency },
@@ -133,24 +134,22 @@ public struct SettingsScheduledTasksSection: View {
             updated.frequency = next
             Task { await coordinator.updateScheduledTaskRule(updated) }
           }
-        )
-      ) {
-        ForEach(ScheduleFrequency.allCases) { option in
-          Text(option.displayName).tag(option)
-        }
+        ),
+        options: ScheduleFrequency.allCases,
+        width: .settingsPaired
+      ) { option in
+        option.displayName
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 110)
       .disabled(!rule.enabled || coordinator.isMutating)
 
-      Spacer(minLength: 6)
+      Spacer(minLength: 8)
 
       Text(L10n.tr("settings.scheduledTasks.preferredHour"))
         .font(.system(size: 11.5))
         .foregroundStyle(rule.enabled ? Theme.ink : Theme.detail)
+        .fixedSize()
 
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.scheduledTasks.preferredHour"),
         selection: Binding(
           get: { rule.preferredHour },
@@ -159,15 +158,13 @@ public struct SettingsScheduledTasksSection: View {
             updated.preferredHour = next
             Task { await coordinator.updateScheduledTaskRule(updated) }
           }
-        )
-      ) {
-        ForEach(Self.hourOptions, id: \.self) { hour in
-          Text(String(format: "%02d:00", hour)).tag(hour)
-        }
+        ),
+        options: Self.hourOptions,
+        width: .settingsPaired
+      ) { hour in
+        String(format: "%02d:00", hour)
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 92)
+      .glassSelectMonospaced()
       .disabled(!rule.enabled || rule.frequency == .off || coordinator.isMutating)
     }
   }

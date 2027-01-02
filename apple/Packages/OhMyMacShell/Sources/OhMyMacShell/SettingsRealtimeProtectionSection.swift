@@ -100,22 +100,19 @@ public struct SettingsRealtimeProtectionSection: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 8)
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.realtime.frequency.title"),
         selection: Binding(
           get: { coordinator.config.periodicFrequency },
           set: { next in
             Task { await coordinator.setPeriodicFrequency(next) }
           }
-        )
-      ) {
-        ForEach(PeriodicScanFrequency.allCases) { option in
-          Text(option.displayName).tag(option)
-        }
+        ),
+        options: PeriodicScanFrequency.allCases,
+        width: .settingsStandard
+      ) { option in
+        option.displayName
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 140)
       .disabled(coordinator.isMutating)
     }
     .padding(.vertical, 9)

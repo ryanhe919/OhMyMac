@@ -346,17 +346,16 @@ extension AIModelsDashboardView {
             .font(.system(size: 12))
             .foregroundStyle(Theme.detail)
           Spacer()
-          Picker(
+          GlassSelectField(
             L10n.tr("ai.shell.fetchedModelsTitle"),
-            selection: modelBinding(for: provider)
-          ) {
-            ForEach(mergedModelOptions(fetchedModels, current: selectedModel), id: \.self) { id in
-              Text(id).tag(id)
-            }
+            selection: modelBinding(for: provider),
+            options: mergedModelOptions(fetchedModels, current: selectedModel),
+            width: .dashboardStandard
+          ) { id in
+            id
           }
-          .labelsHidden()
-          .pickerStyle(.menu)
-          .frame(maxWidth: 260)
+          .glassSelectMonospaced()
+          .glassSelectTruncationMode(.middle)
         }
       }
 

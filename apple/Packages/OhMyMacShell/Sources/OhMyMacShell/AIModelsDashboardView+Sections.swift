@@ -113,22 +113,19 @@ extension AIModelsDashboardView {
         .fontWeight(.medium)
         .foregroundStyle(Theme.ink)
       Spacer(minLength: 8)
-      Picker(
+      GlassSelectField(
         AIReviewLabels.languageModeLabel,
         selection: Binding(
           get: { coordinator.config.responseLanguageMode },
           set: { mode in
             coordinator.updateConfig { $0.responseLanguageMode = mode }
           }
-        )
-      ) {
-        ForEach(AIResponseLanguageMode.allCases) { mode in
-          Text(mode.displayName).tag(mode)
-        }
+        ),
+        options: AIResponseLanguageMode.allCases,
+        width: .dashboardStandard
+      ) { mode in
+        mode.displayName
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 170)
     }
     .padding(.vertical, 9)
   }
@@ -149,22 +146,19 @@ extension AIModelsDashboardView {
           .fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 8)
-      Picker(
+      GlassSelectField(
         L10n.tr("ai.shell.batchSizeLabel"),
         selection: Binding(
           get: { coordinator.config.maxBatchSize },
           set: { count in
             coordinator.updateConfig { $0.maxBatchSize = count }
           }
-        )
-      ) {
-        ForEach(options, id: \.self) { count in
-          Text(L10n.tr("ai.shell.batchSizeUnit", Int64(count))).tag(count)
-        }
+        ),
+        options: options,
+        width: .dashboardStandard
+      ) { count in
+        L10n.tr("ai.shell.batchSizeUnit", Int64(count))
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 120)
     }
     .padding(.vertical, 9)
   }

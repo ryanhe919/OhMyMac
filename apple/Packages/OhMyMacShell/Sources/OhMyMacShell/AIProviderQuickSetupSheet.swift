@@ -220,25 +220,26 @@ public struct AIProviderQuickSetupSheet: View {
         saveAndTestAPIKey(for: provider)
       }
 
-      HStack(spacing: 8) {
-        Picker(
+      HStack(spacing: 10) {
+        let currentModel = coordinator.config.selectedModel(for: provider)
+        let presetIDs = provider.presetModels.map(\.id)
+        let modelOptions =
+          presetIDs.contains(currentModel) ? presetIDs : [currentModel] + presetIDs
+
+        GlassSelectField(
           AIReviewLabels.modelLabel,
           selection: Binding(
             get: { coordinator.config.selectedModel(for: provider) },
             set: { next in
               coordinator.updateConfig { $0.setSelectedModel(next, for: provider) }
             }
-          )
-        ) {
-          ForEach(provider.presetModels) { preset in
-            Text(preset.displayName).tag(preset.id)
-          }
+          ),
+          options: modelOptions,
+          width: .flexible(min: 180, max: .infinity)
+        ) { modelID in
+          provider.presetModels.first { $0.id == modelID }?.displayName ?? modelID
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .fixedSize()
-
-        Spacer(minLength: 6)
+        .glassSelectControlHeight(34)
 
         Button {
           saveAndTestAPIKey(for: provider)
@@ -251,6 +252,7 @@ public struct AIProviderQuickSetupSheet: View {
           }
         }
         .buttonStyle(MacButtonStyle(.primary))
+        .fixedSize()
         .disabled(
           coordinator.isTestingConnection
             || (apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

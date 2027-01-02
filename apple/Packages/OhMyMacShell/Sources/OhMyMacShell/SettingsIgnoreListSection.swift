@@ -203,30 +203,29 @@ struct SettingsIgnoreListSection: View {
   private var addRuleForm: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        Picker(L10n.tr("settings.ignoreSection"), selection: $newScope) {
-          ForEach(IgnoreScope.allCases) { scope in
-            Text(scope.displayName).tag(scope)
-          }
+        GlassSelectField(
+          L10n.tr("settings.ignoreSection"),
+          selection: $newScope,
+          options: IgnoreScope.allCases,
+          width: .flexible(min: 118, max: .infinity)
+        ) { scope in
+          scope.displayName
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 120)
 
-        Picker(L10n.tr("settings.ignoreSection"), selection: $newMatchKind) {
-          ForEach(IgnoreMatchKind.allCases) { kind in
-            Text(kind.displayName).tag(kind)
-          }
+        GlassSelectField(
+          L10n.tr("settings.ignoreSection"),
+          selection: $newMatchKind,
+          options: IgnoreMatchKind.allCases,
+          width: .flexible(min: 118, max: .infinity)
+        ) { kind in
+          kind.displayName
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 116)
-
-        Spacer(minLength: 4)
 
         Button(L10n.tr("settings.ignoreChoosePath")) {
           choosePathFromPanel()
         }
         .buttonStyle(MacButtonStyle(.link))
+        .fixedSize()
       }
 
       HStack(spacing: 8) {
