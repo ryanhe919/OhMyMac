@@ -52,6 +52,34 @@ jobs:
             brew install shellcheck
           fi
 
+      - name: Ensure Node.js is available on PATH
+        run: |
+          if ! command -v node >/dev/null 2>&1; then
+            node_candidates=()
+            if [[ -d "$HOME/.nvm/versions/node" ]]; then
+              while IFS= read -r dir; do
+                [[ -n "$dir" ]] && node_candidates+=("$dir")
+              done < <(find "$HOME/.nvm/versions/node" -maxdepth 2 -type d -name bin | sort -Vr)
+            fi
+            node_candidates+=(
+              /opt/homebrew/bin
+              /usr/local/bin
+              "$HOME/.volta/bin"
+              "$HOME/.local/share/mise/shims"
+            )
+            for candidate in "${node_candidates[@]}"; do
+              if [[ -x "$candidate/node" ]]; then
+                echo "$candidate" >> "$GITHUB_PATH"
+                export PATH="$candidate:$PATH"
+                break
+              fi
+            done
+          fi
+          if ! command -v node >/dev/null 2>&1; then
+            brew install node
+          fi
+          node --version
+
       - name: Run Google style & naming checks
         run: ./scripts/check-style.sh
 
