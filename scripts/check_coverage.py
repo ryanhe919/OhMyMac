@@ -170,10 +170,33 @@ def run_command(
     return proc.stdout
 
 
+def resolve_node_executable() -> str:
+    """定位当前环境或常见 macOS 版本管理器目录中的 Node.js 可执行文件。"""
+    found = shutil.which("node")
+    if found:
+        return found
+    nvm_root = Path.home() / ".nvm" / "versions" / "node"
+    candidates: list[Path] = []
+    if nvm_root.is_dir():
+        candidates.extend(sorted(nvm_root.glob("*/bin/node"), reverse=True))
+    candidates.extend(
+        [
+            Path("/opt/homebrew/bin/node"),
+            Path("/usr/local/bin/node"),
+            Path.home() / ".volta" / "bin" / "node",
+            Path.home() / ".local" / "share" / "mise" / "shims" / "node",
+        ]
+    )
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return "node"
+
+
 def measure_extension_coverage() -> ModuleCoverage:
     """运行 Browser Care 扩展测试并解析 Node 原生行覆盖率。"""
     output = run_command(
-        ["node", "--test", "--experimental-test-coverage", EXTENSION_TEST_FILE],
+        [resolve_node_executable(), "--test", "--experimental-test-coverage", EXTENSION_TEST_FILE],
         cwd=REPO_ROOT,
     )
     file_re = re.compile(r"^\s*ℹ\s+([a-zA-Z0-9_.-]+\.js)\s+\|\s+([0-9.]+)\s+\|")
