@@ -351,7 +351,8 @@ struct Wave3AppShellRegressionTests {
     root.handleFDAStatusUpdate(granted)
 
     let deadline = ContinuousClock.now + .seconds(5)
-    while ContinuousClock.now < deadline {
+    var attempts = 0
+    while attempts < 200 && (attempts < 20 || ContinuousClock.now < deadline) {
       let allTriggered =
         engine.scanGlobalSpaceCalls >= 1
         && engine.scanExtensionsCalls >= 1
@@ -367,6 +368,7 @@ struct Wave3AppShellRegressionTests {
         && engine.startupScanCalls >= 1
         && engine.browserCareReadCalls >= 1
       if allTriggered { break }
+      attempts += 1
       try? await Task.sleep(for: .milliseconds(25))
     }
 

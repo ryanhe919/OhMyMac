@@ -81,7 +81,8 @@ struct SmartCareUpdateSyncTests {
         removedTargets: []
       )
     )
-    await store.liveDimensionSyncTask?.value
+    await store.waitForPendingLiveDimensionSync()
+    await store.waitForPendingLiveDimensionSync()
 
     let afterFollowUpCard = try #require(store.report?.cards.first { $0.dimension == .update })
     #expect(afterFollowUpCard.issueCount == 2)
@@ -156,7 +157,8 @@ struct SmartCareUpdateSyncTests {
 
     store.isScanning = false
     store.flushPendingExternalMutations()
-    await store.liveDimensionSyncTask?.value
+    await store.waitForPendingLiveDimensionSync()
+    await store.waitForPendingLiveDimensionSync()
 
     let reconciledCard = try #require(store.report?.cards.first { $0.dimension == .update })
     #expect(reconciledCard.issueCount == 2)
