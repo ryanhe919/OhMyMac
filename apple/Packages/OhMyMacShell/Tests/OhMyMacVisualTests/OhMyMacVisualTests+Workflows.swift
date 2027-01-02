@@ -365,4 +365,88 @@ extension OhMyMacVisualTests {
     #expect(measuredHeights["menu"] == 32.0)
     #expect(measuredHeights["refresh"] == 32.0)
   }
+
+  /// 验证同页多个毛玻璃选择框在不同文案长度下保持完全一致的宽度与高度对齐。
+  @Test("Multiple GlassSelectField form controls align to identical width and height")
+  func glassSelectFieldsAlignAcrossFormRows() async throws {
+    _ = NSApplication.shared
+
+    var widths: [String: CGFloat] = [:]
+    var heights: [String: CGFloat] = [:]
+
+    let probeView = VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Low Disk")
+        Spacer()
+        GlassSelectField("Low Disk", selection: .constant("10%"), options: ["5%", "10%"]) { $0 }
+          .onGeometryChange(for: CGSize.self) {
+            $0.size
+          } action: { size in
+            widths["short"] = size.width
+            heights["short"] = size.height
+          }
+      }
+      HStack {
+        Text("AI Language")
+        Spacer()
+        GlassSelectField(
+          "AI Language",
+          selection: .constant("Follow App Language"),
+          options: ["Follow App Language", "English"]
+        ) { $0 }
+        .onGeometryChange(for: CGSize.self) {
+          $0.size
+        } action: { size in
+          widths["long"] = size.width
+          heights["long"] = size.height
+        }
+      }
+      HStack(spacing: 8) {
+        GlassSelectField(
+          "Scope",
+          selection: .constant("Global"),
+          options: ["Global", "Applications"],
+          width: .flexible(min: 118, max: .infinity)
+        ) { $0 }
+        .onGeometryChange(for: CGSize.self) {
+          $0.size
+        } action: { size in
+          widths["flexLeft"] = size.width
+          heights["flexLeft"] = size.height
+        }
+
+        GlassSelectField(
+          "Match",
+          selection: .constant("Path Prefix"),
+          options: ["Path Prefix", "Exact ID"],
+          width: .flexible(min: 118, max: .infinity)
+        ) { $0 }
+        .onGeometryChange(for: CGSize.self) {
+          $0.size
+        } action: { size in
+          widths["flexRight"] = size.width
+          heights["flexRight"] = size.height
+        }
+      }
+    }
+    .glassSelectWidth(.settingsStandard)
+    .padding(16)
+
+    let (window, hostingView) = makeWindow(
+      rootView: probeView, size: CGSize(width: 440, height: 180), dark: false)
+    defer { window.close() }
+
+    try await Task.sleep(for: .milliseconds(60))
+    window.layoutIfNeeded()
+    hostingView.layoutSubtreeIfNeeded()
+
+    #expect(widths["short"] == 176.0)
+    #expect(widths["long"] == 176.0)
+    #expect(heights["short"] == 30.0)
+    #expect(heights["long"] == 30.0)
+    let flexLeft = try #require(widths["flexLeft"])
+    let flexRight = try #require(widths["flexRight"])
+    #expect(abs(flexLeft - flexRight) <= 0.5)
+    #expect(flexLeft >= 118.0)
+  }
 }

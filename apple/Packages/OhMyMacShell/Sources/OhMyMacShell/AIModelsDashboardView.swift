@@ -53,6 +53,7 @@ public struct AIModelsDashboardView: View {
           privacyPolicySection
           recentSessionsSection
         }
+        .glassSelectWidth(.dashboardStandard)
         .frame(maxWidth: 880, alignment: .leading)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity)

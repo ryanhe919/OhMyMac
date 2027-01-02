@@ -124,6 +124,80 @@ struct OhMyMacUITests {
     let defaultEnv = EnvironmentValues()
     #expect(defaultEnv.macLayout == MacLayout(size: CGSize(width: 1140, height: 720)))
     #expect(defaultEnv.fullDiskAccessActions == nil)
+    #expect(defaultEnv.glassSelectWidth == nil)
+    #expect(defaultEnv.glassSelectControlHeight == 30)
+    #expect(!defaultEnv.glassSelectMonospaced)
+    #expect(defaultEnv.glassSelectTruncationMode == .tail)
+  }
+
+  /// 验证毛玻璃选择框的语义宽度预设以及浅深色、禁用态、等宽字体与降低透明度下的离屏布局稳定性。
+  @MainActor
+  @Test("GlassSelectField enforces semantic width presets and renders across visual states")
+  func glassSelectFieldPresetsAndOffscreenStates() {
+    _ = NSApplication.shared
+    #expect(GlassSelectWidth.settingsStandard == .fixed(176))
+    #expect(GlassSelectWidth.settingsPaired == .fixed(108))
+    #expect(GlassSelectWidth.dashboardStandard == .fixed(240))
+    #expect(GlassSelectWidth.sheetStandard == .fixed(220))
+
+    let sampleView = VStack(alignment: .leading, spacing: 10) {
+      GlassSelectField(
+        "Percentage",
+        selection: .constant("10%"),
+        options: ["5%", "10%", "15%"]
+      ) { $0 }
+      GlassSelectField(
+        "Language",
+        selection: .constant("Follow App Language"),
+        options: ["Follow App Language", "English"],
+        systemImage: "globe"
+      ) { $0 }
+      GlassSelectField(
+        "Disabled",
+        selection: .constant("03:00"),
+        options: ["03:00", "04:00"],
+        width: .settingsPaired
+      ) { $0 }
+      .glassSelectMonospaced()
+      .disabled(true)
+      HStack(spacing: 8) {
+        GlassSelectField(
+          "Scope",
+          selection: .constant("Global"),
+          options: ["Global", "Cleanup"],
+          width: .flexible(min: 118, max: .infinity)
+        ) { $0 }
+        GlassSelectField(
+          "Match",
+          selection: .constant("Path Prefix"),
+          options: ["Path Prefix", "Exact ID"],
+          width: .flexible(min: 118, max: .infinity)
+        ) { $0 }
+      }
+      GlassSelectField(
+        "Auto",
+        selection: .constant("gpt-5.4-mini"),
+        options: ["gpt-5.4-mini", "gemini-2.5-flash"],
+        width: .automatic
+      ) { $0 }
+      .glassSelectControlHeight(34)
+      .glassSelectTruncationMode(.middle)
+    }
+    .glassSelectWidth(.settingsStandard)
+    .padding(16)
+    .background(OhMyMacTheme.panel)
+
+    let modes: [(ColorScheme, NSAppearance.Name)] = [(.light, .aqua), (.dark, .darkAqua)]
+    for (scheme, appearance) in modes {
+      let metrics = layoutOffscreen(
+        sampleView,
+        size: CGSize(width: 420, height: 260),
+        colorScheme: scheme,
+        appearanceName: appearance
+      )
+      #expect(metrics.bounds.width == 420)
+      #expect(metrics.fittingSize.height > 0)
+    }
   }
 
   /// 验证界面本地化器在中英文查表、参数格式化、区域匹配及未知键回退上的行为。

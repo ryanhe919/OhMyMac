@@ -129,6 +129,7 @@ public struct MacSettingsView: View {
           }
           aboutSection
         }
+        .glassSelectWidth(.settingsStandard)
         .padding(.bottom, 18)
       }
     }
@@ -276,14 +277,13 @@ public struct MacSettingsView: View {
               .foregroundStyle(Theme.detail)
           }
           Spacer(minLength: 8)
-          Picker(L10n.tr("settings.language"), selection: $localization.language) {
-            ForEach(AppLanguage.allCases) { option in
-              Text(option.displayName).tag(option)
-            }
+          GlassSelectField(
+            L10n.tr("settings.language"),
+            selection: $localization.language,
+            options: AppLanguage.allCases
+          ) { option in
+            option.displayName
           }
-          .labelsHidden()
-          .pickerStyle(.menu)
-          .frame(width: 140)
         }
         .padding(.vertical, 10)
 
@@ -323,14 +323,13 @@ public struct MacSettingsView: View {
           Text(L10n.tr("settings.checkInterval"))
             .foregroundStyle(updateManager.automaticallyChecksForUpdates ? Theme.ink : Theme.detail)
           Spacer(minLength: 8)
-          Picker(L10n.tr("settings.checkInterval"), selection: $updateManager.checkInterval) {
-            ForEach(UpdateCheckInterval.allCases) { interval in
-              Text(interval.displayName).tag(interval)
-            }
+          GlassSelectField(
+            L10n.tr("settings.checkInterval"),
+            selection: $updateManager.checkInterval,
+            options: UpdateCheckInterval.allCases
+          ) { interval in
+            interval.displayName
           }
-          .labelsHidden()
-          .pickerStyle(.menu)
-          .frame(width: 140)
           .disabled(!updateManager.automaticallyChecksForUpdates)
         }
         .padding(.vertical, 8)

@@ -77,22 +77,19 @@ public struct SettingsAIReviewSection: View {
       Text(AIReviewLabels.languageModeLabel)
         .fontWeight(.medium)
       Spacer(minLength: 8)
-      Picker(
+      GlassSelectField(
         AIReviewLabels.languageModeLabel,
         selection: Binding(
           get: { coordinator.config.responseLanguageMode },
           set: { mode in
             coordinator.updateConfig { $0.responseLanguageMode = mode }
           }
-        )
-      ) {
-        ForEach(AIResponseLanguageMode.allCases) { mode in
-          Text(mode.displayName).tag(mode)
-        }
+        ),
+        options: AIResponseLanguageMode.allCases,
+        width: .settingsStandard
+      ) { mode in
+        mode.displayName
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 155)
     }
     .padding(.vertical, 8)
   }

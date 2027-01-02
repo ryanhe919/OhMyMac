@@ -69,6 +69,7 @@ public struct SettingsHealthAlertsSection: View {
               .padding(.vertical, 8)
           }
         }
+        .glassSelectWidth(.settingsStandard)
       }
     }
   }
@@ -100,17 +101,13 @@ public struct SettingsHealthAlertsSection: View {
       current: cfg.lowDiskFreePercentThreshold
     )
     return thresholdPickerRow(title: L10n.tr("settings.healthAlerts.lowDiskPercent.title")) {
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.healthAlerts.lowDiskPercent.title"),
-        selection: binding(\.lowDiskFreePercentThreshold)
-      ) {
-        ForEach(options, id: \.self) { value in
-          Text("\(value)%").tag(value)
-        }
+        selection: binding(\.lowDiskFreePercentThreshold),
+        options: options
+      ) { value in
+        "\(value)%"
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 118)
       .disabled(!cfg.enabled || coordinator.isMutating)
     }
   }
@@ -121,17 +118,13 @@ public struct SettingsHealthAlertsSection: View {
       current: cfg.lowDiskFreeGBThreshold
     )
     return thresholdPickerRow(title: L10n.tr("settings.healthAlerts.lowDiskGB.title")) {
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.healthAlerts.lowDiskGB.title"),
-        selection: binding(\.lowDiskFreeGBThreshold)
-      ) {
-        ForEach(options, id: \.self) { value in
-          Text("\(value) GB").tag(value)
-        }
+        selection: binding(\.lowDiskFreeGBThreshold),
+        options: options
+      ) { value in
+        "\(value) GB"
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 118)
       .disabled(!cfg.enabled || coordinator.isMutating)
     }
   }
@@ -142,17 +135,13 @@ public struct SettingsHealthAlertsSection: View {
       current: cfg.trashOverflowGBThreshold
     )
     return thresholdPickerRow(title: L10n.tr("settings.healthAlerts.trashOverflowGB.title")) {
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.healthAlerts.trashOverflowGB.title"),
-        selection: binding(\.trashOverflowGBThreshold)
-      ) {
-        ForEach(options, id: \.self) { value in
-          Text("\(value) GB").tag(value)
-        }
+        selection: binding(\.trashOverflowGBThreshold),
+        options: options
+      ) { value in
+        "\(value) GB"
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 118)
       .disabled(!cfg.enabled || coordinator.isMutating)
     }
   }
@@ -163,17 +152,13 @@ public struct SettingsHealthAlertsSection: View {
       current: cfg.memoryPressurePercentThreshold
     )
     return thresholdPickerRow(title: L10n.tr("settings.healthAlerts.memoryPercent.title")) {
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.healthAlerts.memoryPercent.title"),
-        selection: binding(\.memoryPressurePercentThreshold)
-      ) {
-        ForEach(options, id: \.self) { value in
-          Text("\(value)%").tag(value)
-        }
+        selection: binding(\.memoryPressurePercentThreshold),
+        options: options
+      ) { value in
+        "\(value)%"
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 118)
       .disabled(!cfg.enabled || coordinator.isMutating)
     }
   }
@@ -184,17 +169,13 @@ public struct SettingsHealthAlertsSection: View {
       current: cfg.memoryPressureSustainedSamples
     )
     return thresholdPickerRow(title: L10n.tr("settings.healthAlerts.memorySamples.title")) {
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.healthAlerts.memorySamples.title"),
-        selection: binding(\.memoryPressureSustainedSamples)
-      ) {
-        ForEach(options, id: \.self) { value in
-          Text(L10n.tr("settings.healthAlerts.memorySamples.unit", Int64(value))).tag(value)
-        }
+        selection: binding(\.memoryPressureSustainedSamples),
+        options: options
+      ) { value in
+        L10n.tr("settings.healthAlerts.memorySamples.unit", Int64(value))
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 118)
       .disabled(!cfg.enabled || coordinator.isMutating)
     }
   }
@@ -205,17 +186,13 @@ public struct SettingsHealthAlertsSection: View {
       current: cfg.cooldownMinutes
     )
     return thresholdPickerRow(title: L10n.tr("settings.healthAlerts.cooldown.title")) {
-      Picker(
+      GlassSelectField(
         L10n.tr("settings.healthAlerts.cooldown.title"),
-        selection: binding(\.cooldownMinutes)
-      ) {
-        ForEach(options, id: \.self) { minutes in
-          Text(Self.formatCooldown(minutes)).tag(minutes)
-        }
+        selection: binding(\.cooldownMinutes),
+        options: options
+      ) { minutes in
+        Self.formatCooldown(minutes)
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 118)
       .disabled(!cfg.enabled || coordinator.isMutating)
     }
   }
